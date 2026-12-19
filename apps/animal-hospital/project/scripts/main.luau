@@ -1,6 +1,10 @@
 -- Loomis Animal Hospital proof slice.
 -- Ported from spacescape-places/animal-hospital `main.luau`, `actions.luau`, and `navigation.luau`.
--- Edit this file by hand; save to hot reload (script-owned entities/round reset).
+-- Edit this file (or its required modules) by hand; save to hot reload while preserving state.
+
+local Actions = require("actions")
+local Navigation = require("navigation")
+local LevelData = require("level_data")
 
 local WORLD_SCALE = 0.1
 local ORIGIN_X, ORIGIN_Y, ORIGIN_Z = -290.9141, -56.4033, -25.3969
@@ -13,130 +17,24 @@ local function yaw_quat(yaw)
   local h = yaw * 0.5
   return { 0, math.sin(h), 0, math.cos(h) }
 end
-local function rgb(r, g, b) return { r / 255, g / 255, b / 255 } end
-
 -- Wall centerlines copied from animal-hospital.json (`walls-107--291--36--25`).
-local WALL_LINES = {
-  { {-467.7711, -83.7998}, {-484.8851, -83.7998}, {-484.8851, -90.0437}, {-561.5439, -90.0437}, {-561.5439, -30.3369}, {-484.3894, -30.3369}, {-484.3894, -37.152}, {-467.7359, -37.152}, {-467.7359, 12.9512}, {-416.442, 12.9512}, {-416.442, -18.1483}, {-394.2318, -18.1483}, {-394.2318, 13.2404}, {-394.2318, 86.049}, {-215.0239, 86.049}, {-215.0239, 13.5182}, {-166.3916, 13.5182}, {-93.1078, 13.5182}, {-93.1078, -31.2145}, {-20.2843, -31.2145}, {-20.2843, -90.4516}, {-93.1274, -90.4516}, {-93.1274, -136.8428}, {-166.6292, -136.8428}, {-240.1991, -136.8428}, {-240.1991, -102.793}, {-300.9677, -102.793}, {-300.9677, -78.6723}, {-392.5523, -78.6723}, {-392.5523, -104.673}, {-414.4059, -104.673}, {-414.4059, -120.7453}, {-414.4059, -136.7092}, {-467.697, -136.7092}, {-467.697, -120.5354}, {-467.7711, -83.7998} },
-  { {-467.697, -120.5354}, {-430.6854, -120.5354} },
-  { {-414.4059, -120.7453}, {-416.3219, -120.7453} },
-  { {-414.4059, -104.673}, {-414.4059, -97.6181} },
-  { {-467.7711, -83.7998}, {-467.7711, -78.5498}, {-467.7711, -72.1066} },
-  { {-467.7711, -78.5498}, {-414.4152, -78.5498}, {-414.4152, -84.8918} },
-  { {-414.4152, -78.5498}, {-408.3937, -78.5498} },
-  { {-392.5523, -78.6723}, {-398.7791, -78.6723} },
-  { {-467.7359, -37.152}, {-467.7359, -44.0688}, {-467.7359, -49.5176} },
-  { {-467.7359, -44.0688}, {-416.4511, -44.0688}, {-416.4511, -37.7945} },
-  { {-416.4511, -44.0688}, {-410.25, -44.0688} },
-  { {-416.442, -18.1483}, {-416.442, -24.3833} },
-  { {-394.2318, -18.1483}, {-394.2318, -43.8347}, {-400.9173, -43.8347} },
-  { {-394.2318, -43.8347}, {-300.9529, -43.8347}, {-300.9529, -51.0201} },
-  { {-300.9529, -43.8347}, {-293.2942, -43.8347}, {-293.2942, 12.6408}, {-394.2318, 13.2404} },
-  { {-215.0239, 13.5182}, {-240.1238, 13.5182}, {-240.1238, -42.9139}, {-214.512, -42.9139} },
-  { {-300.9677, -78.6723}, {-300.9677, -70.555} },
-  { {-300.9677, -78.6723}, {-294.7354, -78.6723} },
-  { {-166.3916, 13.5182}, {-166.3916, -43.2112}, {-191.6374, -43.2112} },
-  { {-166.3916, -43.2112}, {-141.4112, -43.2112} },
-  { {-93.1078, -31.2145}, {-93.1078, -42.8558}, {-93.1078, -47.153} },
-  { {-93.1078, -42.8558}, {-118.2586, -42.8558} },
-  { {-93.1274, -90.4516}, {-93.1274, -77.2152}, {-118.2383, -77.2152} },
-  { {-93.1274, -77.2152}, {-93.1274, -69.3173} },
-  { {-166.6292, -136.8428}, {-166.6292, -77.5413}, {-191.1413, -77.5413} },
-  { {-166.6292, -77.5413}, {-140.457, -77.5413} },
-  { {-240.1991, -102.793}, {-240.1991, -77.177}, {-213.8854, -77.177} },
-  { {-240.1991, -77.177}, {-240.1991, -69.8445} },
-  { {-240.1991, -77.177}, {-246.0558, -77.177} },
-}
+local WALL_LINES = LevelData.WALL_LINES
 local WALL_HEIGHT = 30 * WORLD_SCALE
 local WALL_THICKNESS = 7 * WORLD_SCALE
 
 -- Furniture placements from animal-hospital.json, in reference coordinates.
-local CHAIRS = {
-  { x = -227.5, z = 35.181, yaw = 3.028 },
-  { x = -227.5, z = 41.5736, yaw = 3.028 },
-  { x = -227.5, z = 48.6724, yaw = 3.028 },
-  { x = -227.5, z = 56.0395, yaw = 3.028 },
-  { x = -227.5, z = 62.9397, yaw = 3.028 },
-  { x = -371.311, z = 62.9397, yaw = 0.028 },
-  { x = -371.311, z = 57.9397, yaw = 0.028 },
-  { x = -371.311, z = 52.9397, yaw = 0.028 },
-  { x = -371.311, z = 47.9397, yaw = 0.028 },
-  { x = -371.311, z = 42.9397, yaw = 0.028 },
-  { x = -358.311, z = 42.9397, yaw = 0.028 },
-  { x = -358.311, z = 47.9397, yaw = 0.028 },
-  { x = -358.311, z = 52.9397, yaw = 0.028 },
-  { x = -358.311, z = 57.9397, yaw = 0.028 },
-  { x = -358.311, z = 62.9397, yaw = 0.028 },
-  { x = -346.311, z = 62.9397, yaw = 0.028 },
-  { x = -346.311, z = 57.9397, yaw = 0.028 },
-  { x = -346.311, z = 52.9397, yaw = 0.028 },
-  { x = -346.311, z = 47.9397, yaw = 0.028 },
-  { x = -346.311, z = 42.9397, yaw = 0.028 },
-}
-local BEDS = {
-  { x = -182.5908, z = -24.8973 },
-  { x = -112.5908, z = -24.8973 },
-  { x = -64.5908, z = -59.8973 },
-  { x = -183.5908, z = -97.8973 },
-  { x = -109.5908, z = -97.8973 },
-}
-
--- Waypoints from navigation.luau (reference coordinates).
-local WAYPOINTS = {
-  ["corridor-junction"] = { -267, -62 },
-  ["in-room-1-1"] = { -203, -110 },
-  ["in-room-1-2"] = { -182, -110 },
-  ["in-room-1-bed"] = { -182, -97 },
-  ["in-room-2-1"] = { -203, -8 },
-  ["in-room-2-2"] = { -184, -8 },
-  ["in-room-2-bed"] = { -184, -24 },
-  ["in-room-3-1"] = { -132, -112 },
-  ["in-room-3-2"] = { -108, -112 },
-  ["in-room-3-bed"] = { -108, -97 },
-  ["in-room-4-1"] = { -132, -9 },
-  ["in-room-4-2"] = { -113, -9 },
-  ["in-room-4-bed"] = { -113, -25 },
-  ["in-room-5-1"] = { -84, -62 },
-  ["in-room-5-2"] = { -84, -79 },
-  ["in-room-5-3"] = { -65, -79 },
-  ["in-room-5-bed"] = { -65, -60 },
-  ["in-room-6-1"] = { -405, -29 },
-  ["in-room-6-2"] = { -439, -29 },
-  ["in-room-7-1"] = { -405, -90 },
-  ["in-room-7-2"] = { -339, -90 },
-  ["in-room-8-bed"] = { -510, -60 },
-  ["left-room-pair"] = { -405, -62 },
-  ["right-room-pair-1"] = { -203, -62 },
-  ["right-room-pair-2"] = { -132, -62 },
-}
-local ROOM_PATHS = {
-  ["bed-1"] = { "corridor-junction", "right-room-pair-1", "in-room-1-1", "in-room-1-2", "in-room-1-bed" },
-  ["bed-2"] = { "corridor-junction", "right-room-pair-1", "in-room-2-1", "in-room-2-2", "in-room-2-bed" },
-  ["bed-3"] = { "corridor-junction", "right-room-pair-2", "in-room-3-1", "in-room-3-2", "in-room-3-bed" },
-  ["bed-4"] = { "corridor-junction", "right-room-pair-2", "in-room-4-1", "in-room-4-2", "in-room-4-bed" },
-  ["bed-5"] = { "corridor-junction", "right-room-pair-2", "in-room-5-1", "in-room-5-2", "in-room-5-3", "in-room-5-bed" },
-}
+local CHAIRS = LevelData.CHAIRS
+local BEDS = LevelData.BEDS
+local LAMPS = LevelData.LAMPS
+local COLORS = LevelData.COLORS
+local WAYPOINTS = Navigation.WAYPOINTS
+local ROOM_PATHS = Navigation.ROOM_PATHS
 
 local M = {}
 
-local ROOMS = { "bed-1", "bed-2", "bed-3", "bed-4", "bed-5" }
+local ROOMS = Navigation.ROOMS
 
--- Journey actions (actions.luau), using ordinary Luau coroutines.
-local Actions = {}
-
-function Actions.walkTo(x, z)
-  return coroutine.yield("walkTo", x, z)
-end
-
-function Actions.waitAtCounter()
-  return coroutine.yield("waitAtCounter")
-end
-
-function Actions.waitInBed()
-  return coroutine.yield("waitInBed")
-end
-
-local PATIENT_ENTRY = { -267.0, -52.5, 85.0 }
+local PATIENT_ENTRY = Navigation.PATIENT_ENTRY
 local PATIENT_STEP = 0.3
 local PATIENT_TURN_STEP = 0.1
 local PHOTO_DISAPPEAR_TIMEOUT_TICKS = 1000
@@ -150,20 +48,7 @@ local NAG_LINES = {
   [1500] = "Hello Hello Hello!!! Does anybody work here!!!",
 }
 
-local COLORS = {
-  plaster = rgb(206, 210, 197),
-  floor = rgb(92, 112, 116),
-  timber = rgb(112, 78, 52),
-  chair = rgb(176, 124, 86),
-  bed = rgb(220, 226, 232),
-  computer = rgb(150, 156, 164),
-  printer = rgb(90, 96, 104),
-  camera = rgb(66, 72, 80),
-  forms = rgb(234, 214, 119),
-  label = rgb(245, 245, 245),
-  patient = rgb(226, 238, 128),
-  lamp = rgb(255, 230, 178),
-}
+
 local MESH_CACHE = {}
 
 local function mesh(name)
@@ -243,10 +128,6 @@ local function build_level()
     spawn_mesh("bed", wx(bed.x), 0.0, wz(bed.z), 0.92, 0.92, 0.92, 0.0, COLORS.bed, { 0.45, 0.45, 0.9 })
   end
 
-  local LAMPS = {
-    { -350, 60 }, { -250, 35 }, { -340, -10 }, { -180, -20 },
-    { -100, -20 }, { -60, -60 }, { -200, -110 },
-  }
   for _, lamp in ipairs(LAMPS) do
     add_box(wx(lamp[1]), 2.85, wz(lamp[2]), 0.22, 0.06, 0.22, COLORS.lamp, 0, nil)
   end
@@ -651,6 +532,52 @@ local function fixed_tick()
     end
   end
   update_photo_timeout()
+  update_computer_panel()
+end
+
+function M.on_save_state(entity)
+  return {
+    player_entity = player_entity,
+    props = props,
+    current_target = current_target,
+    patients = patients,
+    next_patient_id = next_patient_id,
+    tick_accumulator = tick_accumulator,
+    tick_count = tick_count,
+    pending_use = pending_use,
+    last_use_frame = last_use_frame,
+    photo_shown = photo_shown,
+    current_photo_timeout_ticks = current_photo_timeout_ticks,
+    forms_shown = forms_shown,
+    form_filled_out = form_filled_out,
+    computer_processed_forms = computer_processed_forms,
+    label_printed = label_printed,
+    holding_label = holding_label,
+  }
+end
+
+function M.on_load_state(state, entity)
+  if state == nil or state.player_entity == nil then
+    M.on_start(entity)
+    return
+  end
+  player_entity = entity
+  props = state.props or {}
+  current_target = state.current_target
+  patients = state.patients or {}
+  next_patient_id = state.next_patient_id or 0
+  tick_accumulator = state.tick_accumulator or 0
+  tick_count = state.tick_count or 0
+  pending_use = state.pending_use or false
+  last_use_frame = state.last_use_frame or false
+  photo_shown = state.photo_shown or false
+  current_photo_timeout_ticks = state.current_photo_timeout_ticks or 0
+  forms_shown = state.forms_shown or false
+  form_filled_out = state.form_filled_out or false
+  computer_processed_forms = state.computer_processed_forms or false
+  label_printed = state.label_printed or false
+  holding_label = state.holding_label or false
+  update_interaction()
   update_computer_panel()
 end
 

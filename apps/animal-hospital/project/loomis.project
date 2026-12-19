@@ -1,6 +1,9 @@
 loomis_project = 1
 name = Animal Hospital
 script = main = scripts/main.luau
+script = actions = scripts/actions.luau
+script = navigation = scripts/navigation.luau
+script = level_data = scripts/level_data.luau
 texture = font = assets/font.pgm
 mesh = cube = assets/cube.obj
 mesh = patient = assets/patient.obj

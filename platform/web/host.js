@@ -393,6 +393,98 @@
       if (luau && context) luau._loomis_luau_context_set_memory_budget(context, budgetBytes);
     },
 
+    loomis_luau_context_reload(context, namePointer, nameLength, sourcePointer, sourceLength, entity, errorPointer, errorCapacity) {
+      if (!luau || !context) return -1;
+      const name = nameLength > 0 ? new Uint8Array(memory.buffer, namePointer, nameLength) : new Uint8Array(0);
+      const source = new Uint8Array(memory.buffer, sourcePointer, sourceLength);
+      const capacity = Math.max(errorCapacity, 512);
+      const nameInLuau = luau._malloc(nameLength + 1);
+      const sourceInLuau = luau._malloc(Math.max(sourceLength, 1));
+      const errorInLuau = luau._malloc(capacity);
+      if (!nameInLuau || !sourceInLuau || !errorInLuau) {
+        if (nameInLuau) luau._free(nameInLuau);
+        if (sourceInLuau) luau._free(sourceInLuau);
+        if (errorInLuau) luau._free(errorInLuau);
+        return -1;
+      }
+      if (nameLength > 0) luau.HEAPU8.set(name, nameInLuau);
+      luau.HEAPU8[nameInLuau + nameLength] = 0;
+      luau.HEAPU8.set(source, sourceInLuau);
+      luau.HEAPU8[errorInLuau] = 0;
+      let status = -1;
+      try {
+        status = luau._loomis_luau_context_reload(
+          context,
+          nameInLuau,
+          nameLength,
+          sourceInLuau,
+          sourceLength,
+          entity,
+          errorInLuau,
+          capacity,
+        );
+      } catch (error) {
+        console.warn("[loomis luau] reload threw", error, error && error.stack);
+      }
+      if (status < 0 && errorPointer && errorCapacity > 0) {
+        const bytes = new Uint8Array(capacity);
+        let end = 0;
+        while (end < capacity && luau.HEAPU8[errorInLuau + end] !== 0) end += 1;
+        bytes.set(luau.HEAPU8.subarray(errorInLuau, errorInLuau + end));
+        const max = Math.min(end, errorCapacity - 1);
+        new Uint8Array(memory.buffer, errorPointer, max).set(bytes.subarray(0, max));
+        new Uint8Array(memory.buffer, errorPointer + max, 1)[0] = 0;
+      }
+      luau._free(nameInLuau);
+      luau._free(sourceInLuau);
+      luau._free(errorInLuau);
+      return status;
+    },
+
+    loomis_luau_context_validate_source(namePointer, nameLength, sourcePointer, sourceLength, errorPointer, errorCapacity) {
+      if (!luau) return 0;
+      const name = nameLength > 0 ? new Uint8Array(memory.buffer, namePointer, nameLength) : new Uint8Array(0);
+      const source = new Uint8Array(memory.buffer, sourcePointer, sourceLength);
+      const capacity = Math.max(errorCapacity, 256);
+      const nameInLuau = luau._malloc(nameLength + 1);
+      const sourceInLuau = luau._malloc(Math.max(sourceLength, 1));
+      const errorInLuau = luau._malloc(capacity);
+      if (!nameInLuau || !sourceInLuau || !errorInLuau) {
+        if (nameInLuau) luau._free(nameInLuau);
+        if (sourceInLuau) luau._free(sourceInLuau);
+        if (errorInLuau) luau._free(errorInLuau);
+        return 0;
+      }
+      if (nameLength > 0) luau.HEAPU8.set(name, nameInLuau);
+      luau.HEAPU8[nameInLuau + nameLength] = 0;
+      luau.HEAPU8.set(source, sourceInLuau);
+      luau.HEAPU8[errorInLuau] = 0;
+      const ok = luau._loomis_luau_context_validate_source(
+        nameInLuau,
+        nameLength,
+        sourceInLuau,
+        sourceLength,
+        errorInLuau,
+        capacity,
+      );
+      if (!ok) {
+        let end = errorInLuau;
+        while (end < errorInLuau + capacity && luau.HEAPU8[end] !== 0) end += 1;
+        const message = decoder.decode(luau.HEAPU8.slice(errorInLuau, end));
+        console.warn("[loomis luau] Luau reload failed: " + message);
+        if (errorPointer && errorCapacity > 0) {
+          const encoded = encoder.encode(message);
+          const count = Math.min(encoded.length, errorCapacity - 1);
+          new Uint8Array(memory.buffer, errorPointer, count).set(encoded.subarray(0, count));
+          new Uint8Array(memory.buffer, errorPointer + count, 1)[0] = 0;
+        }
+      }
+      luau._free(nameInLuau);
+      luau._free(sourceInLuau);
+      luau._free(errorInLuau);
+      return ok;
+    },
+
     loomis_luau_context_destroy(context) {
       if (luau && context) luau._loomis_luau_context_destroy(context);
     },
@@ -680,12 +772,47 @@
       wasm.loomis_free(pointer, size);
     }, "viidd");
 
+    const loadModuleFunction = luau.addFunction((_userdata, namePointer, bufferPointer, capacity) => {
+      if (!wasm || !wasm.loomis_script_source) return -1;
+      const name = encoder.encode(readLuauCString(namePointer));
+      const nameSize = Math.max(name.length, 1);
+      const nameInEngine = wasm.loomis_alloc(nameSize);
+      if (!nameInEngine) return -1;
+      if (name.length > 0) new Uint8Array(memory.buffer, nameInEngine, name.length).set(name);
+      const length = wasm.loomis_script_source(nameInEngine, name.length, 0, 0);
+      if (length < 0) {
+        wasm.loomis_free(nameInEngine, nameSize);
+        return -1;
+      }
+      if (capacity <= 0 || !bufferPointer) {
+        wasm.loomis_free(nameInEngine, nameSize);
+        return length;
+      }
+      if (capacity < length) {
+        wasm.loomis_free(nameInEngine, nameSize);
+        return -1;
+      }
+      const sourceSize = Math.max(length, 1);
+      const sourceInEngine = wasm.loomis_alloc(sourceSize);
+      if (!sourceInEngine) {
+        wasm.loomis_free(nameInEngine, nameSize);
+        return -1;
+      }
+      const copied = wasm.loomis_script_source(nameInEngine, name.length, sourceInEngine, capacity);
+      if (copied === length) {
+        luau.HEAPU8.set(new Uint8Array(memory.buffer, sourceInEngine, length), bufferPointer);
+      }
+      wasm.loomis_free(sourceInEngine, sourceSize);
+      wasm.loomis_free(nameInEngine, nameSize);
+      return copied;
+    }, "iiiii");
+
     // LoomisScriptHost layout: userdata, log, input_axis, move_player, orbit_camera,
     // find_entity, get/set_position2d, get/set_position3d, play_sound, get_field, set_field,
     // query_count, query_entity, despawn, is_alive, spawn, insert, remove, get_vector,
-    // set_vector, get_scale3d, set_scale3d, emit_event, mesh_handle, set_hud, set_hud_panel
-    // (28 fields).
-    luauHostPointer = luau._malloc(112);
+    // set_vector, get_scale3d, set_scale3d, emit_event, mesh_handle, set_hud, set_hud_panel,
+    // load_module (29 fields).
+    luauHostPointer = luau._malloc(116);
     const words = luauHostPointer >> 2;
     luau.HEAP32[words] = 0;
     luau.HEAP32[words + 1] = logFunction;
@@ -715,6 +842,7 @@
     luau.HEAP32[words + 25] = meshHandleFunction;
     luau.HEAP32[words + 26] = setHudFunction;
     luau.HEAP32[words + 27] = setHudPanelFunction;
+    luau.HEAP32[words + 28] = loadModuleFunction;
   }
 
   function resize() {

@@ -87,11 +87,11 @@ pub fn main(init: std.process.Init) !void {
     try runtime.init(pixel_width, pixel_height, pack_bytes);
     const script_allocator = std.heap.page_allocator;
     const ScriptWatch = struct {
-        name: [32]u8 = @splat(0),
+        name: [64]u8 = @splat(0),
         path: []u8 = &.{},
         current: []u8 = &.{},
     };
-    var watches: [8]ScriptWatch = undefined;
+    var watches: [16]ScriptWatch = undefined;
     var watch_count: usize = 0;
     const scripts_dir = std.fs.path.dirname(script_path) orelse ".";
     for (0..runtime.scriptCount()) |index| {

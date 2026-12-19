@@ -179,6 +179,15 @@ export fn loomis_reload_script(name: [*]const u8, name_length: usize, source: [*
     return @intFromBool(runtime.reloadScript(name[0..name_length], source[0..source_length]));
 }
 
+export fn loomis_script_source(name: [*]const u8, name_length: usize, output: ?[*]u8, capacity: u32) i32 {
+    const source = runtime.scriptSource(name[0..name_length]) orelse return -1;
+    if (source.len > std.math.maxInt(i32)) return -1;
+    if (output == null or capacity == 0) return @intCast(source.len);
+    if (capacity < source.len) return -1;
+    @memcpy(output.?[0..source.len], source);
+    return @intCast(source.len);
+}
+
 export fn loomis_script_despawn(entity: f64) u32 {
     return @intFromBool(runtime.scriptDespawn(entity));
 }

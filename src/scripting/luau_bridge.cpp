@@ -46,6 +46,7 @@ typedef struct LoomisScriptHost {
     double (*mesh_handle)(void* userdata, const char* name);
     void (*set_hud)(void* userdata, int slot, const char* text);
     void (*set_hud_panel)(void* userdata, const char* label, double value, double max);
+    int (*load_module)(void* userdata, const char* name, char* buffer, int capacity);
 } LoomisScriptHost;
 
 struct LoomisEventSubscription {
@@ -100,6 +101,9 @@ typedef struct LoomisLuauContext {
     int start_ref;
     int destroy_ref;
     int frame_ref;
+    int save_ref;
+    int load_ref;
+    int require_cache_ref;
     double elapsed;
     double delta;
     lua_State* active_thread;
@@ -167,6 +171,115 @@ static int script_log(lua_State* state) {
         context->host.log_message(context->host.userdata, message ? message : "");
     }
     return 0;
+}
+
+static int script_traceback(lua_State* state);
+
+static const char kModuleLoadingSentinel = 0;
+
+static std::string normalize_module_name(const char* raw_name) {
+    std::string name = raw_name ? raw_name : "";
+    while (name.size() >= 2 && name[0] == '.' && name[1] == '/') name.erase(0, 2);
+    while (!name.empty() && name[0] == '/') name.erase(0, 1);
+    if (name.size() > 5 && name.compare(name.size() - 5, 5, ".luau") == 0) {
+        name.erase(name.size() - 5);
+    }
+    return name;
+}
+
+static bool load_module_source(LoomisLuauContext* context, const char* name, std::vector<char>& source) {
+    if (!context || !context->host.load_module || !name) return false;
+    int size = context->host.load_module(context->host.userdata, name, nullptr, 0);
+    if (size < 0) return false;
+    source.resize(static_cast<size_t>(size));
+    if (size == 0) return true;
+    int copied = context->host.load_module(context->host.userdata, name, source.data(), size);
+    return copied == size;
+}
+
+static int script_require(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* raw_name = lua_tostring(state, 1);
+    if (!context || !raw_name || context->require_cache_ref == LUA_NOREF) {
+        luaL_error(state, "require is unavailable in this script");
+        return 0;
+    }
+    std::string module_name = normalize_module_name(raw_name);
+    if (module_name.empty()) {
+        luaL_error(state, "require: invalid module name");
+        return 0;
+    }
+    lua_getref(state, context->require_cache_ref);
+    const int cache_index = lua_gettop(state);
+    lua_getfield(state, cache_index, module_name.c_str());
+    if (!lua_isnil(state, -1)) {
+        if (lua_islightuserdata(state, -1) && lua_touserdata(state, -1) == &kModuleLoadingSentinel) {
+            luaL_error(state, "require: cyclic dependency loading module '%s'", module_name.c_str());
+            return 0;
+        }
+        lua_remove(state, cache_index);
+        return 1;
+    }
+    lua_pop(state, 1);
+    lua_pushlightuserdata(state, const_cast<char*>(&kModuleLoadingSentinel));
+    lua_setfield(state, cache_index, module_name.c_str());
+
+    std::vector<char> source;
+    if (!load_module_source(context, module_name.c_str(), source)) {
+        lua_pushnil(state);
+        lua_setfield(state, cache_index, module_name.c_str());
+        luaL_error(state, "require: module '%s' was not found", module_name.c_str());
+        return 0;
+    }
+    if (source.empty()) {
+        lua_pushnil(state);
+        lua_setfield(state, cache_index, module_name.c_str());
+        luaL_error(state, "require: module '%s' is empty", module_name.c_str());
+        return 0;
+    }
+    size_t bytecode_size = 0;
+    char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecode_size);
+    if (!bytecode) {
+        lua_pushnil(state);
+        lua_setfield(state, cache_index, module_name.c_str());
+        luaL_error(state, "require: module '%s' failed to compile", module_name.c_str());
+        return 0;
+    }
+    lua_pushcfunction(state, script_traceback, "_traceback");
+    const int handler_index = lua_gettop(state);
+    std::string chunk_name = "=" + module_name + ".luau";
+    int load_status = luau_load(state, chunk_name.c_str(), bytecode, bytecode_size, 0);
+    std::free(bytecode);
+    if (load_status != LUA_OK) {
+        std::string message = "module load failed";
+        if (const char* text = lua_tostring(state, -1)) message = text;
+        lua_settop(state, cache_index);
+        lua_pushnil(state);
+        lua_setfield(state, cache_index, module_name.c_str());
+        luaL_error(state, "require: module '%s' failed to load: %s", module_name.c_str(), message.c_str());
+        return 0;
+    }
+    begin_guard(context);
+    int call_status = lua_pcall(state, 0, 1, handler_index);
+    end_guard(context);
+    if (call_status != LUA_OK) {
+        std::string message = "module failed";
+        if (const char* text = lua_tostring(state, -1)) message = text;
+        lua_settop(state, cache_index);
+        lua_pushnil(state);
+        lua_setfield(state, cache_index, module_name.c_str());
+        luaL_error(state, "require: module '%s' failed: %s", module_name.c_str(), message.c_str());
+        return 0;
+    }
+    if (lua_isnil(state, -1)) {
+        lua_pop(state, 1);
+        lua_pushboolean(state, 1);
+    }
+    lua_pushvalue(state, -1);
+    lua_setfield(state, cache_index, module_name.c_str());
+    lua_remove(state, -2); // handler
+    lua_remove(state, cache_index); // cache table
+    return 1;
 }
 
 static int script_traceback(lua_State* state) {
@@ -743,6 +856,12 @@ static void register_yieldable_function(
     lua_setfield(state, -2, name);
 }
 
+static void register_global_function(lua_State* state, LoomisLuauContext* context, const char* name, lua_CFunction function) {
+    lua_pushlightuserdata(state, context);
+    lua_pushcclosure(state, function, name, 1);
+    lua_setglobal(state, name);
+}
+
 void* loomis_luau_context_create(
     const LoomisScriptHost* host,
     const char* name,
@@ -763,6 +882,9 @@ void* loomis_luau_context_create(
     context->start_ref = LUA_NOREF;
     context->destroy_ref = LUA_NOREF;
     context->frame_ref = LUA_NOREF;
+    context->save_ref = LUA_NOREF;
+    context->load_ref = LUA_NOREF;
+    context->require_cache_ref = LUA_NOREF;
     context->elapsed = 0.0;
     context->delta = 0.0;
     context->active_thread = nullptr;
@@ -784,6 +906,10 @@ void* loomis_luau_context_create(
     lua_State* state = context->state;
     luaL_openlibs(state);
     configure_guard(context);
+    lua_newtable(state);
+    context->require_cache_ref = lua_ref(state, -1);
+    lua_pop(state, 1);
+    register_global_function(state, context, "require", script_require);
 
     // Global `loomis` table of direct typed engine functions.
     lua_newtable(state);
@@ -913,24 +1039,22 @@ void* loomis_luau_context_create(
         delete context;
         return nullptr;
     }
-    const char* lifecycle_names[4] = { "update", "on_start", "on_destroy", "on_frame" };
-    int* lifecycle_refs[4] = { &context->update_ref, &context->start_ref, &context->destroy_ref, &context->frame_ref };
+    const char* lifecycle_names[6] = { "update", "on_start", "on_destroy", "on_frame", "on_save_state", "on_load_state" };
+    int* lifecycle_refs[6] = {
+        &context->update_ref,
+        &context->start_ref,
+        &context->destroy_ref,
+        &context->frame_ref,
+        &context->save_ref,
+        &context->load_ref,
+    };
     const int table_index = lua_gettop(state);
-    bool has_lifecycle = false;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 6; ++i) {
         lua_getfield(state, table_index, lifecycle_names[i]);
         if (lua_isfunction(state, -1)) {
             *lifecycle_refs[i] = lua_ref(state, -1);
-            has_lifecycle = true;
         }
-        // lua_ref does not pop the value; always remove the pushed field.
         lua_pop(state, 1);
-    }
-    if (!has_lifecycle) {
-        set_error(error, error_capacity, "script table must define update, on_frame, on_start, or on_destroy");
-        lua_close(state);
-        delete context;
-        return nullptr;
     }
     return context;
 }
@@ -1083,6 +1207,230 @@ int loomis_luau_context_dispatch_event(
         ++called;
     }
     return called;
+}
+
+static void copy_reload_error(LoomisLuauContext* context, char* buffer, size_t capacity, const char* message) {
+    const char* text = message ? message : "reload failed";
+    if (buffer && capacity > 0) set_error(buffer, capacity, text);
+    if (context && context->host.log_message) {
+        std::string output = "Luau reload failed: ";
+        output += text;
+        context->host.log_message(context->host.userdata, output.c_str());
+    }
+}
+
+static void discard_new_scheduler_entries(
+    LoomisLuauContext* context,
+    size_t old_subscription_count,
+    size_t old_coroutine_count) {
+    if (!context || !context->state) return;
+    while (context->subscriptions.size() > old_subscription_count) {
+        lua_unref(context->state, context->subscriptions.back().callback_ref);
+        context->subscriptions.pop_back();
+    }
+    while (context->coroutines.size() > old_coroutine_count) {
+        lua_unref(context->state, context->coroutines.back().thread_ref);
+        context->coroutines.pop_back();
+    }
+}
+
+// Reloads a context in the same Lua VM so `on_save_state(entity)` / `on_load_state(state, entity)`
+// can pass live Lua values directly. Returns 1 when the load hook ran, 0 when the caller should
+// fall back to `on_start`, and -1 on failure (old lifecycle callbacks remain active).
+int loomis_luau_context_reload(
+    void* opaque_context,
+    const char* name,
+    size_t name_length,
+    const char* source,
+    size_t source_length,
+    double entity,
+    char* error,
+    size_t error_capacity) {
+    LoomisLuauContext* context = static_cast<LoomisLuauContext*>(opaque_context);
+    if (!context || !context->state || !source || source_length == 0) {
+        if (error && error_capacity > 0) set_error(error, error_capacity, "invalid reload context or source");
+        return -1;
+    }
+    lua_State* state = context->state;
+    const int stack_base = lua_gettop(state);
+    const size_t old_subscription_count = context->subscriptions.size();
+    const size_t old_coroutine_count = context->coroutines.size();
+
+    // Compile before running the save hook so syntax errors do not disrupt live state.
+    size_t bytecode_size = 0;
+    char* bytecode = luau_compile(source, source_length, nullptr, &bytecode_size);
+    if (!bytecode) {
+        copy_reload_error(context, error, error_capacity, "Luau compile failed");
+        return -1;
+    }
+
+    int saved_state_ref = LUA_NOREF;
+    if (context->save_ref != LUA_NOREF) {
+        lua_pushcfunction(state, script_traceback, "_traceback");
+        const int handler_index = lua_gettop(state);
+        lua_getref(state, context->save_ref);
+        lua_pushnumber(state, entity);
+        begin_guard(context);
+        int status = lua_pcall(state, 1, 1, handler_index);
+        end_guard(context);
+        if (status != LUA_OK) {
+            const char* message = lua_tostring(state, -1);
+            copy_reload_error(context, error, error_capacity, message ? message : "on_save_state failed");
+            lua_settop(state, stack_base);
+            std::free(bytecode);
+            return -1;
+        }
+        saved_state_ref = lua_ref(state, -1);
+        lua_settop(state, stack_base);
+    }
+
+    // New code must load current module sources, not tables cached by the previous generation.
+    const int old_require_cache_ref = context->require_cache_ref;
+    lua_newtable(state);
+    context->require_cache_ref = lua_ref(state, -1);
+    lua_settop(state, stack_base);
+
+    auto fail_reload = [&](const char* message, int new_refs[6], int new_ref_count) {
+        lua_settop(state, stack_base);
+        discard_new_scheduler_entries(context, old_subscription_count, old_coroutine_count);
+        for (int i = 0; i < new_ref_count; ++i) {
+            if (new_refs[i] != LUA_NOREF) lua_unref(state, new_refs[i]);
+        }
+        if (context->require_cache_ref != LUA_NOREF) lua_unref(state, context->require_cache_ref);
+        context->require_cache_ref = old_require_cache_ref;
+        if (saved_state_ref != LUA_NOREF) lua_unref(state, saved_state_ref);
+        copy_reload_error(context, error, error_capacity, message);
+        return -1;
+    };
+
+    lua_pushcfunction(state, script_traceback, "_traceback");
+    const int handler_index = lua_gettop(state);
+    std::string chunk_name = "=";
+    if (name && name_length > 0) {
+        chunk_name.append(name, name_length);
+        chunk_name.append(".luau");
+    } else {
+        chunk_name.append("script.luau");
+    }
+    int load_status = luau_load(state, chunk_name.c_str(), bytecode, bytecode_size, 0);
+    std::free(bytecode);
+    if (load_status != LUA_OK) {
+        const char* message = lua_tostring(state, -1);
+        std::string copy = message ? message : "Luau load failed";
+        int no_refs[6] = { LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF };
+        return fail_reload(copy.c_str(), no_refs, 0);
+    }
+    begin_guard(context);
+    int chunk_status = lua_pcall(state, 0, 1, handler_index);
+    end_guard(context);
+    if (chunk_status != LUA_OK || !lua_istable(state, -1)) {
+        std::string copy = chunk_status != LUA_OK
+            ? (lua_tostring(state, -1) ? lua_tostring(state, -1) : "script error")
+            : "script must return a table";
+        int no_refs[6] = { LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF };
+        return fail_reload(copy.c_str(), no_refs, 0);
+    }
+    const char* names[6] = { "update", "on_start", "on_destroy", "on_frame", "on_save_state", "on_load_state" };
+    int new_refs[6] = { LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF };
+    const int table_index = lua_gettop(state);
+    for (int i = 0; i < 6; ++i) {
+        lua_getfield(state, table_index, names[i]);
+        if (lua_isfunction(state, -1)) new_refs[i] = lua_ref(state, -1);
+        lua_pop(state, 1);
+    }
+    // Drop the handler and module table, leaving a clean stack for the load hook.
+    lua_settop(state, stack_base);
+
+    int used_load_hook = 0;
+    if (new_refs[5] != LUA_NOREF) {
+        lua_pushcfunction(state, script_traceback, "_traceback");
+        const int hook_handler = lua_gettop(state);
+        lua_getref(state, new_refs[5]);
+        if (saved_state_ref != LUA_NOREF) lua_getref(state, saved_state_ref);
+        else lua_pushnil(state);
+        lua_pushnumber(state, entity);
+        begin_guard(context);
+        int hook_status = lua_pcall(state, 2, 0, hook_handler);
+        end_guard(context);
+        if (hook_status != LUA_OK) {
+            const char* message = lua_tostring(state, -1);
+            std::string copy = message ? message : "on_load_state failed";
+            return fail_reload(copy.c_str(), new_refs, 6);
+        }
+        lua_settop(state, stack_base);
+        used_load_hook = 1;
+    }
+
+    // Old event subscriptions and scheduler coroutines belong to the previous code generation.
+    // Keep any subscriptions/coroutines created by the new chunk/load hook (appended after old).
+    for (size_t i = 0; i < old_subscription_count && !context->subscriptions.empty(); ++i) {
+        lua_unref(state, context->subscriptions.front().callback_ref);
+        context->subscriptions.erase(context->subscriptions.begin());
+    }
+    for (size_t i = 0; i < old_coroutine_count && !context->coroutines.empty(); ++i) {
+        lua_unref(state, context->coroutines.front().thread_ref);
+        context->coroutines.erase(context->coroutines.begin());
+    }
+    if (old_require_cache_ref != LUA_NOREF) lua_unref(state, old_require_cache_ref);
+
+    int* old_refs[6] = {
+        &context->update_ref,
+        &context->start_ref,
+        &context->destroy_ref,
+        &context->frame_ref,
+        &context->save_ref,
+        &context->load_ref,
+    };
+    for (int i = 0; i < 6; ++i) {
+        if (*old_refs[i] != LUA_NOREF) lua_unref(state, *old_refs[i]);
+        *old_refs[i] = new_refs[i];
+    }
+    if (saved_state_ref != LUA_NOREF) lua_unref(state, saved_state_ref);
+    lua_settop(state, stack_base);
+    return used_load_hook;
+}
+
+int loomis_luau_context_validate_source(
+    const char* name,
+    size_t name_length,
+    const char* source,
+    size_t source_length,
+    char* error,
+    size_t error_capacity) {
+    if (!source || source_length == 0) {
+        set_error(error, error_capacity, "empty script source");
+        return 0;
+    }
+    size_t bytecode_size = 0;
+    char* bytecode = luau_compile(source, source_length, nullptr, &bytecode_size);
+    if (!bytecode) {
+        set_error(error, error_capacity, "Luau compile failed");
+        return 0;
+    }
+    lua_State* probe = luaL_newstate();
+    if (!probe) {
+        std::free(bytecode);
+        set_error(error, error_capacity, "could not create validation state");
+        return 0;
+    }
+    std::string chunk_name = "=";
+    if (name && name_length > 0) {
+        chunk_name.append(name, name_length);
+        chunk_name.append(".luau");
+    } else {
+        chunk_name.append("script.luau");
+    }
+    int status = luau_load(probe, chunk_name.c_str(), bytecode, bytecode_size, 0);
+    std::free(bytecode);
+    if (status != LUA_OK) {
+        const char* message = lua_tostring(probe, -1);
+        std::string copy = message ? message : "Luau compile failed";
+        lua_close(probe);
+        set_error(error, error_capacity, copy.c_str());
+        return 0;
+    }
+    lua_close(probe);
+    return 1;
 }
 
 void loomis_luau_context_set_memory_budget(void* opaque_context, double budget_bytes) {

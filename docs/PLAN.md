@@ -461,29 +461,36 @@ so runtime errors are catchable instead of escaping the wasm VM. Each top-level 
 optional runaway-loop safeguards (default 100,000 VM safepoints and 100 ms wall time, configurable
 through the host runtime; zero disables either) that raise catchable errors and reset on the next
 entry. Lifecycle, coroutine, and event-handler failures report bounded tracebacks using the
-actual script asset name while the runtime continues running. Native and browser hot reload
-replace only the named script context when new source compiles, preserve entity identity and
-components, and re-run `on_start` for attached entities; the browser host polls each packed
-script file (`scripts/<name>.luau`, optionally redirected with `?scriptBase=` and disabled with
-`?hot=0`) and keeps the previous context on compile failure. The Phase 4 proof target is now
-running in `apps/animal-hospital/`: a hand-editable Loomis project with the reference wall
-centerlines, chairs/beds/counter placement, first-person movement/collision, and the intake
+actual script asset name while the runtime continues running. Project scripts can split large
+logic across project-level `require` modules: every manifest `script = name = scripts/...` entry
+is packed and resolvable by name inside a script VM (`require("actions")`, or relative paths
+like `require("hospital/navigation")`), with per-VM module caching, cyclic-dependency detection,
+tracebacks using the module name, and cache refresh on reload. Native and browser hot reload
+compile-check replacement source before touching live VMs. Reloading a script with attached
+entities runs in the same VM: `on_save_state(entity)` returns any Lua value that is passed
+directly to the replacement generation's `on_load_state(state, entity)` without serialization,
+so tables, references, and live Lua objects survive while `on_start` is skipped; without a load
+hook the fresh `on_start` fallback runs. Each entity carrying `ScriptComponent` gets its own VM
+instance (module locals, coroutines, timers, and event subscriptions are isolated per entity;
+`on_frame(dt)` runs per instance and `update(entity, dt)` still receives the entity handle).
+Successful reload clears old per-generation scheduler entries and the module cache while
+preserving ECS world entities/resources and handles. Editing a module-only definition reloads
+all live script instances so their fresh require caches pick it up. The browser host polls each
+packed script/module file (`scripts/<name>.luau`, optionally redirected with `?scriptBase=` and
+disabled with `?hot=0`) and the native host polls the same names under the project scripts
+directory; failures keep the previous callbacks and module source active. The Phase 4 proof
+target is now running in `apps/animal-hospital/`: a hand-editable Loomis project split across
+`main.luau` and required `actions`, `navigation`, and `level_data` modules, with the reference
+wall centerlines, chairs/beds/counter placement, first-person movement/collision, and the intake
 flow (patient journey coroutine, camera→forms→computer→printer→label handoff, room walk,
-HUD prompts/panels/photo card, native/browser hot reload). Its SDF shapes and `.sdfmod`
-models are placeholder OBJ/boxes pending Phase 5 editor polish and Phase 6 SDF loading.
-Each entity carrying `ScriptComponent` now gets its own script VM instance (module locals,
-coroutines, timers, and event subscriptions are per entity; `on_frame(dt)` runs per instance and
-`update(entity, dt)` still receives the entity handle). Reloading a named script validates and
-swaps every attached instance atomically while preserving entities/components in the sandbox
-runtime; the Animal Hospital runtime still resets script-owned level/round entities by design.
-Each VM has an optional memory budget (default 16 MiB), configurable from the host runtime and
-reported as `script memory budget exceeded` on allocation failure. Native hot reload now polls
-all packed script files in the script directory, matching the browser watcher. The fixed-step
+HUD prompts/panels/photo card). Its state hooks preserve the round state, HUD, and existing
+level/patient entities across native and browser hot reload, including module edits. Its SDF
+shapes and `.sdfmod` models are placeholder OBJ/boxes pending Phase 5 editor polish and Phase 6
+SDF loading. Each VM has an optional memory budget (default 16 MiB), configurable from the host
+runtime and reported as `script memory budget exceeded` on allocation failure. The fixed-step
 gate is demonstrated by `tests/luau/fixed_step_parity.luau`: with 120 frames at
 `dt=0.0166666667`, native and browser both produce
 `PARITY step=120 digest=1830214158 events=3025 coro=1 pos=1.25,2.50,-3.75 alive=true`.
-Project-level `require` module loading and state-preserving script reload hooks remain optional
-follow-ups (the Animal Hospital actions/navigation data are inline).
 
 Scripting API direction: the general Luau ECS API is the foundation; sandbox-oriented helpers
 such as `move_player`/`orbit_camera` are thin conveniences over it. Named entity lookup, transform

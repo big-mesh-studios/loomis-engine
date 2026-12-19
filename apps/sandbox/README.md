@@ -28,14 +28,19 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
   `on_start(entity)`, `on_frame(dt)` (once per script context per frame), `update(entity, dt)`
   (per script entity), and `on_destroy(entity)`. The HUD shows `/ LUAU` when script contexts are
   active.
-- Hot reload: native builds poll every packed script in the project `scripts/` directory (all
-  script components reload together while entity IDs/components survive); browser builds poll
-  `scripts/<name>.luau` for every packed script (relative to the page, or override the folder
-  with `?scriptBase=...`; add `?hot=0` to disable). The browser host polls with `no-store` every
-  500 ms and quietly disables watching if the script files are unavailable. Successful reloads
-  replace only the named VM context, keep existing entities/components, and re-run `on_start`
-  for entities using that script while preserving their handles. Failed compiles log the error
-  and keep the previous context running until the file changes to valid source. Browser builds
+- Project modules: any manifest `script = name = scripts/...` entry can be loaded by scripts
+  with Luau's global `require("name")` (leading `./` and `.luau` are accepted; nested names use
+  `/`). Modules are cached per script VM instance, cyclic dependencies are diagnosed, and
+  reloading a module-only entry reloads live script instances so they pick up the new module.
+- Hot reload: native builds poll every packed script/module in the project `scripts/` directory;
+  browser builds poll `scripts/<name>.luau` for every packed script/module (relative to the page,
+  or override the folder with `?scriptBase=...`; add `?hot=0` to disable). Watchers poll with
+  `no-store` every 500 ms and quietly disable watching if files are unavailable. New source is
+  compile-checked before touching a VM. Existing entities/components stay; if the new script
+  defines `on_save_state(entity)` / `on_load_state(state, entity)`, the old instance returns a
+  Lua value that is passed directly to the new generation in the same VM (`on_start` is skipped).
+  Scripts without `on_load_state` fall back to a fresh `on_start`. Failed compiles keep the
+  previous callbacks/module source active until the file changes to valid source. Browser builds
   without the optional Luau VM module still fall back to built-in player/camera systems.
 - The direct Luau API now includes `loomis.find(name)`, `get/set_position2d`, `get/set_position3d`,
   and `play_sound(0, volume, loop)` over named entities (`player`, `camera_2d`, `camera_3d`,
@@ -56,7 +61,8 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
 - Per-entity script instances: each entity with a script component runs in its own Luau VM, so
   module locals, coroutines, subscriptions, and timers are isolated per entity. `on_start` and
   `on_destroy` run for the entity; `update(entity, dt)` runs per frame; `on_frame(dt)` runs once
-  per script instance.
+  per script instance. Optional `on_save_state(entity)` / `on_load_state(state, entity)` hooks
+  preserve live Lua values across hot reload without JSON serialization.
 - Script safeguards: each context has default guards of 100,000 VM safepoints, 100 ms wall time
   per callback entry, and a 16 MiB memory budget. `Runtime.setScriptBudget(checks, seconds)` and
   `Runtime.setScriptMemoryBudget(bytes)` configure them (zero disables a limit). Violations log

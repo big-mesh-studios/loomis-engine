@@ -117,6 +117,9 @@ pub fn build(b: *std.Build) void {
     for ([_][]const u8{
         "loomis.project",
         "scripts/main.luau",
+        "scripts/actions.luau",
+        "scripts/navigation.luau",
+        "scripts/level_data.luau",
         "assets/blip.ogg",
         "assets/font.pgm",
         "assets/cube.obj",
@@ -181,7 +184,13 @@ pub fn build(b: *std.Build) void {
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/animal-hospital/web/index.html"), .prefix, "animal-hospital-web/index.html").step);
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("platform/web/host.js"), .prefix, "animal-hospital-web/host.js").step);
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(cooked_animal_hospital_pack, .prefix, "animal-hospital-web/animal_hospital.pack").step);
-    animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/animal-hospital/project/scripts/main.luau"), .prefix, "animal-hospital-web/scripts/main.luau").step);
+    for ([_][]const u8{ "main.luau", "actions.luau", "navigation.luau", "level_data.luau" }) |script_file| {
+        animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(
+            b.path(b.fmt("apps/animal-hospital/project/scripts/{s}", .{script_file})),
+            .prefix,
+            b.fmt("animal-hospital-web/scripts/{s}", .{script_file}),
+        ).step);
+    }
 
     // Optional browser Luau VM module (Emscripten). Without the options the host uses its
     // no-op stub and the shared runtime falls back to built-in player/camera systems.
@@ -205,7 +214,7 @@ pub fn build(b: *std.Build) void {
             "-sENVIRONMENT=web,node",
             "-sSINGLE_FILE=1",
             "-sALLOW_TABLE_GROWTH=1",
-            "-sEXPORTED_FUNCTIONS=[\"_loomis_luau_context_create\",\"_loomis_luau_context_update\",\"_loomis_luau_context_start\",\"_loomis_luau_context_destroy_entity\",\"_loomis_luau_context_frame\",\"_loomis_luau_context_advance\",\"_loomis_luau_context_dispatch_event\",\"_loomis_luau_context_set_budget\",\"_loomis_luau_context_set_memory_budget\",\"_loomis_luau_context_destroy\",\"_malloc\",\"_free\"]",
+            "-sEXPORTED_FUNCTIONS=[\"_loomis_luau_context_create\",\"_loomis_luau_context_update\",\"_loomis_luau_context_start\",\"_loomis_luau_context_destroy_entity\",\"_loomis_luau_context_frame\",\"_loomis_luau_context_advance\",\"_loomis_luau_context_dispatch_event\",\"_loomis_luau_context_set_budget\",\"_loomis_luau_context_set_memory_budget\",\"_loomis_luau_context_reload\",\"_loomis_luau_context_validate_source\",\"_loomis_luau_context_destroy\",\"_malloc\",\"_free\"]",
             "-sEXPORTED_RUNTIME_METHODS=[\"addFunction\",\"HEAPU8\",\"HEAP32\",\"HEAPF64\"]",
             "-o",
         });

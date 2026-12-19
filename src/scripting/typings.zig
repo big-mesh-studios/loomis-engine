@@ -36,6 +36,13 @@ pub fn generate(allocator: Allocator) ![]u8 {
         \\---@field on_frame? fun(dt: number)
         \\---@field update? fun(entity: LoomisEntity, dt: number)
         \\---@field on_destroy? fun(entity: LoomisEntity)
+        \\---@field on_save_state? fun(entity: LoomisEntity): any
+        \\---@field on_load_state? fun(state: any, entity: LoomisEntity)
+        \\
+        \\---Load a project script module by name (for example `require("actions")`).
+        \\---@param name string
+        \\---@return any
+        \\function require(name) end
         \\
         \\---@class LoomisApi
         \\loomis = {}
@@ -286,6 +293,9 @@ test "typing generator emits LuaLS metadata and direct API signatures" {
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.get_scale3d(entity) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_scale3d(entity, x, y, z) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "on_frame? fun(dt: number)") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "on_save_state? fun(entity: LoomisEntity): any") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "on_load_state? fun(state: any, entity: LoomisEntity)") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function require(name) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.emit(name, value) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.on(name, callback) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.off(subscription) end") != null);

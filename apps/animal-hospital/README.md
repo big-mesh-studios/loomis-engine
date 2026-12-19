@@ -19,10 +19,12 @@ this slice ports its existing intake loop:
 - `A` / `D` — strafe left / right
 - `Left` / `Right` arrows — turn
 - `E`, `Space`, `Enter`, or left click — interact with the nearest prompt target
-- Hot reload: save `project/scripts/main.luau` (native polls the project `scripts/` directory;
-  browser polls `scripts/main.luau` in the served output, or point `?scriptBase=...` at the
-  project scripts folder). A successful reload rebuilds script-owned entities and restarts the
-  round while keeping the player/camera identity; compile failures keep the previous VM.
+- Hot reload: save `project/scripts/main.luau` or any required module (`actions.luau`,
+  `navigation.luau`, `level_data.luau`). Native polls the project `scripts/` directory; browser
+  polls the served `scripts/` folder (or point `?scriptBase=...` at the project scripts folder).
+  `main.luau` implements `on_save_state`/`on_load_state`, so a successful reload keeps the
+  existing level/prop/patient entities, HUD, and round state instead of rebuilding the world.
+  Compile/runtime errors keep the previous callbacks and module source active.
 
 ## Project layout
 
@@ -30,7 +32,10 @@ this slice ports its existing intake loop:
 apps/animal-hospital/
   project/
     loomis.project
-    scripts/main.luau       -- ported game logic, level data, journeys, and HUD state
+    scripts/main.luau       -- gameplay/round state machine, intake flow, hot-reload state hooks
+    scripts/actions.luau    -- required journey actions (walkTo, waitAtCounter, waitInBed)
+    scripts/navigation.luau -- required waypoints, room paths, and patient entry
+    scripts/level_data.luau -- required wall centerlines, furniture/lamps, and palette
     assets/*.obj            -- placeholder meshes for furniture, patient, and counter props
     assets/font.pgm, blip.ogg
   src/runtime.zig           -- first-person player, collision, HUD, mesh lookup, Luau host
@@ -70,8 +75,10 @@ apps/animal-hospital/
   player can reach the counter props. `reception-desk` is represented by a wooden counter box.
 - The reception photo is an overlay card rather than a GPU render-target capture; security
   cameras/monitors and dialog-choice flow are not in the current playable loop yet.
-- Script-level `require` modules are inlined into `main.luau` for this slice (`actions` and
-  `navigation` data are kept as clearly marked sections).
+- Module loading uses Loomis project `require`: each module is a manifest `script = name = path`
+  entry (packed into the project pack) and loaded from `main.luau` with `require("actions")`,
+  `require("navigation")`, and `require("level_data")`. Module sources are reloaded with the
+  same state-preserving hooks when edited.
 
 ## Run
 

@@ -23,8 +23,7 @@ const Color = types.Color;
 const TextureHandle = types.TextureHandle;
 
 const script_command_capacity = 4096;
-const script_owned_capacity = 1024;
-const script_slot_limit = 8;
+const script_slot_limit = 16;
 const script_instance_limit = 64;
 const mesh_slot_limit = 32;
 const mesh_name_capacity = 40;
@@ -104,7 +103,7 @@ const ScriptCommand = union(enum) {
 };
 
 const ScriptSlot = struct {
-    name: [32]u8 = @splat(0),
+    name: [64]u8 = @splat(0),
     source: []u8 = &.{},
 };
 
@@ -210,8 +209,6 @@ pub const Runtime = struct {
     mesh_count: usize = 0,
     script_commands: [script_command_capacity]ScriptCommand = undefined,
     script_command_count: usize = 0,
-    script_owned: [script_owned_capacity]Entity = undefined,
-    script_owned_count: usize = 0,
     script_check_budget: i32 = 100_000,
     script_time_budget_seconds: f64 = 0.1,
     script_memory_budget_bytes: f64 = 16 * 1024 * 1024,
@@ -429,92 +426,69 @@ pub const Runtime = struct {
         }
     }
 
-    /// Validate and swap the named script for every attached entity, preserving entity handles.
-    pub fn reloadScript(self: *Runtime, name: []const u8, source: []const u8) bool {
-        if (source.len == 0) return false;
-        const definition_index = self.scriptSlotIndex(name) orelse return false;
-        const script_id: u32 = @intCast(definition_index + 1);
-
-        var target_entities: [script_instance_limit]Entity = undefined;
-        var target_count: usize = 0;
-        for (self.script_instances[0..self.script_instance_count]) |instance| {
-            if (instance.script_id == script_id and target_count < target_entities.len) {
-                target_entities[target_count] = instance.entity;
-                target_count += 1;
-            }
-        }
-        var new_contexts: [script_instance_limit]*luau.Context = undefined;
-        var new_context_count: usize = 0;
-        if (target_count == 0) {
-            const probe = self.createScriptContext(name, source) orelse return false;
-            luau.destroy(probe);
-        } else {
-            for (target_entities[0..target_count]) |_| {
-                const context = self.createScriptContext(name, source) orelse {
-                    for (new_contexts[0..new_context_count]) |created| luau.destroy(created);
-                    return false;
-                };
-                new_contexts[new_context_count] = context;
-                new_context_count += 1;
-            }
-        }
-        const new_definition_source = std.heap.page_allocator.dupe(u8, source) catch {
-            for (new_contexts[0..new_context_count]) |created| luau.destroy(created);
-            return false;
-        };
-
-        self.script_command_count = 0;
-        for (self.script_owned[0..self.script_owned_count]) |entity| {
-            if (self.world.isAlive(entity)) {
-                self.removeInstanceForEntity(entity);
-                self.world.despawn(entity) catch {};
-            }
-        }
-        self.script_owned_count = 0;
-        self.resetHud();
-
-        for (target_entities[0..target_count], 0..) |entity, index| {
-            if (self.instanceIndexForEntity(entity)) |instance_index| {
-                luau.destroy(self.script_instances[instance_index].context);
-                self.script_instances[instance_index].context = new_contexts[index];
-                _ = luau.start(new_contexts[index], entity.toBits());
-            } else {
-                luau.destroy(new_contexts[index]);
-            }
-        }
-        if (self.scripts[definition_index].source.len > 0) {
-            std.heap.page_allocator.free(self.scripts[definition_index].source);
-        }
-        self.scripts[definition_index].source = new_definition_source;
-        self.applyScriptCommands();
+    fn reloadInstance(self: *Runtime, index: usize, name: []const u8, source: []const u8) bool {
+        if (index >= self.script_instance_count) return false;
+        const instance = self.script_instances[index];
+        var error_buffer: [512]u8 = @splat(0);
+        const result = luau.reload(instance.context, name, source, instance.entity.toBits(), &error_buffer);
+        if (result < 0) return false;
+        if (result == 0) _ = luau.start(instance.context, instance.entity.toBits());
         return true;
     }
 
-    /// Configure per-entry runaway-loop guards for all script instances and future contexts.
-    pub fn setScriptBudget(self: *Runtime, check_budget: i32, time_budget_seconds: f64) void {
-        self.script_check_budget = @max(check_budget, 0);
-        self.script_time_budget_seconds = if (std.math.isFinite(time_budget_seconds) and time_budget_seconds > 0)
-            time_budget_seconds
-        else
-            0;
-        for (self.script_instances[0..self.script_instance_count]) |instance| {
-            luau.setBudget(instance.context, self.script_check_budget, self.script_time_budget_seconds);
+    /// Reload a named script definition. Scripts with attached entities reload in place in each
+    /// existing VM, letting `on_save_state`/`on_load_state` preserve Lua state; module-only
+    /// definitions reload every live script instance so fresh `require` caches pick up the change.
+    pub fn reloadScript(self: *Runtime, name: []const u8, source: []const u8) bool {
+        if (source.len == 0) return false;
+        const definition_index = self.scriptSlotIndex(name) orelse return false;
+        var error_buffer: [512]u8 = @splat(0);
+        if (!luau.validateSource(name, source, &error_buffer)) {
+            if (comptime builtin.target.os.tag != .freestanding) {
+                std.debug.print("[loomis luau] Luau reload failed: {s}\n", .{std.mem.sliceTo(&error_buffer, 0)});
+            }
+            return false;
         }
-    }
+        const old_source = self.scripts[definition_index].source;
+        const new_definition_source = std.heap.page_allocator.dupe(u8, source) catch return false;
+        self.scripts[definition_index].source = new_definition_source;
 
-    /// Configure the per-VM memory limit in bytes for all instances and future contexts.
-    pub fn setScriptMemoryBudget(self: *Runtime, budget_bytes: f64) void {
-        self.script_memory_budget_bytes = if (std.math.isFinite(budget_bytes) and budget_bytes > 0)
-            budget_bytes
-        else
-            0;
-        for (self.script_instances[0..self.script_instance_count]) |instance| {
-            luau.setMemoryBudget(instance.context, self.script_memory_budget_bytes);
+        const script_id: u32 = @intCast(definition_index + 1);
+        var target_indices: [script_instance_limit]usize = undefined;
+        var target_count: usize = 0;
+        for (self.script_instances[0..self.script_instance_count], 0..) |instance, index| {
+            if (instance.script_id == script_id and target_count < target_indices.len) {
+                target_indices[target_count] = index;
+                target_count += 1;
+            }
         }
-    }
-
-    fn resetHud(self: *Runtime) void {
-        if (self.world.resourceMut(HudState) catch null) |hud| hud.* = .{};
+        var succeeded: usize = 0;
+        if (target_count > 0) {
+            for (target_indices[0..target_count]) |index| {
+                if (self.reloadInstance(index, name, source)) succeeded += 1;
+            }
+        } else {
+            var all_ok = true;
+            for (self.script_instances[0..self.script_instance_count], 0..) |instance, index| {
+                const definition = &self.scripts[instance.script_id - 1];
+                const definition_name = std.mem.sliceTo(&definition.name, 0);
+                if (self.reloadInstance(index, definition_name, definition.source)) {
+                    succeeded += 1;
+                } else {
+                    all_ok = false;
+                }
+            }
+            if (!all_ok) succeeded = 0;
+            if (self.script_instance_count == 0) succeeded = 1;
+        }
+        if (succeeded == 0) {
+            self.scripts[definition_index].source = old_source;
+            std.heap.page_allocator.free(new_definition_source);
+            return false;
+        }
+        if (old_source.len > 0) std.heap.page_allocator.free(old_source);
+        self.applyScriptCommands();
+        return true;
     }
 
     pub fn scriptCount(self: *const Runtime) u32 {
@@ -524,6 +498,13 @@ pub const Runtime = struct {
     pub fn scriptName(self: *const Runtime, index: u32) ?[]const u8 {
         if (index >= self.script_count) return null;
         return std.mem.sliceTo(&self.scripts[index].name, 0);
+    }
+
+    pub fn scriptSource(self: *const Runtime, name: []const u8) ?[]const u8 {
+        for (self.scripts[0..self.script_count]) |slot| {
+            if (std.mem.eql(u8, std.mem.sliceTo(&slot.name, 0), name)) return slot.source;
+        }
+        return null;
     }
 
     fn entityFromScript(self: *Runtime, bits: f64) ?Entity {
@@ -555,10 +536,6 @@ pub const Runtime = struct {
                     const entity = Entity.fromBits(bits);
                     if (self.world.isReserved(entity)) {
                         self.world.activateReserved(entity) catch {};
-                        if (self.script_owned_count < self.script_owned.len) {
-                            self.script_owned[self.script_owned_count] = entity;
-                            self.script_owned_count += 1;
-                        }
                     }
                 },
                 .despawn => |bits| {
@@ -1094,6 +1071,16 @@ fn cbLog(userdata: ?*anyopaque, message: [*:0]const u8) callconv(.c) void {
     }
 }
 
+fn cbLoadModule(userdata: ?*anyopaque, name: [*:0]const u8, buffer: ?[*]u8, capacity: c_int) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return -1));
+    const source = self.scriptSource(std.mem.sliceTo(name, 0)) orelse return -1;
+    if (source.len > std.math.maxInt(c_int)) return -1;
+    if (capacity <= 0 or buffer == null) return @intCast(source.len);
+    if (capacity < source.len) return -1;
+    @memcpy(buffer.?[0..source.len], source);
+    return @intCast(source.len);
+}
+
 fn scriptHost(self: *Runtime) luau.Host {
     return .{
         .userdata = self,
@@ -1119,6 +1106,7 @@ fn scriptHost(self: *Runtime) luau.Host {
         .mesh_handle = cbMeshHandle,
         .set_hud = cbSetHud,
         .set_hud_panel = cbSetHudPanel,
+        .load_module = cbLoadModule,
     };
 }
 
