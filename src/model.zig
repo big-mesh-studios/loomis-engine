@@ -143,11 +143,21 @@ pub const NodeOverride = struct {
     removed: bool = false,
 };
 
+pub const AddedChild = struct {
+    /// Filled by the document from `addChild`'s parent_path argument.
+    parent_path: []const u8 = "",
+    key: []const u8,
+    local: Transform = .{},
+    material: []const u8 = "default",
+    visible: bool = true,
+};
+
 const Instance = struct {
     id: Id,
     definition_name: []const u8,
     values: []ParamValue,
     overrides: std.StringHashMapUnmanaged(NodeOverride) = .empty,
+    additions: std.ArrayListUnmanaged(AddedChild) = .empty,
 };
 
 pub const DocumentError = error{
@@ -157,6 +167,8 @@ pub const DocumentError = error{
     UnknownParameter,
     InvalidParameterType,
     InvalidOverride,
+    AddedChildExists,
+    AddedChildNotFound,
 };
 
 /// Authored project data. It owns all values, override keys, and copied strings in an arena.
@@ -240,6 +252,48 @@ pub const Document = struct {
         return instance.overrides.remove(path);
     }
 
+    /// Attach an authored child to a generated or previously added node. The child is stored
+    /// outside the generator output, so regenerating the parent does not remove it.
+    pub fn addChild(
+        self: *Document,
+        instance_id: Id,
+        parent_path: []const u8,
+        child: AddedChild,
+    ) DocumentError!void {
+        const allocator = self.arena.allocator();
+        const instance = self.findInstanceMut(instance_id) orelse return error.InstanceNotFound;
+        if (child.key.len == 0 or std.mem.indexOfScalar(u8, child.key, '/') != null) return error.InvalidOverride;
+        if (parent_path.len != 0 and (parent_path[0] == '/' or parent_path[parent_path.len - 1] == '/' or std.mem.indexOf(u8, parent_path, "//") != null)) {
+            return error.InvalidOverride;
+        }
+        for (instance.additions.items) |existing| {
+            if (std.mem.eql(u8, existing.parent_path, parent_path) and std.mem.eql(u8, existing.key, child.key)) {
+                return error.AddedChildExists;
+            }
+        }
+        var copied = child;
+        copied.parent_path = try allocator.dupe(u8, parent_path);
+        copied.key = try allocator.dupe(u8, child.key);
+        copied.material = try allocator.dupe(u8, child.material);
+        try instance.additions.append(allocator, copied);
+    }
+
+    pub fn removeChild(self: *Document, instance_id: Id, parent_path: []const u8, key: []const u8) DocumentError!bool {
+        const instance = self.findInstanceMut(instance_id) orelse return error.InstanceNotFound;
+        for (instance.additions.items, 0..) |existing, index| {
+            if (std.mem.eql(u8, existing.parent_path, parent_path) and std.mem.eql(u8, existing.key, key)) {
+                _ = instance.additions.orderedRemove(index);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn addedChildCount(self: *const Document, instance_id: Id) usize {
+        const instance = self.findInstanceConst(instance_id) orelse return 0;
+        return instance.additions.items.len;
+    }
+
     pub fn getOverride(self: *const Document, instance_id: Id, path: []const u8) ?NodeOverride {
         const instance = self.findInstanceConst(instance_id) orelse return null;
         return instance.overrides.get(path);
@@ -303,6 +357,8 @@ pub const ResolvedNode = struct {
 
 pub const DiagnosticKind = enum {
     orphaned_override,
+    orphaned_added_child,
+    added_child_conflict,
 };
 
 pub const Diagnostic = struct {
@@ -372,7 +428,11 @@ pub fn expand(
             .instance = instance,
         };
         try emitGenerated(&context, &generated, "", null, false, true, 0);
+        for (instance.additions.items) |*added| {
+            try emitAddedChild(&context, added);
+        }
         try nodes.appendSlice(allocator, context.nodes.items);
+        try diagnostics.appendSlice(allocator, context.diagnostics.items);
 
         // Any stored override that never matched a generated path is retained in the
         // document but reported here. This includes paths inside a removed subtree because
@@ -482,6 +542,81 @@ fn emitGenerated(
     for (generated.children) |*child| {
         try emitGenerated(context, child, path, node_id, removed, false, depth + 1);
     }
+}
+
+fn findNodeByPath(context: *const BuildContext, path: []const u8) ?ResolvedNode {
+    for (context.nodes.items) |node| {
+        if (std.mem.eql(u8, node.path, path)) return node;
+    }
+    return null;
+}
+
+/// Added children are authored nodes stored beside the instance. They are emitted after the
+/// generated tree, so their parent may be generated or an earlier added child.
+fn emitAddedChild(context: *BuildContext, added: *const AddedChild) !void {
+    const allocator = context.allocator;
+    const path = if (added.parent_path.len == 0)
+        try allocator.dupe(u8, added.key)
+    else
+        try std.fmt.allocPrint(allocator, "{s}/{s}", .{ added.parent_path, added.key });
+
+    if (findNodeByPath(context, path) != null) {
+        try context.diagnostics.append(allocator, .{
+            .instance_id = context.instance.id,
+            .path = path,
+            .kind = .added_child_conflict,
+        });
+        return;
+    }
+
+    const parent = if (added.parent_path.len == 0)
+        findNodeByPath(context, "")
+    else
+        findNodeByPath(context, added.parent_path);
+    if (parent == null) {
+        try context.diagnostics.append(allocator, .{
+            .instance_id = context.instance.id,
+            .path = path,
+            .kind = .orphaned_added_child,
+        });
+        return;
+    }
+
+    const parent_node = parent.?;
+    var local = added.local;
+    var material = added.material;
+    var visible = added.visible;
+    var removed = parent_node.removed;
+    var overridden: OverriddenMask = .{};
+    if (context.instance.overrides.getPtr(path)) |override| {
+        try context.override_consumed.put(allocator, overrideKeyFor(context.instance, path) orelse path, {});
+        if (override.local) |value| {
+            local = value;
+            overridden.transform = true;
+        }
+        if (override.material) |value| {
+            material = value;
+            overridden.material = true;
+        }
+        if (override.visible) |value| {
+            visible = value;
+            overridden.visible = true;
+        }
+        removed = removed or override.removed;
+    }
+    if (removed) visible = false;
+
+    try context.nodes.append(allocator, .{
+        .id = Id.derive(context.instance.id, path),
+        .instance_id = context.instance.id,
+        .parent = parent_node.id,
+        .path = path,
+        .local = local,
+        .material = try allocator.dupe(u8, material),
+        .visible = visible,
+        .removed = removed,
+        .overridden = overridden,
+    });
 }
 
 /// Find the storage key owned by the document's override map so consumed keys compare by
@@ -806,4 +941,63 @@ test "nested instances expand under stable parent paths and overrides replay" {
     var returned = try expand(testing.allocator, &document, &nested_definitions);
     defer returned.deinit();
     try testing.expectEqualStrings("blue-glass", returned.find(host_id, "lamp/bulb").?.material);
+}
+
+test "added children survive regeneration and can be overridden or removed with their parent" {
+    const shed_id = Id.fromWords(303, 404);
+    var document = Document.init(testing.allocator);
+    defer document.deinit();
+    try document.addInstance(shed_id, &shed_definition, &.{});
+    try document.addChild(shed_id, "walls/front", .{
+        .key = "shelf",
+        .local = .{ .position = .{ 0.5, 0.8, 1.6 } },
+        .material = "steel",
+    });
+    try document.addChild(shed_id, "walls/front/shelf", .{
+        .key = "bracket",
+        .material = "iron",
+    });
+    try document.setOverride(shed_id, "walls/front/shelf", .{ .material = "brass" });
+    try testing.expectError(error.AddedChildExists, document.addChild(shed_id, "walls/front", .{ .key = "shelf" }));
+
+    try document.setParam(shed_id, &shed_definition, "width", .{ .float = 8.0 });
+    var scene = try expand(testing.allocator, &document, &demo_definitions);
+    defer scene.deinit();
+    const front = scene.find(shed_id, "walls/front").?;
+    const shelf = scene.find(shed_id, "walls/front/shelf").?;
+    const bracket = scene.find(shed_id, "walls/front/shelf/bracket").?;
+    try testing.expectEqualStrings("brass", shelf.material);
+    try testing.expect(shelf.overridden.material);
+    try testing.expectEqualStrings("iron", bracket.material);
+    try testing.expectEqual(front.id, shelf.parent.?);
+    try testing.expectEqual(shelf.id, bracket.parent.?);
+    try testing.expectEqual(@as(usize, 2), document.addedChildCount(shed_id));
+
+    try document.setOverride(shed_id, "walls/front", .{ .removed = true });
+    var cut = try expand(testing.allocator, &document, &demo_definitions);
+    defer cut.deinit();
+    try testing.expect(cut.find(shed_id, "walls/front/shelf").?.removed);
+    try testing.expect(cut.find(shed_id, "walls/front/shelf/bracket").?.removed);
+
+    try testing.expect(try document.removeChild(shed_id, "walls/front", "shelf"));
+    _ = try document.clearOverride(shed_id, "walls/front");
+    var without_shelf = try expand(testing.allocator, &document, &demo_definitions);
+    defer without_shelf.deinit();
+    try testing.expect(without_shelf.find(shed_id, "walls/front/shelf") == null);
+    // The child under the removed added node is now an orphaned addition, while its override
+    // remains stored and is reported as orphaned too.
+    try testing.expect(without_shelf.diagnostics.len >= 2);
+}
+
+test "added child under a missing parent is reported and retained" {
+    const shed_id = Id.fromWords(505, 606);
+    var document = Document.init(testing.allocator);
+    defer document.deinit();
+    try document.addInstance(shed_id, &shed_definition, &.{});
+    try document.addChild(shed_id, "walls/front/missing", .{ .key = "lamp", .material = "glass" });
+    var scene = try expand(testing.allocator, &document, &demo_definitions);
+    defer scene.deinit();
+    try testing.expectEqual(@as(usize, 1), scene.diagnostics.len);
+    try testing.expectEqual(DiagnosticKind.orphaned_added_child, scene.diagnostics[0].kind);
+    try testing.expectEqual(@as(usize, 1), document.addedChildCount(shed_id));
 }
