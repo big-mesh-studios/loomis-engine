@@ -44,6 +44,8 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena);
     const pack_path: []const u8 = if (args.len >= 2) args[1] else "zig-out/sandbox-project/sandbox.pack";
     const pack_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, pack_path, arena, .limited(16 * 1024 * 1024));
+    const script_path: []const u8 = if (args.len >= 3) args[2] else "apps/sandbox/project/scripts/player.luau";
+    const script_source = try std.Io.Dir.cwd().readFileAlloc(init.io, script_path, arena, .limited(1024 * 1024));
 
     try require(sdl.SDL_Init(sdl.SDL_INIT_VIDEO), "SDL_Init");
     defer sdl.SDL_Quit();
@@ -84,7 +86,7 @@ pub fn main(init: std.process.Init) !void {
     );
 
     var runtime: runtime_mod.Runtime = undefined;
-    try runtime.init(pixel_width, pixel_height, pack_bytes);
+    try runtime.init(pixel_width, pixel_height, pack_bytes, script_source);
 
     var running = true;
     var event: sdl.SDL_Event = undefined;

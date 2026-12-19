@@ -26,6 +26,9 @@ pub const scene = @import("scene.zig");
 pub const history = @import("history.zig");
 pub const edits = @import("edits.zig");
 pub const audio = @import("audio.zig");
+pub const scripting = struct {
+    pub const luau = @import("scripting/luau.zig");
+};
 pub const project = @import("project/manifest.zig");
 pub const assets = struct {
     pub const AssetPack = @import("assets/pack.zig").AssetPack;

@@ -1,0 +1,176 @@
+// Native Luau script bridge for Loomis.
+//
+// A context owns one pinned Luau VM and one loaded project script. Engine functions are
+// registered as direct typed closures calling host callbacks; no JSON or per-value
+// serialization crosses the boundary. See ADR 0002.
+
+#include "lua.h"
+#include "lualib.h"
+#include "luacode.h"
+
+#include <cstdlib>
+#include <cstring>
+
+extern "C" {
+
+typedef struct LoomisScriptHost {
+    void* userdata;
+    void (*log_message)(void* userdata, const char* message);
+    double (*input_axis)(void* userdata, int axis);
+    void (*move_player)(void* userdata, double dx, double dy);
+    void (*orbit_camera)(void* userdata, double yaw, double pitch, double zoom);
+} LoomisScriptHost;
+
+typedef struct LoomisLuauContext {
+    lua_State* state;
+    LoomisScriptHost host;
+    int update_ref;
+} LoomisLuauContext;
+
+static LoomisLuauContext* context_from_upvalue(lua_State* state) {
+    return static_cast<LoomisLuauContext*>(lua_touserdata(state, lua_upvalueindex(1)));
+}
+
+static int script_log(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    if (context && context->host.log_message) {
+        const char* message = lua_tostring(state, 1);
+        context->host.log_message(context->host.userdata, message ? message : "");
+    }
+    return 0;
+}
+
+static int script_input_axis(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    int axis = static_cast<int>(lua_tonumber(state, 1));
+    double value = (context && context->host.input_axis) ? context->host.input_axis(context->host.userdata, axis) : 0.0;
+    lua_pushnumber(state, value);
+    return 1;
+}
+
+static int script_move_player(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    if (context && context->host.move_player) {
+        context->host.move_player(context->host.userdata, lua_tonumber(state, 1), lua_tonumber(state, 2));
+    }
+    return 0;
+}
+
+static int script_orbit_camera(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    if (context && context->host.orbit_camera) {
+        context->host.orbit_camera(
+            context->host.userdata,
+            lua_tonumber(state, 1),
+            lua_tonumber(state, 2),
+            lua_tonumber(state, 3));
+    }
+    return 0;
+}
+
+static void set_error(char* buffer, size_t capacity, const char* message) {
+    if (!buffer || capacity == 0) return;
+    const char* text = message ? message : "unknown Luau error";
+    std::strncpy(buffer, text, capacity - 1);
+    buffer[capacity - 1] = '\0';
+}
+
+static void register_function(lua_State* state, LoomisLuauContext* context, const char* name, lua_CFunction function) {
+    lua_pushlightuserdata(state, context);
+    lua_pushcclosure(state, function, name, 1);
+    lua_setfield(state, -2, name);
+}
+
+void* loomis_luau_context_create(const LoomisScriptHost* host, const char* source, size_t length, char* error, size_t error_capacity) {
+    if (!host || !source) {
+        set_error(error, error_capacity, "invalid script host or source");
+        return nullptr;
+    }
+
+    LoomisLuauContext* context = new LoomisLuauContext();
+    context->state = nullptr;
+    context->host = *host;
+    context->update_ref = LUA_NOREF;
+
+    context->state = luaL_newstate();
+    if (!context->state) {
+        set_error(error, error_capacity, "could not create Luau state");
+        delete context;
+        return nullptr;
+    }
+    lua_State* state = context->state;
+    luaL_openlibs(state);
+
+    // Global `loomis` table of direct typed engine functions.
+    lua_newtable(state);
+    register_function(state, context, "log", script_log);
+    register_function(state, context, "input_axis", script_input_axis);
+    register_function(state, context, "move_player", script_move_player);
+    register_function(state, context, "orbit_camera", script_orbit_camera);
+    lua_setglobal(state, "loomis");
+
+    size_t bytecode_size = 0;
+    char* bytecode = luau_compile(source, length, nullptr, &bytecode_size);
+    if (!bytecode) {
+        set_error(error, error_capacity, "Luau compile failed");
+        lua_close(state);
+        delete context;
+        return nullptr;
+    }
+    int load_status = luau_load(state, "=player.luau", bytecode, bytecode_size, 0);
+    std::free(bytecode);
+    if (load_status != LUA_OK) {
+        set_error(error, error_capacity, lua_tostring(state, -1));
+        lua_close(state);
+        delete context;
+        return nullptr;
+    }
+
+    // The chunk returns a table with an `update(dt)` function.
+    if (lua_pcall(state, 0, 1, 0) != LUA_OK) {
+        set_error(error, error_capacity, lua_tostring(state, -1));
+        lua_close(state);
+        delete context;
+        return nullptr;
+    }
+    if (!lua_istable(state, -1)) {
+        set_error(error, error_capacity, "script must return a table");
+        lua_close(state);
+        delete context;
+        return nullptr;
+    }
+    lua_getfield(state, -1, "update");
+    if (!lua_isfunction(state, -1)) {
+        set_error(error, error_capacity, "script table must define update(dt)");
+        lua_close(state);
+        delete context;
+        return nullptr;
+    }
+    context->update_ref = lua_ref(state, -1);
+    return context;
+}
+
+int loomis_luau_context_update(void* opaque_context, double dt) {
+    LoomisLuauContext* context = static_cast<LoomisLuauContext*>(opaque_context);
+    if (!context || !context->state) return 1;
+    lua_State* state = context->state;
+    lua_getref(state, context->update_ref);
+    lua_pushnumber(state, dt);
+    if (lua_pcall(state, 1, 0, 0) != LUA_OK) {
+        if (context->host.log_message) {
+            const char* message = lua_tostring(state, -1);
+            context->host.log_message(context->host.userdata, message ? message : "Luau update failed");
+        }
+        return 1;
+    }
+    return 0;
+}
+
+void loomis_luau_context_destroy(void* opaque_context) {
+    LoomisLuauContext* context = static_cast<LoomisLuauContext*>(opaque_context);
+    if (!context) return;
+    if (context->state) lua_close(context->state);
+    delete context;
+}
+
+} // extern "C"

@@ -433,8 +433,12 @@ scheduling, optional runaway-loop guards, errors, file-watch hot reload, and bro
 parity. Editing and language-server UI stay in the user's external IDE.
 
 Progress: direct numeric bindings and host-resumed coroutines are proven natively and in a
-wasm browser probe (`spikes/luau/`). A persistent engine script context, component API,
-scheduling integration, hot reload, and guard instrumentation are not started.
+wasm browser probe (`spikes/luau/`). The sandbox now has a persistent native Luau context loaded
+from `scripts/player.luau`; the script drives player movement and 3D camera orbit through direct
+typed `loomis.*` callbacks inside the frame loop, with a built-in-system fallback when no script
+context exists. Still open: wasm/browser VM integration (currently a no-op stub), generated
+Luau typings in `.loomis/generated/`, broader ECS/component/audio/project-node APIs, coroutine
+scheduler, guard instrumentation, hot reload, and script-component-to-file mapping.
 
 **Gate:** sample game logic runs in Luau through the direct bindings without JSON; accidental
 runaway loops can be interrupted; fixed-step results repeat and match across targets for the

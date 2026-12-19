@@ -105,11 +105,13 @@ pub fn build(b: *std.Build) void {
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/web/index.html"), .prefix, "sandbox-web/index.html").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("platform/web/host.js"), .prefix, "sandbox-web/host.js").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(cooked_pack, .prefix, "sandbox-web/sandbox.pack").step);
+    sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/project/scripts/player.luau"), .prefix, "sandbox-web/player.luau").step);
 
     // Native host: SDL3 provides the window, GL context, and input events. Point
     // `-Dsdl3-prefix=` at an SDL3 install prefix containing include/ and lib/.
     const native_step = b.step("native", "Build the Phase 0 SDL3 + OpenGL spike");
-    const sandbox_native_step = b.step("sandbox-native", "Build the Phase 3 sandbox natively with SDL3 + OpenGL");
+    const sandbox_native_step = b.step("sandbox-native", "Build the sandbox natively with SDL3 + OpenGL + Luau");
+    const luau_prefix = b.option([]const u8, "luau-prefix", "Luau 0.751 prefix containing include/{VM,Compiler,Ast,Common} and lib/libLuau.*.a");
     if (b.option([]const u8, "sdl3-prefix", "SDL3 install prefix containing include/ and lib/")) |prefix| {
         const native_module = b.createModule(.{
             .root_source_file = b.path("spikes/platform/src/main_native.zig"),
@@ -140,33 +142,58 @@ pub fn build(b: *std.Build) void {
         });
         native_step.dependOn(&install_native.step);
 
-        const sandbox_native_module = b.createModule(.{
-            .root_source_file = b.path("apps/sandbox/src/main_native.zig"),
-            .target = target,
-            .optimize = optimize,
-        });
-        sandbox_native_module.addImport("loomis", loomis);
-        sandbox_native_module.addImport("sdl3", sdl3_module);
-        const native_platform_module = b.createModule(.{
-            .root_source_file = b.path("platform/native.zig"),
-            .target = target,
-            .optimize = optimize,
-        });
-        native_platform_module.addImport("sdl3", sdl3_module);
-        sandbox_native_module.addImport("native_platform", native_platform_module);
-        sandbox_native_module.link_libc = true;
-        sandbox_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
-        sandbox_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
-        sandbox_native_module.linkSystemLibrary("SDL3", .{});
-        const sandbox_native_exe = b.addExecutable(.{
-            .name = "loomis_sandbox_native",
-            .root_module = sandbox_native_module,
-        });
-        const install_sandbox_native = b.addInstallArtifact(sandbox_native_exe, .{
-            .dest_dir = .{ .override = .prefix },
-        });
-        sandbox_native_step.dependOn(&install_sandbox_native.step);
-        sandbox_native_step.dependOn(&b.addInstallFileWithDir(cooked_pack, .prefix, "sandbox-project/sandbox.pack").step);
+        if (luau_prefix) |lp| {
+            const sandbox_native_module = b.createModule(.{
+                .root_source_file = b.path("apps/sandbox/src/main_native.zig"),
+                .target = target,
+                .optimize = optimize,
+            });
+            sandbox_native_module.addImport("loomis", loomis);
+            sandbox_native_module.addImport("sdl3", sdl3_module);
+            const native_platform_module = b.createModule(.{
+                .root_source_file = b.path("platform/native.zig"),
+                .target = target,
+                .optimize = optimize,
+            });
+            native_platform_module.addImport("sdl3", sdl3_module);
+            sandbox_native_module.addImport("native_platform", native_platform_module);
+            sandbox_native_module.link_libc = true;
+            sandbox_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
+            sandbox_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
+            sandbox_native_module.linkSystemLibrary("SDL3", .{});
+            const sandbox_native_exe = b.addExecutable(.{
+                .name = "loomis_sandbox_native",
+                .root_module = sandbox_native_module,
+            });
+            const install_sandbox_native = b.addInstallArtifact(sandbox_native_exe, .{
+                .dest_dir = .{ .override = .prefix },
+            });
+            sandbox_native_step.dependOn(&install_sandbox_native.step);
+            sandbox_native_step.dependOn(&b.addInstallFileWithDir(cooked_pack, .prefix, "sandbox-project/sandbox.pack").step);
+
+            const bridge = b.addSystemCommand(&.{ "g++", "-O2", "-std=c++17", "-fPIC" });
+            for ([_][]const u8{ "VM", "Compiler", "Ast", "Common" }) |include_dir| {
+                bridge.addArg(b.fmt("-I{s}/include/{s}", .{ lp, include_dir }));
+            }
+            bridge.addArg("-c");
+            bridge.addFileArg(b.path("src/scripting/luau_bridge.cpp"));
+            bridge.addArg("-o");
+            const bridge_object = bridge.addOutputFileArg("luau_bridge.o");
+            sandbox_native_module.addObjectFile(bridge_object);
+            for ([_][]const u8{ "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {
+                sandbox_native_module.addObjectFile(.{
+                    .cwd_relative = b.pathJoin(&.{ lp, "lib", b.fmt("libLuau.{s}.a", .{library}) }),
+                });
+            }
+            // Luau is built by g++, so link against the system libstdc++ ABI it uses.
+            sandbox_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libstdc++.so.6" });
+            sandbox_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1" });
+            sandbox_native_module.linkSystemLibrary("m", .{});
+        } else {
+            sandbox_native_step.dependOn(&b.addFail(
+                "the native sandbox needs a Luau prefix: add -Dluau-prefix=/path/to/luau-prefix",
+            ).step);
+        }
     } else {
         native_step.dependOn(&b.addFail(
             "the native spike needs an SDL3 prefix: zig build native -Dsdl3-prefix=/path/to/sdl3",

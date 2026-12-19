@@ -25,7 +25,7 @@ Build and run the Phase 3 sandbox:
 
 ```sh
 zig build sandbox-web       # zig-out/sandbox-web
-zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3
+zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3 -Dluau-prefix=$HOME/.local/share/luau/0.751
 ```
 
 The native hosts additionally need SDL3 3.4.x and an OpenGL 3.3 driver. No Vulkan context is
@@ -58,6 +58,8 @@ On this machine Zig 0.17.1 is installed under
 - `src/render/` — math (column-major matrices, quaternions), RHI, mesh data, font atlas, overlay UI, render components, and ECS scene renderer.
 - `src/assets/` — runtime asset packs, OBJ/STL/3MF mesh import, PGM/PPM texture import, and cook-time OGG Vorbis decoding.
 - `src/audio.zig` — minimal PCM upload/playback API over native SDL3/WebAudio host backends.
+- `src/scripting/` — native Luau bridge and direct typed script context wrapper.
+- `apps/sandbox/project/scripts/player.luau` — native sandbox player/camera script.
 - `third_party/stb_vorbis.c` — vendored public-domain/MIT OGG decoder used by the native cooker.
 - `src/project/manifest.zig` — `loomis.project` manifest parsing/serialization.
 - `tools/assetc.zig` — native source-asset cooker (`cook <project-dir> <out.pack>` or raw asset specs; meshes accept `.obj`, `.stl`, `.3mf`).

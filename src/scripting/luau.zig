@@ -1,0 +1,38 @@
+//! Direct native Luau script context wrapper.
+//!
+//! The C++ bridge (`luau_bridge.cpp`) owns the pinned Luau VM and calls back into Zig through
+//! the function pointers in `Host`. Functions exposed to project scripts are registered by the
+//! bridge as typed `loomis.*` functions; no JSON or string protocol is used for values.
+
+pub const Host = extern struct {
+    userdata: ?*anyopaque = null,
+    log_message: ?*const fn (?*anyopaque, [*:0]const u8) callconv(.c) void = null,
+    input_axis: ?*const fn (?*anyopaque, i32) callconv(.c) f64 = null,
+    move_player: ?*const fn (?*anyopaque, f64, f64) callconv(.c) void = null,
+    orbit_camera: ?*const fn (?*anyopaque, f64, f64, f64) callconv(.c) void = null,
+};
+
+pub const Context = opaque {};
+
+extern fn loomis_luau_context_create(
+    host: *const Host,
+    source: [*]const u8,
+    length: usize,
+    error_buffer: [*]u8,
+    error_capacity: usize,
+) ?*Context;
+extern fn loomis_luau_context_update(context: *Context, dt: f64) c_int;
+extern fn loomis_luau_context_destroy(context: *Context) void;
+
+pub fn create(host: *const Host, source: []const u8, error_buffer: []u8) ?*Context {
+    return loomis_luau_context_create(host, source.ptr, source.len, error_buffer.ptr, error_buffer.len);
+}
+
+/// Returns true when the script update completed successfully.
+pub fn update(context: *Context, dt: f64) bool {
+    return loomis_luau_context_update(context, dt) == 0;
+}
+
+pub fn destroy(context: *Context) void {
+    loomis_luau_context_destroy(context);
+}

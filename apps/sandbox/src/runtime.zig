@@ -10,6 +10,7 @@ const comp = render.components;
 const rhi = render.rhi;
 const scene = render.scene_renderer;
 const types = render.types;
+const luau = loomis.scripting.luau;
 
 const Entity = ecs.Entity;
 const World = ecs.World;
@@ -221,11 +222,12 @@ pub const Runtime = struct {
     tile_atlas: TextureHandle = .{},
     font_texture: TextureHandle = .{},
     blip_sound: u32 = 0,
+    script: ?*luau.Context = null,
     ui: render.ui.UiRenderer = undefined,
     initialized: bool = false,
     map_tiles: [map_width * map_height]u32 = undefined,
 
-    pub fn init(self: *Runtime, width: i32, height: i32, pack_bytes: []const u8) !void {
+    pub fn init(self: *Runtime, width: i32, height: i32, pack_bytes: []const u8, script_source: []const u8) !void {
         const allocator = std.heap.page_allocator;
         self.* = .{
             .world = World.init(allocator),
@@ -423,12 +425,28 @@ pub const Runtime = struct {
             });
         }
 
+        // Native builds run project scripts through Luau. When no script context is available
+        // (the browser stub before wasm VM integration), built-in systems keep the sandbox
+        // playable with identical controls.
+        if (script_source.len != 0) {
+            const host = luau.Host{
+                .userdata = self,
+                .input_axis = scriptInputAxis,
+                .move_player = scriptMovePlayer,
+                .orbit_camera = scriptOrbitCamera,
+            };
+            var error_buffer: [512]u8 = @splat(0);
+            self.script = luau.create(&host, script_source, &error_buffer);
+        }
+
         self.schedule = ecs.Schedule.init(allocator, &self.world);
         try self.schedule.add("animate_2d", systemAnimate2D, .{});
         try self.schedule.add("spin_3d", systemSpin3D, .{});
-        try self.schedule.add("player_2d", systemPlayer2D, .{});
         try self.schedule.add("collect", systemCollect, .{});
-        try self.schedule.add("orbit_3d", systemOrbit3D, .{});
+        if (self.script == null) {
+            try self.schedule.add("player_2d", systemPlayer2D, .{});
+            try self.schedule.add("orbit_3d", systemOrbit3D, .{});
+        }
         self.initialized = true;
     }
 
@@ -542,13 +560,19 @@ pub const Runtime = struct {
             time.elapsed_seconds += dt;
         }
         self.schedule.run() catch return;
+        if (self.script) |context| _ = luau.update(context, dt);
         const view = self.world.resource(ViewState) orelse return;
         self.scene_renderer.renderCamera(&self.world, view.active_camera, view.width, view.height) catch return;
         const is_2d = view.active_camera.eql(self.camera2d);
-        const title = if (is_2d)
+        const base_title = if (is_2d)
             "LOOMIS SANDBOX / 2D TILE GAME"
         else
             "LOOMIS SANDBOX / 3D WALKABLE VIEW";
+        var title_buffer: [80]u8 = undefined;
+        const title = if (self.script != null)
+            std.fmt.bufPrint(&title_buffer, "{s} / LUAU", .{base_title}) catch base_title
+        else
+            base_title;
         const controls = if (is_2d)
             "WASD: MOVE  R: RESET  1/2: CAMERAS  SPACE: TOGGLE"
         else
@@ -569,7 +593,62 @@ pub const Runtime = struct {
         }
     }
 
+    fn movePlayerBy(self: *Runtime, dx: f32, dy: f32) void {
+        const grid = self.world.resource(TileGrid) orelse return;
+        var query = self.world.query(.{ comp.Transform2D, Player2D }, .{}) catch return;
+        while (query.next()) |item| {
+            const player = item.values[1];
+            const transform = (self.world.getMut(item.entity, comp.Transform2D) catch null) orelse continue;
+            const next_x = transform.position[0] + dx;
+            if (!cellBlocked(grid, next_x, transform.position[1], player.radius)) transform.position[0] = next_x;
+            const next_y = transform.position[1] + dy;
+            if (!cellBlocked(grid, transform.position[0], next_y, player.radius)) transform.position[1] = next_y;
+            transform.rotation_radians = 0;
+        }
+    }
+
+    fn orbitCameraBy(self: *Runtime, yaw_delta: f32, pitch_delta: f32, distance_delta: f32) void {
+        var query = self.world.query(.{ comp.Camera3D, OrbitController }, .{}) catch return;
+        while (query.next()) |item| {
+            const orbit = (self.world.getMut(item.entity, OrbitController) catch null) orelse continue;
+            const camera = (self.world.getMut(item.entity, comp.Camera3D) catch null) orelse continue;
+            orbit.yaw += yaw_delta;
+            orbit.pitch = std.math.clamp(orbit.pitch + pitch_delta, 0.08, 1.25);
+            orbit.distance = std.math.clamp(orbit.distance + distance_delta, 4.0, 14.0);
+            const horizontal = @cos(orbit.pitch) * orbit.distance;
+            camera.target = orbit.target;
+            camera.eye = .{
+                orbit.target[0] + @sin(orbit.yaw) * horizontal,
+                orbit.target[1] + @sin(orbit.pitch) * orbit.distance,
+                orbit.target[2] + @cos(orbit.yaw) * horizontal,
+            };
+        }
+    }
+
     fn selectCamera(self: *Runtime, camera: Entity) void {
         if (self.world.resourceMut(ViewState) catch null) |view| view.active_camera = camera;
     }
 };
+
+fn scriptInputAxis(userdata: ?*anyopaque, axis: i32) callconv(.c) f64 {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    const input = self.world.resource(InputState) orelse return 0;
+    return switch (axis) {
+        0 => @as(f64, @floatFromInt(@intFromBool(input.move_right))) - @as(f64, @floatFromInt(@intFromBool(input.move_left))),
+        1 => @as(f64, @floatFromInt(@intFromBool(input.move_forward))) - @as(f64, @floatFromInt(@intFromBool(input.move_back))),
+        2 => @as(f64, @floatFromInt(@intFromBool(input.orbit_right))) - @as(f64, @floatFromInt(@intFromBool(input.orbit_left))),
+        3 => @as(f64, @floatFromInt(@intFromBool(input.orbit_up))) - @as(f64, @floatFromInt(@intFromBool(input.orbit_down))),
+        4 => @as(f64, @floatFromInt(@intFromBool(input.zoom_out))) - @as(f64, @floatFromInt(@intFromBool(input.zoom_in))),
+        else => 0,
+    };
+}
+
+fn scriptMovePlayer(userdata: ?*anyopaque, dx: f64, dy: f64) callconv(.c) void {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return));
+    self.movePlayerBy(@floatCast(dx), @floatCast(dy));
+}
+
+fn scriptOrbitCamera(userdata: ?*anyopaque, yaw: f64, pitch: f64, zoom: f64) callconv(.c) void {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return));
+    self.orbitCameraBy(@floatCast(yaw), @floatCast(pitch), @floatCast(zoom));
+}

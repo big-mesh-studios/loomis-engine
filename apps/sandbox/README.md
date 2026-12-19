@@ -20,6 +20,10 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
 - `assets/blip.ogg` is decoded at cook time into PCM in the pack. Camera switches play the
   sound through SDL3 audio natively or WebAudio in the browser; missing native audio devices
   leave the app running silently.
+- Native builds load `scripts/player.luau` into a persistent Luau VM. The script drives player
+  movement and 3D camera orbit through direct typed `loomis.*` callbacks; the HUD title shows
+  `/ LUAU` when the script context is active. Browser builds use a temporary no-op Luau stub and
+  fall back to the built-in player/camera systems until wasm VM integration lands.
 
 ## Build and run
 
@@ -33,10 +37,10 @@ python3 -m http.server 8767 --bind 127.0.0.1 --directory zig-out/sandbox-web
 # open http://127.0.0.1:8767/index.html and press 1 / 2
 
 # Native (default pack path: zig-out/sandbox-project/sandbox.pack)
-zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3
+zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3 -Dluau-prefix=$HOME/.local/share/luau/0.751
 ./zig-out/loomis_sandbox_native
-# or pass an alternate pack file:
-./zig-out/loomis_sandbox_native path/to/another.pack
+# optional arguments: [pack-path] [script-path]
+./zig-out/loomis_sandbox_native path/to/another.pack path/to/player.luau
 ```
 
 The engine web host (`platform/web/host.js`) and native GL/audio bindings (`platform/native*.zig`)

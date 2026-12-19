@@ -288,6 +288,16 @@
       source.connect(gain).connect(audioContext.destination);
       source.start();
     },
+
+    // Browser Luau VM integration is the next Phase 4 slice. Until then these stubs let the
+    // shared runtime fall back to its built-in player/camera systems.
+    loomis_luau_context_create() {
+      return 0;
+    },
+    loomis_luau_context_update() {
+      return 0;
+    },
+    loomis_luau_context_destroy() {},
   };
 
   function resize() {
@@ -433,6 +443,9 @@
       const packResponse = await fetch("./sandbox.pack");
       if (!packResponse.ok) throw new Error(`pack request failed: ${packResponse.status}`);
       const packBytes = new Uint8Array(await packResponse.arrayBuffer());
+      const scriptResponse = await fetch("./player.luau");
+      if (!scriptResponse.ok) throw new Error(`script request failed: ${scriptResponse.status}`);
+      const scriptBytes = new Uint8Array(await scriptResponse.arrayBuffer());
       const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {
         env: imports,
       });
@@ -440,10 +453,20 @@
       memory = wasm.memory;
       if (!memory) throw new Error("wasm module did not export memory");
       const packPointer = wasm.loomis_alloc(packBytes.length);
-      if (!packPointer) throw new Error("could not allocate wasm pack buffer");
+      const scriptPointer = wasm.loomis_alloc(scriptBytes.length);
+      if (!packPointer || !scriptPointer) throw new Error("could not allocate wasm asset buffer");
       new Uint8Array(memory.buffer, packPointer, packBytes.length).set(packBytes);
-      wasm.loomis_init_with_pack(canvas.width, canvas.height, packPointer, packBytes.length);
+      new Uint8Array(memory.buffer, scriptPointer, scriptBytes.length).set(scriptBytes);
+      wasm.loomis_init_with_pack(
+        canvas.width,
+        canvas.height,
+        packPointer,
+        packBytes.length,
+        scriptPointer,
+        scriptBytes.length,
+      );
       wasm.loomis_free(packPointer, packBytes.length);
+      wasm.loomis_free(scriptPointer, scriptBytes.length);
       canvas.focus();
       requestAnimationFrame(frame);
     } catch (error) {

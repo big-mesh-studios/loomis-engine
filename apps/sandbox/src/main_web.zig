@@ -16,8 +16,15 @@ export fn loomis_free(pointer: u32, size: u32) void {
     std.heap.page_allocator.free(memory[0..size]);
 }
 
-export fn loomis_init_with_pack(width: i32, height: i32, package: [*]const u8, package_length: usize) void {
-    runtime.init(width, height, package[0..package_length]) catch {};
+export fn loomis_init_with_pack(
+    width: i32,
+    height: i32,
+    package: [*]const u8,
+    package_length: usize,
+    script: [*]const u8,
+    script_length: usize,
+) void {
+    runtime.init(width, height, package[0..package_length], script[0..script_length]) catch {};
 }
 
 export fn loomis_resize(width: i32, height: i32) void {
