@@ -379,10 +379,14 @@ pub fn expand(
         }
     }
 
+    // Finish every arena allocation before copying the arena state into the result. Copying
+    // an arena before later allocations would return a stale buffer list.
+    const final_nodes = try allocator.dupe(ResolvedNode, nodes.items);
+    const final_diagnostics = try allocator.dupe(Diagnostic, diagnostics.items);
     return .{
         .arena = arena,
-        .nodes = try allocator.dupe(ResolvedNode, nodes.items),
-        .diagnostics = try allocator.dupe(Diagnostic, diagnostics.items),
+        .nodes = final_nodes,
+        .diagnostics = final_diagnostics,
     };
 }
 
