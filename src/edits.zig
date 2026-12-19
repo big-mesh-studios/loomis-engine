@@ -72,7 +72,68 @@ pub const SdfPrimitive = union(enum) {
             },
         };
     }
+
+    /// Outward-pointing unit gradient of the primitive's signed distance.
+    pub fn gradient(self: SdfPrimitive, point: [3]f32) [3]f32 {
+        return switch (self) {
+            .sphere => |sphere| blk: {
+                var delta = [3]f32{ 0, 0, 0 };
+                var length_squared: f32 = 0;
+                for (0..3) |axis| {
+                    delta[axis] = point[axis] - sphere.center[axis];
+                    length_squared += delta[axis] * delta[axis];
+                }
+                const length = @sqrt(length_squared);
+                if (!(length > 0.000001)) return .{ 0, 1, 0 };
+                for (0..3) |axis| delta[axis] /= length;
+                break :blk delta;
+            },
+            .box => |box| blk: {
+                var grad = [3]f32{ 0, 0, 0 };
+                var q = [3]f32{ 0, 0, 0 };
+                var outside = false;
+                for (0..3) |axis| {
+                    const delta = point[axis] - box.center[axis];
+                    q[axis] = @abs(delta) - box.half_extents[axis];
+                    if (q[axis] > 0) {
+                        grad[axis] = if (delta >= 0) 1 else -1;
+                        outside = true;
+                    }
+                }
+                if (outside) {
+                    const length = @sqrt(grad[0] * grad[0] + grad[1] * grad[1] + grad[2] * grad[2]);
+                    if (length > 0.000001) {
+                        for (0..3) |axis| grad[axis] /= length;
+                    }
+                    break :blk grad;
+                }
+                var best_axis: usize = 0;
+                for (1..3) |axis| {
+                    if (q[axis] > q[best_axis]) best_axis = axis;
+                }
+                const delta = point[best_axis] - box.center[best_axis];
+                grad[best_axis] = if (delta >= 0) 1 else -1;
+                break :blk grad;
+            },
+        };
+    }
 };
+
+pub fn applySdfOperation(base_distance: f32, sdf: SdfEdit, point: [3]f32) f32 {
+    const primitive_distance = sdf.primitive.distance(point);
+    return switch (sdf.operation) {
+        .union_ => @min(base_distance, primitive_distance),
+        .subtract => @max(base_distance, -primitive_distance),
+        .intersect => @max(base_distance, primitive_distance),
+    };
+}
+
+/// Apply an ordered list of CSG primitive edits to a base signed distance.
+pub fn applySdfOperations(base_distance: f32, operations: []const SdfEdit, point: [3]f32) f32 {
+    var distance = base_distance;
+    for (operations) |operation| distance = applySdfOperation(distance, operation, point);
+    return distance;
+}
 
 pub const SdfEdit = struct {
     operation: SdfOperation,
@@ -140,14 +201,7 @@ pub fn applySdfEdits(base_distance: f32, edits: []const DomainEdit, point: [3]f3
     var distance = base_distance;
     for (edits) |edit| {
         switch (edit) {
-            .sdf_edit => |sdf| {
-                const primitive_distance = sdf.primitive.distance(point);
-                distance = switch (sdf.operation) {
-                    .union_ => @min(distance, primitive_distance),
-                    .subtract => @max(distance, -primitive_distance),
-                    .intersect => @max(distance, primitive_distance),
-                };
-            },
+            .sdf_edit => |sdf| distance = applySdfOperation(distance, sdf, point),
             else => {},
         }
     }

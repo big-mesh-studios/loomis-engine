@@ -906,6 +906,36 @@ export fn loomis_editor_debug_terrain_busy() i32 {
     return @intFromBool(runtime.debugTerrainBusy());
 }
 
+export fn loomis_editor_debug_sdf_chunks_drawn() i32 {
+    if (!initialized) return 0;
+    return runtime.debugSdfChunksDrawn();
+}
+
+export fn loomis_editor_debug_sdf_chunks_resident() i32 {
+    if (!initialized) return 0;
+    return runtime.debugSdfChunksResident();
+}
+
+export fn loomis_editor_debug_sdf_triangles() i32 {
+    if (!initialized) return 0;
+    return runtime.debugSdfTriangles();
+}
+
+export fn loomis_editor_debug_sdf_resident_lod(lod: i32) i32 {
+    if (!initialized) return 0;
+    return runtime.debugSdfResidentLod(lod);
+}
+
+export fn loomis_editor_debug_sdf_mesh_builds() i32 {
+    if (!initialized) return 0;
+    return runtime.debugSdfMeshBuilds();
+}
+
+export fn loomis_editor_debug_sdf_busy() i32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.debugSdfBusy());
+}
+
 export fn loomis_editor_debug_selected_model_param(index: i32) f64 {
     if (!initialized) return 0;
     return runtime.debugSelectedModelParam(index);

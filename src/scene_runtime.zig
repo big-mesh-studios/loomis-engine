@@ -113,6 +113,7 @@ const ComponentIds = struct {
     sprite: ComponentId,
     tilemap: ComponentId,
     terrain: ComponentId,
+    sdf: ComponentId,
     identity: ComponentId,
     material: ComponentId,
     visibility: ComponentId,
@@ -146,6 +147,7 @@ pub const SceneRuntime = struct {
             .sprite = try world.registerComponent(render.Sprite, "render.Sprite"),
             .tilemap = try world.registerComponent(render.TilemapRenderer, "render.TilemapRenderer"),
             .terrain = try world.registerComponent(render.Terrain3D, "render.Terrain3D"),
+            .sdf = try world.registerComponent(render.Sdf3D, "render.Sdf3D"),
             .identity = try world.registerComponent(scene.NodeIdentity, "loomis.scene.NodeIdentity"),
             .material = try world.registerComponent(scene.MaterialName, "loomis.scene.MaterialName"),
             .visibility = try world.registerComponent(Visibility, "loomis.scene.Visibility"),
@@ -499,6 +501,8 @@ pub const SceneRuntime = struct {
             writeStructBytes(scratch, render.TilemapRenderer{ .tilemap = 0, .texture = .{} });
         } else if (component_id == self.ids.terrain) {
             writeStructBytes(scratch, render.Terrain3D{});
+        } else if (component_id == self.ids.sdf) {
+            writeStructBytes(scratch, render.Sdf3D{});
         }
     }
 };

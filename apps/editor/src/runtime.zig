@@ -151,6 +151,24 @@ extern fn loomis_ui_clear_model_params() void;
 extern fn loomis_ui_add_model_param(name: [*]const u8, name_len: c_int, kind: c_int, value: [*]const u8, value_len: c_int) void;
 extern fn loomis_ui_commit_model_params() void;
 extern fn loomis_ui_set_terrain(visible: c_int, amplitude: f64, frequency: f64, base_height: f64, seed: f64, view_radius: f64, chunk_size: f64) void;
+extern fn loomis_ui_set_sdf(
+    visible: c_int,
+    base_shape: f64,
+    base_size: f64,
+    base_x: f64,
+    base_y: f64,
+    base_z: f64,
+    operand_shape: f64,
+    operand_op: f64,
+    operand_size: f64,
+    operand_x: f64,
+    operand_y: f64,
+    operand_z: f64,
+    cell_size: f64,
+    view_radius: f64,
+    chunk_cells: f64,
+    sharp_edges: f64,
+) void;
 extern fn loomis_ui_set_script_details(
     name: [*]const u8,
     name_len: c_int,
@@ -224,6 +242,8 @@ const CommandKind = enum(c_int) {
     set_model_param = 42,
     add_terrain = 43,
     set_terrain_field = 44,
+    add_sdf = 45,
+    set_sdf_field = 46,
     _,
 };
 
@@ -1401,7 +1421,7 @@ pub const Runtime = struct {
 
     pub fn needsRedraw(self: *const Runtime) bool {
         if (!self.initialized) return false;
-        return self.redraw_requested or self.state.playing or self.ui_model_dirty or self.preview_dirty or self.scene_renderer.terrainBusy() or loomis_ui_is_dirty() != 0;
+        return self.redraw_requested or self.state.playing or self.ui_model_dirty or self.preview_dirty or self.scene_renderer.terrainBusy() or self.scene_renderer.sdfBusy() or loomis_ui_is_dirty() != 0;
     }
 
     pub fn frame(self: *Runtime, dt: f32) bool {
@@ -1610,6 +1630,8 @@ pub const Runtime = struct {
             .set_model_param => self.setSelectedModelParam(index, text),
             .add_terrain => self.addTerrainNode(),
             .set_terrain_field => self.setSelectedTerrainField(index, text),
+            .add_sdf => self.addSdfNode(),
+            .set_sdf_field => self.setSelectedSdfField(index, text),
             .override_model_tint => self.overrideSelectedModelTint(),
             .remove_model_generated => self.toggleSelectedModelRemoved(),
             .clear_model_overrides => self.clearSelectedModelOverrides(),
@@ -2273,6 +2295,215 @@ pub const Runtime = struct {
         );
     }
 
+    fn addSdfNode(self: *Runtime) void {
+        var id = Id.fromWords(0xED170005, self.next_node_id);
+        while (self.state.document.findNodeConst(id) != null) {
+            self.next_node_id += 1;
+            id = Id.fromWords(0xED170005, self.next_node_id);
+        }
+        self.next_node_id += 1;
+        const defaults = comp.Sdf3D{};
+        var fields = [_]model.FieldValue{
+            .{ .name = "base_shape", .value = .{ .u64 = defaults.base_shape } },
+            .{ .name = "base_size", .value = .{ .f32 = defaults.base_size } },
+            .{ .name = "base_x", .value = .{ .f32 = defaults.base_x } },
+            .{ .name = "base_y", .value = .{ .f32 = defaults.base_y } },
+            .{ .name = "base_z", .value = .{ .f32 = defaults.base_z } },
+            .{ .name = "operand_shape", .value = .{ .u64 = defaults.operand_shape } },
+            .{ .name = "operand_op", .value = .{ .u64 = defaults.operand_op } },
+            .{ .name = "operand_size", .value = .{ .f32 = defaults.operand_size } },
+            .{ .name = "operand_x", .value = .{ .f32 = defaults.operand_x } },
+            .{ .name = "operand_y", .value = .{ .f32 = defaults.operand_y } },
+            .{ .name = "operand_z", .value = .{ .f32 = defaults.operand_z } },
+            .{ .name = "cell_size", .value = .{ .f32 = defaults.cell_size } },
+            .{ .name = "chunk_cells", .value = .{ .u64 = defaults.chunk_cells } },
+            .{ .name = "view_radius", .value = .{ .u64 = defaults.view_radius } },
+            .{ .name = "lod_full", .value = .{ .u64 = defaults.lod_full } },
+            .{ .name = "lod_coarse", .value = .{ .u64 = defaults.lod_coarse } },
+            .{ .name = "sharp_edges", .value = .{ .u64 = defaults.sharp_edges } },
+            .{ .name = "upload_budget", .value = .{ .u64 = defaults.upload_budget } },
+        };
+        var components = [_]model.GeneratedComponent{
+            .{ .name = "render.Sdf3D", .fields = &fields },
+        };
+        const parent_id: ?Id = blk: {
+            for (self.state.document.nodes.items) |node| {
+                if (node.parent == null) break :blk node.id;
+            }
+            break :blk null;
+        };
+        const name = std.fmt.allocPrint(self.allocator, "SDF {d}", .{self.next_node_id}) catch return;
+        defer self.allocator.free(name);
+        const node = scene_document.SceneNode{
+            .id = id,
+            .parent = parent_id,
+            .name = name,
+            .kind = .sdf,
+            .components = &components,
+        };
+        self.state.addNode(self.state.document.nodes.items.len, node) catch |err| {
+            self.setStatusFmt("add sdf failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Added sdf {s}", .{name});
+    }
+
+    fn setSelectedSdfField(self: *Runtime, field: i32, raw_text: []const u8) void {
+        const node_id = self.state.selection orelse {
+            self.setStatus("Select an SDF node first");
+            return;
+        };
+        const text = std.mem.trim(u8, raw_text, " \t\r\n");
+        if (text.len == 0) {
+            self.setStatus("SDF field cannot be empty");
+            return;
+        }
+        const field_name: []const u8 = switch (field) {
+            0 => "base_shape",
+            1 => "base_size",
+            2 => "base_x",
+            3 => "base_y",
+            4 => "base_z",
+            5 => "operand_shape",
+            6 => "operand_op",
+            7 => "operand_size",
+            8 => "operand_x",
+            9 => "operand_y",
+            10 => "operand_z",
+            11 => "cell_size",
+            12 => "view_radius",
+            13 => "chunk_cells",
+            14 => "sharp_edges",
+            else => return,
+        };
+        const value: ecs.Value = switch (field) {
+            1, 2, 3, 4, 7, 8, 9, 10, 11 => blk: {
+                const parsed = std.fmt.parseFloat(f64, text) catch {
+                    self.setStatusFmt("Invalid number for sdf.{s}: {s}", .{ field_name, text });
+                    return;
+                };
+                if (!std.math.isFinite(parsed)) {
+                    self.setStatusFmt("Invalid number for sdf.{s}: {s}", .{ field_name, text });
+                    return;
+                }
+                const clamped: f32 = switch (field) {
+                    1 => @floatCast(std.math.clamp(parsed, 0.1, 64.0)),
+                    2, 3, 4, 8, 9, 10 => @floatCast(std.math.clamp(parsed, -512.0, 512.0)),
+                    7 => @floatCast(std.math.clamp(parsed, 0.05, 64.0)),
+                    11 => @floatCast(std.math.clamp(parsed, 0.05, 4.0)),
+                    else => 0,
+                };
+                break :blk .{ .f32 = clamped };
+            },
+            0 => blk: {
+                const parsed = std.fmt.parseInt(u64, text, 10) catch {
+                    self.setStatusFmt("Invalid integer for sdf.base_shape: {s}", .{text});
+                    return;
+                };
+                break :blk .{ .u64 = std.math.clamp(parsed, 0, 1) };
+            },
+            5 => blk: {
+                const parsed = std.fmt.parseInt(u64, text, 10) catch {
+                    self.setStatusFmt("Invalid integer for sdf.operand_shape: {s}", .{text});
+                    return;
+                };
+                break :blk .{ .u64 = std.math.clamp(parsed, 0, 2) };
+            },
+            6 => blk: {
+                const parsed = std.fmt.parseInt(u64, text, 10) catch {
+                    self.setStatusFmt("Invalid integer for sdf.operand_op: {s}", .{text});
+                    return;
+                };
+                break :blk .{ .u64 = std.math.clamp(parsed, 0, 2) };
+            },
+            12 => blk: {
+                const parsed = std.fmt.parseInt(u64, text, 10) catch {
+                    self.setStatusFmt("Invalid integer for sdf.view_radius: {s}", .{text});
+                    return;
+                };
+                break :blk .{ .u64 = std.math.clamp(parsed, 0, 8) };
+            },
+            13 => blk: {
+                const parsed = std.fmt.parseInt(u64, text, 10) catch {
+                    self.setStatusFmt("Invalid integer for sdf.chunk_cells: {s}", .{text});
+                    return;
+                };
+                break :blk .{ .u64 = std.math.clamp(parsed, 4, 32) };
+            },
+            14 => blk: {
+                const parsed = std.fmt.parseInt(u64, text, 10) catch {
+                    self.setStatusFmt("Invalid integer for sdf.sharp_edges: {s}", .{text});
+                    return;
+                };
+                break :blk .{ .u64 = if (parsed == 0) 0 else 1 };
+            },
+            else => return,
+        };
+        _ = self.state.setNodeField(node_id, "render.Sdf3D", field_name, value) catch |err| {
+            self.setStatusFmt("sdf field failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Updated sdf.{s}", .{field_name});
+    }
+
+    fn syncSdfUi(self: *Runtime) void {
+        const defaults = comp.Sdf3D{};
+        const node = self.state.selectedNode() orelse {
+            loomis_ui_set_sdf(0, 1, defaults.base_size, defaults.base_x, defaults.base_y, defaults.base_z, 0, defaults.operand_op, defaults.operand_size, defaults.operand_x, defaults.operand_y, defaults.operand_z, defaults.cell_size, defaults.view_radius, defaults.chunk_cells, defaults.sharp_edges);
+            return;
+        };
+        var found = false;
+        var params = comp.Sdf3D{};
+        for (node.components) |component| {
+            if (!std.mem.eql(u8, component.name, "render.Sdf3D")) continue;
+            found = true;
+            if (fieldNumber(component.fields, "base_shape")) |value| params.base_shape = @intFromFloat(@max(value, 0.0));
+            if (fieldNumber(component.fields, "base_size")) |value| params.base_size = @floatCast(value);
+            if (fieldNumber(component.fields, "base_x")) |value| params.base_x = @floatCast(value);
+            if (fieldNumber(component.fields, "base_y")) |value| params.base_y = @floatCast(value);
+            if (fieldNumber(component.fields, "base_z")) |value| params.base_z = @floatCast(value);
+            if (fieldNumber(component.fields, "operand_shape")) |value| params.operand_shape = @intFromFloat(@max(value, 0.0));
+            if (fieldNumber(component.fields, "operand_op")) |value| params.operand_op = @intFromFloat(@max(value, 0.0));
+            if (fieldNumber(component.fields, "operand_size")) |value| params.operand_size = @floatCast(value);
+            if (fieldNumber(component.fields, "operand_x")) |value| params.operand_x = @floatCast(value);
+            if (fieldNumber(component.fields, "operand_y")) |value| params.operand_y = @floatCast(value);
+            if (fieldNumber(component.fields, "operand_z")) |value| params.operand_z = @floatCast(value);
+            if (fieldNumber(component.fields, "cell_size")) |value| params.cell_size = @floatCast(value);
+            if (fieldNumber(component.fields, "view_radius")) |value| params.view_radius = @intFromFloat(@max(value, 0.0));
+            if (fieldNumber(component.fields, "chunk_cells")) |value| params.chunk_cells = @intFromFloat(@max(value, 0.0));
+            if (fieldNumber(component.fields, "sharp_edges")) |value| params.sharp_edges = if (value == 0.0) 0 else 1;
+            break;
+        }
+        if (!found) {
+            loomis_ui_set_sdf(0, 1, defaults.base_size, defaults.base_x, defaults.base_y, defaults.base_z, 0, defaults.operand_op, defaults.operand_size, defaults.operand_x, defaults.operand_y, defaults.operand_z, defaults.cell_size, defaults.view_radius, defaults.chunk_cells, defaults.sharp_edges);
+            return;
+        }
+        loomis_ui_set_sdf(
+            1,
+            @floatFromInt(params.base_shape),
+            params.base_size,
+            params.base_x,
+            params.base_y,
+            params.base_z,
+            @floatFromInt(params.operand_shape),
+            @floatFromInt(params.operand_op),
+            params.operand_size,
+            params.operand_x,
+            params.operand_y,
+            params.operand_z,
+            params.cell_size,
+            @floatFromInt(params.view_radius),
+            @floatFromInt(params.chunk_cells),
+            @floatFromInt(params.sharp_edges),
+        );
+    }
+
     fn addCameraNode(self: *Runtime) void {
         var id = Id.fromWords(0xED170002, self.next_node_id);
         while (self.state.document.findNodeConst(id) != null) {
@@ -2802,6 +3033,7 @@ pub const Runtime = struct {
 
         self.syncModelUi();
         self.syncTerrainUi();
+        self.syncSdfUi();
 
         loomis_ui_clear_scenes();
         for (self.project.scenes.items, 0..) |entry, index| {
@@ -3453,6 +3685,31 @@ pub const Runtime = struct {
 
     pub fn debugTerrainBusy(self: *const Runtime) bool {
         return self.scene_renderer.terrainBusy();
+    }
+
+    pub fn debugSdfChunksDrawn(self: *const Runtime) i32 {
+        return @intCast(self.scene_renderer.stats.sdf_chunks_drawn);
+    }
+
+    pub fn debugSdfChunksResident(self: *const Runtime) i32 {
+        return @intCast(self.scene_renderer.stats.sdf_chunks_resident);
+    }
+
+    pub fn debugSdfTriangles(self: *const Runtime) i32 {
+        return @intCast(self.scene_renderer.stats.sdf_triangles);
+    }
+
+    pub fn debugSdfResidentLod(self: *const Runtime, lod: i32) i32 {
+        if (lod < 0 or lod >= 3) return 0;
+        return @intCast(self.scene_renderer.stats.sdf_resident_lods[@intCast(lod)]);
+    }
+
+    pub fn debugSdfMeshBuilds(self: *const Runtime) i32 {
+        return @intCast(@min(self.scene_renderer.sdf.stats.mesh_builds, std.math.maxInt(i32)));
+    }
+
+    pub fn debugSdfBusy(self: *const Runtime) bool {
+        return self.scene_renderer.sdfBusy();
     }
 
     pub fn debugUiRect(self: *const Runtime, id: []const u8) ?[4]i32 {

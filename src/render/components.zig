@@ -135,6 +135,30 @@ pub const Terrain3D = extern struct {
     upload_budget: u32 = 2,
 };
 
+/// Optional chunked signed-distance-field solid component. Like terrain, geometry only exists
+/// when an entity carries this component. Base primitive plus one CSG operand are streamed as
+/// Surface Nets chunks at distance LODs.
+pub const Sdf3D = extern struct {
+    base_shape: u32 = 1,
+    base_size: f32 = 2.0,
+    base_x: f32 = 0.0,
+    base_y: f32 = 2.0,
+    base_z: f32 = 0.0,
+    operand_shape: u32 = 0,
+    operand_op: u32 = 1,
+    operand_size: f32 = 1.25,
+    operand_x: f32 = 0.8,
+    operand_y: f32 = 2.6,
+    operand_z: f32 = 0.8,
+    cell_size: f32 = 0.5,
+    chunk_cells: u32 = 16,
+    view_radius: u32 = 3,
+    lod_full: u32 = 1,
+    lod_coarse: u32 = 2,
+    sharp_edges: u32 = 1,
+    upload_budget: u32 = 2,
+};
+
 test "3d model matrix composes translation, rotation, and scale" {
     const transform = Transform3D{
         .position = .{ 2, 3, 4 },

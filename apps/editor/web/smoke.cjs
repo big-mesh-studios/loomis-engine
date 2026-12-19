@@ -1308,6 +1308,82 @@ async function connectPage(wsUrl) {
       })})`,
     );
 
+    // Optional SDF solid: geometry only appears once an entity has render.Sdf3D.
+    await clickId("btn-add-sdf");
+    let sdfSettled = false;
+    let sdfState = null;
+    {
+      const started = Date.now();
+      while (Date.now() - started < 20000) {
+        await sleep(150);
+        sdfState = await state();
+        if (
+          sdfState &&
+          sdfState.sdfChunks > 0 &&
+          sdfState.sdfTriangles > 100 &&
+          !sdfState.sdfBusy
+        ) {
+          sdfSettled = true;
+          break;
+        }
+      }
+    }
+    check(
+      sdfSettled,
+      `sdf streams and renders surface-nets chunks (${JSON.stringify(sdfState && {
+        drawn: sdfState.sdfChunks,
+        resident: sdfState.sdfResident,
+        triangles: sdfState.sdfTriangles,
+        residentLods: sdfState.sdfResidentLods,
+        busy: sdfState.sdfBusy,
+      })})`,
+    );
+    await screenshot("editor-desktop-sdf.png");
+    await clickId("tab-inspector");
+    check((await rect("inp-sdf-operand-size")) !== null, "sdf component inspector visible");
+    const sdfBuildsBefore = sdfState ? sdfState.sdfBuilds : 0;
+    await clickId("inp-sdf-operand-size");
+    await selectAllAndType("1.5");
+    await pressEnter();
+    let sdfEditCommitted = false;
+    {
+      const started = Date.now();
+      while (Date.now() - started < 3000) {
+        current = await state();
+        if (current && current.status.includes("Updated sdf.operand_size")) {
+          sdfEditCommitted = true;
+          break;
+        }
+        await sleep(100);
+      }
+    }
+    check(sdfEditCommitted, `sdf parameter edit commits (${current ? current.status : "null"})`);
+    let sdfRebuilt = false;
+    {
+      const started = Date.now();
+      while (Date.now() - started < 20000) {
+        await sleep(150);
+        current = await state();
+        if (
+          current &&
+          !current.sdfBusy &&
+          current.sdfBuilds > sdfBuildsBefore &&
+          current.sdfChunks > 0
+        ) {
+          sdfRebuilt = true;
+          break;
+        }
+      }
+    }
+    check(
+      sdfRebuilt,
+      `sdf parameter edit rebuilds resident chunks (${JSON.stringify(current && {
+        buildsBefore: sdfBuildsBefore,
+        buildsAfter: current.sdfBuilds,
+        drawn: current.sdfChunks,
+      })})`,
+    );
+
     const exceptionEvents = cdp.events.filter(
       (event) =>
         event.method === "Runtime.exceptionThrown" ||

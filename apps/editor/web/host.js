@@ -473,6 +473,44 @@
       rml._loomis_ui_set_terrain(visible, amplitude, frequency, baseHeight, seed, viewRadius, chunkSize);
     },
 
+    loomis_ui_set_sdf(
+      visible,
+      baseShape,
+      baseSize,
+      baseX,
+      baseY,
+      baseZ,
+      operandShape,
+      operandOp,
+      operandSize,
+      operandX,
+      operandY,
+      operandZ,
+      cellSize,
+      viewRadius,
+      chunkCells,
+      sharpEdges,
+    ) {
+      rml._loomis_ui_set_sdf(
+        visible,
+        baseShape,
+        baseSize,
+        baseX,
+        baseY,
+        baseZ,
+        operandShape,
+        operandOp,
+        operandSize,
+        operandX,
+        operandY,
+        operandZ,
+        cellSize,
+        viewRadius,
+        chunkCells,
+        sharpEdges,
+      );
+    },
+
     loomis_ui_clear_nodes() {
       rml._loomis_ui_clear_nodes();
     },
@@ -2895,6 +2933,16 @@
         ],
         terrainBuilds: wasm.loomis_editor_debug_terrain_mesh_builds(),
         terrainBusy: wasm.loomis_editor_debug_terrain_busy() !== 0,
+        sdfChunks: wasm.loomis_editor_debug_sdf_chunks_drawn(),
+        sdfResident: wasm.loomis_editor_debug_sdf_chunks_resident(),
+        sdfTriangles: wasm.loomis_editor_debug_sdf_triangles(),
+        sdfResidentLods: [
+          wasm.loomis_editor_debug_sdf_resident_lod(0),
+          wasm.loomis_editor_debug_sdf_resident_lod(1),
+          wasm.loomis_editor_debug_sdf_resident_lod(2),
+        ],
+        sdfBuilds: wasm.loomis_editor_debug_sdf_mesh_builds(),
+        sdfBusy: wasm.loomis_editor_debug_sdf_busy() !== 0,
         textInputActive: wasm.loomis_editor_debug_text_input_active() !== 0,
         dpr: currentDpr(),
         folder: projectDirectoryName,

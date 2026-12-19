@@ -603,6 +603,37 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
     try smokeExpect(!runtime.debugTerrainBusy(), "smoke: terrain rebuild settles");
     try smokeExpect(runtime.debugTerrainMeshBuilds() > terrain_builds_before, "smoke: terrain parameter edit rebuilds resident chunks");
     try smokeExpect(runtime.debugTerrainChunksDrawn() > 0, "smoke: rebuilt terrain still renders");
+
+    // Optional SDF solid: Surface Nets chunks only exist once an entity has render.Sdf3D.
+    try smokeExpect(runtime.debugSdfChunksResident() == 0, "smoke: no sdf geometry before component exists");
+    try smokeClickId(runtime, "btn-add-sdf");
+    _ = runtime.frame(0);
+    try smokeExpect(runtime.debugSdfBusy(), "smoke: adding sdf schedules surface-nets jobs");
+    var sdf_frames: usize = 0;
+    while (runtime.debugSdfBusy() and sdf_frames < 1200) : (sdf_frames += 1) {
+        _ = runtime.frame(0);
+    }
+    try smokeExpect(!runtime.debugSdfBusy(), "smoke: sdf streaming settles under budgets");
+    try smokeExpect(runtime.debugSdfChunksDrawn() > 0, "smoke: sdf chunks render");
+    try smokeExpect(runtime.debugSdfTriangles() > 100, "smoke: sdf draws surface-nets triangles");
+    try smokeExpect(runtime.debugSdfChunksResident() > 0, "smoke: sdf window holds resident chunks");
+    try smokeExpect(runtime.debugSdfResidentLod(0) + runtime.debugSdfResidentLod(1) + runtime.debugSdfResidentLod(2) > 0, "smoke: sdf chunks report LOD rings");
+    try smokeClickId(runtime, "tab-inspector");
+    _ = runtime.frame(0);
+    try smokeExpect(runtime.debugUiRect("inp-sdf-operand-size") != null, "smoke: sdf component inspector visible");
+    const sdf_builds_before = runtime.debugSdfMeshBuilds();
+    try smokeClickId(runtime, "inp-sdf-operand-size");
+    smokeSelectAllAndType(runtime, "1.5");
+    _ = runtime.frame(0);
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Updated sdf.operand_size") != null, "smoke: sdf parameter edit commits");
+    try smokeExpect(runtime.debugSdfBusy(), "smoke: sdf parameter edit schedules rebuild");
+    sdf_frames = 0;
+    while (runtime.debugSdfBusy() and sdf_frames < 1200) : (sdf_frames += 1) {
+        _ = runtime.frame(0);
+    }
+    try smokeExpect(!runtime.debugSdfBusy(), "smoke: sdf rebuild settles");
+    try smokeExpect(runtime.debugSdfMeshBuilds() > sdf_builds_before, "smoke: sdf parameter edit rebuilds resident chunks");
+    try smokeExpect(runtime.debugSdfChunksDrawn() > 0, "smoke: rebuilt sdf still renders");
 }
 
 pub fn main(init: std.process.Init) !void {

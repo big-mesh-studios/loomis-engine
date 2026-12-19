@@ -694,8 +694,14 @@ Progress: the first component-gated heightfield terrain slice is implemented in
 `render.Terrain3D` stream chunk meshes with constant world extents across three distance LOD
 bands, budgeted cooperative mesh jobs and GPU uploads, generation-based cancellation on
 parameter/band changes, skirt seams, GPU mesh eviction/deletion, and editor `+ Terrain` creation
-with undoable component-field edits. The remaining Phase 6 geometry (tilemaps, voxel/SDF
-volumes, Surface Nets, padding/CSG, native worker threads) is still pending.
+with undoable component-field edits. The SDF slice is implemented in `src/world/surface_nets.zig`,
+`src/world/sdf.zig`, and `src/render/sdf_renderer.zig`: `render.Sdf3D` entities stream bounded
+Surface Nets chunks with sphere/box primitives, union/subtract/intersect CSG, inline anchored CSG
+edits, low-padding cell ownership for seamless same-LOD boundaries, coarse-cell overlap across
+finer neighbours, optional QEF placement plus sharp-normal splitting, distance LOD bands,
+generation cancellation, upload budgets, GPU mesh eviction, and editor `+ SDF` creation/field
+editing. The remaining Phase 6 geometry (dual-grid tilemaps, voxel volumes, terrain height
+edits, additional SDF primitives, native worker threads) is still pending.
 
 **Gate:** representative voxel and SDF scenes from the references run, remain editable
 while procedural parameters change, and meet measured frame/load budgets on both targets.

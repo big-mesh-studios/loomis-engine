@@ -14,6 +14,7 @@ const types = @import("types.zig");
 const components = @import("components.zig");
 const mesh_data = @import("mesh.zig");
 const terrain_renderer = @import("terrain_renderer.zig");
+const sdf_renderer = @import("sdf_renderer.zig");
 const MeshData = mesh_data.MeshData;
 
 const Allocator = std.mem.Allocator;
@@ -133,6 +134,11 @@ pub const RenderStats = struct {
     terrain_triangles: u32 = 0,
     terrain_lods: [3]u32 = .{ 0, 0, 0 },
     terrain_resident_lods: [3]u32 = .{ 0, 0, 0 },
+    sdf_chunks_resident: u32 = 0,
+    sdf_chunks_drawn: u32 = 0,
+    sdf_triangles: u32 = 0,
+    sdf_lods: [3]u32 = .{ 0, 0, 0 },
+    sdf_resident_lods: [3]u32 = .{ 0, 0, 0 },
 };
 
 pub const Frustum = struct {
@@ -204,6 +210,7 @@ pub const SceneRenderer = struct {
     scratch: ArrayList(Vertex) = .empty,
     stats: RenderStats = .{},
     terrain: terrain_renderer.TerrainRenderer,
+    sdf: sdf_renderer.SdfRenderer,
 
     pub fn init(allocator: Allocator, renderer: *rhi.Renderer, assets: *const RenderAssets) SceneRenderer {
         return .{
@@ -211,10 +218,12 @@ pub const SceneRenderer = struct {
             .renderer = renderer,
             .assets = assets,
             .terrain = terrain_renderer.TerrainRenderer.init(allocator, renderer),
+            .sdf = sdf_renderer.SdfRenderer.init(allocator, renderer),
         };
     }
 
     pub fn deinit(self: *SceneRenderer) void {
+        self.sdf.deinit();
         self.terrain.deinit();
         self.scratch.deinit(self.allocator);
         self.* = undefined;
@@ -222,6 +231,10 @@ pub const SceneRenderer = struct {
 
     pub fn terrainBusy(self: *const SceneRenderer) bool {
         return self.terrain.busy();
+    }
+
+    pub fn sdfBusy(self: *const SceneRenderer) bool {
+        return self.sdf.busy();
     }
 
     pub fn renderCamera(
@@ -391,6 +404,14 @@ pub const SceneRenderer = struct {
         self.stats.terrain_lods = self.terrain.stats.lod_drawn;
         self.stats.terrain_resident_lods = self.terrain.stats.lod_resident;
         self.stats.draw_calls += self.terrain.stats.chunks_drawn;
+
+        self.sdf.render(world, camera, view_projection, &frustum.planes);
+        self.stats.sdf_chunks_resident = self.sdf.stats.chunks_resident;
+        self.stats.sdf_chunks_drawn = self.sdf.stats.chunks_drawn;
+        self.stats.sdf_triangles = self.sdf.stats.triangles_drawn;
+        self.stats.sdf_lods = self.sdf.stats.lod_drawn;
+        self.stats.sdf_resident_lods = self.sdf.stats.lod_resident;
+        self.stats.draw_calls += self.sdf.stats.chunks_drawn;
     }
 
     fn flush(self: *SceneRenderer, texture: TextureHandle, view_projection: math.Mat4, use_depth: bool) void {

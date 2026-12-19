@@ -376,6 +376,8 @@ button:disabled, button.disabled {
 }
 .hidden { display: none; }
 #pane-model.hidden { display: none; }
+#pane-terrain.hidden { display: none; }
+#pane-sdf.hidden { display: none; }
 .panel-body.compact {
   flex: 0 0 auto;
   max-height: 150dp;
@@ -656,6 +658,7 @@ body.mobile .bar { margin-bottom: 16dp; }
       <div class="panel-actions">
         <button id="btn-add-cube">+ Cube</button>
         <button id="btn-add-terrain">+ Terrain</button>
+        <button id="btn-add-sdf">+ SDF</button>
         <button id="btn-delete-node" class="danger">Delete</button>
       </div>
     </aside>
@@ -777,6 +780,62 @@ body.mobile .bar { margin-bottom: 16dp; }
               <input id="inp-terrain-chunk" type="text" class="field-input" value="32"/>
             </div>
             <div class="muted">Chunked heightfield with full / coarse / far LOD rings; edits rebuild resident chunks with undo.</div>
+          </div>
+          <div id="pane-sdf" class="bar hidden">
+            <span class="bar-label">SDF COMPONENT</span>
+            <div class="field-row">
+              <span class="field-label">Base (0s/1b)</span>
+              <input id="inp-sdf-base-shape" type="text" class="field-input" value="1"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Base Size</span>
+              <input id="inp-sdf-base-size" type="text" class="field-input" value="2.00"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Base X / Y / Z</span>
+              <div class="vec-row">
+                <div class="vec-cell"><input id="inp-sdf-base-x" type="text" class="field-input" value="0.00"/></div>
+                <div class="vec-cell"><input id="inp-sdf-base-y" type="text" class="field-input" value="2.00"/></div>
+                <div class="vec-cell"><input id="inp-sdf-base-z" type="text" class="field-input" value="0.00"/></div>
+              </div>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Op Shape (0s/1b/2-) </span>
+              <input id="inp-sdf-operand-shape" type="text" class="field-input" value="0"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Op (0u/1-/2i)</span>
+              <input id="inp-sdf-operand-op" type="text" class="field-input" value="1"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Op Size</span>
+              <input id="inp-sdf-operand-size" type="text" class="field-input" value="1.25"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Op X / Y / Z</span>
+              <div class="vec-row">
+                <div class="vec-cell"><input id="inp-sdf-operand-x" type="text" class="field-input" value="0.80"/></div>
+                <div class="vec-cell"><input id="inp-sdf-operand-y" type="text" class="field-input" value="2.60"/></div>
+                <div class="vec-cell"><input id="inp-sdf-operand-z" type="text" class="field-input" value="0.80"/></div>
+              </div>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Cell Size</span>
+              <input id="inp-sdf-cell-size" type="text" class="field-input" value="0.50"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Chunk Cells</span>
+              <input id="inp-sdf-chunk-cells" type="text" class="field-input" value="16"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">View Radius</span>
+              <input id="inp-sdf-radius" type="text" class="field-input" value="3"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Sharp Edges</span>
+              <input id="inp-sdf-sharp" type="text" class="field-input" value="1"/>
+            </div>
+            <div class="muted">Chunked signed-distance solid with Surface Nets, CSG operand, distance LODs, QEF sharp edges, and budgeted streaming.</div>
           </div>
           <div class="bar">
             <span class="bar-label">TRANSFORM</span>
@@ -942,6 +1001,8 @@ enum CommandKind {
     SET_MODEL_PARAM = 42,
     ADD_TERRAIN = 43,
     SET_TERRAIN_FIELD = 44,
+    ADD_SDF = 45,
+    SET_SDF_FIELD = 46,
 };
 
 struct NodeRow {
@@ -1086,6 +1147,22 @@ struct UiState {
     double terrain_seed = 1337.0;
     double terrain_view_radius = 4.0;
     double terrain_chunk_size = 32.0;
+    bool has_sdf = false;
+    double sdf_base_shape = 1.0;
+    double sdf_base_size = 2.0;
+    double sdf_base_x = 0.0;
+    double sdf_base_y = 2.0;
+    double sdf_base_z = 0.0;
+    double sdf_operand_shape = 0.0;
+    double sdf_operand_op = 1.0;
+    double sdf_operand_size = 1.25;
+    double sdf_operand_x = 0.8;
+    double sdf_operand_y = 2.6;
+    double sdf_operand_z = 0.8;
+    double sdf_cell_size = 0.5;
+    double sdf_chunk_cells = 16.0;
+    double sdf_view_radius = 3.0;
+    double sdf_sharp_edges = 1.0;
 
     std::vector<DefinitionRow> definitions;
     bool has_model = false;
@@ -1363,6 +1440,7 @@ std::string kindLabel(int kind) {
     case 8: return "Tilemap";
     case 9: return "Prop";
     case 10: return "Terrain";
+    case 11: return "SDF";
     default: return "Node";
     }
 }
@@ -1378,7 +1456,8 @@ std::string kindClass(int kind) {
     case 1:
     case 8:
     case 9:
-    case 10: return "box";
+    case 10:
+    case 11: return "box";
     default: return "prop";
     }
 }
@@ -1810,6 +1889,22 @@ void applyModelToUi() {
     setInputValue("inp-terrain-seed", formatNumber(g_ui.terrain_seed, 0));
     setInputValue("inp-terrain-radius", formatNumber(g_ui.terrain_view_radius, 0));
     setInputValue("inp-terrain-chunk", formatNumber(g_ui.terrain_chunk_size, 1));
+    if (Rml::Element* pane = byId("pane-sdf")) pane->SetClass("hidden", !g_ui.has_sdf);
+    setInputValue("inp-sdf-base-shape", formatNumber(g_ui.sdf_base_shape, 0));
+    setInputValue("inp-sdf-base-size", formatNumber(g_ui.sdf_base_size, 2));
+    setInputValue("inp-sdf-base-x", formatNumber(g_ui.sdf_base_x, 2));
+    setInputValue("inp-sdf-base-y", formatNumber(g_ui.sdf_base_y, 2));
+    setInputValue("inp-sdf-base-z", formatNumber(g_ui.sdf_base_z, 2));
+    setInputValue("inp-sdf-operand-shape", formatNumber(g_ui.sdf_operand_shape, 0));
+    setInputValue("inp-sdf-operand-op", formatNumber(g_ui.sdf_operand_op, 0));
+    setInputValue("inp-sdf-operand-size", formatNumber(g_ui.sdf_operand_size, 2));
+    setInputValue("inp-sdf-operand-x", formatNumber(g_ui.sdf_operand_x, 2));
+    setInputValue("inp-sdf-operand-y", formatNumber(g_ui.sdf_operand_y, 2));
+    setInputValue("inp-sdf-operand-z", formatNumber(g_ui.sdf_operand_z, 2));
+    setInputValue("inp-sdf-cell-size", formatNumber(g_ui.sdf_cell_size, 2));
+    setInputValue("inp-sdf-chunk-cells", formatNumber(g_ui.sdf_chunk_cells, 0));
+    setInputValue("inp-sdf-radius", formatNumber(g_ui.sdf_view_radius, 0));
+    setInputValue("inp-sdf-sharp", formatNumber(g_ui.sdf_sharp_edges, 0));
     if (Rml::Element* element = byId("model-name")) element->SetInnerRML(escapeRml(g_ui.has_model ? ("Definition: " + g_ui.model_name) : ""));
     if (Rml::Element* element = byId("model-info")) element->SetInnerRML(escapeRml(g_ui.model_info));
     if (Rml::Element* element = byId("model-overrides")) element->SetInnerRML(escapeRml(g_ui.model_overrides));
@@ -1915,6 +2010,7 @@ void bindListeners() {
 
     addListenerById("btn-add-cube", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_NODE); });
     addListenerById("btn-add-terrain", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_TERRAIN); });
+    addListenerById("btn-add-sdf", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_SDF); });
     addListenerById("btn-delete-node", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REMOVE_NODE); });
     addListenerById("btn-apply", Rml::EventId::Click, [](Rml::Event&) { queueTransformFromFields(); });
     addListenerById("btn-reset", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RESET_TRANSFORM); });
@@ -1964,6 +2060,30 @@ void bindListeners() {
         addTextCommitListeners(id, [id, field]() {
             auto* input = inputById(id);
             if (input) pushCommand(SET_TERRAIN_FIELD, field, 0, 0, 0, 0, 0, 0, 0, 0, input->GetValue().c_str());
+        });
+    }
+    for (const auto& entry : std::initializer_list<std::pair<const char*, int>>{
+             {"inp-sdf-base-shape", 0},
+             {"inp-sdf-base-size", 1},
+             {"inp-sdf-base-x", 2},
+             {"inp-sdf-base-y", 3},
+             {"inp-sdf-base-z", 4},
+             {"inp-sdf-operand-shape", 5},
+             {"inp-sdf-operand-op", 6},
+             {"inp-sdf-operand-size", 7},
+             {"inp-sdf-operand-x", 8},
+             {"inp-sdf-operand-y", 9},
+             {"inp-sdf-operand-z", 10},
+             {"inp-sdf-cell-size", 11},
+             {"inp-sdf-radius", 12},
+             {"inp-sdf-chunk-cells", 13},
+             {"inp-sdf-sharp", 14},
+         }) {
+        const char* id = entry.first;
+        const int field = entry.second;
+        addTextCommitListeners(id, [id, field]() {
+            auto* input = inputById(id);
+            if (input) pushCommand(SET_SDF_FIELD, field, 0, 0, 0, 0, 0, 0, 0, 0, input->GetValue().c_str());
         });
     }
     addListenerById("inp-visible", Rml::EventId::Change, [](Rml::Event& event) {
@@ -2445,6 +2565,30 @@ void loomis_ui_set_terrain(int visible, double amplitude, double frequency, doub
     g_ui.terrain_seed = seed;
     g_ui.terrain_view_radius = view_radius;
     g_ui.terrain_chunk_size = chunk_size;
+}
+
+void loomis_ui_set_sdf(
+    int visible,
+    double base_shape, double base_size, double base_x, double base_y, double base_z,
+    double operand_shape, double operand_op, double operand_size,
+    double operand_x, double operand_y, double operand_z,
+    double cell_size, double view_radius, double chunk_cells, double sharp_edges) {
+    g_ui.has_sdf = visible != 0;
+    g_ui.sdf_base_shape = base_shape;
+    g_ui.sdf_base_size = base_size;
+    g_ui.sdf_base_x = base_x;
+    g_ui.sdf_base_y = base_y;
+    g_ui.sdf_base_z = base_z;
+    g_ui.sdf_operand_shape = operand_shape;
+    g_ui.sdf_operand_op = operand_op;
+    g_ui.sdf_operand_size = operand_size;
+    g_ui.sdf_operand_x = operand_x;
+    g_ui.sdf_operand_y = operand_y;
+    g_ui.sdf_operand_z = operand_z;
+    g_ui.sdf_cell_size = cell_size;
+    g_ui.sdf_view_radius = view_radius;
+    g_ui.sdf_chunk_cells = chunk_cells;
+    g_ui.sdf_sharp_edges = sharp_edges;
 }
 
 void loomis_ui_set_selection(
