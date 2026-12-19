@@ -138,7 +138,10 @@ pub const Column = struct {
         }
         const new_words = std.math.mul(usize, new_capacity, self.word_count) catch return error.OutOfMemory;
         const new_data = try allocator.alloc(u128, new_words);
-        if (self.data.len != 0) allocator.free(self.data);
+        if (self.data.len != 0) {
+            @memcpy(new_data[0..self.data.len], self.data);
+            allocator.free(self.data);
+        }
         self.data = new_data;
     }
 
@@ -1031,4 +1034,29 @@ test "recursive despawn removes descendants before their parents" {
     try world.setParent(other, root);
     try world.despawnRecursive(root);
     try testing.expectEqual(@as(usize, 0), world.entityCount());
+}
+
+test "component column growth preserves values beyond the initial capacity" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    _ = try world.registerComponent(Position, "test.Position");
+    var entities: [12]Entity = undefined;
+    for (&entities, 0..) |*entity, index| {
+        entity.* = try world.spawn();
+        try world.set(entity.*, Position{ .x = @floatFromInt(index), .y = @floatFromInt(index * 2) });
+    }
+    for (entities, 0..) |entity, index| {
+        const position = world.get(entity, Position).?;
+        try testing.expectEqual(@as(f32, @floatFromInt(index)), position.x);
+        try testing.expectEqual(@as(f32, @floatFromInt(index * 2)), position.y);
+    }
+    // Remove an early element after multiple growths and ensure swap-removal keeps all others.
+    try testing.expect(try world.remove(entities[1], Position));
+    for (entities, 0..) |entity, index| {
+        if (index == 1) {
+            try testing.expect(world.get(entity, Position) == null);
+        } else {
+            try testing.expectEqual(@as(f32, @floatFromInt(index)), world.get(entity, Position).?.x);
+        }
+    }
 }
