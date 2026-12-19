@@ -102,12 +102,21 @@ pub const Transform = struct {
 /// A node returned by a generator. `key` is a semantic segment ("door", "walls/front" is
 /// represented as nested keys "walls" then "front"), never an array position. The root node
 /// uses an empty key.
+pub const NestedInstance = struct {
+    definition_name: []const u8,
+    assignments: []const ParamAssignment = &.{},
+};
+
 pub const GeneratedNode = struct {
     key: []const u8,
     local: Transform = .{},
     material: []const u8 = "default",
     visible: bool = true,
     children: []const GeneratedNode = &.{},
+    /// When present, this node is also an instance of another definition. The nested
+    /// generator's root is treated as the instance node itself (its children and transforms
+    /// are generated under this path); its children are expanded under this node's path.
+    instance: ?NestedInstance = null,
 };
 
 pub const GenerateFn = *const fn (Allocator, Params) anyerror!GeneratedNode;
@@ -331,6 +340,7 @@ pub const ResolvedScene = struct {
 
 const BuildContext = struct {
     allocator: Allocator,
+    definitions: []const Definition,
     instance: *const Instance,
     override_consumed: std.StringHashMapUnmanaged(void) = .empty,
     nodes: std.ArrayListUnmanaged(ResolvedNode) = .empty,
@@ -358,9 +368,10 @@ pub fn expand(
 
         var context = BuildContext{
             .allocator = allocator,
+            .definitions = definitions,
             .instance = instance,
         };
-        try emitGenerated(&context, &generated, "", null, false, true);
+        try emitGenerated(&context, &generated, "", null, false, true, 0);
         try nodes.appendSlice(allocator, context.nodes.items);
 
         // Any stored override that never matched a generated path is retained in the
@@ -397,7 +408,9 @@ fn emitGenerated(
     parent_id: ?Id,
     removed_by_ancestor: bool,
     is_root: bool,
+    depth: usize,
 ) !void {
+    if (depth > 32) return error.ModelRecursionTooDeep;
     const allocator = context.allocator;
     const path = if (is_root)
         try allocator.dupe(u8, "")
@@ -448,8 +461,26 @@ fn emitGenerated(
         .overridden = overridden,
     });
 
+    if (generated.instance) |nested| {
+        const nested_definition = findDefinition(context.definitions, nested.definition_name) orelse return error.UnknownDefinition;
+        const nested_values = try allocator.alloc(ParamValue, nested_definition.specs.len);
+        for (nested_definition.specs, 0..) |spec, index| nested_values[index] = spec.default;
+        for (nested.assignments) |assignment| {
+            const index = findSpec(nested_definition.specs, assignment.name) orelse return error.UnknownParameter;
+            if (!valueMatchesKind(nested_definition.specs[index].kind, assignment.value)) return error.InvalidParameterType;
+            nested_values[index] = assignment.value;
+        }
+        const nested_tree = try nested_definition.generate(allocator, .{
+            .specs = nested_definition.specs,
+            .values = nested_values,
+        });
+        for (nested_tree.children) |*child| {
+            try emitGenerated(context, child, path, node_id, removed, false, depth + 1);
+        }
+    }
+
     for (generated.children) |*child| {
-        try emitGenerated(context, child, path, node_id, removed, false);
+        try emitGenerated(context, child, path, node_id, removed, false, depth + 1);
     }
 }
 
@@ -681,4 +712,98 @@ test "document validates parameter names, types, duplicate instances, and overri
     try testing.expectError(error.InvalidOverride, document.setOverride(shed_id, "/floor", .{ .removed = true }));
     try testing.expectError(error.InstanceNotFound, document.setOverride(Id.zero, "floor", .{}));
     try testing.expect(try document.clearOverride(shed_id, "missing") == false);
+}
+
+const lamp_specs = [_]ParamSpec{
+    .{ .name = "brightness", .kind = .float, .default = .{ .float = 1.0 } },
+};
+
+fn lampGenerator(allocator: Allocator, params: Params) anyerror!GeneratedNode {
+    const brightness: f32 = @floatCast(params.float("brightness"));
+    const bulb = GeneratedNode{
+        .key = "bulb",
+        .local = .{ .scale = .{ brightness, brightness, brightness } },
+        .material = "warm-glass",
+    };
+    const children = try allocator.dupe(GeneratedNode, &.{bulb});
+    return .{ .key = "", .children = children };
+}
+
+const lamp_definition = Definition{
+    .name = "lamp",
+    .specs = &lamp_specs,
+    .generate = lampGenerator,
+};
+
+fn lampHostGenerator(allocator: Allocator, _: Params) anyerror!GeneratedNode {
+    const lamp_assignments = try allocator.dupe(ParamAssignment, &.{
+        .{ .name = "brightness", .value = .{ .float = 2.0 } },
+    });
+    const lamp = GeneratedNode{
+        .key = "lamp",
+        .instance = .{ .definition_name = "lamp", .assignments = lamp_assignments },
+    };
+    const root = GeneratedNode{ .key = "fixture", .material = "metal" };
+    const children = try allocator.dupe(GeneratedNode, &.{lamp});
+    return .{ .key = "", .children = children, .instance = null, .material = root.material };
+}
+
+const host_specs = [_]ParamSpec{
+    .{ .name = "enabled", .kind = .boolean, .default = .{ .boolean = true } },
+};
+
+fn lampOptionalGenerator(allocator: Allocator, params: Params) anyerror!GeneratedNode {
+    const lamp_assignments = try allocator.dupe(ParamAssignment, &.{
+        .{ .name = "brightness", .value = .{ .float = 3.0 } },
+    });
+    if (params.boolean("enabled")) {
+        const lamp = GeneratedNode{
+            .key = "lamp",
+            .material = "metal",
+            .instance = .{ .definition_name = "lamp", .assignments = lamp_assignments },
+        };
+        const children = try allocator.dupe(GeneratedNode, &.{lamp});
+        return .{ .key = "", .children = children };
+    }
+    return .{ .key = "", .children = &.{} };
+}
+
+const host_definition = Definition{
+    .name = "lamp-host",
+    .specs = &host_specs,
+    .generate = lampOptionalGenerator,
+};
+
+const nested_definitions = [_]Definition{ lamp_definition, host_definition };
+
+test "nested instances expand under stable parent paths and overrides replay" {
+    const host_id = Id.fromWords(101, 202);
+    var document = Document.init(testing.allocator);
+    defer document.deinit();
+    try document.addInstance(host_id, &host_definition, &.{});
+    try document.setOverride(host_id, "lamp/bulb", .{ .material = "blue-glass" });
+
+    var scene = try expand(testing.allocator, &document, &nested_definitions);
+    defer scene.deinit();
+    const lamp = scene.find(host_id, "lamp").?;
+    const bulb = scene.find(host_id, "lamp/bulb").?;
+    try testing.expectEqualStrings("metal", lamp.material);
+    try testing.expect(!lamp.id.isZero());
+    try testing.expectEqual(lamp.id, bulb.parent.?);
+    try testing.expectEqualStrings("blue-glass", bulb.material);
+    try testing.expectEqual(@as(f32, 3.0), bulb.local.scale[0]);
+    try testing.expectEqual(@as(usize, 0), scene.diagnostics.len);
+
+    // Parent parameter changes leave the nested override intact.
+    try document.setParam(host_id, &host_definition, "enabled", .{ .boolean = false });
+    var without_lamp = try expand(testing.allocator, &document, &nested_definitions);
+    defer without_lamp.deinit();
+    try testing.expect(without_lamp.find(host_id, "lamp") == null);
+    try testing.expectEqual(@as(usize, 1), without_lamp.diagnostics.len);
+    try testing.expectEqualStrings("lamp/bulb", without_lamp.diagnostics[0].path);
+
+    try document.setParam(host_id, &host_definition, "enabled", .{ .boolean = true });
+    var returned = try expand(testing.allocator, &document, &nested_definitions);
+    defer returned.deinit();
+    try testing.expectEqualStrings("blue-glass", returned.find(host_id, "lamp/bulb").?.material);
 }
