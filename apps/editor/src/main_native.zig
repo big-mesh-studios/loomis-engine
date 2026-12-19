@@ -469,6 +469,85 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
     try smokeClickId(runtime, "inp-name");
     smokeSelectAllAndType(runtime, "Jelly Mobile");
     try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Jelly Mobile"), "smoke: mobile inspector edit commits");
+
+    // Desktop panel resize/dock and virtualized scene list.
+    runtime.resize(1280, 800);
+    _ = runtime.frame(0);
+    _ = runtime.frame(0);
+    try smokeExpect(!runtime.debugMobile(), "smoke: desktop layout restored for panel tests");
+    const scene_before = runtime.debugUiRect("scene-panel") orelse return error.SmokeMissingElement;
+    const split_scene = runtime.debugUiRect("split-scene") orelse return error.SmokeMissingElement;
+    const split_x: f32 = @as(f32, @floatFromInt(split_scene[0] + @divTrunc(split_scene[2], 2)));
+    const split_y: f32 = @as(f32, @floatFromInt(split_scene[1] + @divTrunc(split_scene[3], 2)));
+    runtime.pointerMove(split_x, split_y);
+    _ = runtime.frame(0);
+    runtime.pointerDown(split_x, split_y, 0);
+    _ = runtime.frame(0);
+    runtime.pointerMove(split_x + 48.0, split_y);
+    _ = runtime.frame(0);
+    runtime.pointerUp(split_x + 48.0, split_y, 0);
+    _ = runtime.frame(0);
+    _ = runtime.frame(0);
+    const scene_after = runtime.debugUiRect("scene-panel") orelse return error.SmokeMissingElement;
+    try smokeExpect(scene_after[2] >= scene_before[2] + 36, "smoke: dragging scene splitter resizes scene panel");
+    try smokeClickId(runtime, "btn-dock-side");
+    _ = runtime.frame(0);
+    const side_docked_left = runtime.debugUiRect("side-panel") orelse return error.SmokeMissingElement;
+    const scene_docked_left = runtime.debugUiRect("scene-panel") orelse return error.SmokeMissingElement;
+    try smokeExpect(side_docked_left[0] < scene_docked_left[0], "smoke: dock side panel left reorders workspace");
+    try smokeClickId(runtime, "btn-dock-side");
+    _ = runtime.frame(0);
+    const side_docked_right = runtime.debugUiRect("side-panel") orelse return error.SmokeMissingElement;
+    const scene_docked_right = runtime.debugUiRect("scene-panel") orelse return error.SmokeMissingElement;
+    try smokeExpect(side_docked_right[0] > scene_docked_right[0], "smoke: dock side panel returns to the right");
+    try smokeClickId(runtime, "tab-tools");
+    try smokeClickId(runtime, "btn-reset-layout");
+    _ = runtime.frame(0);
+    const scene_reset = runtime.debugUiRect("scene-panel") orelse return error.SmokeMissingElement;
+    try smokeExpect(@abs(scene_reset[2] - 240) <= 4, "smoke: reset panels restores default widths");
+
+    const nodes_before = runtime.debugNodeCount();
+    const added_nodes = runtime.debugAddNodes(140);
+    try smokeExpect(added_nodes == 140 and runtime.debugNodeCount() == nodes_before + 140, "smoke: large scene nodes added for virtualization test");
+    _ = runtime.frame(0);
+    _ = runtime.frame(0);
+    const virtual_children = runtime.debugUiChildCount("scene-list");
+    try smokeExpect(virtual_children > 0 and virtual_children < 60, "smoke: scene list virtualizes large scene");
+    try smokeExpect(runtime.debugUiRect("node-row-0") != null, "smoke: virtualized scene list renders initial rows");
+    const list_rect = runtime.debugUiRect("scene-list") orelse return error.SmokeMissingElement;
+    const list_x: f32 = @as(f32, @floatFromInt(list_rect[0] + @divTrunc(list_rect[2], 2)));
+    const list_y: f32 = @as(f32, @floatFromInt(list_rect[1] + @divTrunc(list_rect[3], 2)));
+    runtime.pointerMove(list_x, list_y);
+    _ = runtime.frame(0);
+    runtime.wheel(0, 100);
+    _ = runtime.frame(0);
+    _ = runtime.frame(0);
+    try smokeExpect(runtime.debugUiRect("node-row-0") == null, "smoke: scrolling scene list updates virtual window");
+    try smokeExpect(runtime.debugUiChildCount("scene-list") < 60, "smoke: scrolled scene list stays virtualized");
+    var visible_later_index: i32 = -1;
+    var visible_later_rect: [4]i32 = .{ 0, 0, 0, 0 };
+    var candidate: i32 = 1;
+    while (candidate < runtime.debugNodeCount()) : (candidate += 1) {
+        var row_id_buffer: [32]u8 = undefined;
+        const row_id = std.fmt.bufPrint(&row_id_buffer, "node-row-{d}", .{candidate}) catch "";
+        if (runtime.debugUiRect(row_id)) |rect| {
+            const center_x = rect[0] + @divTrunc(rect[2], 2);
+            const center_y = rect[1] + @divTrunc(rect[3], 2);
+            if (center_x >= list_rect[0] and center_x <= list_rect[0] + list_rect[2] and
+                center_y >= list_rect[1] and center_y <= list_rect[1] + list_rect[3])
+            {
+                visible_later_index = candidate;
+                visible_later_rect = rect;
+                break;
+            }
+        }
+    }
+    try smokeExpect(visible_later_index > 0, "smoke: scrolling scene list renders later virtual rows");
+    const later_x: f32 = @as(f32, @floatFromInt(visible_later_rect[0] + @divTrunc(visible_later_rect[2], 2)));
+    const later_y: f32 = @as(f32, @floatFromInt(visible_later_rect[1] + @divTrunc(visible_later_rect[3], 2)));
+    smokeClick(runtime, later_x, later_y);
+    _ = runtime.frame(0);
+    try smokeExpect(runtime.debugSelectedIndex() == visible_later_index, "smoke: selecting a virtualized row works");
 }
 
 pub fn main(init: std.process.Init) !void {

@@ -442,6 +442,10 @@
       rml._loomis_ui_set_layout(tool, gizmo, panel, mobilePanel, drawerOpen, mobile);
     },
 
+    loomis_ui_set_panel_layout(leftWidth, rightWidth, sideDock) {
+      rml._loomis_ui_set_panel_layout(leftWidth, rightWidth, sideDock);
+    },
+
     loomis_ui_clear_nodes() {
       rml._loomis_ui_clear_nodes();
     },
@@ -582,6 +586,29 @@
       } finally {
         rml._free(buffer);
       }
+    },
+
+    loomis_ui_element_rect(pointer, length, outX, outY, outWidth, outHeight) {
+      return withRmlString(pointer, length, (buffer, len) => {
+        const out = rml._malloc(16);
+        if (!out) return 0;
+        try {
+          const ok = rml._loomis_ui_element_rect(buffer, len, out, out + 4, out + 8, out + 12);
+          if (!ok) return 0;
+          const values = new Int32Array(rml.HEAP32.buffer, out, 4);
+          new Int32Array(memory.buffer, outX, 1)[0] = values[0];
+          new Int32Array(memory.buffer, outY, 1)[0] = values[1];
+          new Int32Array(memory.buffer, outWidth, 1)[0] = values[2];
+          new Int32Array(memory.buffer, outHeight, 1)[0] = values[3];
+          return 1;
+        } finally {
+          rml._free(out);
+        }
+      });
+    },
+
+    loomis_ui_element_child_count(pointer, length) {
+      return withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_element_child_count(buffer, len));
     },
 
     loomis_ui_poll_command() {
@@ -2481,6 +2508,24 @@
         if (!length) return "";
         const bytesCopy = new Uint8Array(rml.HEAPU8.slice(pointer, pointer + length));
         return new TextDecoder().decode(bytesCopy);
+      } finally {
+        rml._free(pointer);
+      }
+    },
+    addNodes(count) {
+      if (!ready || !wasm) return 0;
+      const added = wasm.loomis_editor_debug_add_nodes(count);
+      requestFrame();
+      return added;
+    },
+    childCount(id) {
+      if (!ready || !rml) return 0;
+      const encoded = encoder.encode(id);
+      const pointer = rml._malloc(Math.max(encoded.length, 1));
+      if (!pointer) return 0;
+      try {
+        if (encoded.length > 0) rml.HEAPU8.set(encoded, pointer);
+        return rml._loomis_ui_element_child_count(pointer, encoded.length);
       } finally {
         rml._free(pointer);
       }

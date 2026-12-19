@@ -20,6 +20,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -171,6 +172,20 @@ button:disabled, button.disabled {
   flex: 0 0 340dp;
   border-left: 1dp #263143;
 }
+#side-panel.docked-left {
+  border-left-width: 0;
+  border-right: 1dp #263143;
+}
+.splitter {
+  flex: 0 0 5dp;
+  width: 5dp;
+  background-color: #162030;
+  border-left: 1dp #0a1019;
+  border-right: 1dp #263143;
+  box-sizing: border-box;
+  cursor: pointer;
+}
+.splitter:hover, .splitter.dragging { background-color: #3b6a80; }
 #viewport {
   position: relative;
   flex: 1;
@@ -270,6 +285,17 @@ button:disabled, button.disabled {
   padding: 10dp;
   box-sizing: border-box;
 }
+.panel-body.scene-list-host {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.virtual-list { overflow-y: auto; min-height: 0; }
+.virtual-spacer { display: block; width: 100%; }
+#scene-list { flex: 1; min-height: 0; }
+.scene-list-host .hint { flex: none; }
+#definition-list { max-height: 132dp; overflow-y: auto; }
+#script-list { max-height: 150dp; overflow-y: auto; margin-bottom: 8dp; }
 .panel-actions {
   display: flex;
   flex-direction: row;
@@ -354,6 +380,7 @@ button:disabled, button.disabled {
   max-height: 150dp;
   padding: 8dp 10dp;
   border-top: 1dp #1d293b;
+  overflow: hidden;
 }
 .pane { display: none; }
 body.tab-tools #pane-tools { display: block; }
@@ -571,6 +598,7 @@ body.mobile #scene-panel, body.mobile #side-panel {
   z-index: 10;
 }
 body.mobile #side-tabs { display: none; }
+body.mobile .splitter { display: none; }
 body.mobile.drawer-open #mobile-tabs { display: flex; }
 body.mobile.drawer-open.mp-scene #scene-panel { display: flex; }
 body.mobile.drawer-open.mp-tools #side-panel,
@@ -597,6 +625,7 @@ body.mobile .bar { margin-bottom: 16dp; }
     <div id="top-title">LOOMIS EDITOR</div>
     <div id="top-subtitle" class="only-desktop">project</div>
     <div id="top-actions">
+      <button id="btn-dock-side" class="only-desktop">Dock Left</button>
       <button id="btn-undo">Undo</button>
       <button id="btn-redo">Redo</button>
       <button id="btn-play" class="primary">Play</button>
@@ -615,19 +644,21 @@ body.mobile .bar { margin-bottom: 16dp; }
   <div id="workspace">
     <aside id="scene-panel" class="panel">
       <div class="panel-head">SCENE GRAPH</div>
-      <div class="panel-body">
-        <div id="scene-list"></div>
+      <div class="panel-body scene-list-host">
+        <div id="scene-list" class="virtual-list"></div>
         <div class="hint">Select a node, then edit it in Inspect or drag gizmo handles over the viewport.</div>
       </div>
       <div class="panel-head">DEFINITIONS</div>
       <div class="panel-body compact">
-        <div id="definition-list"></div>
+        <div id="definition-list" class="virtual-list"></div>
       </div>
       <div class="panel-actions">
         <button id="btn-add-cube">+ Cube</button>
         <button id="btn-delete-node" class="danger">Delete</button>
       </div>
     </aside>
+
+    <div id="split-scene" class="splitter only-desktop"></div>
 
     <section id="viewport">
       <div id="viewport-hud">
@@ -640,6 +671,8 @@ body.mobile .bar { margin-bottom: 16dp; }
         <span id="gizmo-legend"><span class="legend-x">X</span> / <span class="legend-y">Y</span> / <span class="legend-z">Z</span></span>
       </div>
     </section>
+
+    <div id="split-side" class="splitter only-desktop"></div>
 
     <aside id="side-panel" class="panel">
       <div id="side-tabs">
@@ -675,6 +708,12 @@ body.mobile .bar { margin-bottom: 16dp; }
               <button id="btn-reset-view">Reset View</button>
               <button id="btn-add-camera">+ Camera</button>
               <button id="btn-use-camera">Use Selected</button>
+            </div>
+          </div>
+          <div class="bar">
+            <span class="bar-label">LAYOUT</span>
+            <div class="bar-actions">
+              <button id="btn-reset-layout">Reset Panels</button>
             </div>
           </div>
           <div class="hint">Drag the colored gizmo handles to move, rotate, or scale the selected node. Right-drag the viewport to orbit, middle-drag to pan, wheel to zoom. Scene edits are command-driven and undoable.</div>
@@ -803,7 +842,7 @@ body.mobile .bar { margin-bottom: 16dp; }
         <div id="pane-scripts" class="pane">
           <div class="bar">
             <span class="bar-label">PROJECT SCRIPTS</span>
-            <div id="script-list"></div>
+            <div id="script-list" class="virtual-list"></div>
           </div>
           <div class="bar">
             <div class="bar-actions">
@@ -873,6 +912,8 @@ enum CommandKind {
     ADD_CAMERA = 34,
     USE_CAMERA = 35,
     CONNECT_FOLDER = 36,
+    DOCK_SIDE = 37,
+    RESET_PANEL_LAYOUT = 38,
 };
 
 struct NodeRow {
@@ -1017,6 +1058,10 @@ struct UiState {
     int mobile_panel = 0;
     bool drawer_open = false;
     bool mobile = false;
+    float left_panel_width = 240.0f;
+    float right_panel_width = 340.0f;
+    int side_dock = 0;    // 0 = right, 1 = left
+    bool syncing_scroll = false;
 
     std::vector<Command> commands;
     Command active_command;
@@ -1293,22 +1338,152 @@ std::string kindClass(int kind) {
     }
 }
 
-void syncNodesToDocument() {
-    Rml::Element* list = byId("scene-list");
-    if (!list) return;
-    std::string rml;
-    for (size_t index = 0; index < g_ui.nodes.size(); ++index) {
-        const NodeRow& node = g_ui.nodes[index];
-        const int depth = std::min(std::max(node.depth, 0), 5);
-        rml += "<div id=\"node-row-" + std::to_string(index) + "\" class=\"tree-row indent-" + std::to_string(depth);
-        if (node.selected) rml += " selected";
-        rml += "\"><span class=\"row-icon " + kindClass(node.kind) + "\"></span>";
-        rml += "<span class=\"row-name\">" + escapeRml(node.name) + "</span>";
-        rml += "<span class=\"row-kind\">" + kindLabel(node.kind) + "</span></div>";
+std::string formatNumber(double value, int decimals);
+
+void applyPanelLayout() {
+    Rml::Element* workspace = byId("workspace");
+    if (!workspace) return;
+
+    static const char* ids[5] = {"scene-panel", "split-scene", "viewport", "split-side", "side-panel"};
+    static const int order_right[5] = {0, 1, 2, 3, 4};
+    static const int order_left[5] = {4, 3, 0, 1, 2};
+    const bool dock_left = g_ui.side_dock == 1;
+    const int* order = dock_left ? order_left : order_right;
+
+    bool order_matches = true;
+    int seen = 0;
+    for (Rml::Element* child = workspace->GetFirstChild(); child != nullptr; child = child->GetNextSibling()) {
+        const Rml::String& child_id = child->GetId();
+        if (child_id.empty()) continue;
+        if (seen >= 5 or child_id != ids[order[seen]]) {
+            order_matches = false;
+            break;
+        }
+        seen += 1;
     }
-    if (rml.empty()) rml = "<div class=\"muted\">No nodes in this scene.</div>";
+    if (!order_matches or seen != 5) {
+        Rml::ElementPtr owned[5];
+        for (int index = 0; index < 5; ++index) {
+            Rml::Element* element = byId(ids[index]);
+            if (element) owned[index] = workspace->RemoveChild(element);
+        }
+        for (int slot = 0; slot < 5; ++slot) {
+            const int index = order[slot];
+            if (owned[index]) workspace->AppendChild(std::move(owned[index]));
+        }
+    }
+
+    auto setPanelWidth = [](const char* id, float width) {
+        Rml::Element* panel = byId(id);
+        if (!panel) return;
+        const std::string value = formatNumber(std::max(width, 100.0f), 0) + "dp";
+        panel->SetProperty("width", value);
+        panel->SetProperty("flex", "0 0 " + value);
+    };
+    setPanelWidth("scene-panel", g_ui.left_panel_width);
+    setPanelWidth("side-panel", g_ui.right_panel_width);
+    if (Rml::Element* side = byId("side-panel")) {
+        side->SetClass("docked-left", dock_left);
+    }
+}
+
+template <typename AppendRow>
+void syncVirtualList(
+    const char* list_id,
+    size_t count,
+    int row_height_dp,
+    int gap_dp,
+    int selected_index,
+    bool ensure_selected,
+    const char* empty_rml,
+    AppendRow append_row) {
+    Rml::Element* list = byId(list_id);
+    if (!list) return;
+
+    if (count == 0) {
+        list->SetInnerRML(empty_rml);
+        g_ui.dirty = true;
+        return;
+    }
+
+    const float scale = g_ui.dp_ratio > 0.0f ? g_ui.dp_ratio : 1.0f;
+    const int stride_dp = std::max(row_height_dp + gap_dp, 1);
+    const float stride_px = static_cast<float>(stride_dp) * scale;
+    const bool previous_sync = g_ui.syncing_scroll;
+    g_ui.syncing_scroll = true;
+
+    float list_height_px = list->GetClientHeight();
+    if (!(list_height_px > 1.0f)) list_height_px = 560.0f * scale;
+
+    if (ensure_selected and selected_index >= 0 and static_cast<size_t>(selected_index) < count) {
+        const float row_top_px = static_cast<float>(selected_index) * stride_px;
+        const float row_bottom_px = row_top_px + static_cast<float>(row_height_dp) * scale;
+        const float scroll_top = list->GetScrollTop();
+        if (row_top_px < scroll_top) {
+            list->SetScrollTop(row_top_px);
+        } else if (row_bottom_px > scroll_top + list_height_px) {
+            list->SetScrollTop(row_bottom_px - list_height_px);
+        }
+    }
+
+    const float scroll_top = list->GetScrollTop();
+    const float scroll_dp = scroll_top / scale;
+    const float viewport_dp = list_height_px / scale;
+    constexpr size_t overscan = 4;
+    size_t first = scroll_dp > 0.0f ? static_cast<size_t>(scroll_dp / static_cast<float>(stride_dp)) : 0;
+    if (first > overscan) first -= overscan;
+    else first = 0;
+    const size_t visible_rows = static_cast<size_t>(std::ceil(viewport_dp / static_cast<float>(stride_dp))) + 1;
+    size_t last = std::min(count, first + visible_rows + overscan * 2);
+    if (first >= count) {
+        first = count > visible_rows ? count - visible_rows : 0;
+        last = count;
+    }
+
+    std::string rml;
+    if (first > 0) {
+        rml += "<div class=\"virtual-spacer\" style=\"height: " + formatNumber(static_cast<double>(first * stride_dp), 0) + "dp\"></div>";
+    }
+    for (size_t index = first; index < last; ++index) {
+        append_row(index, rml);
+    }
+    if (last < count) {
+        rml += "<div class=\"virtual-spacer\" style=\"height: " + formatNumber(static_cast<double>((count - last) * stride_dp), 0) + "dp\"></div>";
+    }
     list->SetInnerRML(rml);
+    g_ui.syncing_scroll = previous_sync;
     g_ui.dirty = true;
+}
+
+int rowHeightDp() {
+    return g_ui.mobile ? 42 : 30;
+}
+
+void syncNodesToDocument(bool ensure_selected = true) {
+    int selected = -1;
+    for (size_t index = 0; index < g_ui.nodes.size(); ++index) {
+        if (g_ui.nodes[index].selected) {
+            selected = static_cast<int>(index);
+            break;
+        }
+    }
+    syncVirtualList(
+        "scene-list",
+        g_ui.nodes.size(),
+        rowHeightDp(),
+        2,
+        selected,
+        ensure_selected,
+        "<div class=\"muted\">No nodes in this scene.</div>",
+        [](size_t index, std::string& rml) {
+            const NodeRow& node = g_ui.nodes[index];
+            const int depth = std::min(std::max(node.depth, 0), 5);
+            rml += "<div id=\"node-row-" + std::to_string(index) + "\" class=\"tree-row indent-" + std::to_string(depth);
+            if (node.selected) rml += " selected";
+            rml += "\"><span class=\"row-icon " + kindClass(node.kind) + "\"></span>";
+            rml += "<span class=\"row-name\">" + escapeRml(node.name) + "</span>";
+            rml += "<span class=\"row-kind\">" + kindLabel(node.kind) + "</span></div>";
+        });
 }
 
 void syncScenesToDocument() {
@@ -1328,34 +1503,47 @@ void syncScenesToDocument() {
     list->SetInnerRML(rml);
 }
 
-void syncScriptsToDocument() {
-    Rml::Element* list = byId("script-list");
-    if (!list) return;
-    std::string rml;
+void syncScriptsToDocument(bool ensure_selected = true) {
+    int selected = -1;
     for (size_t index = 0; index < g_ui.scripts.size(); ++index) {
-        const ScriptRow& script = g_ui.scripts[index];
-        rml += "<div id=\"script-row-" + std::to_string(index) + "\" class=\"tree-row";
-        if (script.selected) rml += " selected";
-        rml += "\"><span class=\"row-icon " + std::string(script.ok ? "box" : "prop") + "\"></span>";
-        rml += "<span class=\"row-name\">" + escapeRml(script.name) + "</span>";
-        rml += "<span class=\"row-kind\">" + std::string(script.ok ? "ok" : "error") + "</span></div>";
+        if (g_ui.scripts[index].selected) {
+            selected = static_cast<int>(index);
+            break;
+        }
     }
-    if (rml.empty()) rml = "<div class=\"muted\">No scripts declared in loomis.project.</div>";
-    list->SetInnerRML(rml);
+    syncVirtualList(
+        "script-list",
+        g_ui.scripts.size(),
+        rowHeightDp(),
+        2,
+        selected,
+        ensure_selected,
+        "<div class=\"muted\">No scripts declared in loomis.project.</div>",
+        [](size_t index, std::string& rml) {
+            const ScriptRow& script = g_ui.scripts[index];
+            rml += "<div id=\"script-row-" + std::to_string(index) + "\" class=\"tree-row";
+            if (script.selected) rml += " selected";
+            rml += "\"><span class=\"row-icon " + std::string(script.ok ? "box" : "prop") + "\"></span>";
+            rml += "<span class=\"row-name\">" + escapeRml(script.name) + "</span>";
+            rml += "<span class=\"row-kind\">" + std::string(script.ok ? "ok" : "error") + "</span></div>";
+        });
 }
 
 void syncDefinitionsToDocument() {
-    Rml::Element* list = byId("definition-list");
-    if (!list) return;
-    std::string rml;
-    for (size_t index = 0; index < g_ui.definitions.size(); ++index) {
-        const DefinitionRow& definition = g_ui.definitions[index];
-        rml += "<div id=\"definition-row-" + std::to_string(index) + "\" class=\"tree-row\"><span class=\"row-icon group\"></span>";
-        rml += "<span class=\"row-name\">" + escapeRml(definition.name) + "</span>";
-        rml += "<span class=\"row-kind\">" + escapeRml(definition.summary) + "</span></div>";
-    }
-    if (rml.empty()) rml = "<div class=\"muted\">No parametric definitions registered.</div>";
-    list->SetInnerRML(rml);
+    syncVirtualList(
+        "definition-list",
+        g_ui.definitions.size(),
+        rowHeightDp(),
+        2,
+        -1,
+        false,
+        "<div class=\"muted\">No parametric definitions registered.</div>",
+        [](size_t index, std::string& rml) {
+            const DefinitionRow& definition = g_ui.definitions[index];
+            rml += "<div id=\"definition-row-" + std::to_string(index) + "\" class=\"tree-row\"><span class=\"row-icon group\"></span>";
+            rml += "<span class=\"row-name\">" + escapeRml(definition.name) + "</span>";
+            rml += "<span class=\"row-kind\">" + escapeRml(definition.summary) + "</span></div>";
+        });
 }
 
 double readInputNumber(const char* id, double fallback);
@@ -1552,7 +1740,9 @@ void applyModelToUi() {
     }
     if (Rml::Element* element = byId("typing-status")) element->SetInnerRML(escapeRml(g_ui.typing_status));
     if (Rml::Element* element = byId("script-source")) element->SetInnerRML(escapeRml(g_ui.script_source));
+    if (Rml::Element* dock = byId("btn-dock-side")) dock->SetInnerRML(g_ui.side_dock == 1 ? "Dock Right" : "Dock Left");
 
+    applyPanelLayout();
     g_ui.dirty = true;
 }
 
@@ -1571,7 +1761,22 @@ void bindListeners() {
         }
     });
 
+    addListenerById("scene-list", Rml::EventId::Scroll, [](Rml::Event&) {
+        if (g_ui.syncing_scroll) return;
+        syncNodesToDocument(false);
+    });
+    addListenerById("definition-list", Rml::EventId::Scroll, [](Rml::Event&) {
+        if (g_ui.syncing_scroll) return;
+        syncDefinitionsToDocument();
+    });
+    addListenerById("script-list", Rml::EventId::Scroll, [](Rml::Event&) {
+        if (g_ui.syncing_scroll) return;
+        syncScriptsToDocument(false);
+    });
+
     addListenerById("btn-menu", Rml::EventId::Click, [](Rml::Event&) { pushCommand(TOGGLE_DRAWER); });
+    addListenerById("btn-dock-side", Rml::EventId::Click, [](Rml::Event&) { pushCommand(DOCK_SIDE); });
+    addListenerById("btn-reset-layout", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RESET_PANEL_LAYOUT); });
     addListenerById("tab-tools", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_PANEL, 1); });
     addListenerById("tab-inspector", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_PANEL, 2); });
     addListenerById("tab-reference", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_PANEL, 3); });
@@ -1733,6 +1938,8 @@ bool initializeGui(int width, int height, const char* font_path, const unsigned 
     g_ui.context = Rml::CreateContext("main", Rml::Vector2i(g_ui.width, g_ui.height));
     if (!g_ui.context) return false;
     g_ui.context->SetDensityIndependentPixelRatio(g_ui.dp_ratio);
+    // The editor redraws on demand; wheel scrolling must not leave an animation pending.
+    g_ui.context->SetDefaultScrollBehavior(Rml::ScrollBehavior::Instant, 1.0f);
     g_ui.document = g_ui.context->LoadDocumentFromMemory(kDocumentRml, "loomis-editor.rml");
     if (!g_ui.document) return false;
     g_ui.document->Show();
@@ -1992,6 +2199,14 @@ void loomis_ui_set_layout(int tool, int gizmo, int panel, int mobile_panel, int 
     applyModelToUi();
 }
 
+void loomis_ui_set_panel_layout(float left_width, float right_width, int side_dock) {
+    g_ui.left_panel_width = std::max(left_width, 100.0f);
+    g_ui.right_panel_width = std::max(right_width, 100.0f);
+    g_ui.side_dock = side_dock == 1 ? 1 : 0;
+    if (g_ui.initialized) applyPanelLayout();
+    g_ui.dirty = true;
+}
+
 void loomis_ui_clear_nodes() {
     g_ui.nodes.clear();
 }
@@ -2174,6 +2389,14 @@ int loomis_ui_element_rect(const char* id, int id_length, int* out_x, int* out_y
     if (out_width) *out_width = w;
     if (out_height) *out_height = h;
     return 1;
+}
+
+int loomis_ui_element_child_count(const char* id, int id_length) {
+    if (!id || id_length <= 0 || !g_ui.initialized || !g_ui.document) return 0;
+    std::string element_id(id, static_cast<size_t>(id_length));
+    Rml::Element* element = byId(element_id.c_str());
+    if (!element) return 0;
+    return element->GetNumChildren();
 }
 
 int loomis_ui_command_text_copy(char* out, int capacity) {

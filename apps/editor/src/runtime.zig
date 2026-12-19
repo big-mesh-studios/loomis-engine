@@ -106,6 +106,7 @@ extern fn loomis_ui_set_header(
 ) void;
 extern fn loomis_ui_set_status(text: [*]const u8, length: c_int) void;
 extern fn loomis_ui_set_layout(tool: c_int, gizmo: c_int, panel: c_int, mobile_panel: c_int, drawer_open: c_int, mobile: c_int) void;
+extern fn loomis_ui_set_panel_layout(left_width: f32, right_width: f32, side_dock: c_int) void;
 extern fn loomis_ui_clear_nodes() void;
 extern fn loomis_ui_add_node(name: [*]const u8, name_len: c_int, kind: c_int, depth: c_int, selected: c_int) void;
 extern fn loomis_ui_commit_nodes() void;
@@ -165,6 +166,7 @@ extern fn loomis_ui_command_flag() c_int;
 extern fn loomis_ui_command_value(index: c_int) f64;
 extern fn loomis_ui_command_text_copy(out: [*]u8, capacity: c_int) c_int;
 extern fn loomis_ui_element_rect(id: [*]const u8, id_length: c_int, x: *i32, y: *i32, width: *i32, height: *i32) c_int;
+extern fn loomis_ui_element_child_count(id: [*]const u8, id_length: c_int) c_int;
 extern fn loomis_host_write_file(path: [*]const u8, path_len: usize, data: [*]const u8, data_len: usize) c_int;
 extern fn loomis_host_pick_folder() c_int;
 
@@ -206,6 +208,8 @@ const CommandKind = enum(c_int) {
     add_camera = 34,
     use_camera = 35,
     connect_folder = 36,
+    dock_side = 37,
+    reset_panel_layout = 38,
     _,
 };
 
@@ -274,6 +278,23 @@ const CameraDrag = struct {
     start_y: f32,
     start_eye: [3]f32,
     start_target: [3]f32,
+};
+
+const SideDock = enum(c_int) {
+    right = 0,
+    left = 1,
+};
+
+const PanelSplitter = enum {
+    scene,
+    side,
+};
+
+const PanelDrag = struct {
+    splitter: PanelSplitter,
+    start_x: f32,
+    start_left: f32,
+    start_right: f32,
 };
 
 fn decodeImage(allocator: Allocator, bytes: []const u8) !ppm.Image {
@@ -489,6 +510,10 @@ pub const Runtime = struct {
     scene_counter: u64 = 2,
     typing_status: [160]u8 = @splat(0),
     typing_status_len: usize = 0,
+    left_panel_width: f32 = 240.0,
+    right_panel_width: f32 = 340.0,
+    side_dock: SideDock = .right,
+    panel_drag: ?PanelDrag = null,
 
     fn clampDpRatio(ratio: f32) f32 {
         if (!(ratio > 0.0) or !std.math.isFinite(ratio)) return 1.0;
@@ -635,6 +660,7 @@ pub const Runtime = struct {
         self.camera_matches_3d = true;
         self.gizmo_drag = null;
         self.camera_drag = null;
+        self.panel_drag = null;
         self.active_gizmo_axis = null;
         self.selected_script = 0;
         self.scene_counter = 2;
@@ -767,6 +793,59 @@ pub const Runtime = struct {
     }
 
     fn markInput(self: *Runtime) void {
+        self.redraw_requested = true;
+    }
+
+    fn syncPanelLayoutToUi(self: *Runtime) void {
+        if (!self.initialized) return;
+        loomis_ui_set_panel_layout(self.left_panel_width, self.right_panel_width, @backingInt(self.side_dock));
+    }
+
+    fn resetPanelLayout(self: *Runtime) void {
+        self.left_panel_width = 240.0;
+        self.right_panel_width = 340.0;
+        self.side_dock = .right;
+        self.syncPanelLayoutToUi();
+        self.setStatus("Panel layout reset");
+    }
+
+    fn splitterUnderPointer(self: *const Runtime, x: f32, y: f32) ?PanelSplitter {
+        if (self.state.layout == .mobile) return null;
+        const pad = 6.0 * self.dp_ratio;
+        inline for ([_]struct { id: []const u8, kind: PanelSplitter }{
+            .{ .id = "split-scene", .kind = .scene },
+            .{ .id = "split-side", .kind = .side },
+        }) |candidate| {
+            if (self.debugUiRect(candidate.id)) |rect| {
+                const left: f32 = @floatFromInt(rect[0]);
+                const top: f32 = @floatFromInt(rect[1]);
+                const right: f32 = @floatFromInt(rect[0] + rect[2]);
+                const bottom: f32 = @floatFromInt(rect[1] + rect[3]);
+                if (x >= left - pad and x <= right + pad and y >= top and y <= bottom) return candidate.kind;
+            }
+        }
+        return null;
+    }
+
+    fn updatePanelDrag(self: *Runtime, x: f32) void {
+        const drag = self.panel_drag orelse return;
+        const logical_x = (x - drag.start_x) / @max(self.dp_ratio, 0.001);
+        const logical = self.logicalViewportSize();
+        const min_scene: f32 = 160.0;
+        const min_side: f32 = 220.0;
+        const min_viewport: f32 = 120.0;
+        switch (drag.splitter) {
+            .scene => {
+                const max_scene = @max(min_scene, @as(f32, @floatFromInt(logical[0])) - drag.start_right - min_viewport);
+                self.left_panel_width = std.math.clamp(drag.start_left + logical_x, min_scene, max_scene);
+            },
+            .side => {
+                const max_side = @max(min_side, @as(f32, @floatFromInt(logical[0])) - drag.start_left - min_viewport);
+                const delta: f32 = if (self.side_dock == .right) -logical_x else logical_x;
+                self.right_panel_width = std.math.clamp(drag.start_right + delta, min_side, max_side);
+            },
+        }
+        self.syncPanelLayoutToUi();
         self.redraw_requested = true;
     }
 
@@ -962,6 +1041,10 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.panel_drag != null) {
+            self.updatePanelDrag(x);
+            return;
+        }
         if (self.viewportInteractive()) {
             if (self.gizmo_drag != null) {
                 self.applyGizmoDrag(x, y);
@@ -976,6 +1059,18 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (button == 0 and !self.state.playing) {
+            if (self.splitterUnderPointer(x, y)) |splitter| {
+                self.panel_drag = .{
+                    .splitter = splitter,
+                    .start_x = x,
+                    .start_left = self.left_panel_width,
+                    .start_right = self.right_panel_width,
+                };
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (!self.state.playing and self.viewportInteractive()) {
             if (self.pointInViewport(x, y)) |local| {
                 if (button == 0) {
@@ -1044,6 +1139,12 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (button == 0 and self.panel_drag != null) {
+            self.panel_drag = null;
+            self.setStatusFmt("Panel widths: {d} / {d}", .{ @as(i32, @intFromFloat(@round(self.left_panel_width))), @as(i32, @intFromFloat(@round(self.right_panel_width))) });
+            self.redraw_requested = true;
+            return;
+        }
         if (button == 0 and self.gizmo_drag != null) {
             self.finishGizmoDrag();
         }
@@ -1405,6 +1506,12 @@ pub const Runtime = struct {
             .add_camera => self.addCameraNode(),
             .use_camera => self.useSelectedCamera(),
             .connect_folder => self.connectFolder(),
+            .dock_side => {
+                self.side_dock = if (self.side_dock == .right) .left else .right;
+                self.syncPanelLayoutToUi();
+                self.setStatusFmt("Side panel docked {s}", .{if (self.side_dock == .left) "left" else "right"});
+            },
+            .reset_panel_layout => self.resetPanelLayout(),
             else => {},
         }
     }
@@ -2162,6 +2269,7 @@ pub const Runtime = struct {
             @intFromBool(self.state.drawer_open),
             @intFromBool(self.state.layout == .mobile),
         );
+        self.syncPanelLayoutToUi();
 
         loomis_ui_clear_nodes();
         for (self.state.document.nodes.items) |node| {
@@ -2848,6 +2956,45 @@ pub const Runtime = struct {
         var h: i32 = 0;
         if (loomis_ui_element_rect(id.ptr, @intCast(id.len), &x, &y, &w, &h) == 0) return null;
         return .{ x, y, w, h };
+    }
+
+    pub fn debugUiChildCount(self: *const Runtime, id: []const u8) i32 {
+        if (!self.initialized) return 0;
+        return loomis_ui_element_child_count(id.ptr, @intCast(id.len));
+    }
+
+    pub fn debugAddNodes(self: *Runtime, count: i32) i32 {
+        var added: i32 = 0;
+        var remaining = @max(count, 0);
+        const parent_id: ?Id = blk: {
+            for (self.state.document.nodes.items) |node| {
+                if (node.parent == null) break :blk node.id;
+            }
+            break :blk null;
+        };
+        while (remaining > 0) : (remaining -= 1) {
+            var id = Id.fromWords(0xED170101, self.next_node_id);
+            while (self.state.document.findNodeConst(id) != null) {
+                self.next_node_id += 1;
+                id = Id.fromWords(0xED170101, self.next_node_id);
+            }
+            self.next_node_id += 1;
+            const name = std.fmt.allocPrint(self.allocator, "Debug Node {d}", .{self.next_node_id}) catch break;
+            defer self.allocator.free(name);
+            const node = scene_document.SceneNode{
+                .id = id,
+                .parent = parent_id,
+                .name = name,
+                .kind = .group,
+            };
+            self.state.addNode(self.state.document.nodes.items.len, node) catch break;
+            added += 1;
+        }
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Added {d} debug nodes", .{added});
+        return added;
     }
 
     pub fn debugSceneCount(self: *const Runtime) i32 {

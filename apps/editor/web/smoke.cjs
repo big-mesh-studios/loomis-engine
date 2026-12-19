@@ -993,6 +993,89 @@ async function connectPage(wsUrl) {
     current = await state();
     check(current.name === "Soft Keys", `soft-keyboard edit commits (${current.name})`);
 
+    // Resizable/dockable desktop panels and virtualized scene list.
+    const scenePanelBefore = await rect("scene-panel");
+    const sceneSplitter = await rect("split-scene");
+    check(scenePanelBefore !== null && sceneSplitter !== null, "desktop panel splitters are rendered");
+    if (scenePanelBefore && sceneSplitter) {
+      await dragBetween(sceneSplitter.cx, sceneSplitter.cy, sceneSplitter.cx + 44, sceneSplitter.cy);
+      await sleep(180);
+      const scenePanelAfter = await rect("scene-panel");
+      check(
+        scenePanelAfter && scenePanelAfter.width > scenePanelBefore.width + 30,
+        `dragging scene splitter resizes scene panel (${scenePanelBefore.width} -> ${scenePanelAfter ? scenePanelAfter.width : "null"})`,
+      );
+    }
+    await clickId("btn-dock-side");
+    await sleep(180);
+    const sideDockedLeft = await rect("side-panel");
+    const sceneDockedLeft = await rect("scene-panel");
+    check(
+      sideDockedLeft && sceneDockedLeft && sideDockedLeft.x < sceneDockedLeft.x,
+      `dock side panel left reorders workspace (${JSON.stringify([sideDockedLeft, sceneDockedLeft])})`,
+    );
+    await clickId("btn-dock-side");
+    await sleep(180);
+    const sideDockedRight = await rect("side-panel");
+    const sceneDockedRight = await rect("scene-panel");
+    check(
+      sideDockedRight && sceneDockedRight && sideDockedRight.x > sceneDockedRight.x,
+      `dock side panel returns right (${JSON.stringify([sideDockedRight, sceneDockedRight])})`,
+    );
+    await clickId("tab-tools");
+    await clickId("btn-reset-layout");
+    await sleep(180);
+    const sceneResetPanel = await rect("scene-panel");
+    check(sceneResetPanel && Math.abs(sceneResetPanel.width - 240) <= 4, `reset panels restores default widths (${sceneResetPanel ? sceneResetPanel.width : "null"})`);
+
+    const nodeCountBeforeVirtual = (await state()).nodes;
+    const addedVirtual = await cdp.evaluate("window.__loomisEditor.addNodes(140)");
+    await sleep(220);
+    current = await state();
+    check(
+      addedVirtual === 140 && current.nodes === nodeCountBeforeVirtual + 140,
+      `large scene nodes added for virtualization test (${nodeCountBeforeVirtual} -> ${current.nodes})`,
+    );
+    const initialVirtualChildren = await cdp.evaluate(`window.__loomisEditor.childCount("scene-list")`);
+    check(
+      initialVirtualChildren > 0 && initialVirtualChildren < 60,
+      `scene list virtualizes large scene (${initialVirtualChildren} rendered children)`,
+    );
+    check((await rect("node-row-0")) !== null, "virtualized scene list renders initial rows");
+    const sceneListBox = await rect("scene-list");
+    if (sceneListBox) {
+      await wheel(sceneListBox.cx, sceneListBox.cy, 100);
+      await sleep(180);
+      check((await rect("node-row-0")) === null, "scrolling scene list updates virtual window");
+      const scrolledVirtualChildren = await cdp.evaluate(`window.__loomisEditor.childCount("scene-list")`);
+      check(scrolledVirtualChildren < 60, `scrolled scene list stays virtualized (${scrolledVirtualChildren} rendered children)`);
+      const visibleVirtualRow = await cdp.evaluate(`(() => {
+        const list = window.__loomisEditor.rect("scene-list");
+        const total = window.__loomisEditor.state().nodes;
+        if (!list) return null;
+        for (let index = 1; index < total; index += 1) {
+          const row = window.__loomisEditor.rect("node-row-" + index);
+          if (!row) continue;
+          if (row.cx >= list.x && row.cx <= list.x + list.width && row.cy >= list.y && row.cy <= list.y + list.height) {
+            return { index, ...row };
+          }
+        }
+        return null;
+      })()`);
+      check(visibleVirtualRow !== null, "scrolled scene list renders later virtual rows");
+      if (visibleVirtualRow) {
+        await click(visibleVirtualRow.cx, visibleVirtualRow.cy);
+        await sleep(140);
+        current = await state();
+        check(
+          current.selected === visibleVirtualRow.index && current.name.startsWith("Debug Node"),
+          `selecting a virtualized row works (${current.selected} ${current.name})`,
+        );
+      }
+    } else {
+      errors.push("scene-list rect missing for virtualization test");
+    }
+
     const exceptionEvents = cdp.events.filter(
       (event) =>
         event.method === "Runtime.exceptionThrown" ||

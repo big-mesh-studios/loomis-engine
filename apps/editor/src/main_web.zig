@@ -440,6 +440,11 @@ export fn loomis_editor_debug_text_input_active() i32 {
     return @intFromBool(runtime.debugTextInputActive());
 }
 
+export fn loomis_editor_debug_add_nodes(count: i32) i32 {
+    if (!initialized) return 0;
+    return runtime.debugAddNodes(count);
+}
+
 export fn loomis_editor_needs_redraw() i32 {
     if (!initialized) return 0;
     return @intFromBool(runtime.needsRedraw());
