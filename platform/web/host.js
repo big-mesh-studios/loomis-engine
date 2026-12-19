@@ -468,10 +468,34 @@
       return wasm ? wasm.loomis_script_is_alive(entity) : 0;
     }, "iid");
 
+    const spawnFunction = luau.addFunction((_userdata) => {
+      return wasm ? wasm.loomis_script_spawn() : 0;
+    }, "di");
+    const insertFunction = luau.addFunction((_userdata, entity, componentPointer) => {
+      if (!wasm) return 0;
+      const component = encoder.encode(readLuauCString(componentPointer));
+      const pointer = wasm.loomis_alloc(component.length);
+      if (!pointer) return 0;
+      new Uint8Array(memory.buffer, pointer, component.length).set(component);
+      const result = wasm.loomis_script_insert(entity, pointer, component.length);
+      wasm.loomis_free(pointer, component.length);
+      return result;
+    }, "iidi");
+    const removeFunction = luau.addFunction((_userdata, entity, componentPointer) => {
+      if (!wasm) return 0;
+      const component = encoder.encode(readLuauCString(componentPointer));
+      const pointer = wasm.loomis_alloc(component.length);
+      if (!pointer) return 0;
+      new Uint8Array(memory.buffer, pointer, component.length).set(component);
+      const result = wasm.loomis_script_remove(entity, pointer, component.length);
+      wasm.loomis_free(pointer, component.length);
+      return result;
+    }, "iidi");
+
     // LoomisScriptHost layout: userdata, log, input_axis, move_player, orbit_camera,
     // find_entity, get/set_position2d, get/set_position3d, play_sound, get_field, set_field,
-    // query_count, query_entity, despawn, is_alive (17 fields).
-    luauHostPointer = luau._malloc(68);
+    // query_count, query_entity, despawn, is_alive, spawn, insert, remove (20 fields).
+    luauHostPointer = luau._malloc(80);
     const words = luauHostPointer >> 2;
     luau.HEAP32[words] = 0;
     luau.HEAP32[words + 1] = logFunction;
@@ -490,6 +514,9 @@
     luau.HEAP32[words + 14] = queryEntityFunction;
     luau.HEAP32[words + 15] = despawnFunction;
     luau.HEAP32[words + 16] = isAliveFunction;
+    luau.HEAP32[words + 17] = spawnFunction;
+    luau.HEAP32[words + 18] = insertFunction;
+    luau.HEAP32[words + 19] = removeFunction;
   }
 
   function resize() {

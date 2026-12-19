@@ -73,6 +73,16 @@ fn makeScriptId(name: []const u8) ScriptId {
     return id;
 }
 
+const ScriptCommand = union(enum) {
+    spawn: u64,
+    despawn: u64,
+    insert: struct { entity: u64, component: ComponentId },
+    remove: struct { entity: u64, component: ComponentId },
+    set_field: struct { entity: u64, component: ComponentId, field: []const u8, value: ecs.Value },
+    set_position2d: struct { entity: u64, x: f32, y: f32 },
+    set_position3d: struct { entity: u64, x: f32, y: f32, z: f32 },
+};
+
 pub const GameState = struct {
     score: u32 = 0,
     remaining: u32 = 0,
@@ -235,8 +245,8 @@ pub const Runtime = struct {
     font_texture: TextureHandle = .{},
     blip_sound: u32 = 0,
     script: ?*luau.Context = null,
-    pending_despawns: [32]u64 = undefined,
-    pending_despawn_count: usize = 0,
+    script_commands: [256]ScriptCommand = undefined,
+    script_command_count: usize = 0,
     ui: render.ui.UiRenderer = undefined,
     initialized: bool = false,
     map_tiles: [map_width * map_height]u32 = undefined,
@@ -572,10 +582,31 @@ pub const Runtime = struct {
         if (!(bits > 0) or bits > @as(f64, @floatFromInt(std.math.maxInt(u64)))) return null;
         const entity = Entity.fromBits(@intFromFloat(bits));
         if (!self.world.isAlive(entity)) return null;
-        for (self.pending_despawns[0..self.pending_despawn_count]) |pending| {
-            if (pending == entity.toBits()) return null;
-        }
         return entity;
+    }
+
+    fn entityForCommand(self: *Runtime, bits: f64) ?Entity {
+        if (!(bits > 0) or bits > @as(f64, @floatFromInt(std.math.maxInt(u64)))) return null;
+        const entity = Entity.fromBits(@intFromFloat(bits));
+        if (self.world.isAlive(entity) or self.world.isReserved(entity)) return entity;
+        return null;
+    }
+
+    fn queueCommand(self: *Runtime, command: ScriptCommand) bool {
+        if (self.script_command_count >= self.script_commands.len) return false;
+        self.script_commands[self.script_command_count] = command;
+        self.script_command_count += 1;
+        return true;
+    }
+
+    fn hasPendingDespawn(self: *const Runtime, bits: u64) bool {
+        for (self.script_commands[0..self.script_command_count]) |command| {
+            switch (command) {
+                .despawn => |pending| if (pending == bits) return true,
+                else => {},
+            }
+        }
+        return false;
     }
 
     pub fn scriptGet2D(self: *Runtime, bits: f64, out_x: *f64, out_y: *f64) bool {
@@ -587,10 +618,11 @@ pub const Runtime = struct {
     }
 
     pub fn scriptSet2D(self: *Runtime, bits: f64, x: f64, y: f64) bool {
-        const entity = self.entityFromScript(bits) orelse return false;
-        const transform = (self.world.getMut(entity, comp.Transform2D) catch null) orelse return false;
-        transform.position = .{ @floatCast(x), @floatCast(y) };
-        return true;
+        const entity = self.entityForCommand(bits) orelse return false;
+        if (self.world.isAlive(entity)) {
+            if (!self.world.has(entity, comp.Transform2D)) return false;
+        }
+        return self.queueCommand(.{ .set_position2d = .{ .entity = entity.toBits(), .x = @floatCast(x), .y = @floatCast(y) } });
     }
 
     pub fn scriptGet3D(self: *Runtime, bits: f64, out_x: *f64, out_y: *f64, out_z: *f64) bool {
@@ -603,10 +635,11 @@ pub const Runtime = struct {
     }
 
     pub fn scriptSet3D(self: *Runtime, bits: f64, x: f64, y: f64, z: f64) bool {
-        const entity = self.entityFromScript(bits) orelse return false;
-        const transform = (self.world.getMut(entity, comp.Transform3D) catch null) orelse return false;
-        transform.position = .{ @floatCast(x), @floatCast(y), @floatCast(z) };
-        return true;
+        const entity = self.entityForCommand(bits) orelse return false;
+        if (self.world.isAlive(entity)) {
+            if (!self.world.has(entity, comp.Transform3D)) return false;
+        }
+        return self.queueCommand(.{ .set_position3d = .{ .entity = entity.toBits(), .x = @floatCast(x), .y = @floatCast(y), .z = @floatCast(z) } });
     }
 
     fn queryIds(self: *const Runtime, names: [3]?[]const u8, ids: *[3]ComponentId) ?usize {
@@ -664,23 +697,86 @@ pub const Runtime = struct {
     }
 
     pub fn scriptIsAlive(self: *Runtime, bits: f64) bool {
-        return self.entityFromScript(bits) != null;
+        const entity = self.entityFromScript(bits) orelse return false;
+        return !self.hasPendingDespawn(entity.toBits());
+    }
+
+    pub fn scriptSpawn(self: *Runtime) f64 {
+        const entity = self.world.reserveEntity() catch return 0;
+        if (!self.queueCommand(.{ .spawn = entity.toBits() })) {
+            self.world.cancelReserved(entity) catch {};
+            return 0;
+        }
+        return @floatFromInt(entity.toBits());
+    }
+
+    pub fn scriptInsert(self: *Runtime, bits: f64, component_name: []const u8) bool {
+        const entity = self.entityForCommand(bits) orelse return false;
+        const component_id = self.world.componentIdByName(component_name) orelse return false;
+        return self.queueCommand(.{ .insert = .{ .entity = entity.toBits(), .component = component_id } });
+    }
+
+    pub fn scriptRemove(self: *Runtime, bits: f64, component_name: []const u8) bool {
+        const entity = self.entityForCommand(bits) orelse return false;
+        const component_id = self.world.componentIdByName(component_name) orelse return false;
+        if (self.world.isAlive(entity) and !self.world.hasId(entity, component_id)) return false;
+        return self.queueCommand(.{ .remove = .{ .entity = entity.toBits(), .component = component_id } });
     }
 
     pub fn scriptDespawn(self: *Runtime, bits: f64) bool {
-        const entity = self.entityFromScript(bits) orelse return false;
-        if (self.pending_despawn_count >= self.pending_despawns.len) return false;
-        self.pending_despawns[self.pending_despawn_count] = entity.toBits();
-        self.pending_despawn_count += 1;
-        return true;
+        const entity = self.entityForCommand(bits) orelse return false;
+        return self.queueCommand(.{ .despawn = entity.toBits() });
     }
 
-    fn applyPendingDespawns(self: *Runtime) void {
-        for (self.pending_despawns[0..self.pending_despawn_count]) |bits| {
-            const entity = Entity.fromBits(bits);
-            if (self.world.isAlive(entity)) self.world.despawn(entity) catch {};
+    fn applyScriptCommands(self: *Runtime) void {
+        var scratch: [256]u8 align(16) = undefined;
+        for (self.script_commands[0..self.script_command_count]) |command| {
+            switch (command) {
+                .spawn => |bits| {
+                    const entity = Entity.fromBits(bits);
+                    if (self.world.isReserved(entity)) self.world.activateReserved(entity) catch {};
+                },
+                .despawn => |bits| {
+                    const entity = Entity.fromBits(bits);
+                    if (self.world.isAlive(entity)) {
+                        self.world.despawn(entity) catch {};
+                    } else if (self.world.isReserved(entity)) {
+                        self.world.cancelReserved(entity) catch {};
+                    }
+                },
+                .insert => |op| {
+                    const entity = Entity.fromBits(op.entity);
+                    if (!self.world.isAlive(entity)) continue;
+                    const meta = self.world.componentMeta(op.component);
+                    if (meta.size > scratch.len) continue;
+                    @memset(scratch[0..meta.size], 0);
+                    self.world.setWithId(entity, op.component, &scratch) catch {};
+                },
+                .remove => |op| {
+                    const entity = Entity.fromBits(op.entity);
+                    if (!self.world.isAlive(entity)) continue;
+                    _ = self.world.removeWithId(entity, op.component) catch {};
+                },
+                .set_field => |op| {
+                    const entity = Entity.fromBits(op.entity);
+                    if (!self.world.isAlive(entity)) continue;
+                    self.world.setField(entity, op.component, op.field, op.value) catch {};
+                },
+                .set_position2d => |op| {
+                    const entity = Entity.fromBits(op.entity);
+                    if (!self.world.isAlive(entity)) continue;
+                    const transform = (self.world.getMut(entity, comp.Transform2D) catch null) orelse continue;
+                    transform.position = .{ op.x, op.y };
+                },
+                .set_position3d => |op| {
+                    const entity = Entity.fromBits(op.entity);
+                    if (!self.world.isAlive(entity)) continue;
+                    const transform = (self.world.getMut(entity, comp.Transform3D) catch null) orelse continue;
+                    transform.position = .{ op.x, op.y, op.z };
+                },
+            }
         }
-        self.pending_despawn_count = 0;
+        self.script_command_count = 0;
     }
 
     pub fn scriptGetField(self: *Runtime, bits: f64, component_name: []const u8, field_name: []const u8, out_number: *f64, out_boolean: *c_int) i32 {
@@ -713,8 +809,9 @@ pub const Runtime = struct {
     }
 
     pub fn scriptSetField(self: *Runtime, bits: f64, component_name: []const u8, field_name: []const u8, is_boolean: c_int, number: f64, boolean: c_int) bool {
-        const entity = self.entityFromScript(bits) orelse return false;
+        const entity = self.entityForCommand(bits) orelse return false;
         const component_id = self.world.componentIdByName(component_name) orelse return false;
+        if (self.world.isAlive(entity) and !self.world.hasId(entity, component_id)) return false;
         const field_meta = (self.world.findFieldMeta(component_id, field_name) catch return false) orelse return false;
         const value: ecs.Value = switch (field_meta.kind) {
             .f32 => .{ .f32 = @floatCast(number) },
@@ -730,8 +827,12 @@ pub const Runtime = struct {
             .boolean => .{ .boolean = if (is_boolean != 0) boolean != 0 else number != 0 },
             .bytes => return false,
         };
-        self.world.setField(entity, component_id, field_name, value) catch return false;
-        return true;
+        return self.queueCommand(.{ .set_field = .{
+            .entity = entity.toBits(),
+            .component = component_id,
+            .field = field_meta.name,
+            .value = value,
+        } });
     }
 
     pub fn scriptPlaySound(self: *Runtime, sound: i32, volume: f64, loop: bool) void {
@@ -815,7 +916,7 @@ pub const Runtime = struct {
         }
         self.schedule.run() catch return;
         if (self.script) |context| _ = luau.update(context, dt);
-        self.applyPendingDespawns();
+        self.applyScriptCommands();
         const view = self.world.resource(ViewState) orelse return;
         self.scene_renderer.renderCamera(&self.world, view.active_camera, view.width, view.height) catch return;
         const is_2d = view.active_camera.eql(self.camera2d);
@@ -926,6 +1027,9 @@ fn scriptHost(self: *Runtime) luau.Host {
         .query_entity = cbQueryEntity,
         .despawn = cbDespawn,
         .is_alive = cbIsAlive,
+        .spawn = cbSpawn,
+        .insert = cbInsert,
+        .remove = cbRemove,
     };
 }
 
@@ -992,4 +1096,19 @@ fn cbDespawn(userdata: ?*anyopaque, entity: f64) callconv(.c) c_int {
 fn cbIsAlive(userdata: ?*anyopaque, entity: f64) callconv(.c) c_int {
     const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
     return @intFromBool(self.scriptIsAlive(entity));
+}
+
+fn cbSpawn(userdata: ?*anyopaque) callconv(.c) f64 {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return self.scriptSpawn();
+}
+
+fn cbInsert(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return @intFromBool(self.scriptInsert(entity, std.mem.sliceTo(component, 0)));
+}
+
+fn cbRemove(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return @intFromBool(self.scriptRemove(entity, std.mem.sliceTo(component, 0)));
 }

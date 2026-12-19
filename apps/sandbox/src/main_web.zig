@@ -156,6 +156,18 @@ export fn loomis_script_despawn(entity: f64) u32 {
     return @intFromBool(runtime.scriptDespawn(entity));
 }
 
+export fn loomis_script_spawn() f64 {
+    return runtime.scriptSpawn();
+}
+
+export fn loomis_script_insert(entity: f64, component: [*]const u8, component_length: usize) u32 {
+    return @intFromBool(runtime.scriptInsert(entity, component[0..component_length]));
+}
+
+export fn loomis_script_remove(entity: f64, component: [*]const u8, component_length: usize) u32 {
+    return @intFromBool(runtime.scriptRemove(entity, component[0..component_length]));
+}
+
 export fn loomis_script_set_field(
     entity: f64,
     component: [*]const u8,

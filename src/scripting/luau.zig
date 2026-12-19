@@ -22,6 +22,9 @@ pub const Host = extern struct {
     query_entity: ?*const fn (?*anyopaque, ?[*:0]const u8, ?[*:0]const u8, ?[*:0]const u8, c_int) callconv(.c) f64 = null,
     despawn: ?*const fn (?*anyopaque, f64) callconv(.c) c_int = null,
     is_alive: ?*const fn (?*anyopaque, f64) callconv(.c) c_int = null,
+    spawn: ?*const fn (?*anyopaque) callconv(.c) f64 = null,
+    insert: ?*const fn (?*anyopaque, f64, [*:0]const u8) callconv(.c) c_int = null,
+    remove: ?*const fn (?*anyopaque, f64, [*:0]const u8) callconv(.c) c_int = null,
 };
 
 pub const Context = opaque {};

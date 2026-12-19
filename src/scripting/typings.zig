@@ -128,6 +128,23 @@ pub fn generate(allocator: Allocator) ![]u8 {
         \\---@return boolean
         \\function loomis.is_alive(entity) end
         \\
+        \\---Reserve a new entity handle. It becomes visible after this frame's command flush.
+        \\---@return LoomisEntity
+        \\function loomis.spawn() end
+        \\
+        \\---Queue inserting a zero-initialised component on an entity. Chain with set_field or
+        \\---position setters before the frame ends to populate it.
+        \\---@param entity LoomisEntity
+        \\---@param component string Stable component name
+        \\---@return boolean
+        \\function loomis.insert(entity, component) end
+        \\
+        \\---Queue removing a component from an entity.
+        \\---@param entity LoomisEntity
+        \\---@param component string Stable component name
+        \\---@return boolean
+        \\function loomis.remove(entity, component) end
+        \\
     );
     return output.toOwnedSlice(allocator);
 }
@@ -152,4 +169,7 @@ test "typing generator emits LuaLS metadata and direct API signatures" {
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.query(component1, component2, component3) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.despawn(entity) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.is_alive(entity) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.spawn() end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.insert(entity, component) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.remove(entity, component) end") != null);
 }

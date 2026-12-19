@@ -31,6 +31,9 @@ typedef struct LoomisScriptHost {
     double (*query_entity)(void* userdata, const char* c1, const char* c2, const char* c3, int index);
     int (*despawn)(void* userdata, double entity);
     int (*is_alive)(void* userdata, double entity);
+    double (*spawn)(void* userdata);
+    int (*insert)(void* userdata, double entity, const char* component);
+    int (*remove)(void* userdata, double entity, const char* component);
 } LoomisScriptHost;
 
 typedef struct LoomisLuauContext {
@@ -208,6 +211,33 @@ static int script_is_alive(lua_State* state) {
     return 1;
 }
 
+static int script_spawn(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    double entity = (context && context->host.spawn) ? context->host.spawn(context->host.userdata) : 0.0;
+    lua_pushnumber(state, entity);
+    return 1;
+}
+
+static int script_insert(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* component = lua_tostring(state, 2);
+    int ok = (context && context->host.insert && component)
+        ? context->host.insert(context->host.userdata, lua_tonumber(state, 1), component)
+        : 0;
+    lua_pushboolean(state, ok);
+    return 1;
+}
+
+static int script_remove(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* component = lua_tostring(state, 2);
+    int ok = (context && context->host.remove && component)
+        ? context->host.remove(context->host.userdata, lua_tonumber(state, 1), component)
+        : 0;
+    lua_pushboolean(state, ok);
+    return 1;
+}
+
 static void set_error(char* buffer, size_t capacity, const char* message) {
     if (!buffer || capacity == 0) return;
     const char* text = message ? message : "unknown Luau error";
@@ -258,6 +288,9 @@ void* loomis_luau_context_create(const LoomisScriptHost* host, const char* sourc
     register_function(state, context, "query", script_query);
     register_function(state, context, "despawn", script_despawn);
     register_function(state, context, "is_alive", script_is_alive);
+    register_function(state, context, "spawn", script_spawn);
+    register_function(state, context, "insert", script_insert);
+    register_function(state, context, "remove", script_remove);
     lua_setglobal(state, "loomis");
 
     size_t bytecode_size = 0;
