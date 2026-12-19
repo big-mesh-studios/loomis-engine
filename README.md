@@ -41,8 +41,12 @@ On this machine the pinned toolchain was installed outside the repository at
 - `src/ecs/world.zig` — sparse-set storage, change ticks, queries, lifecycle, and resources.
 - `src/ecs/commands.zig` — deferred spawn/despawn/set/remove over reserved entities.
 - `src/ecs/schedule.zig` — deterministic, explicitly ordered system execution.
+- `src/ecs/events.zig` — double-buffered typed event channels.
+- `src/model.zig` — parametric document, typed parameters, stable paths, override replay, and resolved scenes.
+- `src/scene.zig` — reconciliation of resolved nodes into ECS entities with change-aware writes.
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.
+- `spikes/luau/` — Phase 0 native Luau direct-binding coroutine probe (browser VM build pending).
 - `docs/PLAN.md` — agreed architecture and phased gates.
 - `docs/adr/` — decisions that affect formats or public contracts.
 - `docs/measurements/` — Phase 0 footprint and spike measurements.

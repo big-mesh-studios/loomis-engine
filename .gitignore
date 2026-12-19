@@ -9,3 +9,4 @@ dist/
 
 # Local Phase 0 spike outputs
 spikes/luau/build/
+spikes/luau/build_wasm/

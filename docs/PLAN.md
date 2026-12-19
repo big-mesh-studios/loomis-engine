@@ -278,9 +278,10 @@ dependencies. Record ADRs for RHI baseline, UI approach, scripting host, and was
 Progress (2026-12-19): Zig 0.17.1 is pinned; the shared no-DOM UI app runs through WebGL2 and
 SDL3 + OpenGL 3.3; basic ASCII text entry, caret editing, hit testing, and layout work on
 both hosts; ADR 0003 records the in-house RHI decision; footprint and build measurements are
-in `docs/measurements/2026-12-19-phase0-platform.md`. Still open for this phase: the Luau
-native/browser direct-binding spike, the dvui/UI-toolkit evaluation behind a Loomis facade,
-and automated input coverage on the native host.
+in `docs/measurements/2026-12-19-phase0-platform.md`. The native Luau 0.751 direct-binding
+coroutine probe runs (`spikes/luau/`). Still open for this phase: the browser Luau VM build,
+the dvui/UI-toolkit evaluation behind a Loomis facade, and automated input coverage on the
+native host.
 
 **Gate:** the same minimal app runs natively and in a browser, and expensive unknowns have
 measured answers.
@@ -290,6 +291,10 @@ measured answers.
 Math, IDs, component registry/reflection, ECS storage, commands, schedules, change ticks,
 events, hierarchy, serialization/versioning, snapshotting, and undoable document commands.
 
+Progress: IDs, ECS storage, commands, resources, schedules, change ticks, and event channels
+are implemented and tested. Still open: hierarchy, field-level reflection, serialization,
+snapshotting, undo commands, and the iteration benchmark.
+
 **Gate:** deterministic replay, snapshot round trips, and changed-component queries pass;
 ECS iteration has a benchmark baseline.
 
@@ -298,6 +303,12 @@ ECS iteration has a benchmark baseline.
 Model definitions, instances, stable addresses, parameter evaluation, override replay,
 orphan diagnostics, added children, bake, incremental output-to-ECS reconciliation, and
 the sparse-edit contract. Build a diagnostic harness rather than the full editor.
+
+Progress: first slice in `src/model.zig` and `src/scene.zig`: typed scalar parameters, generated
+trees, semantic paths, absolute overrides, removal, orphan diagnostics, resolved node IDs, and
+change-aware ECS reconciliation. Still open: nested instances, added children, partial
+component overrides, incremental caching, domain edit layers, persistence/undo, and the
+shed/landscape demonstration harness.
 
 **Gate:** changing shed width or roof pitch preserves a customized door and nested instance;
 a terrain noise change preserves a carved tunnel and flattened pad; nested instances,
