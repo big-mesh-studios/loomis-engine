@@ -2,19 +2,18 @@ name: Build Android Editor APK
 
 on:
   push:
-    branches: [main, wip]
-  pull_request:
-  workflow_dispatch:
+    branches: [main]
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   android:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -81,3 +80,21 @@ jobs:
             zig-out/android/loomis-editor-android-debug.apk
             android-out/lib/arm64-v8a/libloomis_android.so
           if-no-files-found: error
+
+      - name: Publish public Android APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-latest
+          name: Loomis Editor Android (latest debug APK)
+          body: |
+            Debug APK built from `${{ github.sha }}` on the `main` branch.
+
+            This is an arm64 Android debug build for testing, not a Play Store release.
+            Download `loomis-editor-android-debug.apk` below and install it on Android 8+.
+          files: zig-out/android/loomis-editor-android-debug.apk
+          prerelease: true
+          make_latest: false
+          overwrite_files: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

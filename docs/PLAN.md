@@ -755,8 +755,9 @@ ECS demo scene rendered through the shared RHI/SceneRenderer, an `android-engine
 (`zig build android-engine`) producing `libloomis_android_engine.a`, and
 `tools/build_android.sh` to link NDK native_app_glue + engine into `libloomis_android.so` and
 package/sign a debug APK (`zig-out/android/loomis-android-debug.apk`). A GitHub Actions workflow
-`.github/workflows/android.yml` installs Android SDK/build-tools/NDK on pushes to main/wip and
-uploads the APK + `.so` artifacts. The editor Android port now builds the shared Loomis editor
+`.github/workflows/android.yml` installs Android SDK/build-tools/NDK on pushes to `main`,
+uploads the APK + `.so` artifacts, and publishes the APK as the public `android-latest`
+prerelease asset. The editor Android port now builds the shared Loomis editor
 runtime (`platform/android/editor_main.zig` + `apps/editor/src/runtime.zig`) into a
 NativeActivity with EGL/GLES3, native RmlUi GL3 chrome, Luau scripts, touch/DPR input, and
 bundled project/font assets (`zig-out/android/loomis-editor-android-debug.apk`). The root

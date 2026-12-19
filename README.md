@@ -62,6 +62,12 @@ Android arm64 debug APK:
 # output: zig-out/android/loomis-editor-android-debug.apk
 ```
 
+Pushes to `main` also publish that debug APK as a public GitHub Release asset:
+
+<https://github.com/clinuxrulz/loomis-engine/releases/download/android-latest/loomis-editor-android-debug.apk>
+
+The release is public and does not require a GitHub account to download.
+
 Other targets and options:
 
 ```sh
@@ -142,8 +148,9 @@ optional browser interaction smoke test.
   (`tools/build_android.sh`) builds the Zig editor core, links the NDK host + C++ facade into
   `libloomis_android.so`, bundles the default editor project and font as APK assets, and
   packages a signed debug APK
-  (`zig-out/android/loomis-editor-android-debug.apk`). `.github/workflows/android.yml` builds and
-  uploads the editor APK + `.so` artifacts with the Android NDK.
+  (`zig-out/android/loomis-editor-android-debug.apk`). `.github/workflows/android.yml` builds
+  the editor APK on pushes to `main` and publishes it as the public `android-latest` prerelease
+  (with the `.so` also kept as a workflow artifact).
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.
 - `spikes/luau/` — Phase 0 Luau direct-binding coroutine probe, natively and in wasm/browser.
