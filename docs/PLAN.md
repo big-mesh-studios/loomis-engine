@@ -438,8 +438,10 @@ from `scripts/player.luau`; the script drives player movement and 3D camera orbi
 typed `loomis.*` callbacks inside the frame loop, with a built-in-system fallback when no script
 context exists. `loomis-luau-types` generates LuaLS/Luau-LSP definitions into a project's
 `.loomis/generated/loomis.d.luau`, and native save-driven hot reload replaces the VM context only
-when the new script compiles. Still open: wasm/browser VM integration (currently a no-op stub),
-broader ECS/component/audio/project-node APIs, coroutine scheduler, guard instrumentation, and
+when the new script compiles. Browser builds load a separately compiled Emscripten Luau VM
+(`luau_web.mjs`); JS closure imports call Zig engine exports directly, so the same project script
+drives player/camera behavior in WebGL2 without JSON. Still open: broader ECS/component/audio/
+project-node APIs, coroutine scheduler, guard instrumentation, browser file-watch hot reload, and
 script-component-to-file mapping.
 
 **Gate:** sample game logic runs in Luau through the direct bindings without JSON; accidental

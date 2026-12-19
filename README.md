@@ -24,7 +24,8 @@ zig build web      # Phase 0 WebGL2 spike -> zig-out/web
 Build and run the Phase 3 sandbox:
 
 ```sh
-zig build sandbox-web       # zig-out/sandbox-web
+zig build sandbox-web -Demxx=$HOME/emsdk/upstream/emscripten/em++ \
+  -Dluau-prefix=$HOME/.local/share/luau/0.751 -Dluau-wasm-lib=$HOME/.local/share/luau/0.751-wasm/lib
 zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3 -Dluau-prefix=$HOME/.local/share/luau/0.751
 ```
 

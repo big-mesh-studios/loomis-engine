@@ -14,6 +14,8 @@
   let gl = null;
   let wasm = null;
   let memory = null;
+  let luau = null;
+  let luauHostPointer = 0;
 
   // WebGL objects are JavaScript objects, but wasm sees only u32/i32. GL object handles
   // therefore cross the boundary as integer IDs into these tables.
@@ -289,16 +291,59 @@
       source.start();
     },
 
-    // Browser Luau VM integration is the next Phase 4 slice. Until then these stubs let the
-    // shared runtime fall back to its built-in player/camera systems.
-    loomis_luau_context_create() {
-      return 0;
+    // Typed proxy to the Emscripten-build Luau VM module. Engine callbacks call back into
+    // exported Zig functions directly with numbers; no JSON is involved.
+    loomis_luau_context_create(_hostPointer, sourcePointer, sourceLength, _errorPointer, _errorCapacity) {
+      if (!luau) return 0;
+      const source = new Uint8Array(memory.buffer, sourcePointer, sourceLength);
+      const sourceInLuau = luau._malloc(sourceLength);
+      const errorInLuau = luau._malloc(512);
+      luau.HEAPU8.set(source, sourceInLuau);
+      const context = luau._loomis_luau_context_create(luauHostPointer, sourceInLuau, sourceLength, errorInLuau, 512);
+      luau._free(sourceInLuau);
+      if (!context) {
+        let end = errorInLuau;
+        while (luau.HEAPU8[end] !== 0) end += 1;
+        console.warn("[loomis luau] " + decoder.decode(luau.HEAPU8.slice(errorInLuau, end)));
+      }
+      luau._free(errorInLuau);
+      return context || 0;
     },
-    loomis_luau_context_update() {
-      return 0;
+
+    loomis_luau_context_update(context, dt) {
+      return luau ? luau._loomis_luau_context_update(context, dt) : 0;
     },
-    loomis_luau_context_destroy() {},
+
+    loomis_luau_context_destroy(context) {
+      if (luau && context) luau._loomis_luau_context_destroy(context);
+    },
   };
+
+  function installLuauHostCallbacks() {
+    const logFunction = luau.addFunction((_userdata, messagePointer) => {
+      let end = messagePointer;
+      while (luau.HEAPU8[end] !== 0) end += 1;
+      console.warn("[loomis luau] " + decoder.decode(luau.HEAPU8.slice(messagePointer, end)));
+    }, "vii");
+    const inputFunction = luau.addFunction((_userdata, axis) => {
+      return wasm ? wasm.loomis_script_input_axis(axis) : 0;
+    }, "dii");
+    const moveFunction = luau.addFunction((_userdata, dx, dy) => {
+      if (wasm) wasm.loomis_script_move_player(dx, dy);
+    }, "vidd");
+    const orbitFunction = luau.addFunction((_userdata, yaw, pitch, zoom) => {
+      if (wasm) wasm.loomis_script_orbit_camera(yaw, pitch, zoom);
+    }, "viddd");
+
+    // LoomisScriptHost layout: userdata, log_message, input_axis, move_player, orbit_camera.
+    luauHostPointer = luau._malloc(20);
+    const words = luauHostPointer >> 2;
+    luau.HEAP32[words] = 0;
+    luau.HEAP32[words + 1] = logFunction;
+    luau.HEAP32[words + 2] = inputFunction;
+    luau.HEAP32[words + 3] = moveFunction;
+    luau.HEAP32[words + 4] = orbitFunction;
+  }
 
   function resize() {
     const rect = canvas.getBoundingClientRect();
@@ -446,6 +491,14 @@
       const scriptResponse = await fetch("./player.luau");
       if (!scriptResponse.ok) throw new Error(`script request failed: ${scriptResponse.status}`);
       const scriptBytes = new Uint8Array(await scriptResponse.arrayBuffer());
+      try {
+        const luauFactory = await import("./luau_web.mjs");
+        luau = await luauFactory.default();
+        installLuauHostCallbacks();
+      } catch (error) {
+        console.warn("[loomis] Luau wasm module unavailable; using fallback systems", error);
+        luau = null;
+      }
       const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {
         env: imports,
       });

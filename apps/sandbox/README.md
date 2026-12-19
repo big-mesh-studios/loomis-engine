@@ -26,6 +26,9 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
   half a second on native while preserving the previous context if compilation fails. Browser
   builds use a temporary no-op Luau stub and fall back to the built-in player/camera systems until
   wasm VM integration lands.
+- Browser builds with the optional Emscripten flags load a separately compiled Luau VM module
+  (`luau_web.mjs`) and drive the same `player.luau` script through JS closures that call the Zig
+  engine exports directly. Without the module, the browser falls back to built-in systems.
 - `zig build luau-types` builds `loomis-luau-types`; run it with an output path such as
   `./zig-out/bin/loomis-luau-types apps/sandbox/project/.loomis/generated/loomis.d.luau` to
   generate LuaLS/Luau-LSP definitions for the direct `loomis.*` API. Generated files are ignored.
@@ -36,8 +39,10 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
 # Cook only
 zig build sandbox-cook
 
-# Browser
-zig build sandbox-web
+# Browser (with Luau VM; omit the optional flags to build the built-in-system fallback)
+zig build sandbox-web -Demxx=$HOME/emsdk/upstream/emscripten/em++ \
+  -Dluau-prefix=$HOME/.local/share/luau/0.751 \
+  -Dluau-wasm-lib=$HOME/.local/share/luau/0.751-wasm/lib
 python3 -m http.server 8767 --bind 127.0.0.1 --directory zig-out/sandbox-web
 # open http://127.0.0.1:8767/index.html and press 1 / 2
 

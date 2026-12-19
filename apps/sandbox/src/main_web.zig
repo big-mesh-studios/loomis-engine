@@ -51,6 +51,19 @@ export fn loomis_clear_keys() void {
     runtime.clearKeys();
 }
 
+// Direct typed callbacks used by the browser Luau module's JS closures.
+export fn loomis_script_input_axis(axis: i32) f64 {
+    return runtime.scriptAxis(axis);
+}
+
+export fn loomis_script_move_player(dx: f64, dy: f64) void {
+    runtime.scriptMove(dx, dy);
+}
+
+export fn loomis_script_orbit_camera(yaw: f64, pitch: f64, zoom: f64) void {
+    runtime.scriptOrbit(yaw, pitch, zoom);
+}
+
 export fn loomis_frame(delta_seconds: f32) void {
     runtime.frame(delta_seconds);
 }

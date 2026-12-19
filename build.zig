@@ -85,6 +85,10 @@ pub fn build(b: *std.Build) void {
     const luau_types_step = b.step("luau-types", "Build the project Luau/LuaLS type generator");
     luau_types_step.dependOn(&b.addInstallArtifact(luau_types_exe, .{}).step);
 
+    const luau_prefix = b.option([]const u8, "luau-prefix", "Luau 0.751 prefix containing include/{VM,Compiler,Ast,Common} and lib/libLuau.*.a");
+    const emxx = b.option([]const u8, "emxx", "Emscripten em++ path for the browser Luau module");
+    const luau_wasm_lib = b.option([]const u8, "luau-wasm-lib", "Directory containing Emscripten-built libLuau.*.a libraries");
+
     // Cook the checked-in sandbox project into a runtime pack. The same bytes are copied to
     // both host outputs and can be regenerated with `zig build sandbox-cook`.
     const run_cook = b.addRunArtifact(assetc_exe);
@@ -121,11 +125,41 @@ pub fn build(b: *std.Build) void {
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(cooked_pack, .prefix, "sandbox-web/sandbox.pack").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/project/scripts/player.luau"), .prefix, "sandbox-web/player.luau").step);
 
+    // Optional browser Luau VM module (Emscripten). Without the options the host uses its
+    // no-op stub and the shared runtime falls back to built-in player/camera systems.
+    if (emxx != null and luau_prefix != null and luau_wasm_lib != null) {
+        const web_luau = b.addSystemCommand(&.{ emxx.?, "-O2", "-std=c++17" });
+        for ([_][]const u8{ "VM", "Compiler", "Ast", "Common" }) |include_dir| {
+            web_luau.addArg(b.fmt("-I{s}/include/{s}", .{ luau_prefix.?, include_dir }));
+        }
+        web_luau.addFileArg(b.path("src/scripting/luau_bridge.cpp"));
+        web_luau.addArg("-Wl,--start-group");
+        for ([_][]const u8{ "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {
+            web_luau.addFileArg(.{
+                .cwd_relative = b.pathJoin(&.{ luau_wasm_lib.?, b.fmt("libLuau.{s}.a", .{library}) }),
+            });
+        }
+        web_luau.addArgs(&.{
+            "-Wl,--end-group",
+            "--no-entry",
+            "-sMODULARIZE=1",
+            "-sEXPORT_ES6=1",
+            "-sENVIRONMENT=web,node",
+            "-sSINGLE_FILE=1",
+            "-sALLOW_TABLE_GROWTH=1",
+            "-sEXPORTED_FUNCTIONS=[\"_loomis_luau_context_create\",\"_loomis_luau_context_update\",\"_loomis_luau_context_destroy\",\"_malloc\",\"_free\"]",
+            "-sEXPORTED_RUNTIME_METHODS=[\"addFunction\",\"HEAPU8\",\"HEAP32\",\"HEAPF64\"]",
+            "-o",
+        });
+        const luau_web_module = web_luau.addOutputFileArg("luau_web.mjs");
+        sandbox_web_step.dependOn(&web_luau.step);
+        sandbox_web_step.dependOn(&b.addInstallFileWithDir(luau_web_module, .prefix, "sandbox-web/luau_web.mjs").step);
+    }
+
     // Native host: SDL3 provides the window, GL context, and input events. Point
     // `-Dsdl3-prefix=` at an SDL3 install prefix containing include/ and lib/.
     const native_step = b.step("native", "Build the Phase 0 SDL3 + OpenGL spike");
     const sandbox_native_step = b.step("sandbox-native", "Build the sandbox natively with SDL3 + OpenGL + Luau");
-    const luau_prefix = b.option([]const u8, "luau-prefix", "Luau 0.751 prefix containing include/{VM,Compiler,Ast,Common} and lib/libLuau.*.a");
     if (b.option([]const u8, "sdl3-prefix", "SDL3 install prefix containing include/ and lib/")) |prefix| {
         const native_module = b.createModule(.{
             .root_source_file = b.path("spikes/platform/src/main_native.zig"),

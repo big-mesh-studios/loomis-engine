@@ -529,6 +529,18 @@ pub const Runtime = struct {
         loomis.audio.play(self.blip_sound, 0.35, false);
     }
 
+    pub fn scriptAxis(self: *Runtime, axis: i32) f64 {
+        return scriptInputAxis(self, axis);
+    }
+
+    pub fn scriptMove(self: *Runtime, dx: f64, dy: f64) void {
+        self.movePlayerBy(@floatCast(dx), @floatCast(dy));
+    }
+
+    pub fn scriptOrbit(self: *Runtime, yaw: f64, pitch: f64, zoom: f64) void {
+        self.orbitCameraBy(@floatCast(yaw), @floatCast(pitch), @floatCast(zoom));
+    }
+
     pub fn keyEvent(self: *Runtime, code: u32, down: bool) void {
         if (!self.initialized) return;
         const input = (self.world.resourceMut(InputState) catch return) orelse return;
