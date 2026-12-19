@@ -2,6 +2,7 @@
 //! Keys 1/2 (or Space) choose the active 2D/3D camera.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const loomis = @import("loomis");
 const ecs = loomis.ecs;
 const render = loomis.render;
@@ -11,6 +12,7 @@ const rhi = render.rhi;
 const scene = render.scene_renderer;
 const types = render.types;
 const luau = loomis.scripting.luau;
+const ScriptEvents = loomis.scripting.events;
 
 const Entity = ecs.Entity;
 const ComponentId = ecs.ComponentId;
@@ -238,11 +240,25 @@ fn systemCollect(world: *World) anyerror!void {
     for (collected[0..count]) |entity| try commands.despawn(entity);
     try commands.apply();
 
-    const game = (try world.resourceMut(GameState)).?;
-    game.score += points;
-    game.remaining -|= @intCast(count);
-    if (game.remaining == 0) game.won = true;
-    loomis.audio.play(game.blip_sound, 0.6, false);
+    var won = false;
+    var blip_sound: u32 = 0;
+    {
+        const game = (try world.resourceMut(GameState)).?;
+        game.score += points;
+        game.remaining -|= @intCast(count);
+        if (game.remaining == 0) game.won = true;
+        won = game.won;
+        blip_sound = game.blip_sound;
+    }
+    if (world.resourceMut(ScriptEvents.Queue) catch null) |queue| {
+        if (ScriptEvents.Event.make("collected", .number, .{ .number = @floatFromInt(points) })) |event| {
+            _ = queue.push(event);
+        }
+        if (won) {
+            if (ScriptEvents.Event.make("game_won", .none, .{})) |event| _ = queue.push(event);
+        }
+    }
+    loomis.audio.play(blip_sound, 0.6, false);
 }
 
 pub const Runtime = struct {
@@ -287,6 +303,7 @@ pub const Runtime = struct {
         _ = try self.world.registerComponent(ScriptId, "sandbox.ScriptId");
         _ = try self.world.registerComponent(ScriptComponent, "sandbox.ScriptComponent");
         _ = try self.world.registerResource(TimeState, "sandbox.Time");
+        _ = try self.world.registerResource(ScriptEvents.Queue, "loomis.ScriptEvents");
         _ = try self.world.registerResource(ViewState, "sandbox.View");
         _ = try self.world.registerResource(InputState, "sandbox.Input");
         _ = try self.world.registerResource(TileGrid, "sandbox.TileGrid");
@@ -355,6 +372,7 @@ pub const Runtime = struct {
             .height = height,
         });
         try self.world.insertResource(TimeState{});
+        try self.world.insertResource(ScriptEvents.Queue{});
         try self.world.insertResource(InputState{});
 
         // Build a small procedural tile map. 0 empty, 1 grass, 2 dirt, 3 water, 4 stone.
@@ -630,6 +648,23 @@ pub const Runtime = struct {
             }
         }
         return false;
+    }
+
+    pub fn scriptEmitEvent(self: *Runtime, name: []const u8, kind: c_int, number: f64, boolean: bool, text: []const u8) bool {
+        const event_kind: ScriptEvents.Kind = switch (kind) {
+            0 => .none,
+            1 => .number,
+            2 => .boolean,
+            3 => .string,
+            else => return false,
+        };
+        const event = ScriptEvents.Event.make(name, event_kind, .{
+            .number = number,
+            .boolean = boolean,
+            .text = text,
+        }) orelse return false;
+        const queue = (self.world.resourceMut(ScriptEvents.Queue) catch return false) orelse return false;
+        return queue.push(event);
     }
 
     pub fn scriptGet2D(self: *Runtime, bits: f64, out_x: *f64, out_y: *f64) bool {
@@ -1036,9 +1071,33 @@ pub const Runtime = struct {
     }
 
     fn updateScripts(self: *Runtime, dt: f32) void {
+        for (self.scripts[0..self.script_count]) |slot| {
+            _ = luau.frame(slot.context, dt);
+        }
         var query = self.world.query(.{ScriptComponent}, .{}) catch return;
         while (query.next()) |item| {
             if (self.contextForEntity(item.entity)) |context| _ = luau.update(context, item.entity.toBits(), dt);
+        }
+    }
+
+    fn flushScriptEvents(self: *Runtime) void {
+        var remaining = if (self.world.resource(ScriptEvents.Queue)) |queue| queue.count else 0;
+        while (remaining > 0) : (remaining -= 1) {
+            const event = if (self.world.resourceMut(ScriptEvents.Queue) catch null) |queue|
+                queue.pop()
+            else
+                break;
+            const current = event orelse break;
+            for (self.scripts[0..self.script_count]) |slot| {
+                _ = luau.dispatchEvent(
+                    slot.context,
+                    current.nameSlice(),
+                    @backingInt(current.kind),
+                    current.number,
+                    current.boolean,
+                    current.textSlice(),
+                );
+            }
         }
     }
 
@@ -1066,8 +1125,12 @@ pub const Runtime = struct {
             time.delta_seconds = dt;
             time.elapsed_seconds += dt;
         }
+        for (self.scripts[0..self.script_count]) |slot| {
+            _ = luau.advance(slot.context, dt);
+        }
         self.schedule.run() catch return;
         self.updateScripts(dt);
+        self.flushScriptEvents();
         self.applyScriptCommands();
         const view = self.world.resource(ViewState) orelse return;
         self.scene_renderer.renderCamera(&self.world, view.active_camera, view.width, view.height) catch return;
@@ -1161,9 +1224,17 @@ fn scriptOrbitCamera(userdata: ?*anyopaque, yaw: f64, pitch: f64, zoom: f64) cal
     self.orbitCameraBy(@floatCast(yaw), @floatCast(pitch), @floatCast(zoom));
 }
 
+fn cbLog(userdata: ?*anyopaque, message: [*:0]const u8) callconv(.c) void {
+    _ = userdata;
+    if (comptime builtin.target.os.tag != .freestanding) {
+        std.debug.print("[loomis luau] {s}\n", .{std.mem.sliceTo(message, 0)});
+    }
+}
+
 fn scriptHost(self: *Runtime) luau.Host {
     return .{
         .userdata = self,
+        .log_message = cbLog,
         .input_axis = scriptInputAxis,
         .move_player = scriptMovePlayer,
         .orbit_camera = scriptOrbitCamera,
@@ -1186,6 +1257,7 @@ fn scriptHost(self: *Runtime) luau.Host {
         .set_vector = cbSetVector,
         .get_scale3d = cbGetScale3D,
         .set_scale3d = cbSetScale3D,
+        .emit_event = cbEmitEvent,
     };
 }
 
@@ -1287,4 +1359,17 @@ fn cbGetScale3D(userdata: ?*anyopaque, entity: f64, x: *f64, y: *f64, z: *f64) c
 fn cbSetScale3D(userdata: ?*anyopaque, entity: f64, x: f64, y: f64, z: f64) callconv(.c) c_int {
     const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
     return @intFromBool(self.scriptSetScale3D(entity, x, y, z));
+}
+
+fn cbEmitEvent(
+    userdata: ?*anyopaque,
+    name: [*:0]const u8,
+    kind: c_int,
+    number: f64,
+    boolean: c_int,
+    text: ?[*:0]const u8,
+) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    const text_slice: []const u8 = if (text) |pointer| std.mem.sliceTo(pointer, 0) else "";
+    return @intFromBool(self.scriptEmitEvent(std.mem.sliceTo(name, 0), kind, number, boolean != 0, text_slice));
 }

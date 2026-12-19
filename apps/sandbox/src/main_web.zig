@@ -201,6 +201,18 @@ export fn loomis_script_remove(entity: f64, component: [*]const u8, component_le
     return @intFromBool(runtime.scriptRemove(entity, component[0..component_length]));
 }
 
+export fn loomis_script_emit_event(
+    name: [*]const u8,
+    name_length: usize,
+    kind: i32,
+    number: f64,
+    boolean: u32,
+    text: [*]const u8,
+    text_length: usize,
+) u32 {
+    return @intFromBool(runtime.scriptEmitEvent(name[0..name_length], kind, number, boolean != 0, text[0..text_length]));
+}
+
 export fn loomis_script_set_field(
     entity: f64,
     component: [*]const u8,

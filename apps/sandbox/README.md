@@ -25,8 +25,9 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
   `bobber.luau` into separate Luau contexts and attaches them through `ScriptComponent`:
   the player entity runs the player/camera script, while the ground and 3D objects run the bobber
   script to demonstrate multiple script instances. Script modules may define
-  `on_start(entity)`, `update(entity, dt)`, and `on_destroy(entity)`. The HUD shows `/ LUAU` when
-  script contexts are active.
+  `on_start(entity)`, `on_frame(dt)` (once per script context per frame), `update(entity, dt)`
+  (per script entity), and `on_destroy(entity)`. The HUD shows `/ LUAU` when script contexts are
+  active.
 - Native hot reload polls `scripts/player.luau` and replaces the named `player` context only when
   the new source compiles. Browser builds without the optional Luau VM module still fall back to
   built-in player/camera systems.
@@ -46,6 +47,15 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
   consistent post-command state. Reads and queries during the update see pre-command state;
   populated components are written with follow-up `set_field`/`set_vector`/position calls.
   Typings are generated from `src/scripting/typings.zig`.
+- Scheduling and events: `loomis.time()` and `loomis.dt()` expose simulation time.
+  `loomis.start(fn, ...)` launches a host-resumed coroutine; `loomis.wait(seconds)` yields it
+  until a future frame, `loomis.after(seconds, fn)` runs a callback once, `loomis.every(seconds,
+  fn)` repeats, and `loomis.cancel(handle)` stops a coroutine/timer. Named events use
+  `loomis.emit(name, value?)`, `loomis.on(name, callback)`, and `loomis.off(subscription)`;
+  payloads may be nil, numbers, booleans, or strings. Events emitted during a frame are delivered
+  after script updates, handlers receive the event payload, and handler emissions are queued for
+  the next frame. Gameplay collection emits `collected` (points number) and `game_won` (no
+  payload) for scripts to observe.
 - Mesh entries in `loomis.project` accept cook-time import options for models authored in other
   units or at the wrong size: `mesh = crate = assets/crate.stl | scale = 0.001` bakes a uniform
   factor into positions, and `mesh = hero = assets/hero.obj | fit = 1.75` scales the longest
@@ -64,7 +74,8 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
 # Cook only
 zig build sandbox-cook
 
-# Browser (with Luau VM; omit the optional flags to build the built-in-system fallback)
+# Browser (with Luau VM; omit the optional flags to build the built-in-system fallback).
+# The wasm Luau static libraries must be compiled with -fexceptions so errors/pcall work.
 zig build sandbox-web -Demxx=$HOME/emsdk/upstream/emscripten/em++ \
   -Dluau-prefix=$HOME/.local/share/luau/0.751 \
   -Dluau-wasm-lib=$HOME/.local/share/luau/0.751-wasm/lib

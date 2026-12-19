@@ -29,6 +29,7 @@ pub const Host = extern struct {
     set_vector: ?*const fn (?*anyopaque, f64, [*:0]const u8, [*:0]const u8, [*]const f64, c_int) callconv(.c) c_int = null,
     get_scale3d: ?*const fn (?*anyopaque, f64, *f64, *f64, *f64) callconv(.c) c_int = null,
     set_scale3d: ?*const fn (?*anyopaque, f64, f64, f64, f64) callconv(.c) c_int = null,
+    emit_event: ?*const fn (?*anyopaque, [*:0]const u8, c_int, f64, c_int, ?[*:0]const u8) callconv(.c) c_int = null,
 };
 
 pub const Context = opaque {};
@@ -43,6 +44,18 @@ extern fn loomis_luau_context_create(
 extern fn loomis_luau_context_update(context: *Context, entity: f64, dt: f64) c_int;
 extern fn loomis_luau_context_start(context: *Context, entity: f64) c_int;
 extern fn loomis_luau_context_destroy_entity(context: *Context, entity: f64) c_int;
+extern fn loomis_luau_context_frame(context: *Context, dt: f64) c_int;
+extern fn loomis_luau_context_advance(context: *Context, dt: f64) c_int;
+extern fn loomis_luau_context_dispatch_event(
+    context: *Context,
+    name: [*]const u8,
+    name_length: usize,
+    kind: c_int,
+    number: f64,
+    boolean: c_int,
+    text: [*]const u8,
+    text_length: usize,
+) c_int;
 extern fn loomis_luau_context_destroy(context: *Context) void;
 
 pub fn create(host: *const Host, source: []const u8, error_buffer: []u8) ?*Context {
@@ -60,6 +73,34 @@ pub fn start(context: *Context, entity: u64) bool {
 
 pub fn destroyEntity(context: *Context, entity: u64) bool {
     return loomis_luau_context_destroy_entity(context, @floatFromInt(entity)) == 0;
+}
+
+pub fn frame(context: *Context, dt: f64) bool {
+    return loomis_luau_context_frame(context, dt) == 0;
+}
+
+pub fn advance(context: *Context, dt: f64) bool {
+    return loomis_luau_context_advance(context, dt) == 0;
+}
+
+pub fn dispatchEvent(
+    context: *Context,
+    name: []const u8,
+    kind: c_int,
+    number: f64,
+    boolean: bool,
+    text: []const u8,
+) bool {
+    return loomis_luau_context_dispatch_event(
+        context,
+        name.ptr,
+        name.len,
+        kind,
+        number,
+        @intFromBool(boolean),
+        text.ptr,
+        text.len,
+    ) != 0;
 }
 
 pub fn destroy(context: *Context) void {

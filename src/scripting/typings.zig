@@ -33,6 +33,7 @@ pub fn generate(allocator: Allocator) ![]u8 {
         \\
         \\---@class LoomisScriptModule
         \\---@field on_start? fun(entity: LoomisEntity)
+        \\---@field on_frame? fun(dt: number)
         \\---@field update? fun(entity: LoomisEntity, dt: number)
         \\---@field on_destroy? fun(entity: LoomisEntity)
         \\
@@ -180,6 +181,60 @@ pub fn generate(allocator: Allocator) ![]u8 {
         \\---@return boolean
         \\function loomis.set_scale3d(entity, x, y, z) end
         \\
+        \\---Emit a named script event for delivery at this frame's event safe point.
+        \\---Payload may be nil, a number, boolean, or string.
+        \\---@param name string
+        \\---@param value? number|boolean|string
+        \\---@return boolean
+        \\function loomis.emit(name, value) end
+        \\
+        \\---Subscribe a callback to a named event. The callback receives the event payload.
+        \\---@param name string
+        \\---@param callback fun(value: any)
+        \\---@return number subscription
+        \\function loomis.on(name, callback) end
+        \\
+        \\---Cancel an event subscription returned by loomis.on.
+        \\---@param subscription number
+        \\---@return boolean
+        \\function loomis.off(subscription) end
+        \\
+        \\---Elapsed simulation time in seconds for this script context.
+        \\---@return number
+        \\function loomis.time() end
+        \\
+        \\---Current frame delta in seconds (clamped by the runtime loop).
+        \\---@return number
+        \\function loomis.dt() end
+        \\
+        \\---Start a host-resumed coroutine immediately. Returns a handle for loomis.cancel.
+        \\---Additional arguments are passed to fn.
+        \\---@param fn fun(...)
+        \\---@return number handle
+        \\function loomis.start(fn, ...) end
+        \\
+        \\---Cancel a coroutine/timer returned by loomis.start, after, or every.
+        \\---@param handle number
+        \\---@return boolean
+        \\function loomis.cancel(handle) end
+        \\
+        \\---Yield the current coroutine for a number of simulation seconds.
+        \\---Must be called inside a loomis.start/after/every coroutine.
+        \\---@param seconds number
+        \\function loomis.wait(seconds) end
+        \\
+        \\---Run a callback once after a delay. Returns a cancellation handle.
+        \\---@param seconds number
+        \\---@param callback fun()
+        \\---@return number handle
+        \\function loomis.after(seconds, callback) end
+        \\
+        \\---Run a callback repeatedly at an interval. Returns a cancellation handle.
+        \\---@param seconds number
+        \\---@param callback fun()
+        \\---@return number handle
+        \\function loomis.every(seconds, callback) end
+        \\
     );
     return output.toOwnedSlice(allocator);
 }
@@ -211,4 +266,15 @@ test "typing generator emits LuaLS metadata and direct API signatures" {
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_vector(entity, component, field, values) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.get_scale3d(entity) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_scale3d(entity, x, y, z) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "on_frame? fun(dt: number)") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.emit(name, value) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.on(name, callback) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.off(subscription) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.time() end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.dt() end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.start(fn, ...) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.cancel(handle) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.wait(seconds) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.after(seconds, callback) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.every(seconds, callback) end") != null);
 }

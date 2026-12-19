@@ -328,6 +328,44 @@
       return luau ? luau._loomis_luau_context_destroy_entity(context, entity) : 0;
     },
 
+    loomis_luau_context_frame(context, dt) {
+      return luau ? luau._loomis_luau_context_frame(context, dt) : 0;
+    },
+
+    loomis_luau_context_advance(context, dt) {
+      return luau ? luau._loomis_luau_context_advance(context, dt) : 0;
+    },
+
+    loomis_luau_context_dispatch_event(context, namePointer, nameLength, kind, number, boolean, textPointer, textLength) {
+      if (!luau) return 0;
+      const nameBytes = nameLength > 0 ? new Uint8Array(memory.buffer, namePointer, nameLength) : new Uint8Array(0);
+      const textBytes = textLength > 0 ? new Uint8Array(memory.buffer, textPointer, textLength) : new Uint8Array(0);
+      const nameInLuau = luau._malloc(nameLength + 1);
+      const textInLuau = luau._malloc(textLength + 1);
+      if (!nameInLuau || !textInLuau) {
+        if (nameInLuau) luau._free(nameInLuau);
+        if (textInLuau) luau._free(textInLuau);
+        return 0;
+      }
+      if (nameLength > 0) luau.HEAPU8.set(nameBytes, nameInLuau);
+      luau.HEAPU8[nameInLuau + nameLength] = 0;
+      if (textLength > 0) luau.HEAPU8.set(textBytes, textInLuau);
+      luau.HEAPU8[textInLuau + textLength] = 0;
+      const result = luau._loomis_luau_context_dispatch_event(
+        context,
+        nameInLuau,
+        nameLength,
+        kind,
+        number,
+        boolean,
+        textInLuau,
+        textLength,
+      );
+      luau._free(nameInLuau);
+      luau._free(textInLuau);
+      return result;
+    },
+
     loomis_luau_context_destroy(context) {
       if (luau && context) luau._loomis_luau_context_destroy(context);
     },
@@ -555,12 +593,40 @@
     const setScale3dFunction = luau.addFunction((_userdata, entity, x, y, z) => {
       return wasm ? wasm.loomis_script_set_scale3d(entity, x, y, z) : 0;
     }, "iidddd");
+    const emitEventFunction = luau.addFunction((_userdata, namePointer, kind, number, boolean, textPointer) => {
+      if (!wasm) return 0;
+      const name = encoder.encode(readLuauCString(namePointer));
+      const text = kind === 3 ? encoder.encode(readLuauCString(textPointer)) : new Uint8Array(0);
+      const nameBuffer = Math.max(name.length, 1);
+      const textBuffer = Math.max(text.length, 1);
+      const nameInEngine = wasm.loomis_alloc(nameBuffer);
+      const textInEngine = wasm.loomis_alloc(textBuffer);
+      if (!nameInEngine || !textInEngine) {
+        if (nameInEngine) wasm.loomis_free(nameInEngine, nameBuffer);
+        if (textInEngine) wasm.loomis_free(textInEngine, textBuffer);
+        return 0;
+      }
+      if (name.length > 0) new Uint8Array(memory.buffer, nameInEngine, name.length).set(name);
+      if (text.length > 0) new Uint8Array(memory.buffer, textInEngine, text.length).set(text);
+      const result = wasm.loomis_script_emit_event(
+        nameInEngine,
+        name.length,
+        kind,
+        number,
+        boolean,
+        textInEngine,
+        text.length,
+      );
+      wasm.loomis_free(nameInEngine, nameBuffer);
+      wasm.loomis_free(textInEngine, textBuffer);
+      return result;
+    }, "iiiidii");
 
     // LoomisScriptHost layout: userdata, log, input_axis, move_player, orbit_camera,
     // find_entity, get/set_position2d, get/set_position3d, play_sound, get_field, set_field,
     // query_count, query_entity, despawn, is_alive, spawn, insert, remove, get_vector,
-    // set_vector, get_scale3d, set_scale3d (24 fields).
-    luauHostPointer = luau._malloc(96);
+    // set_vector, get_scale3d, set_scale3d, emit_event (25 fields).
+    luauHostPointer = luau._malloc(100);
     const words = luauHostPointer >> 2;
     luau.HEAP32[words] = 0;
     luau.HEAP32[words + 1] = logFunction;
@@ -586,6 +652,7 @@
     luau.HEAP32[words + 21] = setVectorFunction;
     luau.HEAP32[words + 22] = getScale3dFunction;
     luau.HEAP32[words + 23] = setScale3dFunction;
+    luau.HEAP32[words + 24] = emitEventFunction;
   }
 
   function resize() {

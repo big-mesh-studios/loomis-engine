@@ -8,8 +8,12 @@
 #include "lualib.h"
 #include "luacode.h"
 
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
 
 extern "C" {
 
@@ -38,7 +42,23 @@ typedef struct LoomisScriptHost {
     int (*set_vector)(void* userdata, double entity, const char* component, const char* field, const double* values, int count);
     int (*get_scale3d)(void* userdata, double entity, double* out_x, double* out_y, double* out_z);
     int (*set_scale3d)(void* userdata, double entity, double x, double y, double z);
+    int (*emit_event)(void* userdata, const char* name, int kind, double number, int boolean, const char* text);
 } LoomisScriptHost;
+
+struct LoomisEventSubscription {
+    int id;
+    std::string name;
+    int callback_ref;
+};
+
+struct LoomisCoroutineEntry {
+    int id;
+    int thread_ref;
+    lua_State* thread;
+    double wake_time;
+    bool waiting;
+    bool cancelled;
+};
 
 typedef struct LoomisLuauContext {
     lua_State* state;
@@ -46,6 +66,14 @@ typedef struct LoomisLuauContext {
     int update_ref;
     int start_ref;
     int destroy_ref;
+    int frame_ref;
+    double elapsed;
+    double delta;
+    lua_State* active_thread;
+    int next_subscription_id;
+    int next_coroutine_id;
+    std::vector<LoomisEventSubscription> subscriptions;
+    std::vector<LoomisCoroutineEntry> coroutines;
 } LoomisLuauContext;
 
 static LoomisLuauContext* context_from_upvalue(lua_State* state) {
@@ -318,6 +346,224 @@ static int script_set_scale3d(lua_State* state) {
     return 1;
 }
 
+static int script_emit(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* name = lua_tostring(state, 1);
+    if (!context || !context->host.emit_event || !name) {
+        lua_pushboolean(state, 0);
+        return 1;
+    }
+    int kind = 0;
+    double number = 0.0;
+    int boolean = 0;
+    const char* text = "";
+    if (lua_gettop(state) >= 2) {
+        int type = lua_type(state, 2);
+        if (type == LUA_TNUMBER) {
+            kind = 1;
+            number = lua_tonumber(state, 2);
+        } else if (type == LUA_TBOOLEAN) {
+            kind = 2;
+            boolean = lua_toboolean(state, 2) ? 1 : 0;
+        } else if (type == LUA_TSTRING) {
+            kind = 3;
+            text = lua_tostring(state, 2);
+        } else if (type != LUA_TNIL && type != LUA_TNONE) {
+            lua_pushboolean(state, 0);
+            return 1;
+        }
+    }
+    int ok = context->host.emit_event(context->host.userdata, name, kind, number, boolean, text ? text : "");
+    lua_pushboolean(state, ok);
+    return 1;
+}
+
+static int script_on(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* name = lua_tostring(state, 1);
+    if (!context || !name || !lua_isfunction(state, 2)) {
+        lua_pushnumber(state, 0);
+        return 1;
+    }
+    int callback_ref = lua_ref(state, 2);
+    int id = context->next_subscription_id++;
+    context->subscriptions.push_back(LoomisEventSubscription{ id, std::string(name), callback_ref });
+    lua_pushnumber(state, static_cast<double>(id));
+    return 1;
+}
+
+static int script_off(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    int id = static_cast<int>(lua_tonumber(state, 1));
+    if (!context) {
+        lua_pushboolean(state, 0);
+        return 1;
+    }
+    for (size_t i = 0; i < context->subscriptions.size(); ++i) {
+        if (context->subscriptions[i].id == id) {
+            lua_unref(context->state, context->subscriptions[i].callback_ref);
+            context->subscriptions.erase(context->subscriptions.begin() + static_cast<ptrdiff_t>(i));
+            lua_pushboolean(state, 1);
+            return 1;
+        }
+    }
+    lua_pushboolean(state, 0);
+    return 1;
+}
+
+static int script_time(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    lua_pushnumber(state, context ? context->elapsed : 0.0);
+    return 1;
+}
+
+static int script_dt(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    lua_pushnumber(state, context ? context->delta : 0.0);
+    return 1;
+}
+
+static int script_wait(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    if (!context) return 0;
+    double seconds = lua_tonumber(state, 1);
+    if (!std::isfinite(seconds) || seconds < 0.0) seconds = 0.0;
+    bool found = false;
+    for (auto& entry : context->coroutines) {
+        if (entry.thread == state) {
+            entry.waiting = true;
+            entry.wake_time = context->elapsed + seconds;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        luaL_error(state, "loomis.wait must be called inside a loomis.start coroutine");
+        return 0;
+    }
+    return lua_yield(state, 0);
+}
+
+static int script_wait_continuation(lua_State* state, int status) {
+    (void)state;
+    (void)status;
+    return 0;
+}
+
+static int find_coroutine_index(LoomisLuauContext* context, int id) {
+    for (size_t i = 0; i < context->coroutines.size(); ++i) {
+        if (context->coroutines[i].id == id) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+static void remove_coroutine_at(LoomisLuauContext* context, size_t index) {
+    if (!context || !context->state || index >= context->coroutines.size()) return;
+    int ref = context->coroutines[index].thread_ref;
+    context->coroutines.erase(context->coroutines.begin() + static_cast<ptrdiff_t>(index));
+    if (ref != LUA_NOREF) lua_unref(context->state, ref);
+}
+
+static void log_lua_error(LoomisLuauContext* context, const char* prefix, lua_State* source) {
+    if (!context || !context->host.log_message) return;
+    const char* message = source ? lua_tostring(source, -1) : nullptr;
+    char buffer[512];
+    std::snprintf(buffer, sizeof(buffer), "%s: %s", prefix, message ? message : "unknown Luau error");
+    context->host.log_message(context->host.userdata, buffer);
+}
+
+static void finish_coroutine_resume(
+    LoomisLuauContext* context,
+    int id,
+    lua_State* thread,
+    int status,
+    const char* error_prefix) {
+    int index = find_coroutine_index(context, id);
+    if (status == LUA_YIELD) {
+        if (index < 0) return;
+        LoomisCoroutineEntry& entry = context->coroutines[static_cast<size_t>(index)];
+        if (entry.cancelled) {
+            remove_coroutine_at(context, static_cast<size_t>(index));
+        } else if (!entry.waiting) {
+            if (context->host.log_message) {
+                context->host.log_message(
+                    context->host.userdata,
+                    "Luau coroutine yielded without loomis.wait and was cancelled");
+            }
+            remove_coroutine_at(context, static_cast<size_t>(index));
+        }
+        return;
+    }
+    if (status != LUA_OK) log_lua_error(context, error_prefix, thread);
+    if (index >= 0) remove_coroutine_at(context, static_cast<size_t>(index));
+}
+
+static void resume_coroutine(LoomisLuauContext* context, int id) {
+    int index = find_coroutine_index(context, id);
+    if (index < 0) return;
+    lua_State* thread = context->coroutines[static_cast<size_t>(index)].thread;
+    context->coroutines[static_cast<size_t>(index)].waiting = false;
+    lua_State* previous_active = context->active_thread;
+    context->active_thread = thread;
+    int status = lua_resume(thread, context->state, 0);
+    context->active_thread = previous_active;
+    finish_coroutine_resume(context, id, thread, status, "Luau coroutine failed");
+}
+
+static int script_start(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    if (!context || !lua_isfunction(state, 1)) {
+        lua_pushnumber(state, 0);
+        return 1;
+    }
+    const int argument_count = lua_gettop(state);
+    const int function_arg_count = argument_count - 1;
+    lua_State* thread = lua_newthread(state);
+    if (!thread) {
+        lua_pushnumber(state, 0);
+        return 1;
+    }
+    if (!lua_checkstack(thread, argument_count + 1)) {
+        lua_pop(state, 1);
+        lua_pushnumber(state, 0);
+        return 1;
+    }
+    const int thread_ref = lua_ref(state, -1);
+    lua_pop(state, 1);
+    for (int i = 1; i <= argument_count; ++i) lua_pushvalue(state, i);
+    lua_xmove(state, thread, argument_count);
+    const int id = context->next_coroutine_id++;
+    context->coroutines.push_back(LoomisCoroutineEntry{ id, thread_ref, thread, context->elapsed, false, false });
+    lua_State* previous_active = context->active_thread;
+    context->active_thread = thread;
+    const int status = lua_resume(thread, context->state, function_arg_count);
+    context->active_thread = previous_active;
+    finish_coroutine_resume(context, id, thread, status, "Luau coroutine failed");
+    lua_pushnumber(state, static_cast<double>(id));
+    return 1;
+}
+
+static int script_cancel(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    if (!context) {
+        lua_pushboolean(state, 0);
+        return 1;
+    }
+    int id = static_cast<int>(lua_tonumber(state, 1));
+    int index = find_coroutine_index(context, id);
+    if (index < 0) {
+        lua_pushboolean(state, 0);
+        return 1;
+    }
+    if (context->coroutines[static_cast<size_t>(index)].thread == context->active_thread) {
+        context->coroutines[static_cast<size_t>(index)].cancelled = true;
+    } else {
+        remove_coroutine_at(context, static_cast<size_t>(index));
+    }
+    lua_pushboolean(state, 1);
+    return 1;
+}
+
 static void set_error(char* buffer, size_t capacity, const char* message) {
     if (!buffer || capacity == 0) return;
     const char* text = message ? message : "unknown Luau error";
@@ -328,6 +574,17 @@ static void set_error(char* buffer, size_t capacity, const char* message) {
 static void register_function(lua_State* state, LoomisLuauContext* context, const char* name, lua_CFunction function) {
     lua_pushlightuserdata(state, context);
     lua_pushcclosure(state, function, name, 1);
+    lua_setfield(state, -2, name);
+}
+
+static void register_yieldable_function(
+    lua_State* state,
+    LoomisLuauContext* context,
+    const char* name,
+    lua_CFunction function,
+    lua_Continuation continuation) {
+    lua_pushlightuserdata(state, context);
+    lua_pushcclosurek(state, function, name, 1, continuation);
     lua_setfield(state, -2, name);
 }
 
@@ -343,6 +600,12 @@ void* loomis_luau_context_create(const LoomisScriptHost* host, const char* sourc
     context->update_ref = LUA_NOREF;
     context->start_ref = LUA_NOREF;
     context->destroy_ref = LUA_NOREF;
+    context->frame_ref = LUA_NOREF;
+    context->elapsed = 0.0;
+    context->delta = 0.0;
+    context->active_thread = nullptr;
+    context->next_subscription_id = 1;
+    context->next_coroutine_id = 1;
 
     context->state = luaL_newstate();
     if (!context->state) {
@@ -377,7 +640,54 @@ void* loomis_luau_context_create(const LoomisScriptHost* host, const char* sourc
     register_function(state, context, "set_vector", script_set_vector);
     register_function(state, context, "get_scale3d", script_get_scale3d);
     register_function(state, context, "set_scale3d", script_set_scale3d);
+    register_function(state, context, "emit", script_emit);
+    register_function(state, context, "on", script_on);
+    register_function(state, context, "off", script_off);
+    register_function(state, context, "time", script_time);
+    register_function(state, context, "dt", script_dt);
+    register_function(state, context, "start", script_start);
+    register_function(state, context, "cancel", script_cancel);
+    register_yieldable_function(state, context, "wait", script_wait, script_wait_continuation);
     lua_setglobal(state, "loomis");
+
+    // Small pure-Luau timer helpers built on the host-resumed coroutine scheduler.
+    const char* helper_source =
+        "function loomis.after(seconds, callback)\n"
+        "  return loomis.start(function()\n"
+        "    loomis.wait(seconds)\n"
+        "    callback()\n"
+        "  end)\n"
+        "end\n"
+        "function loomis.every(seconds, callback)\n"
+        "  return loomis.start(function()\n"
+        "    while true do\n"
+        "      loomis.wait(seconds)\n"
+        "      callback()\n"
+        "    end\n"
+        "  end)\n"
+        "end\n";
+    size_t helper_size = 0;
+    char* helper_bytecode = luau_compile(helper_source, std::strlen(helper_source), nullptr, &helper_size);
+    if (!helper_bytecode) {
+        set_error(error, error_capacity, "Luau helper compile failed");
+        lua_close(state);
+        delete context;
+        return nullptr;
+    }
+    int helper_status = luau_load(state, "=loomis_helpers.luau", helper_bytecode, helper_size, 0);
+    std::free(helper_bytecode);
+    if (helper_status != LUA_OK) {
+        set_error(error, error_capacity, lua_tostring(state, -1));
+        lua_close(state);
+        delete context;
+        return nullptr;
+    }
+    if (lua_pcall(state, 0, 0, 0) != LUA_OK) {
+        set_error(error, error_capacity, lua_tostring(state, -1));
+        lua_close(state);
+        delete context;
+        return nullptr;
+    }
 
     size_t bytecode_size = 0;
     char* bytecode = luau_compile(source, length, nullptr, &bytecode_size);
@@ -409,11 +719,11 @@ void* loomis_luau_context_create(const LoomisScriptHost* host, const char* sourc
         delete context;
         return nullptr;
     }
-    const char* lifecycle_names[3] = { "update", "on_start", "on_destroy" };
-    int* lifecycle_refs[3] = { &context->update_ref, &context->start_ref, &context->destroy_ref };
+    const char* lifecycle_names[4] = { "update", "on_start", "on_destroy", "on_frame" };
+    int* lifecycle_refs[4] = { &context->update_ref, &context->start_ref, &context->destroy_ref, &context->frame_ref };
     const int table_index = lua_gettop(state);
     bool has_lifecycle = false;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         lua_getfield(state, table_index, lifecycle_names[i]);
         if (lua_isfunction(state, -1)) {
             *lifecycle_refs[i] = lua_ref(state, -1);
@@ -423,7 +733,7 @@ void* loomis_luau_context_create(const LoomisScriptHost* host, const char* sourc
         lua_pop(state, 1);
     }
     if (!has_lifecycle) {
-        set_error(error, error_capacity, "script table must define update, on_start, or on_destroy");
+        set_error(error, error_capacity, "script table must define update, on_frame, on_start, or on_destroy");
         lua_close(state);
         delete context;
         return nullptr;
@@ -444,6 +754,7 @@ int loomis_luau_context_update(void* opaque_context, double entity, double dt) {
             const char* message = lua_tostring(state, -1);
             context->host.log_message(context->host.userdata, message ? message : "Luau update failed");
         }
+        lua_pop(state, 1);
         return 1;
     }
     return 0;
@@ -460,6 +771,7 @@ int loomis_luau_context_start(void* opaque_context, double entity) {
             const char* message = lua_tostring(state, -1);
             context->host.log_message(context->host.userdata, message ? message : "Luau on_start failed");
         }
+        lua_pop(state, 1);
         return 1;
     }
     return 0;
@@ -476,9 +788,99 @@ int loomis_luau_context_destroy_entity(void* opaque_context, double entity) {
             const char* message = lua_tostring(state, -1);
             context->host.log_message(context->host.userdata, message ? message : "Luau on_destroy failed");
         }
+        lua_pop(state, 1);
         return 1;
     }
     return 0;
+}
+
+int loomis_luau_context_frame(void* opaque_context, double dt) {
+    LoomisLuauContext* context = static_cast<LoomisLuauContext*>(opaque_context);
+    if (!context || !context->state || context->frame_ref == LUA_NOREF) return 0;
+    lua_State* state = context->state;
+    lua_getref(state, context->frame_ref);
+    lua_pushnumber(state, dt);
+    if (lua_pcall(state, 1, 0, 0) != LUA_OK) {
+        log_lua_error(context, "Luau on_frame failed", state);
+        lua_pop(state, 1);
+        return 1;
+    }
+    return 0;
+}
+
+int loomis_luau_context_advance(void* opaque_context, double dt) {
+    LoomisLuauContext* context = static_cast<LoomisLuauContext*>(opaque_context);
+    if (!context) return 1;
+    if (!std::isfinite(dt) || dt < 0.0) dt = 0.0;
+    context->delta = dt;
+    context->elapsed += dt;
+    if (context->coroutines.empty()) return 0;
+    std::vector<int> ready;
+    ready.reserve(context->coroutines.size());
+    for (const auto& entry : context->coroutines) {
+        if (entry.waiting && !entry.cancelled && entry.wake_time <= context->elapsed) {
+            ready.push_back(entry.id);
+        }
+    }
+    for (int id : ready) {
+        int index = find_coroutine_index(context, id);
+        if (index < 0) continue;
+        const LoomisCoroutineEntry& entry = context->coroutines[static_cast<size_t>(index)];
+        if (!entry.waiting || entry.cancelled || entry.wake_time > context->elapsed) continue;
+        resume_coroutine(context, id);
+    }
+    return 0;
+}
+
+int loomis_luau_context_dispatch_event(
+    void* opaque_context,
+    const char* name,
+    size_t name_length,
+    int kind,
+    double number,
+    int boolean,
+    const char* text,
+    size_t text_length) {
+    LoomisLuauContext* context = static_cast<LoomisLuauContext*>(opaque_context);
+    if (!context || !context->state || !name) return 0;
+    std::string event_name(name, name_length);
+    std::vector<int> subscription_ids;
+    for (const auto& subscription : context->subscriptions) {
+        if (subscription.name == event_name) subscription_ids.push_back(subscription.id);
+    }
+    lua_State* state = context->state;
+    int called = 0;
+    for (int id : subscription_ids) {
+        int callback_ref = -1;
+        for (const auto& subscription : context->subscriptions) {
+            if (subscription.id == id) {
+                callback_ref = subscription.callback_ref;
+                break;
+            }
+        }
+        if (callback_ref < 0) continue;
+        const int stack_top = lua_gettop(state);
+        lua_getref(state, callback_ref);
+        if (!lua_isfunction(state, -1)) {
+            lua_settop(state, stack_top);
+            continue;
+        }
+        if (kind == 1) {
+            lua_pushnumber(state, number);
+        } else if (kind == 2) {
+            lua_pushboolean(state, boolean != 0);
+        } else if (kind == 3) {
+            lua_pushlstring(state, text ? text : "", text_length);
+        } else {
+            lua_pushnil(state);
+        }
+        if (lua_pcall(state, 1, 0, 0) != LUA_OK) {
+            log_lua_error(context, "Luau event handler failed", state);
+        }
+        lua_settop(state, stack_top);
+        ++called;
+    }
+    return called;
 }
 
 void loomis_luau_context_destroy(void* opaque_context) {

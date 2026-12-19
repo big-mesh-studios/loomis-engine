@@ -128,7 +128,7 @@ pub fn build(b: *std.Build) void {
     // Optional browser Luau VM module (Emscripten). Without the options the host uses its
     // no-op stub and the shared runtime falls back to built-in player/camera systems.
     if (emxx != null and luau_prefix != null and luau_wasm_lib != null) {
-        const web_luau = b.addSystemCommand(&.{ emxx.?, "-O2", "-std=c++17" });
+        const web_luau = b.addSystemCommand(&.{ emxx.?, "-O2", "-std=c++17", "-fexceptions" });
         for ([_][]const u8{ "VM", "Compiler", "Ast", "Common" }) |include_dir| {
             web_luau.addArg(b.fmt("-I{s}/include/{s}", .{ luau_prefix.?, include_dir }));
         }
@@ -147,7 +147,7 @@ pub fn build(b: *std.Build) void {
             "-sENVIRONMENT=web,node",
             "-sSINGLE_FILE=1",
             "-sALLOW_TABLE_GROWTH=1",
-            "-sEXPORTED_FUNCTIONS=[\"_loomis_luau_context_create\",\"_loomis_luau_context_update\",\"_loomis_luau_context_start\",\"_loomis_luau_context_destroy_entity\",\"_loomis_luau_context_destroy\",\"_malloc\",\"_free\"]",
+            "-sEXPORTED_FUNCTIONS=[\"_loomis_luau_context_create\",\"_loomis_luau_context_update\",\"_loomis_luau_context_start\",\"_loomis_luau_context_destroy_entity\",\"_loomis_luau_context_frame\",\"_loomis_luau_context_advance\",\"_loomis_luau_context_dispatch_event\",\"_loomis_luau_context_destroy\",\"_malloc\",\"_free\"]",
             "-sEXPORTED_RUNTIME_METHODS=[\"addFunction\",\"HEAPU8\",\"HEAP32\",\"HEAPF64\"]",
             "-o",
         });

@@ -450,8 +450,16 @@ positions, scales, colours, rotations/quaternions, UVs, and other small POD fiel
 `Scale3D` component has direct `get_scale3d`/`set_scale3d` bindings (uniform or per-axis,
 creating the component when absent), and `loomis.project` mesh entries can bake a uniform import
 `scale` or `fit`-to-longest-axis size into cooked geometry for models authored in unsuitable
-units. Still open: script-specific events/timers/coroutines, guard instrumentation, browser
-file-watch hot reload, and richer script-component state per entity.
+units. Script modules can also define `on_frame(dt)` (once per context per frame) in addition
+to per-entity `update(entity, dt)`. Fixed-step `time()`/`dt()` plus host-resumed coroutines
+(`start`, `wait`, `cancel`) and timer helpers (`after`, `every`) run on the world thread and
+still flush mutations through the shared command buffer. Named script events (`emit`, `on`,
+`off`) carry optional number/boolean/string payloads through a frame-scoped queue; handlers run
+at the event safe point after script updates, engine systems emit `collected`/`game_won`, and
+handler emissions wait for the next frame. Browser Luau libraries are built with `-fexceptions`
+so runtime errors are catchable instead of escaping the wasm VM. Still open: instruction/time
+budgets and stack-safe error diagnostics, browser file-watch hot reload, and richer
+script-component state per entity.
 
 Scripting API direction: the general Luau ECS API is the foundation; sandbox-oriented helpers
 such as `move_player`/`orbit_camera` are thin conveniences over it. Named entity lookup, transform
@@ -459,10 +467,11 @@ access, sound playback, generic scalar component-field reads/writes through ECS 
 (`get_field`/`set_field`), composite float fields via reflected `get_vector`/`set_vector`,
 multi-component queries, and a frame-scoped deferred command buffer (`spawn` with reserved
 handles, zero-initialised `insert`, `remove`, `despawn`, field/vector/position/scale writes;
-`is_alive`) are the first general pieces. All script mutations flush in order at one safe point
-before rendering. Import-time mesh `scale`/`fit` options in `loomis.project` handle models
-authored in unsuitable units, while runtime `Scale3D` remains an optional component for
-per-instance or scripted sizing. A concrete target for this phase and the
+`is_alive`) are the first general pieces. Host-resumed coroutines, frame timers, and named
+frame-scoped script events are layered on those primitives. All script mutations flush in order
+at one safe point before rendering. Import-time mesh `scale`/`fit` options in `loomis.project`
+handle models authored in unsuitable units, while runtime `Scale3D` remains an optional
+component for per-instance or scripted sizing. A concrete target for this phase and the
 editor ramp-up is recreating the `spacescape` `animal-hospital` game using Loomis's own API (API
 compatibility with the SpaceScape guest library is not required). That target will drive the
 needed ECS query/command surface, script components, timers/coroutines, audio, UI, and interaction
