@@ -305,8 +305,11 @@ pub const SceneRenderer = struct {
             if ((instance.layer_mask & camera.layer_mask) == 0) continue;
             const render_mesh = self.assets.getMesh(instance.mesh) orelse return error.InvalidMeshHandle;
             const scale = if (world.get(item.entity, components.Scale3D)) |scale_component| scale_component.scale else [3]f32{ 1, 1, 1 };
+            const shear = if (world.get(item.entity, components.Shear3D)) |shear_component| shear_component.* else components.Shear3D{};
             const max_scale = @max(@abs(scale[0]), @max(@abs(scale[1]), @abs(scale[2])));
-            if (!frustum.intersectsSphere(transform.position, render_mesh.bounds_radius * max_scale)) {
+            var max_shear: f32 = 0;
+            for (shear.shear) |value| max_shear = @max(max_shear, @abs(value));
+            if (!frustum.intersectsSphere(transform.position, render_mesh.bounds_radius * max_scale * (1 + max_shear))) {
                 self.stats.meshes_culled += 1;
                 continue;
             }
@@ -318,7 +321,7 @@ pub const SceneRenderer = struct {
                 render_mesh.gpu,
                 material,
                 view_projection,
-                transform.modelMatrix(scale),
+                transform.modelMatrixWithShear(scale, shear),
                 lighting,
             );
             self.stats.meshes_drawn += 1;

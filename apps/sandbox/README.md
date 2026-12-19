@@ -86,6 +86,11 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
   guards reset for the next entry. `Runtime.setScriptBudget(checks, seconds)` configures the
   budgets for all loaded contexts and future hot reloads; zero disables either limit. Browser
   and native hosts log these diagnostics without killing the app.
+- Optional `render.Shear3D` component: entities without it are unskewed; otherwise its `shear`
+  field (`{ xy, xz, yx, yz, zx, zy }`) is composed as `T * R * Shear * Scale` after `Scale3D`.
+  Scripts can add it with `loomis.insert(entity, "render.Shear3D")` and animate it with
+  `loomis.set_vector(entity, "render.Shear3D", "shear", { ...6 values... })` for cheap jelly
+  deformation; it remains a separate optional component, never part of `Transform3D`.
 - Mesh entries in `loomis.project` accept cook-time import options for models authored in other
   units or at the wrong size: `mesh = crate = assets/crate.stl | scale = 0.001` bakes a uniform
   factor into positions, and `mesh = hero = assets/hero.obj | fit = 1.75` scales the longest

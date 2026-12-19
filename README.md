@@ -59,6 +59,8 @@ On this machine Zig 0.17.1 is installed under
 - `src/edits.zig` — sparse height, tile, voxel, and SDF edits applied in generator input domains.
 - `src/model_io.zig` — deterministic parametric model document save/load bytes.
 - `src/scene_document.zig` — deterministic authored scene document format (nodes, hierarchy, components, scripts, reference-image annotation, embedded model document).
+- `src/scene_runtime.zig` — scene-document-to-ECS reconciliation, model-instance expansion, quaternion transform conversion, and script-binder callbacks.
+- `src/project/session.zig` — project manifest/scene session open/save with dirty tracking, plus forked play-mode worlds.
 - `src/editor/` — Zig-owned editor state, mobile drawer/panel policy, and semantic scene undo/redo.
 - `src/scene.zig` — reconciliation of resolved nodes and reflected components into ECS with change-aware writes.
 - `src/history.zig` — undo/redo over semantic parameter, override, and field edits.

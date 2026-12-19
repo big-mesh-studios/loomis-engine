@@ -225,6 +225,7 @@ pub const Runtime = struct {
         _ = try self.world.registerComponent(comp.Transform2D, "render.Transform2D");
         _ = try self.world.registerComponent(comp.Transform3D, "render.Transform3D");
         _ = try self.world.registerComponent(comp.Scale3D, "render.Scale3D");
+        _ = try self.world.registerComponent(comp.Shear3D, "render.Shear3D");
         _ = try self.world.registerComponent(comp.MeshInstance3D, "render.MeshInstance3D");
         _ = try self.world.registerComponent(comp.Camera3D, "render.Camera3D");
         _ = try self.world.registerComponent(Player3D, "game.Player3D");

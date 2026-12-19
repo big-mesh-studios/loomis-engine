@@ -164,7 +164,8 @@ pub fn generate(allocator: Allocator) ![]u8 {
         \\function loomis.get_vector(entity, component, field) end
         \\
         \\---Queue writing a composite float field. Values are f32 on the engine side. Length must
-        \\---match the field (for example position is 2 for Transform2D and 3 for Transform3D).
+        \\---match the field (for example position is 2 for Transform2D, 3 for Transform3D, and 6
+        \\---for optional render.Shear3D `shear` = { xy, xz, yx, yz, zx, zy }).
         \\---@param entity LoomisEntity
         \\---@param component string
         \\---@param field string

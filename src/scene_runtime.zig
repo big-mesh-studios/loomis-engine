@@ -1,0 +1,910 @@
+//! Reconcile an authored `SceneDocument` into runtime ECS entities.
+//!
+//! This is the bridge between authored scene nodes/model instances and gameplay/rendering
+//! components. It is deterministic and incrementally updates only changed components:
+//!
+//! - Authoring Euler transforms become runtime `Transform3D` quaternions (with optional
+//!   `Scale3D`/`Shear3D`) or `Transform2D` for 2D node kinds.
+//! - Plain scene nodes map one-to-one to entities with stable `NodeIdentity` IDs.
+//! - `model_instance` nodes expand their embedded parametric model; the root shares the scene
+//!   node ID, children get deterministic derived IDs, and model component overrides are written.
+//! - Authored component fields are applied through ECS reflection.
+//! - `reference_image` nodes are editor-only chrome and are not spawned.
+//! - Script attachment is delegated to a host-provided `ScriptBinder` so the bridge remains
+//!   independent of any app/runtime script component layout.
+
+const std = @import("std");
+const Id = @import("core/id.zig").Id;
+const component_mod = @import("ecs/component.zig");
+const world_mod = @import("ecs/world.zig");
+const render = @import("render/components.zig");
+const math = @import("render/math.zig");
+const scene = @import("scene.zig");
+const scene_document = @import("scene_document.zig");
+const model = @import("model.zig");
+
+const Allocator = std.mem.Allocator;
+const ArrayList = std.ArrayList;
+const Entity = @import("ecs/entity.zig").Entity;
+const World = world_mod.World;
+const ComponentId = component_mod.ComponentId;
+const Value = component_mod.Value;
+
+pub const Stats = struct {
+    spawned: usize = 0,
+    updated: usize = 0,
+    unchanged: usize = 0,
+    despawned: usize = 0,
+};
+
+/// Host callback used to attach project scripts to reconciled entities. The engine does not
+/// dictate the script component layout (app runtimes map script names to their loaded pack
+/// and script IDs).
+pub const ScriptBinder = struct {
+    userdata: ?*anyopaque = null,
+    attach: ?*const fn (?*anyopaque, *World, Entity, []const u8) anyerror!void = null,
+    detach: ?*const fn (?*anyopaque, *World, Entity) anyerror!void = null,
+};
+
+pub const Visibility = struct {
+    visible: bool = true,
+};
+
+pub const SceneName = struct {
+    bytes: [64]u8 = @splat(0),
+
+    pub fn fromSlice(name: []const u8) SceneName {
+        var result: SceneName = .{};
+        const length = @min(name.len, result.bytes.len);
+        @memcpy(result.bytes[0..length], name[0..length]);
+        return result;
+    }
+
+    pub fn asSlice(self: *const SceneName) []const u8 {
+        return std.mem.sliceTo(&self.bytes, 0);
+    }
+};
+
+const Entry = struct {
+    entity: Entity,
+    component_ids: ArrayList(ComponentId) = .empty,
+    script: []u8 = &.{},
+    has_script: bool = false,
+};
+
+const RuntimeField = struct {
+    name: []const u8,
+    value: Value,
+};
+
+const RuntimeComponent = struct {
+    name: []const u8,
+    fields: []const RuntimeField = &.{},
+};
+
+const RuntimeNodeSpec = struct {
+    id: Id,
+    instance_id: Id = Id.zero,
+    parent: ?Id = null,
+    name: []const u8,
+    kind: scene_document.NodeKind = .group,
+    apply_kind_defaults: bool = true,
+    is_2d: bool = false,
+    transform3d: ?render.Transform3D = null,
+    transform2d: ?render.Transform2D = null,
+    scale: [3]f32 = .{ 1, 1, 1 },
+    has_scale: bool = false,
+    visible: bool = true,
+    script: ?[]const u8 = null,
+    material: ?[]const u8 = null,
+    components: []const RuntimeComponent = &.{},
+    spawned: bool = false,
+    changed: bool = false,
+};
+
+const ComponentIds = struct {
+    transform3d: ComponentId,
+    transform2d: ComponentId,
+    scale3d: ComponentId,
+    shear3d: ComponentId,
+    camera3d: ComponentId,
+    camera2d: ComponentId,
+    mesh: ComponentId,
+    sprite: ComponentId,
+    tilemap: ComponentId,
+    identity: ComponentId,
+    material: ComponentId,
+    visibility: ComponentId,
+    name: ComponentId,
+};
+
+pub const SceneRuntime = struct {
+    allocator: Allocator,
+    world: *World,
+    definitions: []const model.Definition,
+    binder: ScriptBinder = .{},
+    mapping: std.AutoHashMapUnmanaged([16]u8, Entry) = .empty,
+    seen: std.AutoHashMapUnmanaged([16]u8, void) = .empty,
+    stale_keys: ArrayList([16]u8) = .empty,
+    ids: ComponentIds,
+
+    pub fn init(
+        allocator: Allocator,
+        world: *World,
+        definitions: []const model.Definition,
+        binder: ScriptBinder,
+    ) !SceneRuntime {
+        const ids: ComponentIds = .{
+            .transform3d = try world.registerComponent(render.Transform3D, "render.Transform3D"),
+            .transform2d = try world.registerComponent(render.Transform2D, "render.Transform2D"),
+            .scale3d = try world.registerComponent(render.Scale3D, "render.Scale3D"),
+            .shear3d = try world.registerComponent(render.Shear3D, "render.Shear3D"),
+            .camera3d = try world.registerComponent(render.Camera3D, "render.Camera3D"),
+            .camera2d = try world.registerComponent(render.Camera2D, "render.Camera2D"),
+            .mesh = try world.registerComponent(render.MeshInstance3D, "render.MeshInstance3D"),
+            .sprite = try world.registerComponent(render.Sprite, "render.Sprite"),
+            .tilemap = try world.registerComponent(render.TilemapRenderer, "render.TilemapRenderer"),
+            .identity = try world.registerComponent(scene.NodeIdentity, "loomis.scene.NodeIdentity"),
+            .material = try world.registerComponent(scene.MaterialName, "loomis.scene.MaterialName"),
+            .visibility = try world.registerComponent(Visibility, "loomis.scene.Visibility"),
+            .name = try world.registerComponent(SceneName, "loomis.scene.SceneName"),
+        };
+        return .{
+            .allocator = allocator,
+            .world = world,
+            .definitions = definitions,
+            .binder = binder,
+            .ids = ids,
+        };
+    }
+
+    pub fn deinit(self: *SceneRuntime) void {
+        var iterator = self.mapping.valueIterator();
+        while (iterator.next()) |entry| {
+            self.destroyEntry(entry);
+        }
+        self.mapping.deinit(self.allocator);
+        self.seen.deinit(self.allocator);
+        self.stale_keys.deinit(self.allocator);
+        self.* = undefined;
+    }
+
+    fn destroyEntry(self: *SceneRuntime, entry: *Entry) void {
+        entry.component_ids.deinit(self.allocator);
+        if (entry.has_script) self.allocator.free(entry.script);
+        entry.* = undefined;
+    }
+
+    pub fn entityFor(self: *const SceneRuntime, id: Id) ?Entity {
+        const entry = self.mapping.get(id.bytes) orelse return null;
+        if (!self.world.isAlive(entry.entity)) return null;
+        return entry.entity;
+    }
+
+    /// Reconcile the authored scene document into the bound ECS world. Entities whose stable
+    /// IDs disappeared are despawned recursively; `reference_image` nodes are skipped.
+    pub fn sync(self: *SceneRuntime, document: *const scene_document.SceneDocument) !Stats {
+        var temp_arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer temp_arena.deinit();
+        const temp = temp_arena.allocator();
+
+        var resolved = try model.expand(self.allocator, &document.models, self.definitions);
+        defer resolved.deinit();
+
+        var specs: ArrayList(RuntimeNodeSpec) = .empty;
+        defer specs.deinit(self.allocator);
+        try self.buildSpecs(document, &resolved, temp, &specs);
+
+        self.seen.clearRetainingCapacity();
+        for (specs.items) |*spec| {
+            try self.seen.put(self.allocator, spec.id.bytes, {});
+
+            // Drop a mapping whose entity was despawned by gameplay before reusing the ID.
+            if (self.mapping.getPtr(spec.id.bytes)) |entry| {
+                if (!self.world.isAlive(entry.entity)) {
+                    var removed = self.mapping.fetchRemove(spec.id.bytes).?;
+                    self.destroyEntry(&removed.value);
+                }
+            }
+
+            var existing_entry = self.mapping.getPtr(spec.id.bytes);
+            var entity: Entity = undefined;
+            if (existing_entry) |entry| {
+                entity = entry.entity;
+            } else {
+                entity = try self.world.spawn();
+                spec.spawned = true;
+                spec.changed = true;
+            }
+
+            var desired_ids: ArrayList(ComponentId) = .empty;
+            defer desired_ids.deinit(self.allocator);
+            try self.collectDesiredComponents(spec, &desired_ids);
+
+            for (desired_ids.items) |component_id| {
+                if (try self.writeDesiredComponent(entity, component_id, spec)) {
+                    spec.changed = true;
+                }
+            }
+
+            if (existing_entry) |entry| {
+                // Remove components this bridge previously wrote that are no longer authored.
+                for (entry.component_ids.items) |old_id| {
+                    if (containsComponentId(desired_ids.items, old_id)) continue;
+                    if (self.world.hasId(entity, old_id)) {
+                        _ = self.world.removeWithId(entity, old_id) catch {};
+                        spec.changed = true;
+                    }
+                }
+                entry.component_ids.clearRetainingCapacity();
+                try entry.component_ids.appendSlice(self.allocator, desired_ids.items);
+
+                const new_has_script = spec.script != null;
+                const script_changed = (entry.has_script != new_has_script) or
+                    (new_has_script and !std.mem.eql(u8, entry.script, spec.script.?));
+                if (script_changed) {
+                    if (new_has_script) {
+                        const attach = self.binder.attach orelse return error.MissingScriptBinder;
+                        try attach(self.binder.userdata, self.world, entity, spec.script.?);
+                    } else if (self.binder.detach) |detach| {
+                        try detach(self.binder.userdata, self.world, entity);
+                    }
+                    if (entry.has_script) self.allocator.free(entry.script);
+                    if (new_has_script) {
+                        entry.script = try self.allocator.dupe(u8, spec.script.?);
+                    } else {
+                        entry.script = &.{};
+                    }
+                    entry.has_script = new_has_script;
+                    spec.changed = true;
+                }
+            } else {
+                if (spec.script) |script_name| {
+                    const attach = self.binder.attach orelse return error.MissingScriptBinder;
+                    attach(self.binder.userdata, self.world, entity, script_name) catch |err| {
+                        self.world.despawn(entity) catch {};
+                        return err;
+                    };
+                }
+                var entry = Entry{ .entity = entity };
+                errdefer self.destroyEntry(&entry);
+                try entry.component_ids.appendSlice(self.allocator, desired_ids.items);
+                if (spec.script) |script_name| {
+                    entry.script = try self.allocator.dupe(u8, script_name);
+                    entry.has_script = true;
+                }
+                try self.mapping.put(self.allocator, spec.id.bytes, entry);
+                existing_entry = null;
+            }
+        }
+
+        // Establish world hierarchy only after every entity in the batch exists.
+        for (specs.items) |*spec| {
+            const entry = self.mapping.getPtr(spec.id.bytes) orelse continue;
+            const entity = entry.entity;
+            if (spec.parent) |parent_id| {
+                const parent_entry = self.mapping.get(parent_id.bytes) orelse return error.MissingParentEntity;
+                if (!self.world.isAlive(parent_entry.entity)) return error.MissingParentEntity;
+                const current_parent = self.world.parentOf(entity);
+                if (current_parent == null or !current_parent.?.eql(parent_entry.entity)) {
+                    try self.world.setParent(entity, parent_entry.entity);
+                    spec.changed = true;
+                }
+            } else if (self.world.parentOf(entity) != null) {
+                try self.world.clearParent(entity);
+                spec.changed = true;
+            }
+        }
+
+        var stats: Stats = .{};
+        for (specs.items) |spec| {
+            if (spec.spawned) {
+                stats.spawned += 1;
+            } else if (spec.changed) {
+                stats.updated += 1;
+            } else {
+                stats.unchanged += 1;
+            }
+        }
+
+        // Remove mapped entities that are no longer present in the authored scene.
+        self.stale_keys.clearRetainingCapacity();
+        var iterator = self.mapping.keyIterator();
+        while (iterator.next()) |key| {
+            if (!self.seen.contains(key.*)) try self.stale_keys.append(self.allocator, key.*);
+        }
+        for (self.stale_keys.items) |key| {
+            var removed = self.mapping.fetchRemove(key).?;
+            if (self.world.isAlive(removed.value.entity)) {
+                if (removed.value.has_script) {
+                    if (self.binder.detach) |detach| try detach(self.binder.userdata, self.world, removed.value.entity);
+                }
+                self.world.despawnRecursive(removed.value.entity) catch {};
+            }
+            self.destroyEntry(&removed.value);
+            stats.despawned += 1;
+        }
+
+        return stats;
+    }
+
+    fn buildSpecs(
+        self: *SceneRuntime,
+        document: *const scene_document.SceneDocument,
+        resolved: *const model.ResolvedScene,
+        temp: Allocator,
+        specs: *ArrayList(RuntimeNodeSpec),
+    ) !void {
+        for (document.nodes.items) |node| {
+            if (node.kind == .reference_image) continue;
+
+            if (node.kind == .model_instance) {
+                const instance_id = node.model_instance orelse return error.InvalidNode;
+                var instance_found = false;
+                for (document.models.instances.items) |instance| {
+                    if (instance.id.eql(instance_id)) {
+                        instance_found = true;
+                        break;
+                    }
+                }
+                if (!instance_found) return error.UnknownModelInstance;
+
+                var resolved_ids: std.AutoHashMapUnmanaged([16]u8, Id) = .empty;
+                defer resolved_ids.deinit(temp);
+                var node_count: usize = 0;
+                for (resolved.nodes) |*resolved_node| {
+                    if (!resolved_node.instance_id.eql(instance_id)) continue;
+                    const runtime_id = if (resolved_node.path.len == 0)
+                        node.id
+                    else
+                        Id.derive(node.id, resolved_node.path);
+                    try resolved_ids.put(temp, resolved_node.id.bytes, runtime_id);
+                    node_count += 1;
+                }
+                if (node_count == 0) return error.UnresolvedModelInstance;
+
+                for (resolved.nodes) |*resolved_node| {
+                    if (!resolved_node.instance_id.eql(instance_id)) continue;
+                    if (resolved_node.removed) continue;
+                    const is_root = resolved_node.path.len == 0;
+                    const runtime_id = if (is_root) node.id else Id.derive(node.id, resolved_node.path);
+                    const parent_runtime: ?Id = if (resolved_node.parent) |parent_resolved_id|
+                        resolved_ids.get(parent_resolved_id.bytes) orelse return error.MissingParentEntity
+                    else
+                        node.parent;
+
+                    var spec = RuntimeNodeSpec{
+                        .id = runtime_id,
+                        .instance_id = instance_id,
+                        .parent = parent_runtime,
+                        .name = if (is_root) node.name else leafPath(resolved_node.path),
+                        .kind = node.kind,
+                        .apply_kind_defaults = false,
+                        .visible = node.visible and resolved_node.visible,
+                        .script = if (is_root) node.script else null,
+                        .material = resolved_node.material,
+                        .components = try normalizeResolvedComponents(temp, resolved_node.components),
+                    };
+                    if (is_root) {
+                        combineTransforms(&spec, node.transform, resolved_node.local);
+                    } else {
+                        setTransform3D(&spec, resolved_node.local);
+                    }
+                    try specs.append(self.allocator, spec);
+                }
+                continue;
+            }
+
+            var spec = RuntimeNodeSpec{
+                .id = node.id,
+                .parent = node.parent,
+                .name = node.name,
+                .kind = node.kind,
+                .apply_kind_defaults = true,
+                .is_2d = is2DKind(node.kind),
+                .visible = node.visible,
+                .script = node.script,
+                .components = try normalizeGeneratedComponents(temp, node.components),
+            };
+            if (spec.is_2d) {
+                setTransform2D(&spec, node.transform);
+            } else {
+                setTransform3D(&spec, node.transform);
+            }
+            try specs.append(self.allocator, spec);
+        }
+    }
+
+    fn collectDesiredComponents(self: *SceneRuntime, spec: *const RuntimeNodeSpec, desired: *ArrayList(ComponentId)) !void {
+        try appendUnique(desired, self.allocator, self.ids.identity);
+        try appendUnique(desired, self.allocator, self.ids.visibility);
+        try appendUnique(desired, self.allocator, self.ids.name);
+        if (spec.transform3d != null) try appendUnique(desired, self.allocator, self.ids.transform3d);
+        if (spec.transform2d != null) try appendUnique(desired, self.allocator, self.ids.transform2d);
+        if (!spec.is_2d and (spec.has_scale or hasAuthoredComponent(spec, "render.Scale3D"))) {
+            try appendUnique(desired, self.allocator, self.ids.scale3d);
+        }
+        if (spec.material != null) try appendUnique(desired, self.allocator, self.ids.material);
+        if (spec.apply_kind_defaults) {
+            switch (spec.kind) {
+                .mesh, .prop => try appendUnique(desired, self.allocator, self.ids.mesh),
+                .camera3d => try appendUnique(desired, self.allocator, self.ids.camera3d),
+                .camera2d => try appendUnique(desired, self.allocator, self.ids.camera2d),
+                .sprite => try appendUnique(desired, self.allocator, self.ids.sprite),
+                .tilemap => try appendUnique(desired, self.allocator, self.ids.tilemap),
+                else => {},
+            }
+        }
+        for (spec.components) |comp| {
+            const component_id = self.world.componentIdByName(comp.name) orelse return error.UnknownSceneComponent;
+            try appendUnique(desired, self.allocator, component_id);
+        }
+    }
+
+    fn writeDesiredComponent(
+        self: *SceneRuntime,
+        entity: Entity,
+        component_id: ComponentId,
+        spec: *const RuntimeNodeSpec,
+    ) !bool {
+        const meta = self.world.componentMeta(component_id);
+        const scratch = try self.allocator.alloc(u8, meta.size);
+        defer self.allocator.free(scratch);
+        @memset(scratch, 0);
+
+        self.fillComponentBase(component_id, spec, scratch);
+
+        for (spec.components) |comp| {
+            if (!std.mem.eql(u8, comp.name, meta.name)) continue;
+            for (comp.fields) |field| {
+                const field_meta = component_mod.findField(meta.fields, field.name) orelse return error.UnknownSceneField;
+                component_mod.writeField(scratch.ptr, field_meta, field.value) catch return error.SceneFieldTypeMismatch;
+            }
+        }
+
+        if (self.world.getWithId(entity, component_id)) |existing| {
+            const existing_bytes: [*]const u8 = @ptrCast(existing);
+            if (std.mem.eql(u8, existing_bytes[0..meta.size], scratch)) return false;
+        }
+        try self.world.setWithId(entity, component_id, scratch.ptr);
+        return true;
+    }
+
+    fn fillComponentBase(self: *SceneRuntime, component_id: ComponentId, spec: *const RuntimeNodeSpec, scratch: []u8) void {
+        if (component_id == self.ids.transform3d) {
+            if (spec.transform3d) |transform| writeStructBytes(scratch, transform);
+        } else if (component_id == self.ids.transform2d) {
+            if (spec.transform2d) |transform| writeStructBytes(scratch, transform);
+        } else if (component_id == self.ids.identity) {
+            writeStructBytes(scratch, scene.NodeIdentity{ .id = spec.id, .instance_id = spec.instance_id });
+        } else if (component_id == self.ids.visibility) {
+            writeStructBytes(scratch, Visibility{ .visible = spec.visible });
+        } else if (component_id == self.ids.name) {
+            writeStructBytes(scratch, SceneName.fromSlice(spec.name));
+        } else if (component_id == self.ids.scale3d) {
+            writeStructBytes(scratch, render.Scale3D{ .scale = spec.scale });
+        } else if (component_id == self.ids.material) {
+            if (spec.material) |material| writeStructBytes(scratch, scene.MaterialName.fromSlice(material));
+        } else if (component_id == self.ids.camera3d) {
+            writeStructBytes(scratch, render.Camera3D{});
+        } else if (component_id == self.ids.camera2d) {
+            writeStructBytes(scratch, render.Camera2D{});
+        } else if (component_id == self.ids.mesh) {
+            writeStructBytes(scratch, render.MeshInstance3D{});
+        } else if (component_id == self.ids.sprite) {
+            writeStructBytes(scratch, render.Sprite{});
+        } else if (component_id == self.ids.tilemap) {
+            writeStructBytes(scratch, render.TilemapRenderer{ .tilemap = 0, .texture = .{} });
+        }
+    }
+};
+
+fn appendUnique(list: *ArrayList(ComponentId), allocator: Allocator, id: ComponentId) !void {
+    for (list.items) |existing| {
+        if (existing == id) return;
+    }
+    try list.append(allocator, id);
+}
+
+fn containsComponentId(items: []const ComponentId, id: ComponentId) bool {
+    for (items) |existing| {
+        if (existing == id) return true;
+    }
+    return false;
+}
+
+fn hasAuthoredComponent(spec: *const RuntimeNodeSpec, name: []const u8) bool {
+    for (spec.components) |comp| {
+        if (std.mem.eql(u8, comp.name, name)) return true;
+    }
+    return false;
+}
+
+fn is2DKind(kind: scene_document.NodeKind) bool {
+    return kind == .camera2d or kind == .sprite or kind == .tilemap;
+}
+
+fn leafPath(path: []const u8) []const u8 {
+    if (std.mem.lastIndexOfScalar(u8, path, '/')) |index| return path[index + 1 ..];
+    return path;
+}
+
+fn writeStructBytes(scratch: []u8, value: anytype) void {
+    @memset(scratch, 0);
+    const T = @TypeOf(value);
+    if (scratch.len < @sizeOf(T)) return;
+    const src: [*]const u8 = @ptrCast(&value);
+    @memcpy(scratch[0..@sizeOf(T)], src[0..@sizeOf(T)]);
+}
+
+fn setTransform3D(spec: *RuntimeNodeSpec, transform: model.Transform) void {
+    spec.transform3d = .{
+        .position = transform.position,
+        .rotation = math.Quat.fromEulerDegrees(transform.rotation_degrees),
+    };
+    spec.transform2d = null;
+    spec.scale = transform.scale;
+    spec.has_scale = !isUnitScale(transform.scale);
+    spec.is_2d = false;
+}
+
+fn setTransform2D(spec: *RuntimeNodeSpec, transform: model.Transform) void {
+    spec.transform2d = .{
+        .position = .{ transform.position[0], transform.position[1] },
+        .rotation_radians = transform.rotation_degrees[2] * std.math.pi / 180.0,
+        .scale = .{ transform.scale[0], transform.scale[1] },
+    };
+    spec.transform3d = null;
+    spec.is_2d = true;
+}
+
+fn combineTransforms(spec: *RuntimeNodeSpec, placement: model.Transform, local: model.Transform) void {
+    const placement_rotation = math.Quat.fromEulerDegrees(placement.rotation_degrees);
+    const local_rotation = math.Quat.fromEulerDegrees(local.rotation_degrees);
+    const scaled_local = [3]f32{
+        local.position[0] * placement.scale[0],
+        local.position[1] * placement.scale[1],
+        local.position[2] * placement.scale[2],
+    };
+    const rotated = placement_rotation.rotate(scaled_local);
+    spec.transform3d = .{
+        .position = .{
+            placement.position[0] + rotated[0],
+            placement.position[1] + rotated[1],
+            placement.position[2] + rotated[2],
+        },
+        .rotation = placement_rotation.multiply(local_rotation).normalized(),
+    };
+    spec.transform2d = null;
+    spec.scale = .{
+        placement.scale[0] * local.scale[0],
+        placement.scale[1] * local.scale[1],
+        placement.scale[2] * local.scale[2],
+    };
+    spec.has_scale = !isUnitScale(spec.scale);
+    spec.is_2d = false;
+}
+
+fn isUnitScale(scale: [3]f32) bool {
+    return scale[0] == 1 and scale[1] == 1 and scale[2] == 1;
+}
+
+fn normalizeGeneratedComponents(temp: Allocator, source: []const model.GeneratedComponent) ![]const RuntimeComponent {
+    if (source.len == 0) return &.{};
+    const result = try temp.alloc(RuntimeComponent, source.len);
+    for (source, 0..) |comp, index| {
+        const fields = try temp.alloc(RuntimeField, comp.fields.len);
+        for (comp.fields, 0..) |field, field_index| {
+            fields[field_index] = .{ .name = field.name, .value = field.value };
+        }
+        result[index] = .{ .name = comp.name, .fields = fields };
+    }
+    return result;
+}
+
+fn normalizeResolvedComponents(temp: Allocator, source: []const model.ResolvedComponent) ![]const RuntimeComponent {
+    if (source.len == 0) return &.{};
+    const result = try temp.alloc(RuntimeComponent, source.len);
+    for (source, 0..) |comp, index| {
+        const fields = try temp.alloc(RuntimeField, comp.fields.len);
+        for (comp.fields, 0..) |field, field_index| {
+            fields[field_index] = .{ .name = field.name, .value = field.value };
+        }
+        result[index] = .{ .name = comp.name, .fields = fields };
+    }
+    return result;
+}
+
+const testing = std.testing;
+
+const box_specs = [_]model.ParamSpec{
+    .{ .name = "width", .kind = .float, .default = .{ .float = 2.0 } },
+};
+fn boxGenerator(allocator: Allocator, params: model.Params) anyerror!model.GeneratedNode {
+    const width: f32 = @floatCast(params.float("width"));
+    const child_fields = try allocator.dupe(model.FieldValue, &.{
+        .{ .name = "on", .value = .{ .boolean = true } },
+        .{ .name = "level", .value = .{ .u64 = 4 } },
+    });
+    const child_components = try allocator.dupe(model.GeneratedComponent, &.{
+        .{ .name = "test.Switch", .fields = child_fields },
+    });
+    const children = try allocator.dupe(model.GeneratedNode, &.{
+        .{ .key = "body", .local = .{ .scale = .{ width, 1, 1 } }, .material = "wood" },
+        .{ .key = "switch", .components = child_components },
+    });
+    return .{ .key = "", .children = children };
+}
+const box_definition = model.Definition{ .name = "bridge-box", .specs = &box_specs, .generate = boxGenerator };
+const bridge_definitions = [_]model.Definition{box_definition};
+
+const Switch = struct { on: bool, level: u32 };
+const ScriptMarker = struct { name: [16]u8 = @splat(0) };
+
+const TestBinder = struct {
+    attached: usize = 0,
+    detached: usize = 0,
+};
+
+fn testAttach(userdata: ?*anyopaque, world: *World, entity: Entity, name: []const u8) anyerror!void {
+    const state: *TestBinder = @ptrCast(@alignCast(userdata.?));
+    state.attached += 1;
+    var marker = ScriptMarker{};
+    const length = @min(name.len, marker.name.len);
+    @memcpy(marker.name[0..length], name[0..length]);
+    try world.set(entity, marker);
+}
+
+fn testDetach(userdata: ?*anyopaque, _: *World, _: Entity) anyerror!void {
+    const state: *TestBinder = @ptrCast(@alignCast(userdata.?));
+    state.detached += 1;
+}
+
+test "scene bridge reconciles plain nodes, transforms, components, hierarchy, and scripts" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    _ = try world.registerComponent(Switch, "test.Switch");
+    _ = try world.registerComponent(ScriptMarker, "test.ScriptMarker");
+    var binder_state = TestBinder{};
+    var scene_runtime = try SceneRuntime.init(testing.allocator, &world, &bridge_definitions, .{
+        .userdata = &binder_state,
+        .attach = testAttach,
+        .detach = testDetach,
+    });
+    defer scene_runtime.deinit();
+
+    var document = scene_document.SceneDocument.init(testing.allocator);
+    defer document.deinit();
+    const root_id = Id.fromWords(30, 1);
+    const camera_id = Id.fromWords(30, 2);
+    const mesh_id = Id.fromWords(30, 3);
+    const ref_id = Id.fromWords(30, 4);
+    try document.addNode(.{ .id = root_id, .name = "Root", .kind = .group });
+    try document.addNode(.{
+        .id = camera_id,
+        .parent = root_id,
+        .name = "Camera",
+        .kind = .camera3d,
+        .transform = .{ .position = .{ 1, 2, 3 }, .rotation_degrees = .{ 0, 90, 0 } },
+        .script = "camera_script",
+        .components = &.{.{
+            .name = "render.Camera3D",
+            .fields = &.{.{ .name = "fov_degrees", .value = .{ .f32 = 62 } }},
+        }},
+    });
+    try document.addNode(.{
+        .id = mesh_id,
+        .parent = root_id,
+        .name = "Crate",
+        .kind = .mesh,
+        .transform = .{ .position = .{ -2, 0.5, 1 }, .scale = .{ 2, 3, 4 } },
+        .visible = false,
+        .components = &.{
+            .{
+                .name = "render.MeshInstance3D",
+                .fields = &.{.{ .name = "layer_mask", .value = .{ .u64 = 2 } }},
+            },
+            .{
+                .name = "render.Shear3D",
+                .fields = &.{.{ .name = "shear", .value = .{ .bytes = std.mem.sliceAsBytes(&[_]f32{ 0.25, 0, 0, 0, 0, 0 }) } }},
+            },
+        },
+    });
+    try document.addNode(.{ .id = ref_id, .name = "Reference", .kind = .reference_image });
+
+    const first = try scene_runtime.sync(&document);
+    try testing.expectEqual(@as(usize, 3), first.spawned);
+    try testing.expectEqual(@as(usize, 3), world.entityCount());
+    try testing.expectEqual(@as(usize, 1), binder_state.attached);
+
+    const root_entity = scene_runtime.entityFor(root_id).?;
+    const camera_entity = scene_runtime.entityFor(camera_id).?;
+    const mesh_entity = scene_runtime.entityFor(mesh_id).?;
+    try testing.expect(scene_runtime.entityFor(ref_id) == null);
+    try testing.expect(world.parentOf(camera_entity).?.eql(root_entity));
+    try testing.expect(world.parentOf(mesh_entity).?.eql(root_entity));
+
+    const camera_transform = world.get(camera_entity, render.Transform3D).?;
+    try testing.expect(camera_transform.position[0] == 1);
+    const turned = camera_transform.rotation.rotate(.{ 1, 0, 0 });
+    try testing.expectApproxEqAbs(@as(f32, 0), turned[0], 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 0), turned[1], 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, -1), turned[2], 0.0001);
+    try testing.expectEqual(@as(f32, 62), world.get(camera_entity, render.Camera3D).?.fov_degrees);
+
+    const mesh_scale = world.get(mesh_entity, render.Scale3D).?.scale;
+    try testing.expectEqual(@as(f32, 2), mesh_scale[0]);
+    try testing.expectEqual(@as(f32, 3), mesh_scale[1]);
+    try testing.expectEqual(@as(f32, 4), mesh_scale[2]);
+    try testing.expectEqual(@as(f32, 0.25), world.get(mesh_entity, render.Shear3D).?.shear[0]);
+    try testing.expect(!world.get(mesh_entity, Visibility).?.visible);
+
+    const camera_marker = world.get(camera_entity, ScriptMarker).?;
+    try testing.expectEqualStrings("camera_script", std.mem.sliceTo(&camera_marker.name, 0));
+
+    const second = try scene_runtime.sync(&document);
+    try testing.expectEqual(@as(usize, 0), second.spawned);
+    try testing.expectEqual(@as(usize, 0), second.updated);
+    try testing.expectEqual(@as(usize, 3), second.unchanged);
+}
+
+test "scene bridge expands model instances, applies overrides, and updates incrementally" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    _ = try world.registerComponent(Switch, "test.Switch");
+    var scene_runtime = try SceneRuntime.init(testing.allocator, &world, &bridge_definitions, .{});
+    defer scene_runtime.deinit();
+
+    var document = scene_document.SceneDocument.init(testing.allocator);
+    defer document.deinit();
+    const root_id = Id.fromWords(40, 1);
+    const model_node_id = Id.fromWords(40, 2);
+    const instance_id = Id.fromWords(40, 3);
+    try document.addNode(.{ .id = root_id, .name = "World", .kind = .group });
+    try document.addModelInstance(instance_id, &box_definition, &.{
+        .{ .name = "width", .value = .{ .float = 3.5 } },
+    });
+    try document.models.setFieldOverride(instance_id, "switch", "test.Switch", "level", .{ .u64 = 9 });
+    try document.addNode(.{
+        .id = model_node_id,
+        .parent = root_id,
+        .name = "Bridge Box",
+        .kind = .model_instance,
+        .model_instance = instance_id,
+        .transform = .{
+            .position = .{ 10, 0, 0 },
+            .rotation_degrees = .{ 0, 90, 0 },
+        },
+    });
+
+    const first = try scene_runtime.sync(&document);
+    try testing.expectEqual(@as(usize, 4), first.spawned);
+    try testing.expectEqual(@as(usize, 4), world.entityCount());
+
+    const root_entity = scene_runtime.entityFor(root_id).?;
+    const model_root = scene_runtime.entityFor(model_node_id).?;
+    const body_id = Id.derive(model_node_id, "body");
+    const switch_id = Id.derive(model_node_id, "switch");
+    const body_entity = scene_runtime.entityFor(body_id).?;
+    const switch_entity = scene_runtime.entityFor(switch_id).?;
+
+    try testing.expect(world.parentOf(model_root).?.eql(root_entity));
+    try testing.expect(world.parentOf(body_entity).?.eql(model_root));
+    try testing.expect(world.parentOf(switch_entity).?.eql(model_root));
+    try testing.expectEqual(@as(f32, 10), world.get(model_root, render.Transform3D).?.position[0]);
+    try testing.expectEqual(@as(f32, 3.5), world.get(body_entity, render.Scale3D).?.scale[0]);
+    try testing.expectEqualStrings("wood", world.get(body_entity, scene.MaterialName).?.asSlice());
+    try testing.expectEqual(@as(u32, 9), world.get(switch_entity, Switch).?.level);
+    try testing.expectEqualStrings("Bridge Box", world.get(model_root, SceneName).?.asSlice());
+
+    const same = try scene_runtime.sync(&document);
+    try testing.expectEqual(@as(usize, 0), same.spawned);
+    try testing.expectEqual(@as(usize, 0), same.updated);
+    try testing.expectEqual(@as(usize, 4), same.unchanged);
+
+    try document.models.setFieldOverride(instance_id, "switch", "test.Switch", "level", .{ .u64 = 12 });
+    const updated = try scene_runtime.sync(&document);
+    try testing.expectEqual(@as(usize, 1), updated.updated);
+    try testing.expectEqual(@as(usize, 3), updated.unchanged);
+    try testing.expectEqual(@as(u32, 12), world.get(switch_entity, Switch).?.level);
+
+    try document.setNodeTransform(model_node_id, .{ .position = .{ 20, 1, 0 } });
+    const moved = try scene_runtime.sync(&document);
+    try testing.expectEqual(@as(usize, 1), moved.updated);
+    try testing.expectEqual(@as(f32, 20), world.get(model_root, render.Transform3D).?.position[0]);
+    try testing.expectEqual(@as(f32, 1), world.get(model_root, render.Transform3D).?.position[1]);
+
+    // Removing the model instance node despawns its expanded entity subtree.
+    try testing.expectEqual(@as(usize, 1), document.removeNode(model_node_id));
+    const removed = try scene_runtime.sync(&document);
+    try testing.expectEqual(@as(usize, 3), removed.despawned);
+    try testing.expectEqual(@as(usize, 1), world.entityCount());
+    try testing.expect(scene_runtime.entityFor(body_id) == null);
+}
+
+test "scene bridge handles 2D transforms, component removal, script detach, and missing binder" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    _ = try world.registerComponent(ScriptMarker, "test.ScriptMarker");
+    var binder_state = TestBinder{};
+    var scene_runtime = try SceneRuntime.init(testing.allocator, &world, &bridge_definitions, .{
+        .userdata = &binder_state,
+        .attach = testAttach,
+        .detach = testDetach,
+    });
+    defer scene_runtime.deinit();
+
+    var document = scene_document.SceneDocument.init(testing.allocator);
+    defer document.deinit();
+    const camera_id = Id.fromWords(50, 1);
+    const mesh_id = Id.fromWords(50, 2);
+    try document.addNode(.{
+        .id = camera_id,
+        .name = "2D Camera",
+        .kind = .camera2d,
+        .transform = .{
+            .position = .{ 2, 3, 0 },
+            .rotation_degrees = .{ 0, 0, 90 },
+            .scale = .{ 2, 1, 1 },
+        },
+        .components = &.{.{
+            .name = "render.Camera2D",
+            .fields = &.{.{ .name = "half_height", .value = .{ .f32 = 8 } }},
+        }},
+    });
+    try document.addNode(.{
+        .id = mesh_id,
+        .name = "Shear Cube",
+        .kind = .mesh,
+        .components = &.{.{
+            .name = "render.Shear3D",
+            .fields = &.{.{ .name = "shear", .value = .{ .bytes = std.mem.sliceAsBytes(&[_]f32{ 0.1, 0, 0, 0, 0, 0 }) } }},
+        }},
+    });
+    try document.setNodeScript(mesh_id, "jelly_script");
+
+    const first = try scene_runtime.sync(&document);
+    try testing.expectEqual(@as(usize, 2), first.spawned);
+    try testing.expectEqual(@as(usize, 1), binder_state.attached);
+
+    const camera_entity = scene_runtime.entityFor(camera_id).?;
+    const camera_transform = world.get(camera_entity, render.Transform2D).?;
+    try testing.expectEqual(@as(f32, 2), camera_transform.position[0]);
+    try testing.expectEqual(@as(f32, 3), camera_transform.position[1]);
+    try testing.expectApproxEqAbs(std.math.pi * 0.5, camera_transform.rotation_radians, 0.0001);
+    try testing.expectEqual(@as(f32, 2), camera_transform.scale[0]);
+    try testing.expect(world.get(camera_entity, render.Transform3D) == null);
+    try testing.expectEqual(@as(f32, 8), world.get(camera_entity, render.Camera2D).?.half_height);
+
+    const mesh_entity = scene_runtime.entityFor(mesh_id).?;
+    try testing.expectEqual(@as(f32, 0.1), world.get(mesh_entity, render.Shear3D).?.shear[0]);
+    try testing.expect(world.get(mesh_entity, ScriptMarker) != null);
+
+    // Remove the authored shear component and script: runtime components/script follow.
+    try testing.expect(try document.clearNodeField(mesh_id, "render.Shear3D", "shear"));
+    try document.setNodeScript(mesh_id, null);
+    const second = try scene_runtime.sync(&document);
+    try testing.expectEqual(@as(usize, 1), second.updated);
+    try testing.expect(world.get(mesh_entity, render.Shear3D) == null);
+    try testing.expectEqual(@as(usize, 1), binder_state.detached);
+    try testing.expect(world.has(mesh_entity, ScriptMarker));
+
+    // A portrait window switch to 2D transforms and back is handled by stale component removal.
+    try document.setNodeTransform(camera_id, .{ .position = .{ 5, 6, 0 } });
+    _ = try scene_runtime.sync(&document);
+    try testing.expectEqual(@as(f32, 5), world.get(camera_entity, render.Transform2D).?.position[0]);
+
+    try document.setNodeVisible(camera_id, false);
+    _ = try scene_runtime.sync(&document);
+    try testing.expect(!world.get(camera_entity, Visibility).?.visible);
+
+    // A script node without a binder is rejected before partial scene changes leak.
+    var document_b = scene_document.SceneDocument.init(testing.allocator);
+    defer document_b.deinit();
+    try document_b.addNode(.{ .id = Id.fromWords(51, 1), .name = "Scripted", .kind = .script, .script = "needs_binder" });
+    var world_b = World.init(testing.allocator);
+    defer world_b.deinit();
+    var runtime_b = try SceneRuntime.init(testing.allocator, &world_b, &bridge_definitions, .{});
+    defer runtime_b.deinit();
+    try testing.expectError(error.MissingScriptBinder, runtime_b.sync(&document_b));
+}

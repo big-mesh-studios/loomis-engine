@@ -27,6 +27,7 @@ pub const model = @import("model.zig");
 pub const model_io = @import("model_io.zig");
 pub const scene = @import("scene.zig");
 pub const scene_document = @import("scene_document.zig");
+pub const scene_runtime = @import("scene_runtime.zig");
 pub const editor = struct {
     pub const state = @import("editor/state.zig");
     pub const history = @import("editor/history.zig");
@@ -39,7 +40,13 @@ pub const scripting = struct {
     pub const events = @import("scripting/events.zig");
     pub const typings = @import("scripting/typings.zig");
 };
-pub const project = @import("project/manifest.zig");
+pub const project = struct {
+    pub const manifest = @import("project/manifest.zig");
+    pub const session = @import("project/session.zig");
+    pub const Project = manifest.Project;
+    pub const MeshImportOptions = manifest.MeshImportOptions;
+    pub const SourceAsset = manifest.SourceAsset;
+};
 pub const assets = struct {
     pub const AssetPack = @import("assets/pack.zig").AssetPack;
     pub const obj = @import("assets/obj.zig");
@@ -72,6 +79,7 @@ test {
     _ = @import("model_io.zig");
     _ = @import("scene.zig");
     _ = @import("scene_document.zig");
+    _ = @import("scene_runtime.zig");
     _ = @import("editor/state.zig");
     _ = @import("editor/history.zig");
     _ = @import("history.zig");
@@ -85,6 +93,7 @@ test {
     _ = @import("assets/stl.zig");
     _ = @import("assets/three_mf.zig");
     _ = @import("project/manifest.zig");
+    _ = @import("project/session.zig");
     _ = @import("render/math.zig");
     _ = @import("render/rhi.zig");
     _ = @import("render/components.zig");

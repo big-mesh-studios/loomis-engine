@@ -307,6 +307,7 @@ pub const Runtime = struct {
         _ = try self.world.registerComponent(comp.TilemapRenderer, "render.TilemapRenderer");
         _ = try self.world.registerComponent(comp.MeshInstance3D, "render.MeshInstance3D");
         _ = try self.world.registerComponent(comp.Scale3D, "render.Scale3D");
+        _ = try self.world.registerComponent(comp.Shear3D, "render.Shear3D");
         _ = try self.world.registerComponent(Mover2D, "sandbox.Mover2D");
         _ = try self.world.registerComponent(Spinner3D, "sandbox.Spinner3D");
         _ = try self.world.registerComponent(Player2D, "sandbox.Player2D");

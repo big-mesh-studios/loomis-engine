@@ -159,8 +159,10 @@ Above it:
 **2D and 3D are separate render domains.** 2D uses `Transform2D`; 3D is right-handed, Y-up
 `Transform3D` with metres as the base unit. Runtime 3D orientation is stored as a quaternion;
 Euler angles are an authoring/editor representation converted to and from the quaternion at
-the UI boundary. Scale and later shear are optional separate components (`Scale3D`, later
-`Shear3D`) composed when resolving the world matrix, not required fields on every transform.
+the UI boundary. Scale and shear are optional separate components (`Scale3D`, `Shear3D`)
+composed when resolving the world matrix (`T * R * Shear * Scale`), not required fields on
+every transform. The six scalar shear channels make cheap squash/skew/jelly effects possible
+by animating `render.Shear3D.shear` while runtime orientation remains a quaternion.
 A `Camera2D` selects 2D layers and a `Camera3D` selects 3D layers. Sprites in
 a 3D world use a separate 3D sprite/billboard component.
 
@@ -412,7 +414,9 @@ project runs in WebGL2 (headless Chromium) and natively through SDL3 + OpenGL 3.
   sprites, player tile collision, camera-bounds culling.
 - 3D: general indexed meshes (OBJ/STL/3MF cooked, cube/plane/pyramid built-ins), material
   tint/texture, directional lighting + ambient, depth-tested draw, orbit/zoom camera, frustum
-  culling, render statistics.
+  culling, render statistics. Optional `Scale3D` and `Shear3D` components compose as
+  `T * R * Shear * Scale`, and scripts can drive `render.Shear3D.shear` through the generic
+  reflected vector/field commands for cheap jelly-style deformation.
 - Project pipeline: checked-in `loomis.project`, OBJ/STL/3MF/PGM/PPM/OGG sources, native
   `loomis-assetc` cooker, cooked pack delivery (disk native, fetch web), OGG Vorbis decoded at
   cook time to PCM with SDL3/WebAudio playback.
@@ -451,7 +455,9 @@ mutations still going through the shared deferred command buffer. Composite floa
 exposed as tables through reflected `get_vector`/`set_vector` (deferred writes), covering
 positions, scales, colours, rotations/quaternions, UVs, and other small POD fields. The optional
 `Scale3D` component has direct `get_scale3d`/`set_scale3d` bindings (uniform or per-axis,
-creating the component when absent), and `loomis.project` mesh entries can bake a uniform import
+creating the component when absent); the optional `Shear3D` component (`render.Shear3D.shear`
+six values, composed `T * R * Shear * Scale`) is registered and accessible through the generic
+reflected `insert`/`set_vector` API for jelly-style effects. `loomis.project` mesh entries can bake a uniform import
 `scale` or `fit`-to-longest-axis size into cooked geometry for models authored in unsuitable
 units. Script modules can also define `on_frame(dt)` (once per context per frame) in addition
 to per-entity `update(entity, dt)`. Fixed-step `time()`/`dt()` plus host-resumed coroutines
@@ -506,7 +512,8 @@ frame-scoped script events, and optional per-entry safepoint/wall-time runaway-l
 traceback diagnostics are layered on those primitives. All script mutations flush in order at
 one safe point before rendering. Import-time mesh `scale`/`fit` options in `loomis.project`
 handle models authored in unsuitable units, while runtime `Scale3D` remains an optional
-component for per-instance or scripted sizing. A concrete target for this phase and the
+component for per-instance or scripted sizing and `Shear3D` is an optional, separately
+composed skew/jelly component driven through reflected `insert`/`set_vector` calls. A concrete target for this phase and the
 editor ramp-up is recreating the `spacescape` `animal-hospital` game using Loomis's own API (API
 compatibility with the SpaceScape guest library is not required). That target will drive the
 needed ECS query/command surface, script components, timers/coroutines, audio, UI, and interaction
@@ -546,11 +553,16 @@ attachments, reflected component fields, an optional editor-only reference-image
 and an embedded parametric model document). `src/editor/state.zig` owns selection, panel/
 drawer/mobile layout state, gizmo/tool mode, play state, dirty tracking, and the
 selection-based editing commands; `src/editor/history.zig` provides semantic undo/redo for
-scene node/reference edits including node add/remove. ECS snapshots now capture and restore
-present resources (`format_version = 2`). What remains before a usable editor app: project-
-session wiring (`loomis.project` + scenes + cook/watch), production RmlUi/RHI integration,
-direct scene-document-to-ECS reconciliation/play mode, and the real viewport/gizmo/reference
-UI.
+scene node/reference edits including node add/remove. ECS snapshots capture/restore present
+resources (`format_version = 2`). `src/project/session.zig` opens/saves `loomis.project` and
+declared scene files with per-scene dirty state; `PlaySession` forks a fresh runtime world
+from the active scene and discards gameplay mutations on stop. `src/scene_runtime.zig`
+reconciles scene documents into ECS: stable node/entity mapping, hierarchy, authored Euler ->
+quaternion `Transform3D` conversion, optional `Scale3D`/`Shear3D`, `Transform2D` for 2D node
+kinds, reflected component fields, expanded parametric model instances with overrides, and
+host `ScriptBinder` callbacks. What remains before a usable editor app: cook/watch wiring,
+production RmlUi/RHI integration, optional play-apply-back/undo semantics, and the real
+viewport/gizmo/reference UI.
 
 UI direction update (2026-12-19): the RmlUi 6.3 spike (`spikes/rmlui/`) passed its native and
 WebGL2/browser evaluation behind a small C ABI facade, so RmlUi is the first retained-widget

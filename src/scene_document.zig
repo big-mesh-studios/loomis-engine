@@ -30,6 +30,9 @@ pub const NodeKind = enum(u8) {
     script = 4,
     model_instance = 5,
     reference_image = 6,
+    sprite = 7,
+    tilemap = 8,
+    prop = 9,
 };
 
 pub const SceneNode = struct {

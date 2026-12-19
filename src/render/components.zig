@@ -21,18 +21,55 @@ pub const Transform3D = struct {
     /// at their UI boundary.
     rotation: math.Quat = .{},
 
-    /// Translate * Rotation * Scale. Scale is supplied by the optional Scale3D component (or
-    /// the identity when absent); shear will similarly become its own optional component.
+    /// Translate * Rotation * Shear * Scale. Scale and shear come from the optional Scale3D
+    /// and Shear3D components (identity when absent).
     pub fn modelMatrix(self: Transform3D, scale: [3]f32) math.Mat4 {
+        return self.modelMatrixWithShear(scale, Shear3D{});
+    }
+
+    pub fn modelMatrixWithShear(self: Transform3D, scale: [3]f32, shear: Shear3D) math.Mat4 {
         const translate = math.translation(self.position[0], self.position[1], self.position[2]);
         const scale_matrix = math.scaling(scale[0], scale[1], scale[2]);
-        return math.multiply(translate, math.multiply(self.rotation.toMat4(), scale_matrix));
+        const local = math.multiply(shear.matrix(), scale_matrix);
+        return math.multiply(translate, math.multiply(self.rotation.toMat4(), local));
     }
 };
 
 /// Optional component. Entities without it use unit scale.
 pub const Scale3D = struct {
     scale: [3]f32 = .{ 1, 1, 1 },
+};
+
+/// Optional 3D shear component for cheap squash/skew/jelly effects. It is deliberately
+/// separate from Transform3D, like Scale3D. Coefficients are off-diagonal entries of the
+/// local shear matrix:
+///   x' = x + xy*y + xz*z
+///   y' = y + yx*x + yz*z
+///   z' = z + zx*x + zy*y
+/// Layout is `{ xy, xz, yx, yz, zx, zy }` (a single reflected composite field for scripting).
+pub const Shear3D = struct {
+    shear: [6]f32 = .{ 0, 0, 0, 0, 0, 0 },
+
+    pub fn isIdentity(self: Shear3D) bool {
+        for (self.shear) |value| if (value != 0) return false;
+        return true;
+    }
+
+    pub fn matrix(self: Shear3D) math.Mat4 {
+        const xy = self.shear[0];
+        const xz = self.shear[1];
+        const yx = self.shear[2];
+        const yz = self.shear[3];
+        const zx = self.shear[4];
+        const zy = self.shear[5];
+        // Column-major 4x4: columns are the transformed x/y/z axes and translation.
+        return .{
+            1,  yx, zx, 0,
+            xy, 1,  zy, 0,
+            xz, yz, 1,  0,
+            0,  0,  0,  1,
+        };
+    }
 };
 
 pub const Camera2D = struct {
@@ -90,4 +127,21 @@ test "3d model matrix composes translation, rotation, and scale" {
     try std.testing.expectApproxEqAbs(@as(f32, 2), world[0], 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 3), world[1], 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 2), world[2], 0.0001);
+}
+
+test "3d shear composes after scale and before rotation" {
+    const shear = Shear3D{ .shear = .{ 0.5, 0, 0, 0, 0, 0 } }; // x += 0.5 * y
+    const identity = Transform3D{};
+    const point = math.transformPoint(identity.modelMatrixWithShear(.{ 1, 1, 1 }, shear), .{ 0, 2, 0 });
+    try std.testing.expectApproxEqAbs(@as(f32, 1), point[0], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 2), point[1], 0.0001);
+
+    const scaled = math.transformPoint(identity.modelMatrixWithShear(.{ 2, 3, 1 }, shear), .{ 0, 2, 0 });
+    try std.testing.expectApproxEqAbs(@as(f32, 3), scaled[0], 0.0001); // 2 * (0 + 0.5 * 3)
+    try std.testing.expectApproxEqAbs(@as(f32, 6), scaled[1], 0.0001);
+
+    const rotated = Transform3D{ .rotation = math.Quat.fromAxisAngle(.{ 0, 1, 0 }, std.math.pi * 0.5) };
+    const turned = math.transformPoint(rotated.modelMatrixWithShear(.{ 1, 1, 1 }, shear), .{ 0, 2, 0 });
+    try std.testing.expectApproxEqAbs(@as(f32, 0), turned[0], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, -1), turned[2], 0.0001);
 }
