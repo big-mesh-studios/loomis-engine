@@ -6,6 +6,8 @@ const builtin = @import("builtin");
 const loomis = @import("loomis");
 const project = loomis.project;
 const model = loomis.model;
+const model_definition = loomis.model_definition;
+const model_io = loomis.model_io;
 const scene_document = loomis.scene_document;
 const scene_runtime = loomis.scene_runtime;
 const editor = loomis.editor;
@@ -21,6 +23,9 @@ const mesh_data = render.mesh;
 const types = render.types;
 const math = render.math;
 const ppm = loomis.assets.ppm;
+const obj_asset = loomis.assets.obj;
+const stl_asset = loomis.assets.stl;
+const three_mf_asset = loomis.assets.three_mf;
 
 const Allocator = std.mem.Allocator;
 const Id = loomis.Id;
@@ -58,7 +63,7 @@ const editor_box_definition = model.Definition{
     .specs = &editor_box_specs,
     .generate = editorBoxGenerator,
 };
-const definitions_storage = [_]model.Definition{editor_box_definition};
+const builtin_definitions = [_]model.Definition{editor_box_definition};
 const script_binder = scene_runtime.ScriptBinder{
     .userdata = null,
     .attach = stubAttach,
@@ -211,12 +216,35 @@ pub const TextureFile = struct {
     bytes: []const u8,
 };
 
+pub const ModelFile = struct {
+    name: []const u8,
+    path: []const u8,
+    bytes: []const u8,
+};
+
+pub const MeshFile = struct {
+    name: []const u8,
+    path: []const u8,
+    bytes: []const u8,
+    scale: f32 = 1.0,
+    fit: ?f32 = null,
+};
+
 const EditorTexture = struct {
     name: []u8,
     path: []u8,
     handle: types.TextureHandle,
     width: u32,
     height: u32,
+};
+
+const EditorMesh = struct {
+    name: []u8,
+    base_name: []u8,
+    path: []u8,
+    handle: u32,
+    scale: f32,
+    fit: ?f32,
 };
 
 const GizmoDrag = struct {
@@ -237,6 +265,55 @@ const CameraDrag = struct {
     start_eye: [3]f32,
     start_target: [3]f32,
 };
+
+fn decodeImage(allocator: Allocator, bytes: []const u8) !ppm.Image {
+    if (std.mem.startsWith(u8, bytes, "P5")) return ppm.parsePgm(allocator, bytes);
+    return ppm.parse(allocator, bytes);
+}
+
+const ParsedMeshPart = struct {
+    name: []const u8,
+    data: mesh_data.MeshData,
+};
+
+fn parseMeshParts(
+    allocator: Allocator,
+    base_name: []const u8,
+    path: []const u8,
+    bytes: []const u8,
+    scale: f32,
+    fit: ?f32,
+    parts: *std.ArrayList(ParsedMeshPart),
+) !void {
+    if (std.mem.endsWith(u8, path, ".3mf") or std.mem.endsWith(u8, path, ".3MF")) {
+        const model_3mf = try three_mf_asset.parse(allocator, bytes);
+        if (model_3mf.parts.len == 1) {
+            try parts.append(allocator, .{ .name = base_name, .data = model_3mf.parts[0].data() });
+        } else {
+            for (model_3mf.parts) |part| {
+                const part_name = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ base_name, part.name });
+                try parts.append(allocator, .{ .name = part_name, .data = part.data() });
+            }
+        }
+    } else if (std.mem.endsWith(u8, path, ".stl") or std.mem.endsWith(u8, path, ".STL")) {
+        const mesh = try stl_asset.parse(allocator, bytes);
+        try parts.append(allocator, .{ .name = base_name, .data = mesh.data() });
+    } else {
+        const mesh = try obj_asset.parse(allocator, bytes);
+        try parts.append(allocator, .{ .name = base_name, .data = mesh.data() });
+    }
+    var factor: f32 = scale;
+    if (fit) |target| {
+        var bounds = mesh_data.Bounds{};
+        for (parts.items) |part| bounds.includeMesh(part.data.vertices);
+        const extent = bounds.maxExtent();
+        if (!(extent > 0)) return error.DegenerateMeshExtent;
+        factor = target / extent;
+    }
+    if (factor != 1.0) {
+        for (parts.items) |part| mesh_data.applyUniformScale(@constCast(part.data.vertices), factor);
+    }
+}
 
 fn vsub(a: [3]f32, b: [3]f32) [3]f32 {
     return .{ a[0] - b[0], a[1] - b[1], a[2] - b[2] };
@@ -356,7 +433,10 @@ pub const Runtime = struct {
     preview: project.session.PlaySession,
     play: project.session.PlaySession,
     scripts: script_runtime_mod.ScriptRuntime,
+    definitions: []model.Definition = &.{},
+    model_definitions: std.ArrayList(model_definition.ParsedDefinition) = .empty,
     textures: std.ArrayList(EditorTexture) = .empty,
+    meshes: std.ArrayList(EditorMesh) = .empty,
     renderer: rhi.Renderer = .{},
     assets: scene_renderer.RenderAssets,
     scene_renderer: scene_renderer.SceneRenderer = undefined,
@@ -409,6 +489,8 @@ pub const Runtime = struct {
         scenes: []const SceneFile,
         script_files: []const ScriptFile,
         texture_files: []const TextureFile,
+        model_files: []const ModelFile,
+        mesh_files: []const MeshFile,
         font_data: []const u8,
     ) !void {
         const allocator = std.heap.page_allocator;
@@ -420,14 +502,49 @@ pub const Runtime = struct {
             .preview = project.session.PlaySession.init(allocator),
             .play = project.session.PlaySession.init(allocator),
             .scripts = script_runtime_mod.ScriptRuntime.init(allocator),
+            .definitions = &.{},
+            .model_definitions = .empty,
             .textures = .empty,
+            .meshes = .empty,
             .assets = scene_renderer.RenderAssets.init(allocator),
             .width = @max(width, 1),
             .height = @max(height, 1),
         };
 
         const manifest = try project.Project.parse(allocator, manifest_bytes);
-        var session = project.session.ProjectSession.init(allocator, manifest, &definitions_storage);
+        for (model_files) |model_file| {
+            if (model_file.name.len == 0) continue;
+            var parsed = model_definition.parse(allocator, model_file.bytes) catch |err| {
+                if (comptime builtin.target.os.tag != .freestanding) {
+                    std.debug.print("loomis-editor: model definition {s} failed: {s}\n", .{ model_file.path, @errorName(err) });
+                }
+                continue;
+            };
+            if (!std.mem.eql(u8, parsed.name, model_file.name)) {
+                parsed.deinit();
+                continue;
+            }
+            var duplicate = false;
+            for (self.model_definitions.items) |existing| {
+                if (std.mem.eql(u8, existing.name, parsed.name)) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate or std.mem.eql(u8, parsed.name, "editor-box")) {
+                parsed.deinit();
+                continue;
+            }
+            try self.model_definitions.append(allocator, parsed);
+        }
+        const definition_count = builtin_definitions.len + self.model_definitions.items.len;
+        self.definitions = try allocator.alloc(model.Definition, definition_count);
+        for (builtin_definitions, 0..) |definition, index| self.definitions[index] = definition;
+        for (self.model_definitions.items, 0..) |*parsed, index| {
+            self.definitions[builtin_definitions.len + index] = parsed.definition();
+        }
+
+        var session = project.session.ProjectSession.init(allocator, manifest, self.definitions);
         errdefer session.deinit();
         if (project_dir) |dir| try session.setProjectDirectory(dir);
         if (scenes.len == 0) return error.NoScenesInProject;
@@ -441,8 +558,9 @@ pub const Runtime = struct {
         self.state = editor.state.EditorState.init(allocator);
         const initial_bytes = try self.project.encodeScene(0);
         defer allocator.free(initial_bytes);
-        try self.state.loadBytes(initial_bytes, &definitions_storage);
+        try self.state.loadBytes(initial_bytes, self.definitions);
         self.state.setViewportSize(self.width, self.height);
+        self.selectInitialCamera();
 
         try self.renderer.init();
         self.scene_renderer = scene_renderer.SceneRenderer.init(allocator, &self.renderer, &self.assets);
@@ -451,7 +569,7 @@ pub const Runtime = struct {
         try self.scripts.addMeshName("cube", 1);
         try self.scripts.addMeshName("plane", 2);
         for (texture_files) |texture_file| {
-            var image = ppm.parse(allocator, texture_file.bytes) catch continue;
+            var image = decodeImage(allocator, texture_file.bytes) catch continue;
             defer image.deinit(allocator);
             const handle = try self.renderer.createTextureRgba(image.width, image.height, image.rgba);
             try self.textures.append(allocator, .{
@@ -462,6 +580,7 @@ pub const Runtime = struct {
                 .height = image.height,
             });
         }
+        try self.loadMeshFiles(mesh_files);
         for (script_files) |script_file| {
             if (script_file.name.len == 0) continue;
             self.scripts.addDefinition(script_file.name, script_file.path, script_file.source) catch |err| switch (err) {
@@ -470,7 +589,7 @@ pub const Runtime = struct {
             };
         }
 
-        try self.preview.start(&self.state.document, &definitions_storage, script_binder);
+        try self.preview.start(&self.state.document, self.definitions, script_binder);
 
         const font_ptr: ?[*]const u8 = if (font_data.len > 0) font_data.ptr else null;
         if (loomis_ui_init_memory(self.width, self.height, font_ptr, @intCast(font_data.len)) == 0) {
@@ -488,11 +607,21 @@ pub const Runtime = struct {
             self.overlay_vertices.deinit(self.allocator);
             self.scripts.stop();
             self.scripts.deinit();
+            for (self.meshes.items) |mesh| {
+                self.allocator.free(mesh.name);
+                self.allocator.free(mesh.base_name);
+                self.allocator.free(mesh.path);
+            }
+            self.meshes.deinit(self.allocator);
             for (self.textures.items) |texture| {
                 self.allocator.free(texture.name);
                 self.allocator.free(texture.path);
             }
             self.textures.deinit(self.allocator);
+            for (self.model_definitions.items) |*parsed| parsed.deinit();
+            self.model_definitions.deinit(self.allocator);
+            if (self.definitions.len != 0) self.allocator.free(self.definitions);
+            self.definitions = &.{};
             self.play.deinit();
             self.preview.deinit();
             self.state.deinit();
@@ -1133,7 +1262,7 @@ pub const Runtime = struct {
         }
         self.scripts.beginPlay();
         self.play.stop();
-        self.play.start(&self.state.document, &definitions_storage, self.scripts.binder()) catch |err| {
+        self.play.start(&self.state.document, self.definitions, self.scripts.binder()) catch |err| {
             self.scripts.stop();
             self.setStatusFmt("play start failed: {s}", .{@errorName(err)});
             return;
@@ -1154,7 +1283,7 @@ pub const Runtime = struct {
     fn flushStateToSession(self: *Runtime) !void {
         if (!self.state.isDirty()) return;
         const active = self.project.active_scene;
-        const bytes = try self.state.encode(&definitions_storage);
+        const bytes = try self.state.encode(self.definitions);
         defer self.allocator.free(bytes);
         try self.project.replaceSceneBytes(active, bytes);
     }
@@ -1230,7 +1359,7 @@ pub const Runtime = struct {
         const previous_drawer = self.state.drawer_open;
         const previous_tool = self.state.tool;
         const previous_gizmo_mode = self.state.gizmo;
-        self.state.loadBytes(bytes, &definitions_storage) catch |err| {
+        self.state.loadBytes(bytes, self.definitions) catch |err| {
             self.setStatusFmt("scene decode failed: {s}", .{@errorName(err)});
             return;
         };
@@ -1306,7 +1435,7 @@ pub const Runtime = struct {
         const previous_drawer = self.state.drawer_open;
         const previous_tool = self.state.tool;
         const previous_gizmo_mode = self.state.gizmo;
-        self.state.loadBytes(bytes, &definitions_storage) catch |err| {
+        self.state.loadBytes(bytes, self.definitions) catch |err| {
             self.setStatusFmt("new scene load failed: {s}", .{@errorName(err)});
             return;
         };
@@ -1332,7 +1461,7 @@ pub const Runtime = struct {
         const instance_id = node.model_instance orelse return null;
         for (self.state.document.models.instances.items) |instance| {
             if (!instance.id.eql(instance_id)) continue;
-            const definition = model.findDefinition(&definitions_storage, instance.definition_name) orelse return null;
+            const definition = model.findDefinition(self.definitions, instance.definition_name) orelse return null;
             return .{ .instance_id = instance_id, .definition = definition };
         }
         return null;
@@ -1360,7 +1489,7 @@ pub const Runtime = struct {
             }
         }
         if (assignment_count == 0) return;
-        if (self.state.setModelParams(context.instance_id, context.definition, assignments[0..assignment_count], &definitions_storage) catch |err| {
+        if (self.state.setModelParams(context.instance_id, context.definition, assignments[0..assignment_count], self.definitions) catch |err| {
             self.setStatusFmt("model param edit failed: {s}", .{@errorName(err)});
             return;
         }) {
@@ -1382,7 +1511,7 @@ pub const Runtime = struct {
             "render.MeshInstance3D",
             "tint",
             .{ .bytes = std.mem.sliceAsBytes(&tint) },
-            &definitions_storage,
+            self.definitions,
         ) catch |err| {
             self.setStatusFmt("model override failed: {s}", .{@errorName(err)});
             return;
@@ -1400,7 +1529,7 @@ pub const Runtime = struct {
         };
         var updated = self.state.document.models.getOverride(context.instance_id, "") orelse model.NodeOverride{};
         updated.removed = !updated.removed;
-        if (self.state.setModelOverride(context.instance_id, "", updated, &definitions_storage) catch |err| {
+        if (self.state.setModelOverride(context.instance_id, "", updated, self.definitions) catch |err| {
             self.setStatusFmt("model override failed: {s}", .{@errorName(err)});
             return;
         }) {
@@ -1415,7 +1544,7 @@ pub const Runtime = struct {
             self.setStatus("No model instance selected");
             return;
         };
-        if (self.state.clearModelOverride(context.instance_id, "", &definitions_storage) catch |err| {
+        if (self.state.clearModelOverride(context.instance_id, "", self.definitions) catch |err| {
             self.setStatusFmt("model override clear failed: {s}", .{@errorName(err)});
             return;
         }) {
@@ -1716,7 +1845,7 @@ pub const Runtime = struct {
         for (self.state.document.models.instances.items) |*instance| {
             if (!instance.id.eql(instance_id)) continue;
             definition_name = instance.definition_name;
-            if (model.findDefinition(&definitions_storage, instance.definition_name)) |definition| {
+            if (model.findDefinition(self.definitions, instance.definition_name)) |definition| {
                 for (definition.specs, 0..) |spec, index| {
                     if (index >= instance.values.len) break;
                     const value = instance.values[index].asFloat();
@@ -1729,7 +1858,7 @@ pub const Runtime = struct {
         var info: []const u8 = "Model document instance";
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
-        if (model.expand(arena.allocator(), &self.state.document.models, &definitions_storage)) |resolved| {
+        if (model.expand(arena.allocator(), &self.state.document.models, self.definitions)) |resolved| {
             if (resolved.find(instance_id, "")) |root| {
                 info = std.fmt.bufPrint(&info_buffer, "Resolved scale {d:.2} x {d:.2} x {d:.2} · {d} node(s) · {d} component(s)", .{
                     root.local.scale[0],
@@ -1834,7 +1963,7 @@ pub const Runtime = struct {
         }
 
         loomis_ui_clear_definitions();
-        for (definitions_storage) |definition| {
+        for (self.definitions) |definition| {
             var summary_buffer: [192]u8 = undefined;
             var summary_len: usize = 0;
             for (definition.specs, 0..) |spec, spec_index| {
@@ -1926,9 +2055,122 @@ pub const Runtime = struct {
         return entity;
     }
 
+    fn loadMeshFiles(self: *Runtime, mesh_files: []const MeshFile) !void {
+        for (mesh_files) |mesh_file| {
+            if (mesh_file.name.len == 0) continue;
+            var arena = std.heap.ArenaAllocator.init(self.allocator);
+            defer arena.deinit();
+            var parts: std.ArrayList(ParsedMeshPart) = .empty;
+            parseMeshParts(arena.allocator(), mesh_file.name, mesh_file.path, mesh_file.bytes, mesh_file.scale, mesh_file.fit, &parts) catch |err| {
+                if (comptime builtin.target.os.tag != .freestanding) {
+                    std.debug.print("loomis-editor: mesh asset {s} failed: {s}\n", .{ mesh_file.path, @errorName(err) });
+                }
+                continue;
+            };
+            for (parts.items) |part| {
+                const handle = self.assets.addMesh(&self.renderer, part.data) catch continue;
+                self.scripts.addMeshName(part.name, handle) catch {};
+                try self.meshes.append(self.allocator, .{
+                    .name = try self.allocator.dupe(u8, part.name),
+                    .base_name = try self.allocator.dupe(u8, mesh_file.name),
+                    .path = try self.allocator.dupe(u8, mesh_file.path),
+                    .handle = handle,
+                    .scale = mesh_file.scale,
+                    .fit = mesh_file.fit,
+                });
+            }
+        }
+    }
+
+    pub fn reloadMeshSource(self: *Runtime, path: []const u8, bytes: []const u8) bool {
+        var existing: std.ArrayList(usize) = .empty;
+        defer existing.deinit(self.allocator);
+        for (self.meshes.items, 0..) |mesh, index| {
+            if (std.mem.eql(u8, mesh.path, path)) existing.append(self.allocator, index) catch return false;
+        }
+        if (existing.items.len == 0) return false;
+        const base_name = self.meshes.items[existing.items[0]].base_name;
+        const scale = self.meshes.items[existing.items[0]].scale;
+        const fit = self.meshes.items[existing.items[0]].fit;
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        var parts: std.ArrayList(ParsedMeshPart) = .empty;
+        parseMeshParts(arena.allocator(), base_name, path, bytes, scale, fit, &parts) catch |err| {
+            self.setStatusFmt("Mesh {s} reload failed: {s}", .{ path, @errorName(err) });
+            return false;
+        };
+        if (parts.items.len == 0) return false;
+        for (parts.items, 0..) |part, part_index| {
+            if (part_index < existing.items.len) {
+                const entry = &self.meshes.items[existing.items[part_index]];
+                self.assets.replaceMesh(&self.renderer, entry.handle, part.data) catch |err| {
+                    self.setStatusFmt("Mesh {s} upload failed: {s}", .{ path, @errorName(err) });
+                    return false;
+                };
+                self.scripts.addMeshName(part.name, entry.handle) catch {};
+            } else {
+                const handle = self.assets.addMesh(&self.renderer, part.data) catch continue;
+                self.scripts.addMeshName(part.name, handle) catch {};
+                self.meshes.append(self.allocator, .{
+                    .name = self.allocator.dupe(u8, part.name) catch continue,
+                    .base_name = self.allocator.dupe(u8, base_name) catch continue,
+                    .path = self.allocator.dupe(u8, path) catch continue,
+                    .handle = handle,
+                    .scale = scale,
+                    .fit = fit,
+                }) catch {};
+            }
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Reloaded mesh {s} ({d} part(s))", .{ path, parts.items.len });
+        return true;
+    }
+
+    pub fn reloadModelDefinition(self: *Runtime, name: []const u8, source: []const u8) bool {
+        if (builtin_definitions.len > self.definitions.len) return false;
+        var definition_index: ?usize = null;
+        for (self.definitions, 0..) |definition, index| {
+            if (std.mem.eql(u8, definition.name, name)) {
+                definition_index = index;
+                break;
+            }
+        }
+        const index = definition_index orelse return false;
+        if (index < builtin_definitions.len) return false;
+        const parsed_index = index - builtin_definitions.len;
+        if (parsed_index >= self.model_definitions.items.len) return false;
+        var parsed = model_definition.parse(self.allocator, source) catch |err| {
+            self.setStatusFmt("Model definition {s} reload failed: {s}", .{ name, @errorName(err) });
+            return false;
+        };
+        const previous = &self.model_definitions.items[parsed_index];
+        if (parsed.specs.len != previous.specs.len or !std.mem.eql(u8, parsed.name, previous.name)) {
+            parsed.deinit();
+            self.setStatusFmt("Model definition {s} reload rejected: parameters changed", .{name});
+            return false;
+        }
+        for (parsed.specs, previous.specs) |new_spec, old_spec| {
+            if (!std.mem.eql(u8, new_spec.name, old_spec.name) or new_spec.kind != old_spec.kind) {
+                parsed.deinit();
+                self.setStatusFmt("Model definition {s} reload rejected: parameter schema changed", .{name});
+                return false;
+            }
+        }
+        previous.deinit();
+        previous.* = parsed;
+        self.definitions[index] = previous.definition();
+        self.definitions[index].version = 2;
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Reloaded model definition {s}", .{name});
+        return true;
+    }
+
     pub fn reloadTextureSource(self: *Runtime, path: []const u8, bytes: []const u8) bool {
-        var image = ppm.parse(self.allocator, bytes) catch {
-            self.setStatusFmt("Texture {s} reload failed (invalid PPM)", .{path});
+        var image = decodeImage(self.allocator, bytes) catch {
+            self.setStatusFmt("Texture {s} reload failed (invalid PPM/PGM)", .{path});
             return false;
         };
         defer image.deinit(self.allocator);
@@ -2288,7 +2530,7 @@ pub const Runtime = struct {
         const instance_id = node.model_instance orelse return 0;
         for (self.state.document.models.instances.items) |instance| {
             if (!instance.id.eql(instance_id)) continue;
-            const definition = model.findDefinition(&definitions_storage, instance.definition_name) orelse return 0;
+            const definition = model.findDefinition(self.definitions, instance.definition_name) orelse return 0;
             const value = self.state.document.models.param(instance_id, definition, "width") orelse return 0;
             return value.asFloat();
         }

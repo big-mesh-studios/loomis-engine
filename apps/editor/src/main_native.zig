@@ -214,11 +214,12 @@ fn smokeDragGizmo(runtime: *runtime_mod.Runtime, axis: i32, drag_pixels: f32, ri
     _ = runtime.frame(0);
 }
 
-fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFile) !void {
+fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFile, models: []const runtime_mod.ModelFile, meshes: []const runtime_mod.MeshFile) !void {
     _ = runtime.frame(0);
     _ = runtime.frame(0);
     try smokeExpect(runtime.debugNodeCount() == 7, "smoke: seven authored nodes loaded");
     try smokeExpect(runtime.debugUiRect("definition-row-0") != null, "smoke: definition tree lists built-in model definition");
+    try smokeExpect(runtime.debugUiRect("definition-row-1") != null, "smoke: definition tree lists project model definition");
     try smokeExpect(runtime.debugSelectedIndex() == -1, "smoke: no initial selection");
     try smokeExpect(runtime.debugMeshesDrawn() >= 3, "smoke: real RHI viewport drew meshes");
     try smokeExpect(runtime.debugSceneCount() == 2, "smoke: two project scenes loaded");
@@ -344,7 +345,19 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
 
     // Multi-scene switch through the project panel.
     try smokeClickId(runtime, "scene-row-1");
-    try smokeExpect(runtime.debugActiveScene() == 1 and runtime.debugNodeCount() == 4, "smoke: scene row opens second scene");
+    try smokeExpect(runtime.debugActiveScene() == 1 and runtime.debugNodeCount() == 5, "smoke: scene row opens second scene");
+    try smokeExpect(runtime.debugMeshesDrawn() >= 3, "smoke: manifest OBJ mesh renders in second scene");
+    if (models.len > 0) {
+        _ = runtime.reloadModelDefinition(models[0].name, models[0].bytes);
+        try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Reloaded model definition") != null, "smoke: project model definition hot reload");
+        _ = runtime.reloadModelDefinition(models[0].name, "loomis_model_def = 1\nnode = bad");
+        try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "reload failed") != null, "smoke: invalid model definition hot reload rejected");
+        _ = runtime.reloadModelDefinition(models[0].name, models[0].bytes);
+    }
+    if (meshes.len > 0) {
+        _ = runtime.reloadMeshSource(meshes[0].path, meshes[0].bytes);
+        try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Reloaded mesh") != null, "smoke: manifest mesh hot reload");
+    }
     try smokeClickId(runtime, "scene-row-0");
     try smokeExpect(runtime.debugActiveScene() == 0 and runtime.debugNodeCount() == 8, "smoke: scene row switches back to main scene");
 
@@ -430,6 +443,18 @@ pub fn main(init: std.process.Init) !void {
         const texture_bytes = std.Io.Dir.cwd().readFileAlloc(init.io, texture_full_path, arena, .limited(16 * 1024 * 1024)) catch try arena.dupe(u8, "");
         texture_files[index] = .{ .name = texture.name, .path = texture.path, .bytes = texture_bytes };
     }
+    var model_files = try arena.alloc(runtime_mod.ModelFile, parsed_project.models.items.len);
+    for (parsed_project.models.items, 0..) |model_file, index| {
+        const model_full_path = try std.fs.path.join(arena, &.{ project_dir, model_file.path });
+        const model_bytes = std.Io.Dir.cwd().readFileAlloc(init.io, model_full_path, arena, .limited(4 * 1024 * 1024)) catch try arena.dupe(u8, "");
+        model_files[index] = .{ .name = model_file.name, .path = model_file.path, .bytes = model_bytes };
+    }
+    var mesh_files = try arena.alloc(runtime_mod.MeshFile, parsed_project.meshes.items.len);
+    for (parsed_project.meshes.items, 0..) |mesh_file, index| {
+        const mesh_full_path = try std.fs.path.join(arena, &.{ project_dir, mesh_file.path });
+        const mesh_bytes = std.Io.Dir.cwd().readFileAlloc(init.io, mesh_full_path, arena, .limited(32 * 1024 * 1024)) catch try arena.dupe(u8, "");
+        mesh_files[index] = .{ .name = mesh_file.name, .path = mesh_file.path, .bytes = mesh_bytes, .scale = mesh_file.import.scale, .fit = mesh_file.import.fit };
+    }
     const font_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, font_path, arena, .limited(8 * 1024 * 1024));
 
     try require(sdl.SDL_Init(sdl.SDL_INIT_VIDEO), "SDL_Init");
@@ -480,12 +505,14 @@ pub fn main(init: std.process.Init) !void {
         scene_files,
         script_files,
         texture_files,
+        model_files,
+        mesh_files,
         font_bytes,
     );
     defer runtime.deinit();
 
     if (smoke) {
-        runSmoke(&runtime, script_files) catch |err| {
+        runSmoke(&runtime, script_files, model_files, mesh_files) catch |err| {
             std.debug.print("editor native smoke failed: {s}\n", .{@errorName(err)});
             return err;
         };
@@ -541,6 +568,54 @@ pub fn main(init: std.process.Init) !void {
             watch_allocator.free(current);
         };
     }
+    const ModelWatch = struct {
+        name: []const u8,
+        full_path: []u8,
+        current: []u8,
+    };
+    var model_watches = std.ArrayList(ModelWatch).empty;
+    defer {
+        for (model_watches.items) |watch| {
+            watch_allocator.free(watch.full_path);
+            watch_allocator.free(watch.current);
+        }
+        model_watches.deinit(watch_allocator);
+    }
+    for (model_files) |model_file| {
+        const full_path = std.fs.path.join(watch_allocator, &.{ project_dir, model_file.path }) catch continue;
+        const current = watch_allocator.dupe(u8, model_file.bytes) catch {
+            watch_allocator.free(full_path);
+            continue;
+        };
+        model_watches.append(watch_allocator, .{ .name = model_file.name, .full_path = full_path, .current = current }) catch {
+            watch_allocator.free(full_path);
+            watch_allocator.free(current);
+        };
+    }
+    const MeshWatch = struct {
+        path: []const u8,
+        full_path: []u8,
+        current: []u8,
+    };
+    var mesh_watches = std.ArrayList(MeshWatch).empty;
+    defer {
+        for (mesh_watches.items) |watch| {
+            watch_allocator.free(watch.full_path);
+            watch_allocator.free(watch.current);
+        }
+        mesh_watches.deinit(watch_allocator);
+    }
+    for (mesh_files) |mesh_file| {
+        const full_path = std.fs.path.join(watch_allocator, &.{ project_dir, mesh_file.path }) catch continue;
+        const current = watch_allocator.dupe(u8, mesh_file.bytes) catch {
+            watch_allocator.free(full_path);
+            continue;
+        };
+        mesh_watches.append(watch_allocator, .{ .path = mesh_file.path, .full_path = full_path, .current = current }) catch {
+            watch_allocator.free(full_path);
+            watch_allocator.free(current);
+        };
+    }
 
     _ = sdl.SDL_StartTextInput(window);
     defer _ = sdl.SDL_StopTextInput(window);
@@ -571,6 +646,30 @@ pub fn main(init: std.process.Init) !void {
                         const previous = watch.current;
                         watch.current = new_bytes;
                         _ = runtime.reloadTextureSource(watch.path, new_bytes);
+                        watch_allocator.free(previous);
+                    } else {
+                        watch_allocator.free(new_bytes);
+                    }
+                } else |_| {}
+            }
+            for (model_watches.items) |*watch| {
+                if (std.Io.Dir.cwd().readFileAlloc(init.io, watch.full_path, watch_allocator, .limited(4 * 1024 * 1024))) |new_bytes| {
+                    if (!std.mem.eql(u8, new_bytes, watch.current)) {
+                        const previous = watch.current;
+                        watch.current = new_bytes;
+                        _ = runtime.reloadModelDefinition(watch.name, new_bytes);
+                        watch_allocator.free(previous);
+                    } else {
+                        watch_allocator.free(new_bytes);
+                    }
+                } else |_| {}
+            }
+            for (mesh_watches.items) |*watch| {
+                if (std.Io.Dir.cwd().readFileAlloc(init.io, watch.full_path, watch_allocator, .limited(32 * 1024 * 1024))) |new_bytes| {
+                    if (!std.mem.eql(u8, new_bytes, watch.current)) {
+                        const previous = watch.current;
+                        watch.current = new_bytes;
+                        _ = runtime.reloadMeshSource(watch.path, new_bytes);
                         watch_allocator.free(previous);
                     } else {
                         watch_allocator.free(new_bytes);

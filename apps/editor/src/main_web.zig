@@ -29,11 +29,25 @@ const OwnedTexture = struct {
     path: []u8,
     bytes: []u8,
 };
+const OwnedModel = struct {
+    name: []u8,
+    path: []u8,
+    bytes: []u8,
+};
+const OwnedMesh = struct {
+    name: []u8,
+    path: []u8,
+    bytes: []u8,
+    scale: f32,
+    fit: f32,
+};
 
 var preload_manifest: []u8 = &.{};
 var preload_scenes: std.ArrayList(OwnedScene) = .empty;
 var preload_scripts: std.ArrayList(OwnedScript) = .empty;
 var preload_textures: std.ArrayList(OwnedTexture) = .empty;
+var preload_models: std.ArrayList(OwnedModel) = .empty;
+var preload_meshes: std.ArrayList(OwnedMesh) = .empty;
 
 fn setError(err: anyerror) void {
     const name = @errorName(err);
@@ -68,6 +82,18 @@ fn freePreload() void {
         allocator.free(entry.bytes);
     }
     preload_textures.clearRetainingCapacity();
+    for (preload_models.items) |entry| {
+        allocator.free(entry.name);
+        allocator.free(entry.path);
+        allocator.free(entry.bytes);
+    }
+    preload_models.clearRetainingCapacity();
+    for (preload_meshes.items) |entry| {
+        allocator.free(entry.name);
+        allocator.free(entry.path);
+        allocator.free(entry.bytes);
+    }
+    preload_meshes.clearRetainingCapacity();
 }
 
 export fn loomis_alloc(size: u32) u32 {
@@ -161,6 +187,57 @@ export fn loomis_editor_preload_texture(
     return 1;
 }
 
+export fn loomis_editor_preload_model(name_pointer: [*]const u8, name_length: usize, path_pointer: [*]const u8, path_length: usize, bytes_pointer: [*]const u8, bytes_length: usize) u32 {
+    if (name_length == 0 or path_length == 0) return 0;
+    const name = dupeBytes(name_pointer, name_length) orelse return 0;
+    const path = dupeBytes(path_pointer, path_length) orelse {
+        allocator.free(name);
+        return 0;
+    };
+    const bytes = dupeBytes(bytes_pointer, bytes_length) orelse {
+        allocator.free(name);
+        allocator.free(path);
+        return 0;
+    };
+    preload_models.append(allocator, .{ .name = name, .path = path, .bytes = bytes }) catch {
+        allocator.free(name);
+        allocator.free(path);
+        allocator.free(bytes);
+        return 0;
+    };
+    return 1;
+}
+
+export fn loomis_editor_preload_mesh(
+    name_pointer: [*]const u8,
+    name_length: usize,
+    path_pointer: [*]const u8,
+    path_length: usize,
+    bytes_pointer: [*]const u8,
+    bytes_length: usize,
+    scale: f32,
+    fit: f32,
+) u32 {
+    if (name_length == 0 or path_length == 0) return 0;
+    const name = dupeBytes(name_pointer, name_length) orelse return 0;
+    const path = dupeBytes(path_pointer, path_length) orelse {
+        allocator.free(name);
+        return 0;
+    };
+    const bytes = dupeBytes(bytes_pointer, bytes_length) orelse {
+        allocator.free(name);
+        allocator.free(path);
+        return 0;
+    };
+    preload_meshes.append(allocator, .{ .name = name, .path = path, .bytes = bytes, .scale = scale, .fit = fit }) catch {
+        allocator.free(name);
+        allocator.free(path);
+        allocator.free(bytes);
+        return 0;
+    };
+    return 1;
+}
+
 export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8, font_length: usize) i32 {
     if (initialized) return 1;
     if (preload_manifest.len == 0 or preload_scenes.items.len == 0) {
@@ -184,6 +261,22 @@ export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8,
     for (preload_textures.items, 0..) |texture, index| {
         texture_files[index] = .{ .name = texture.name, .path = texture.path, .bytes = texture.bytes };
     }
+    const model_files = allocator.alloc(runtime_mod.ModelFile, preload_models.items.len) catch return 0;
+    defer allocator.free(model_files);
+    for (preload_models.items, 0..) |model_file, index| {
+        model_files[index] = .{ .name = model_file.name, .path = model_file.path, .bytes = model_file.bytes };
+    }
+    const mesh_files = allocator.alloc(runtime_mod.MeshFile, preload_meshes.items.len) catch return 0;
+    defer allocator.free(mesh_files);
+    for (preload_meshes.items, 0..) |mesh_file, index| {
+        mesh_files[index] = .{
+            .name = mesh_file.name,
+            .path = mesh_file.path,
+            .bytes = mesh_file.bytes,
+            .scale = mesh_file.scale,
+            .fit = if (mesh_file.fit > 0) mesh_file.fit else null,
+        };
+    }
     runtime.init(
         width,
         height,
@@ -193,6 +286,8 @@ export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8,
         scene_files,
         script_files,
         texture_files,
+        model_files,
+        mesh_files,
         font_pointer[0..font_length],
     ) catch |err| {
         setError(err);
@@ -700,4 +795,14 @@ export fn loomis_editor_debug_selected_model_removed() i32 {
 export fn loomis_reload_texture(path_pointer: [*]const u8, path_length: usize, bytes_pointer: [*]const u8, bytes_length: usize) u32 {
     if (!initialized) return 0;
     return @intFromBool(runtime.reloadTextureSource(path_pointer[0..path_length], bytes_pointer[0..bytes_length]));
+}
+
+export fn loomis_reload_model_def(name_pointer: [*]const u8, name_length: usize, source_pointer: [*]const u8, source_length: usize) u32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.reloadModelDefinition(name_pointer[0..name_length], source_pointer[0..source_length]));
+}
+
+export fn loomis_reload_mesh(path_pointer: [*]const u8, path_length: usize, bytes_pointer: [*]const u8, bytes_length: usize) u32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.reloadMeshSource(path_pointer[0..path_length], bytes_pointer[0..bytes_length]));
 }

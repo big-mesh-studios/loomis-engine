@@ -61,8 +61,7 @@ pub const RenderAssets = struct {
         return &self.tilemaps.items[handle - 1];
     }
 
-    /// Upload a CPU mesh to the GPU and return its one-based RenderAssets handle.
-    pub fn addMesh(self: *RenderAssets, renderer: *rhi.Renderer, data: MeshData) !u32 {
+    fn createRenderMesh(renderer: *rhi.Renderer, data: MeshData) !RenderMesh {
         const gpu = try renderer.createMesh(&data);
         var radius: f32 = 0;
         var bounds_min: [3]f32 = .{ std.math.inf(f32), std.math.inf(f32), std.math.inf(f32) };
@@ -75,8 +74,21 @@ pub const RenderAssets = struct {
                 bounds_max[axis] = @max(bounds_max[axis], p[axis]);
             }
         }
-        try self.meshes.append(self.allocator, .{ .gpu = gpu, .bounds_radius = radius, .bounds_min = bounds_min, .bounds_max = bounds_max });
+        return .{ .gpu = gpu, .bounds_radius = radius, .bounds_min = bounds_min, .bounds_max = bounds_max };
+    }
+
+    /// Upload a CPU mesh to the GPU and return its one-based RenderAssets handle.
+    pub fn addMesh(self: *RenderAssets, renderer: *rhi.Renderer, data: MeshData) !u32 {
+        const render_mesh = try createRenderMesh(renderer, data);
+        try self.meshes.append(self.allocator, render_mesh);
         return @intCast(self.meshes.items.len);
+    }
+
+    /// Replace an existing mesh handle in place for asset hot reload, keeping scene/script
+    /// numeric handles stable while rebinding GPU buffers and bounds.
+    pub fn replaceMesh(self: *RenderAssets, renderer: *rhi.Renderer, handle: u32, data: MeshData) !void {
+        if (handle == 0 or handle > self.meshes.items.len) return error.InvalidMeshHandle;
+        self.meshes.items[handle - 1] = try createRenderMesh(renderer, data);
     }
 
     pub fn getMesh(self: *const RenderAssets, handle: u32) ?RenderMesh {

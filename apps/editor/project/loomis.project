@@ -3,4 +3,6 @@ name = Loomis Editor Demo
 scene = scenes/main.scene
 scene = scenes/level2.scene
 script = jelly = scripts/jelly.luau
+model = crate = models/crate.lmdef
 texture = reference = assets/reference.ppm
+mesh = pyramid = assets/pyramid.obj

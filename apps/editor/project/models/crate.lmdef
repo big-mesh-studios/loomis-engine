@@ -1,0 +1,7 @@
+loomis_model_def = 1
+name = crate
+param = width float 1.5
+param = height float 0.7
+param = depth float 1.1
+node = @root mesh=1 material=wood scale=width,height,depth tint=0.72,0.52,0.88,1
+node = lid mesh=1 material=wood position=0,height,0 scale=width,0.12,depth tint=0.9,0.68,0.34,1

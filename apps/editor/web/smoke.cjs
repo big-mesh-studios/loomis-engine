@@ -328,6 +328,7 @@ async function connectPage(wsUrl) {
     );
     check(current.nodes === 7, `7 authored nodes (got ${current.nodes})`);
     check((await rect("definition-row-0")) !== null, "definition tree lists built-in model definition");
+    check((await rect("definition-row-1")) !== null, "definition tree lists project model definition");
     check(current.selected === -1, `no initial selection (got ${current.selected})`);
     check(current.meshesDrawn > 0, `real RHI viewport drew meshes (${current.meshesDrawn})`);
     check(current.scenes === 2, `2 project scenes loaded (got ${current.scenes})`);
@@ -491,7 +492,8 @@ async function connectPage(wsUrl) {
     check(current.status.includes("Saved scene"), `save reports session status (${current.status})`);
     await clickId("scene-row-1");
     current = await state();
-    check(current.activeScene === 1 && current.nodes === 4, "scene row opens second scene");
+    check(current.activeScene === 1 && current.nodes === 5, "scene row opens second scene");
+    check(current.meshesDrawn >= 3, `manifest OBJ mesh renders in second scene (${current.meshesDrawn})`);
     await clickId("scene-row-0");
     current = await state();
     check(current.activeScene === 0 && current.nodes === 8, "scene row switches back to main scene");
@@ -567,6 +569,52 @@ async function connectPage(wsUrl) {
       await sleep(900);
     } else {
       errors.push(`served texture not found for hot reload check: ${textureFilePath}`);
+    }
+    const modelFilePath = path.resolve(servedProject, "models/crate.lmdef");
+    if (fs.existsSync(modelFilePath)) {
+      const original = fs.readFileSync(modelFilePath, "utf8");
+      try {
+        fs.writeFileSync(modelFilePath, original + "\n# browser hot reload touch\n");
+        const started = Date.now();
+        let reloaded = false;
+        while (Date.now() - started < 4000) {
+          await sleep(150);
+          current = await state();
+          if (current && current.status.includes("Reloaded model definition crate")) {
+            reloaded = true;
+            break;
+          }
+        }
+        check(reloaded, `browser hot reload updates model definition (${current ? current.status : ""})`);
+      } finally {
+        fs.writeFileSync(modelFilePath, original);
+      }
+      await sleep(900);
+    } else {
+      errors.push(`served model definition not found for hot reload check: ${modelFilePath}`);
+    }
+    const meshFilePath = path.resolve(servedProject, "assets/pyramid.obj");
+    if (fs.existsSync(meshFilePath)) {
+      const original = fs.readFileSync(meshFilePath, "utf8");
+      try {
+        fs.writeFileSync(meshFilePath, original + "\n# browser hot reload touch\n");
+        const started = Date.now();
+        let reloaded = false;
+        while (Date.now() - started < 4000) {
+          await sleep(150);
+          current = await state();
+          if (current && current.status.includes("Reloaded mesh assets/pyramid.obj")) {
+            reloaded = true;
+            break;
+          }
+        }
+        check(reloaded, `browser hot reload updates mesh asset (${current ? current.status : ""})`);
+      } finally {
+        fs.writeFileSync(meshFilePath, original);
+      }
+      await sleep(900);
+    } else {
+      errors.push(`served mesh not found for hot reload check: ${meshFilePath}`);
     }
     await screenshot("editor-desktop-scripts.png");
 

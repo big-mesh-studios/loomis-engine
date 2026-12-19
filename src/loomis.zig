@@ -25,6 +25,7 @@ pub const ecs = struct {
 pub const Id = @import("core/id.zig").Id;
 pub const model = @import("model.zig");
 pub const model_io = @import("model_io.zig");
+pub const model_definition = @import("model_definition.zig");
 pub const scene = @import("scene.zig");
 pub const scene_document = @import("scene_document.zig");
 pub const scene_runtime = @import("scene_runtime.zig");
@@ -79,6 +80,7 @@ test {
     _ = @import("ecs/snapshot.zig");
     _ = @import("model.zig");
     _ = @import("model_io.zig");
+    _ = @import("model_definition.zig");
     _ = @import("scene.zig");
     _ = @import("scene_document.zig");
     _ = @import("scene_runtime.zig");

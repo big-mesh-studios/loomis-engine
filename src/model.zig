@@ -150,15 +150,28 @@ pub const GeneratedNode = struct {
 };
 
 pub const GenerateFn = *const fn (Allocator, Params) anyerror!GeneratedNode;
+pub const GenerateContextFn = *const fn (Allocator, Params, ?*const anyopaque) anyerror!GeneratedNode;
 
 pub const Definition = struct {
     name: []const u8,
     specs: []const ParamSpec,
     generate: GenerateFn,
+    /// Optional data-driven generator with an opaque context pointer. When set it takes
+    /// precedence over `generate`, allowing definitions parsed from project files to keep
+    /// their own parsed node templates without global mutable state.
+    contextual_generate: ?GenerateContextFn = null,
+    context: ?*const anyopaque = null,
     /// Bump when generator output semantics change for otherwise identical inputs, so
     /// expansion caches do not reuse output produced by the previous implementation.
     version: u32 = 1,
 };
+
+fn generateNode(definition: *const Definition, allocator: Allocator, params: Params) !GeneratedNode {
+    if (definition.contextual_generate) |generate| {
+        return generate(allocator, params, definition.context);
+    }
+    return definition.generate(allocator, params);
+}
 
 pub fn findDefinition(definitions: []const Definition, name: []const u8) ?*const Definition {
     for (definitions) |*definition| {
@@ -537,7 +550,7 @@ pub const ExpansionCache = struct {
             .values = instance.values,
             .edit_layers = instance.edit_layers.items,
         };
-        const generated = try definition.generate(entry.arena.allocator(), params);
+        const generated = try generateNode(definition, entry.arena.allocator(), params);
         entry.generated = generated;
         entry.fingerprint = fingerprint;
         entry.initialized = true;
@@ -801,7 +814,7 @@ fn expandInternal(
                 .edit_layers = instance.edit_layers.items,
             };
             const slot = try allocator.create(GeneratedNode);
-            slot.* = try definition.generate(allocator, params);
+            slot.* = try generateNode(definition, allocator, params);
             break :blk slot;
         };
 
@@ -918,7 +931,7 @@ fn emitGenerated(
             if (!valueMatchesKind(nested_definition.specs[index].kind, assignment.value)) return error.InvalidParameterType;
             nested_values[index] = assignment.value;
         }
-        const nested_tree = try nested_definition.generate(allocator, .{
+        const nested_tree = try generateNode(nested_definition, allocator, .{
             .specs = nested_definition.specs,
             .values = nested_values,
         });

@@ -23,11 +23,16 @@ facade on both native and browser targets.
   - camera management: camera nodes are scene entities, `+ Camera` adds and activates one,
     `Use Selected` makes a selected camera node the active viewport camera.
 - **Reference tracing**: the scene's editor-only reference annotation renders the real project
-  PPM texture as an RHI viewport overlay with visibility/opacity, and never enters play mode.
+  PPM/PGM texture as an RHI viewport overlay with visibility/opacity, and never enters play mode.
+- **Project asset pipeline**: manifest `mesh` entries (`.obj`, `.stl`, `.3mf`, with `scale`/`fit`
+  import options) upload into `RenderAssets` and register script mesh names; manifest `texture`
+  entries load P6 PPM/P5 PGM images; manifest `model` entries load project-defined `.lmdef`
+  parametric generators (`param` declarations + generated node templates) alongside the built-in
+  `editor-box` definition.
 - **Scene + definition trees and model inspector**:
   - scene tree from the live authored document;
-  - definition tree over registered parametric definitions (the editor demo registers a
-    built-in `editor-box` with `width`/`height`/`depth`);
+  - definition tree over code-registered definitions plus project `.lmdef` definitions (the demo
+    ships `models/crate.lmdef` with `width`/`height`/`depth` and a generated lid);
   - selecting a `model_instance` node shows its definition, resolved scale/node/component
     summary, parameter fields, and override state; parameters and tint/removed overrides are
     edited as undoable model-document snapshots (`model_io` bytes in scene history).
@@ -47,8 +52,9 @@ facade on both native and browser targets.
   - `Generate Typings` writes `.loomis/generated/loomis.d.luau` on native and reports generated
     bytes in the browser session; `Open in IDE` launches `xdg-open` on native and shows the
     script path in the browser.
-- **Asset hot reload**: PPM textures are loaded into RHI textures and watched (native) or
-  polled (browser); changes re-upload and redraw while editing.
+- **Asset hot reload**: project scripts, PPM/PGM textures, manifest meshes, and `.lmdef` model
+  definitions are watched (native) or polled (browser); valid changes rebind/redraw while
+  editing, while invalid changes report diagnostics/status and keep the previous working data.
 - **Native host** (`src/main_native.zig`): SDL3 window + one OpenGL 3.3 context shared by the
   Loomis RHI wrappers and RmlUi's GL3 renderer. Edits redraw on input/resize; only play mode
   schedules continuous frames.
@@ -95,9 +101,10 @@ node apps/editor/web/smoke.cjs
 
 Both smokes cover: no DOM controls, real RHI mesh draw counts, idle redraw = 0, viewport
 picking, selection, rename/transform edits, undo/redo, move/scale/rotate gizmo drags, camera
-orbit/zoom/reset/add/use, definition tree + model parameters/overrides with snapshot undo,
-add/delete, save, multi-scene switching, scripts panel, typings, invalid/valid script hot reload,
-texture hot reload, Luau play-mode updates and fork discard, and the mobile drawer/inspector flow.
+orbit/zoom/reset/add/use, definition tree (built-in + project `.lmdef`) + model
+parameters/overrides with snapshot undo, add/delete, save, multi-scene switching including a
+manifest OBJ mesh, scripts panel, typings, invalid/valid script hot reload, texture/model/mesh
+hot reload, Luau play-mode updates and fork discard, and the mobile drawer/inspector flow.
 Screenshots are written to `LOOMIS_SHOT_DIR`.
 
 ## Current scope and remaining polish
@@ -108,8 +115,10 @@ editor-only reference bitmap overlay, project/scene save + switching, play-in-ed
 module loading and state-preserving hot reload, script diagnostics/typings/external-IDE launch,
 and script + texture hot reload on both targets.
 
-Remaining polish before calling the whole Phase 5 gate done: DPR/IME/clipboard handling,
-virtualized/drop-target docking beyond the current fixed desktop panels + mobile drawer,
-browser project save/download/upload persistence beyond the in-memory session, native
-`xdg-open` integration tests with an actual IDE, and project-defined parametric generator
-registration beyond the built-in demo `editor-box` definition.
+Remaining polish deferred to a later phase: DPR/IME/clipboard handling, virtualized/drop-target
+docking beyond the current fixed desktop panels + mobile drawer, browser project
+save/download/upload persistence beyond the in-memory session, native `xdg-open` integration
+tests with an actual IDE, and nested/advanced `.lmdef` generator features. Planned platform
+follow-ups: a native Android editor target (GLES3 RHI + SDL3 Android packaging + touch/DPR/IME)
+and a GitHub Actions workflow that publishes the browser editor to GitHub Pages on pushes to
+main.

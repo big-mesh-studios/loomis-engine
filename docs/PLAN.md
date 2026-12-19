@@ -625,6 +625,17 @@ the expanded coverage. Remaining polish: DPR/IME/clipboard, fuller virtualized d
 fixed panels, browser-side project download/upload persistence, and project-defined generator
 loading beyond the built-in demo definition.
 
+Phase 5 content-pipeline follow-up (2026-12-19): the editor now loads the full manifest asset
+set: OBJ/STL/3MF meshes with `scale`/`fit` options upload into `RenderAssets` and register
+script mesh names, PPM/PGM textures load into RHI textures, and project `.lmdef` files define
+parametric generators (typed parameters + generated node templates) registered beside the
+built-in `editor-box` definition. The demo uses `models/crate.lmdef` and a manifest OBJ mesh in
+the second scene. Scripts, textures, meshes, and model definitions all hot reload on native and
+browser. Deferred platform work tracked for a later milestone: native Android editor target
+(GLES3 RHI, SDL3 Android packaging, touch/DPR/IME) and GitHub Actions publishing of the browser
+editor to GitHub Pages on pushes to main, plus the Phase 5.1 polish items (browser persistence,
+virtualized docking, DPR/IME/clipboard).
+
 **Gate:** a user can build, customize, save, and run the shed and tile scenes in Loomis,
 edit the associated Luau scripts in an external IDE with generated typings, and see script
 and asset changes reload without hand-editing project files outside the IDE.

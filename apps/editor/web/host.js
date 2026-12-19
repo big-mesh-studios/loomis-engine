@@ -1280,11 +1280,15 @@
   let scriptPaths = new Map();
   let scriptRelativePaths = new Map();
   let projectTextureEntries = [];
+  let projectModelEntries = [];
+  let projectMeshEntries = [];
 
   function parseProjectManifest(text) {
     const scenes = [];
     const scripts = [];
     const textures = [];
+    const models = [];
+    const meshes = [];
     const baseName = (path) => {
       const name = path.split("/").pop() || path;
       const dot = name.lastIndexOf(".");
@@ -1316,9 +1320,39 @@
           const path = value.slice(inner + 1).trim();
           if (name && path) textures.push({ name, path });
         }
+      } else if (key === "model") {
+        const inner = value.indexOf("=");
+        if (inner >= 0) {
+          const name = value.slice(0, inner).trim();
+          const path = value.slice(inner + 1).trim();
+          if (name && path) models.push({ name, path });
+        }
+      } else if (key === "mesh") {
+        const bar = value.indexOf("|");
+        const assetValue = (bar >= 0 ? value.slice(0, bar) : value).trim();
+        const optionsText = bar >= 0 ? value.slice(bar + 1).trim() : "";
+        const inner = assetValue.indexOf("=");
+        if (inner >= 0) {
+          const name = assetValue.slice(0, inner).trim();
+          const path = assetValue.slice(inner + 1).trim();
+          let scale = 1;
+          let fit = 0;
+          if (optionsText) {
+            const eq = optionsText.indexOf("=");
+            if (eq >= 0) {
+              const optionKey = optionsText.slice(0, eq).trim();
+              const optionValue = Number(optionsText.slice(eq + 1).trim());
+              if (Number.isFinite(optionValue) && optionValue > 0) {
+                if (optionKey === "fit") fit = optionValue;
+                else if (optionKey === "scale") scale = optionValue;
+              }
+            }
+          }
+          if (name && path) meshes.push({ name, path, scale, fit });
+        }
       }
     }
-    return { scenes, scripts, textures };
+    return { scenes, scripts, textures, models, meshes };
   }
 
   function wasmScriptNames() {
@@ -1362,6 +1396,48 @@
     return true;
   }
 
+  function reloadWasmModel(name, sourceBytes) {
+    if (!wasm) return false;
+    const nameBytes = encoder.encode(name);
+    const nameSize = Math.max(nameBytes.length, 1);
+    const sourceSize = Math.max(sourceBytes.length, 1);
+    const namePointer = wasm.loomis_alloc(nameSize);
+    const sourcePointer = wasm.loomis_alloc(sourceSize);
+    if (!namePointer || !sourcePointer) {
+      if (namePointer) wasm.loomis_free(namePointer, nameSize);
+      if (sourcePointer) wasm.loomis_free(sourcePointer, sourceSize);
+      return false;
+    }
+    new Uint8Array(memory.buffer, namePointer, nameBytes.length).set(nameBytes);
+    new Uint8Array(memory.buffer, sourcePointer, sourceBytes.length).set(sourceBytes);
+    const result = wasm.loomis_reload_model_def(namePointer, nameBytes.length, sourcePointer, sourceBytes.length);
+    wasm.loomis_free(namePointer, nameSize);
+    wasm.loomis_free(sourcePointer, sourceSize);
+    if (ready) requestFrame();
+    return result !== 0;
+  }
+
+  function reloadWasmMesh(path, bytes) {
+    if (!wasm) return false;
+    const pathBytes = encoder.encode(path);
+    const pathSize = Math.max(pathBytes.length, 1);
+    const dataSize = Math.max(bytes.length, 1);
+    const pathPointer = wasm.loomis_alloc(pathSize);
+    const dataPointer = wasm.loomis_alloc(dataSize);
+    if (!pathPointer || !dataPointer) {
+      if (pathPointer) wasm.loomis_free(pathPointer, pathSize);
+      if (dataPointer) wasm.loomis_free(dataPointer, dataSize);
+      return false;
+    }
+    new Uint8Array(memory.buffer, pathPointer, pathBytes.length).set(pathBytes);
+    new Uint8Array(memory.buffer, dataPointer, bytes.length).set(bytes);
+    const result = wasm.loomis_reload_mesh(pathPointer, pathBytes.length, dataPointer, bytes.length);
+    wasm.loomis_free(pathPointer, pathSize);
+    wasm.loomis_free(dataPointer, dataSize);
+    if (ready) requestFrame();
+    return result !== 0;
+  }
+
   function reloadWasmTexture(path, bytes) {
     if (!wasm) return false;
     const pathBytes = encoder.encode(path);
@@ -1386,12 +1462,20 @@
   async function startTextureHotReload() {
     const params = new URLSearchParams(window.location.search);
     if (params.get("hot") === "0") return;
-    if (!projectTextureEntries || projectTextureEntries.length === 0) return;
+    if ((!projectTextureEntries || projectTextureEntries.length === 0) && (!projectModelEntries || projectModelEntries.length === 0) && (!projectMeshEntries || projectMeshEntries.length === 0)) return;
     const projectBase = params.get("projectBase") || "./project/";
     const baseUrl = new URL(projectBase.endsWith("/") ? projectBase : `${projectBase}/`, window.location.href);
     const watched = new Map();
     for (const entry of projectTextureEntries) {
       watched.set(entry.path, new Uint8Array(entry.bytes));
+    }
+    const watchedModels = new Map();
+    for (const entry of projectModelEntries || []) {
+      watchedModels.set(entry.name, { path: entry.path, bytes: new Uint8Array(entry.bytes) });
+    }
+    const watchedMeshes = new Map();
+    for (const entry of projectMeshEntries || []) {
+      watchedMeshes.set(entry.path, new Uint8Array(entry.bytes));
     }
     let polling = false;
     const poll = async () => {
@@ -1409,6 +1493,34 @@
             if (reloadWasmTexture(relative, bytes)) {
               watched.set(relative, bytes);
               console.info(`[loomis] hot reloaded texture ${relative}`);
+            }
+          } catch {}
+        }
+        for (const [name, entry] of watchedModels) {
+          try {
+            const url = new URL(entry.path, baseUrl);
+            url.searchParams.set("t", String(Date.now()));
+            const response = await fetch(url, { cache: "no-store" });
+            if (!response.ok) continue;
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            if (bytesEqual(bytes, entry.bytes)) continue;
+            if (reloadWasmModel(name, bytes)) {
+              entry.bytes = bytes;
+              console.info(`[loomis] hot reloaded model definition ${entry.path}`);
+            }
+          } catch {}
+        }
+        for (const [relative, previous] of watchedMeshes) {
+          try {
+            const url = new URL(relative, baseUrl);
+            url.searchParams.set("t", String(Date.now()));
+            const response = await fetch(url, { cache: "no-store" });
+            if (!response.ok) continue;
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            if (bytesEqual(bytes, previous)) continue;
+            if (reloadWasmMesh(relative, bytes)) {
+              watchedMeshes.set(relative, bytes);
+              console.info(`[loomis] hot reloaded mesh ${relative}`);
             }
           } catch {}
         }
@@ -1534,6 +1646,28 @@
         textureEntries.push({ name: texture.name, path: texture.path, bytes });
       }
       projectTextureEntries = textureEntries;
+      const modelEntries = [];
+      for (const model of project.models || []) {
+        let bytes = new Uint8Array(0);
+        try {
+          bytes = await fetchProjectFile(model.path);
+        } catch {
+          bytes = new Uint8Array(0);
+        }
+        modelEntries.push({ name: model.name, path: model.path, bytes });
+      }
+      projectModelEntries = modelEntries;
+      const meshEntries = [];
+      for (const mesh of project.meshes || []) {
+        let bytes = new Uint8Array(0);
+        try {
+          bytes = await fetchProjectFile(mesh.path);
+        } catch {
+          bytes = new Uint8Array(0);
+        }
+        meshEntries.push({ name: mesh.name, path: mesh.path, bytes, scale: mesh.scale, fit: mesh.fit });
+      }
+      projectMeshEntries = meshEntries;
 
       rml = await uiFactory.default({ canvas });
       const luauFactory = await import("./luau_web.mjs");
@@ -1595,6 +1729,39 @@
         wasm.loomis_free(path.pointer, path.size);
         wasm.loomis_free(bytes.pointer, bytes.size);
         if (!ok) throw new Error(`could not preload texture ${entry.name}`);
+      }
+      for (const entry of modelEntries) {
+        const nameBytes = encoder.encode(entry.name);
+        const pathBytes = encoder.encode(entry.path);
+        const name = allocAndSet(nameBytes);
+        const path = allocAndSet(pathBytes);
+        const bytes = allocAndSet(entry.bytes);
+        const ok = wasm.loomis_editor_preload_model(
+          name.pointer, nameBytes.length,
+          path.pointer, pathBytes.length,
+          bytes.pointer, entry.bytes.length,
+        );
+        wasm.loomis_free(name.pointer, name.size);
+        wasm.loomis_free(path.pointer, path.size);
+        wasm.loomis_free(bytes.pointer, bytes.size);
+        if (!ok) throw new Error(`could not preload model definition ${entry.name}`);
+      }
+      for (const entry of meshEntries) {
+        const nameBytes = encoder.encode(entry.name);
+        const pathBytes = encoder.encode(entry.path);
+        const name = allocAndSet(nameBytes);
+        const path = allocAndSet(pathBytes);
+        const bytes = allocAndSet(entry.bytes);
+        const ok = wasm.loomis_editor_preload_mesh(
+          name.pointer, nameBytes.length,
+          path.pointer, pathBytes.length,
+          bytes.pointer, entry.bytes.length,
+          entry.scale, entry.fit || 0,
+        );
+        wasm.loomis_free(name.pointer, name.size);
+        wasm.loomis_free(path.pointer, path.size);
+        wasm.loomis_free(bytes.pointer, bytes.size);
+        if (!ok) throw new Error(`could not preload mesh ${entry.name}`);
       }
       const font = allocAndSet(fontBytes);
       let ok = 0;

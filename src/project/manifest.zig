@@ -28,6 +28,7 @@ pub const Project = struct {
     name: []const u8 = "",
     scenes: ArrayList([]const u8) = .empty,
     scripts: ArrayList(SourceAsset) = .empty,
+    models: ArrayList(SourceAsset) = .empty,
     textures: ArrayList(SourceAsset) = .empty,
     meshes: ArrayList(SourceAsset) = .empty,
     sounds: ArrayList(SourceAsset) = .empty,
@@ -80,6 +81,18 @@ pub const Project = struct {
                 try project.scripts.append(project.arena.allocator(), .{
                     .name = try project.arena.allocator().dupe(u8, name),
                     .path = try project.arena.allocator().dupe(u8, script_path),
+                });
+            } else if (std.mem.eql(u8, key, "model")) {
+                const inner_equals = std.mem.indexOfScalar(u8, value, '=') orelse return error.InvalidAssetEntry;
+                const name = std.mem.trim(u8, value[0..inner_equals], " \t");
+                const path = std.mem.trim(u8, value[inner_equals + 1 ..], " \t");
+                if (name.len == 0 or path.len == 0) return error.InvalidAssetEntry;
+                for (project.models.items) |existing| {
+                    if (std.mem.eql(u8, existing.name, name)) return error.DuplicateAssetName;
+                }
+                try project.models.append(project.arena.allocator(), .{
+                    .name = try project.arena.allocator().dupe(u8, name),
+                    .path = try project.arena.allocator().dupe(u8, path),
                 });
             } else if (std.mem.eql(u8, key, "texture") or std.mem.eql(u8, key, "mesh") or std.mem.eql(u8, key, "sound")) {
                 const bar = std.mem.indexOfScalar(u8, value, '|');
@@ -135,6 +148,7 @@ pub const Project = struct {
         if (self.name.len != 0) try output.print(allocator, "name = {s}\n", .{self.name});
         for (self.scenes.items) |path| try output.print(allocator, "scene = {s}\n", .{path});
         for (self.scripts.items) |script| try output.print(allocator, "script = {s} = {s}\n", .{ script.name, script.path });
+        for (self.models.items) |asset| try output.print(allocator, "model = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.textures.items) |asset| try output.print(allocator, "texture = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.meshes.items) |asset| {
             try output.print(allocator, "mesh = {s} = {s}", .{ asset.name, asset.path });
@@ -147,6 +161,11 @@ pub const Project = struct {
         }
         for (self.sounds.items) |asset| try output.print(allocator, "sound = {s} = {s}\n", .{ asset.name, asset.path });
         return output.toOwnedSlice(allocator);
+    }
+
+    pub fn findModel(self: *const Project, name: []const u8) ?*const SourceAsset {
+        for (self.models.items) |*asset| if (std.mem.eql(u8, asset.name, name)) return asset;
+        return null;
     }
 
     pub fn findTexture(self: *const Project, name: []const u8) ?*const SourceAsset {
