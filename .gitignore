@@ -6,3 +6,6 @@ zig-out/
 dist/
 *.log
 .DS_Store
+
+# Local Phase 0 spike outputs
+spikes/luau/build/
