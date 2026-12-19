@@ -24,6 +24,9 @@
   let scheduled = false;
   let frames = 0;
   let lastFrameTime = 0;
+  let frameTimeSamples = [];
+  let frameTimeTotalMs = 0;
+  let frameTimeCount = 0;
   let projectDirectoryHandle = null;
   let projectDirectoryName = "";
   let storedDirectoryHandle = null;
@@ -533,6 +536,10 @@
 
     loomis_ui_set_voxel(visible, shape, size, cx, cy, cz, voxelSize, viewRadius, chunkVoxels, greedy, editActive, editX, editY, editZ, editSolid, editMaterial) {
       rml._loomis_ui_set_voxel(visible, shape, size, cx, cy, cz, voxelSize, viewRadius, chunkVoxels, greedy, editActive, editX, editY, editZ, editSolid, editMaterial);
+    },
+
+    loomis_ui_set_tilemap(visible, dualGrid, tileSize, atlasCols, atlasRows) {
+      rml._loomis_ui_set_tilemap(visible, dualGrid, tileSize, atlasCols, atlasRows);
     },
 
     loomis_ui_clear_nodes() {
@@ -1379,13 +1386,35 @@
   function frame(now) {
     scheduled = false;
     if (!ready) return;
+    const timingNow = typeof performance !== "undefined" && performance.now ? () => performance.now() : () => Date.now();
+    const started = timingNow();
     if (!lastFrameTime) lastFrameTime = now;
     const deltaSeconds = Math.min(Math.max((now - lastFrameTime) / 1000, 0), 0.05);
     lastFrameTime = now;
     const playing = wasm.loomis_editor_frame(deltaSeconds) !== 0;
     syncImeInput();
     frames += 1;
+    const elapsed = timingNow() - started;
+    frameTimeSamples.push(elapsed);
+    if (frameTimeSamples.length > 4096) frameTimeSamples.shift();
+    frameTimeTotalMs += elapsed;
+    frameTimeCount += 1;
     if (playing || wasm.loomis_editor_needs_redraw() !== 0) requestFrame();
+  }
+
+  function frameStats() {
+    if (frameTimeSamples.length === 0) {
+      return { avgMs: 0, p95Ms: 0, maxMs: 0, samples: 0 };
+    }
+    const sorted = frameTimeSamples.slice().sort((a, b) => a - b);
+    const average = sorted.reduce((total, value) => total + value, 0) / sorted.length;
+    const p95Index = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95));
+    return {
+      avgMs: average,
+      p95Ms: sorted[p95Index],
+      maxMs: sorted[sorted.length - 1],
+      samples: sorted.length,
+    };
   }
 
   function resize() {
@@ -2856,6 +2885,12 @@
     get frames() {
       return frames;
     },
+    resetFrameStats() {
+      frameTimeSamples = [];
+      frameTimeTotalMs = 0;
+      frameTimeCount = 0;
+      return true;
+    },
     get supportsDirectoryPicker() {
       return "showDirectoryPicker" in window && Boolean(window.isSecureContext);
     },
@@ -2978,6 +3013,12 @@
         voxelBuilds: wasm.loomis_editor_debug_voxel_mesh_builds(),
         voxelBusy: wasm.loomis_editor_debug_voxel_busy() !== 0,
         textInputActive: wasm.loomis_editor_debug_text_input_active() !== 0,
+        frameAvgMs: frameStats().avgMs,
+        frameP95Ms: frameStats().p95Ms,
+        frameMaxMs: frameStats().maxMs,
+        frameSamples: frameStats().samples,
+        frameTimeTotalMs,
+        frameTimeCount,
         dpr: currentDpr(),
         folder: projectDirectoryName,
       };

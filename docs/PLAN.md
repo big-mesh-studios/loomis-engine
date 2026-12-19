@@ -716,7 +716,16 @@ as editor component fields (`Terrain3D.edit_x/edit_z/edit_delta`, `Voxel3D.edit_
 scene; `loomis_editor_native --benchmark [project]` reports load/settle frame budgets for all
 three streams, and the browser smoke logs equivalent load timing while asserting per-stream
 budgets (native debug run: terrain ~2.9s, SDF ~1.4s, voxel ~1.4s; browser debug wasm smoke:
-terrain ~6.7s, SDF ~2.6s, voxel ~1.9s, all inside the 15s/20s budgets).
+terrain ~6.7s, SDF ~2.6s, voxel ~1.9s, all inside the 15s/20s budgets). Gate hardening
+(2026-12-19): native `--benchmark` now reports average/p95/max frame times and enforces explicit
+release budgets (5s load, 300ms p95 frame in software-GL headless Xvfb; measured ReleaseFast
+default run terrain ~2.6s/p95 120ms, SDF ~1.0s/p95 124ms, voxel ~1.2s/p95 186ms, world project
+~2.2s total), while browser smoke resets host frame timers per stream and asserts load plus
+average/p95 frame budgets (600ms/1200ms headless SwiftShader). Added `+ Tilemap` editor node
+workflow with built-in dual-grid corner tilemap asset, tilemap inspector fields (dual grid,
+tile size, atlas columns/rows), a 2D camera tilemap demo scene (`apps/editor/project_world/
+scenes/tilemap.scene`, verified drawing 38 tiles in the native benchmark), and per-vertex voxel
+ambient occlusion shading.
 
 **Gate:** representative voxel and SDF scenes from the references run, remain editable
 while procedural parameters change, and meet measured frame/load budgets on both targets.

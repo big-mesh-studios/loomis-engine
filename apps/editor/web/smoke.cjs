@@ -1216,6 +1216,7 @@ async function connectPage(wsUrl) {
     );
 
     // Optional world geometry: terrain appears only once an entity has render.Terrain3D.
+    await cdp.evaluate("window.__loomisEditor.resetFrameStats()");
     await clickId("btn-add-terrain");
     const terrainStarted = Date.now();
     let terrainElapsedMs = 0;
@@ -1312,6 +1313,7 @@ async function connectPage(wsUrl) {
     );
 
     // Optional SDF solid: geometry only appears once an entity has render.Sdf3D.
+    await cdp.evaluate("window.__loomisEditor.resetFrameStats()");
     await clickId("btn-add-sdf");
     const sdfStarted = Date.now();
     let sdfElapsedMs = 0;
@@ -1391,6 +1393,7 @@ async function connectPage(wsUrl) {
     );
 
     // Optional voxel volume: geometry only appears once an entity has render.Voxel3D.
+    await cdp.evaluate("window.__loomisEditor.resetFrameStats()");
     await clickId("btn-add-voxel");
     const voxelStarted = Date.now();
     let voxelElapsedMs = 0;
@@ -1469,15 +1472,70 @@ async function connectPage(wsUrl) {
       })})`,
     );
 
+    await clickId("btn-add-tilemap");
+    let tilemapAdded = false;
+    {
+      const started = Date.now();
+      while (Date.now() - started < 3000) {
+        await sleep(50);
+        current = await state();
+        if (current && current.status.includes("Added tilemap")) {
+          tilemapAdded = true;
+          break;
+        }
+      }
+    }
+    check(tilemapAdded, `add tilemap creates node (${current ? current.status : "null"})`);
+    await clickId("tab-inspector");
+    await sleep(100);
+    check((await rect("inp-tilemap-dual-grid")) !== null, "tilemap component inspector visible");
+    await clickId("inp-tilemap-dual-grid");
+    await selectAllAndType("0");
+    await pressEnter();
+    let tilemapToggled = false;
+    {
+      const started = Date.now();
+      while (Date.now() - started < 3000) {
+        await sleep(50);
+        current = await state();
+        if (current && current.status.includes("Updated tilemap.dual_grid")) {
+          tilemapToggled = true;
+          break;
+        }
+      }
+    }
+    check(tilemapToggled, `tilemap dual-grid toggle commits (${current ? current.status : "null"})`);
+
     const browserLoadBudgetMs = 20000;
+    const browserAvgFrameBudgetMs = 600;
+    const browserP95FrameBudgetMs = 1200;
+    const terrainFrameAvg = terrainState ? terrainState.frameAvgMs : 0;
+    const terrainFrameP95 = terrainState ? terrainState.frameP95Ms : 0;
+    const terrainFrameSamples = terrainState ? terrainState.frameSamples : 0;
+    const sdfFrameAvg = sdfState ? sdfState.frameAvgMs : 0;
+    const sdfFrameP95 = sdfState ? sdfState.frameP95Ms : 0;
+    const sdfFrameSamples = sdfState ? sdfState.frameSamples : 0;
+    const voxelFrameAvg = voxelState ? voxelState.frameAvgMs : 0;
+    const voxelFrameP95 = voxelState ? voxelState.frameP95Ms : 0;
+    const voxelFrameSamples = voxelState ? voxelState.frameSamples : 0;
     console.log(
-      `BENCH browser terrain_ms=${terrainElapsedMs} sdf_ms=${sdfElapsedMs} voxel_ms=${voxelElapsedMs} budget_ms=${browserLoadBudgetMs}`,
+      `BENCH browser terrain_ms=${terrainElapsedMs} avg_frame_ms=${terrainFrameAvg.toFixed(1)} p95_frame_ms=${terrainFrameP95.toFixed(1)} ` +
+      `sdf_ms=${sdfElapsedMs} avg_frame_ms=${sdfFrameAvg.toFixed(1)} p95_frame_ms=${sdfFrameP95.toFixed(1)} ` +
+      `voxel_ms=${voxelElapsedMs} avg_frame_ms=${voxelFrameAvg.toFixed(1)} p95_frame_ms=${voxelFrameP95.toFixed(1)} ` +
+      `budget_ms=${browserLoadBudgetMs} avg_budget_ms=${browserAvgFrameBudgetMs} p95_budget_ms=${browserP95FrameBudgetMs}`,
     );
     check(
       terrainElapsedMs > 0 && terrainElapsedMs < browserLoadBudgetMs &&
         sdfElapsedMs > 0 && sdfElapsedMs < browserLoadBudgetMs &&
         voxelElapsedMs > 0 && voxelElapsedMs < browserLoadBudgetMs,
       `browser streaming load budgets (terrain=${terrainElapsedMs}ms, sdf=${sdfElapsedMs}ms, voxel=${voxelElapsedMs}ms)`,
+    );
+    check(
+      terrainFrameSamples > 0 && terrainFrameAvg < browserAvgFrameBudgetMs && terrainFrameP95 < browserP95FrameBudgetMs &&
+        sdfFrameSamples > 0 && sdfFrameAvg < browserAvgFrameBudgetMs && sdfFrameP95 < browserP95FrameBudgetMs &&
+        voxelFrameSamples > 0 && voxelFrameAvg < browserAvgFrameBudgetMs && voxelFrameP95 < browserP95FrameBudgetMs,
+      `browser streaming frame budgets (avg=${terrainFrameAvg.toFixed(1)}/${sdfFrameAvg.toFixed(1)}/${voxelFrameAvg.toFixed(1)}ms, ` +
+      `p95=${terrainFrameP95.toFixed(1)}/${sdfFrameP95.toFixed(1)}/${voxelFrameP95.toFixed(1)}ms)`,
     );
 
     const exceptionEvents = cdp.events.filter(

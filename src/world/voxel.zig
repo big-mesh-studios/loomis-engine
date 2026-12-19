@@ -448,6 +448,31 @@ pub fn buildChunkMesh(allocator: Allocator, field: *const Field, build: BuildPar
         }
     }
 
+    // Cheap vertex ambient occlusion: darken corners where solid voxels crowd the air layer
+    // just outside a face. Flat faces stay unoccluded; corners near walls/crevices darken.
+    for (vertices.items) |*vertex| {
+        const normal = vertex.normal;
+        const normal_axis: usize = if (@abs(normal[0]) > 0.5) 0 else if (@abs(normal[1]) > 0.5) 1 else 2;
+        const t1_axis = (normal_axis + 1) % 3;
+        const t2_axis = (normal_axis + 2) % 3;
+        const probe_base = [3]f32{
+            vertex.position[0] + normal[0] * step * 0.25,
+            vertex.position[1] + normal[1] * step * 0.25,
+            vertex.position[2] + normal[2] * step * 0.25,
+        };
+        var occluders: f32 = 0;
+        for ([_][2]i32{ .{ -1, -1 }, .{ 0, -1 }, .{ 1, -1 }, .{ -1, 0 }, .{ 1, 0 }, .{ -1, 1 }, .{ 0, 1 }, .{ 1, 1 } }) |offset| {
+            var probe = probe_base;
+            probe[t1_axis] += @as(f32, @floatFromInt(offset[0])) * step * 0.55;
+            probe[t2_axis] += @as(f32, @floatFromInt(offset[1])) * step * 0.55;
+            if (field.sampleAt(probe).solid) occluders += 1.0;
+        }
+        const ao = 1.0 - 0.28 * (occluders / 8.0);
+        vertex.color.r = std.math.clamp(vertex.color.r * ao, 0.0, 1.0);
+        vertex.color.g = std.math.clamp(vertex.color.g * ao, 0.0, 1.0);
+        vertex.color.b = std.math.clamp(vertex.color.b * ao, 0.0, 1.0);
+    }
+
     const owned_vertices = try vertices.toOwnedSlice(allocator);
     const owned_indices = try indices.toOwnedSlice(allocator);
     return .{

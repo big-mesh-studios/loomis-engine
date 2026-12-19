@@ -300,13 +300,14 @@ button:disabled, button.disabled {
 .panel-actions {
   display: flex;
   flex-direction: row;
+  flex-wrap: wrap;
   gap: 6dp;
   flex: none;
   padding: 8dp;
   border-top: 1dp #1d293b;
   box-sizing: border-box;
 }
-.panel-actions button { flex: 1; }
+.panel-actions button { flex: 1 1 44dp; }
 .tree-row {
   display: flex;
   flex-direction: row;
@@ -379,6 +380,7 @@ button:disabled, button.disabled {
 #pane-terrain.hidden { display: none; }
 #pane-sdf.hidden { display: none; }
 #pane-voxel.hidden { display: none; }
+#pane-tilemap.hidden { display: none; }
 .panel-body.compact {
   flex: 0 0 auto;
   max-height: 150dp;
@@ -661,6 +663,7 @@ body.mobile .bar { margin-bottom: 16dp; }
         <button id="btn-add-terrain">+ Terrain</button>
         <button id="btn-add-sdf">+ SDF</button>
         <button id="btn-add-voxel">+ Voxel</button>
+        <button id="btn-add-tilemap">+ Tile</button>
         <button id="btn-delete-node" class="danger">Delete</button>
       </div>
     </aside>
@@ -933,6 +936,25 @@ body.mobile .bar { margin-bottom: 16dp; }
             </div>
             <div class="muted">Chunked voxel volume with greedy face merging, padding-ring face culling, anchored voxel edits, distance LODs, and budgeted streaming.</div>
           </div>
+          <div id="pane-tilemap" class="bar hidden">
+            <span class="bar-label">TILEMAP COMPONENT</span>
+            <div class="field-row">
+              <span class="field-label">Dual Grid (0/1)</span>
+              <input id="inp-tilemap-dual-grid" type="text" class="field-input" value="1"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Tile Size</span>
+              <input id="inp-tilemap-tile-size" type="text" class="field-input" value="1.00"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Atlas Cols / Rows</span>
+              <div class="vec-row">
+                <div class="vec-cell"><input id="inp-tilemap-atlas-cols" type="text" class="field-input" value="4"/></div>
+                <div class="vec-cell"><input id="inp-tilemap-atlas-rows" type="text" class="field-input" value="4"/></div>
+              </div>
+            </div>
+            <div class="muted">Dual-grid corner samples use the 16-tile corner mask atlas; toggle dual-grid or tune the atlas/tile layout here. Use a 2D camera scene to view the tilemap.</div>
+          </div>
           <div class="bar">
             <span class="bar-label">TRANSFORM</span>
             <div class="field-row">
@@ -1101,6 +1123,8 @@ enum CommandKind {
     SET_SDF_FIELD = 46,
     ADD_VOXEL = 47,
     SET_VOXEL_FIELD = 48,
+    ADD_TILEMAP = 49,
+    SET_TILEMAP_FIELD = 50,
 };
 
 struct NodeRow {
@@ -1290,6 +1314,11 @@ struct UiState {
     double voxel_edit_z = 0.0;
     double voxel_edit_solid = 1.0;
     double voxel_edit_material = 0.0;
+    bool has_tilemap = false;
+    double tilemap_dual_grid = 1.0;
+    double tilemap_tile_size = 1.0;
+    double tilemap_atlas_cols = 4.0;
+    double tilemap_atlas_rows = 4.0;
 
     std::vector<DefinitionRow> definitions;
     bool has_model = false;
@@ -2063,6 +2092,11 @@ void applyModelToUi() {
     setInputValue("inp-voxel-edit-z", formatNumber(g_ui.voxel_edit_z, 0));
     setInputValue("inp-voxel-edit-solid", formatNumber(g_ui.voxel_edit_solid, 0));
     setInputValue("inp-voxel-edit-material", formatNumber(g_ui.voxel_edit_material, 0));
+    if (Rml::Element* pane = byId("pane-tilemap")) pane->SetClass("hidden", !g_ui.has_tilemap);
+    setInputValue("inp-tilemap-dual-grid", formatNumber(g_ui.tilemap_dual_grid, 0));
+    setInputValue("inp-tilemap-tile-size", formatNumber(g_ui.tilemap_tile_size, 2));
+    setInputValue("inp-tilemap-atlas-cols", formatNumber(g_ui.tilemap_atlas_cols, 0));
+    setInputValue("inp-tilemap-atlas-rows", formatNumber(g_ui.tilemap_atlas_rows, 0));
     if (Rml::Element* element = byId("model-name")) element->SetInnerRML(escapeRml(g_ui.has_model ? ("Definition: " + g_ui.model_name) : ""));
     if (Rml::Element* element = byId("model-info")) element->SetInnerRML(escapeRml(g_ui.model_info));
     if (Rml::Element* element = byId("model-overrides")) element->SetInnerRML(escapeRml(g_ui.model_overrides));
@@ -2170,6 +2204,7 @@ void bindListeners() {
     addListenerById("btn-add-terrain", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_TERRAIN); });
     addListenerById("btn-add-sdf", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_SDF); });
     addListenerById("btn-add-voxel", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_VOXEL); });
+    addListenerById("btn-add-tilemap", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_TILEMAP); });
     addListenerById("btn-delete-node", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REMOVE_NODE); });
     addListenerById("btn-apply", Rml::EventId::Click, [](Rml::Event&) { queueTransformFromFields(); });
     addListenerById("btn-reset", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RESET_TRANSFORM); });
@@ -2280,6 +2315,19 @@ void bindListeners() {
         addTextCommitListeners(id, [id, field]() {
             auto* input = inputById(id);
             if (input) pushCommand(SET_VOXEL_FIELD, field, 0, 0, 0, 0, 0, 0, 0, 0, input->GetValue().c_str());
+        });
+    }
+    for (const auto& entry : std::initializer_list<std::pair<const char*, int>>{
+             {"inp-tilemap-dual-grid", 0},
+             {"inp-tilemap-tile-size", 1},
+             {"inp-tilemap-atlas-cols", 2},
+             {"inp-tilemap-atlas-rows", 3},
+         }) {
+        const char* id = entry.first;
+        const int field = entry.second;
+        addTextCommitListeners(id, [id, field]() {
+            auto* input = inputById(id);
+            if (input) pushCommand(SET_TILEMAP_FIELD, field, 0, 0, 0, 0, 0, 0, 0, 0, input->GetValue().c_str());
         });
     }
     addListenerById("inp-visible", Rml::EventId::Change, [](Rml::Event& event) {
@@ -2823,6 +2871,14 @@ void loomis_ui_set_voxel(
     g_ui.voxel_edit_z = edit_z;
     g_ui.voxel_edit_solid = edit_solid;
     g_ui.voxel_edit_material = edit_material;
+}
+
+void loomis_ui_set_tilemap(int visible, double dual_grid, double tile_size, double atlas_cols, double atlas_rows) {
+    g_ui.has_tilemap = visible != 0;
+    g_ui.tilemap_dual_grid = dual_grid;
+    g_ui.tilemap_tile_size = tile_size;
+    g_ui.tilemap_atlas_cols = atlas_cols;
+    g_ui.tilemap_atlas_rows = atlas_rows;
 }
 
 void loomis_ui_set_selection(

@@ -64,6 +64,18 @@ const editor_box_definition = model.Definition{
     .generate = editorBoxGenerator,
 };
 const builtin_definitions = [_]model.Definition{editor_box_definition};
+
+/// Built-in dual-grid corner sample map (handle 1 in RenderAssets' tilemap table).
+const builtin_tilemap_tiles = [_]u32{
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 1, 1, 1, 1, 0, 0, 0,
+    0, 1, 2, 2, 1, 1, 1, 0,
+    0, 1, 2, 3, 2, 2, 1, 0,
+    0, 1, 2, 2, 2, 1, 1, 0,
+    0, 0, 1, 1, 1, 1, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+};
 const script_binder = scene_runtime.ScriptBinder{
     .userdata = null,
     .attach = stubAttach,
@@ -151,6 +163,7 @@ extern fn loomis_ui_clear_model_params() void;
 extern fn loomis_ui_add_model_param(name: [*]const u8, name_len: c_int, kind: c_int, value: [*]const u8, value_len: c_int) void;
 extern fn loomis_ui_commit_model_params() void;
 extern fn loomis_ui_set_terrain(visible: c_int, amplitude: f64, frequency: f64, base_height: f64, seed: f64, view_radius: f64, chunk_size: f64, edit_x: f64, edit_z: f64, edit_delta: f64) void;
+extern fn loomis_ui_set_tilemap(visible: c_int, dual_grid: f64, tile_size: f64, atlas_cols: f64, atlas_rows: f64) void;
 extern fn loomis_ui_set_voxel(
     visible: c_int,
     shape: f64,
@@ -274,6 +287,8 @@ const CommandKind = enum(c_int) {
     set_sdf_field = 46,
     add_voxel = 47,
     set_voxel_field = 48,
+    add_tilemap = 49,
+    set_tilemap_field = 50,
     _,
 };
 
@@ -735,6 +750,7 @@ pub const Runtime = struct {
 
         self.assets.meshes.clearRetainingCapacity();
         self.assets.tilemaps.clearRetainingCapacity();
+        _ = try self.assets.addTilemap(.{ .width = 8, .height = 8, .tiles = builtin_tilemap_tiles[0..] });
         _ = try self.assets.addMesh(&self.renderer, mesh_data.cube());
         _ = try self.assets.addMesh(&self.renderer, mesh_data.plane());
         try self.scripts.addMeshName("cube", 1);
@@ -1664,6 +1680,8 @@ pub const Runtime = struct {
             .set_sdf_field => self.setSelectedSdfField(index, text),
             .add_voxel => self.addVoxelNode(),
             .set_voxel_field => self.setSelectedVoxelField(index, text),
+            .add_tilemap => self.addTilemapNode(),
+            .set_tilemap_field => self.setSelectedTilemapField(index, text),
             .override_model_tint => self.overrideSelectedModelTint(),
             .remove_model_generated => self.toggleSelectedModelRemoved(),
             .clear_model_overrides => self.clearSelectedModelOverrides(),
@@ -2808,6 +2826,128 @@ pub const Runtime = struct {
         );
     }
 
+    fn addTilemapNode(self: *Runtime) void {
+        var id = Id.fromWords(0xED170009, self.next_node_id);
+        while (self.state.document.findNodeConst(id) != null) {
+            self.next_node_id += 1;
+            id = Id.fromWords(0xED170009, self.next_node_id);
+        }
+        self.next_node_id += 1;
+        var fields = [_]model.FieldValue{
+            .{ .name = "tilemap", .value = .{ .u64 = 1 } },
+            .{ .name = "layer_mask", .value = .{ .u64 = 1 } },
+            .{ .name = "atlas_columns", .value = .{ .u64 = 4 } },
+            .{ .name = "atlas_rows", .value = .{ .u64 = 4 } },
+            .{ .name = "tile_size", .value = .{ .f32 = 1.0 } },
+            .{ .name = "dual_grid", .value = .{ .u64 = 1 } },
+        };
+        var components = [_]model.GeneratedComponent{
+            .{ .name = "render.TilemapRenderer", .fields = &fields },
+        };
+        const parent_id: ?Id = blk: {
+            for (self.state.document.nodes.items) |node| {
+                if (node.parent == null) break :blk node.id;
+            }
+            break :blk null;
+        };
+        const name = std.fmt.allocPrint(self.allocator, "Tilemap {d}", .{self.next_node_id}) catch return;
+        defer self.allocator.free(name);
+        const node = scene_document.SceneNode{
+            .id = id,
+            .parent = parent_id,
+            .name = name,
+            .kind = .tilemap,
+            .components = &components,
+        };
+        self.state.addNode(self.state.document.nodes.items.len, node) catch |err| {
+            self.setStatusFmt("add tilemap failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Added tilemap {s}", .{name});
+    }
+
+    fn setSelectedTilemapField(self: *Runtime, field: i32, raw_text: []const u8) void {
+        const node_id = self.state.selection orelse {
+            self.setStatus("Select a tilemap node first");
+            return;
+        };
+        const text = std.mem.trim(u8, raw_text, " \t\r\n");
+        if (text.len == 0) {
+            self.setStatus("Tilemap field cannot be empty");
+            return;
+        }
+        const field_name: []const u8 = switch (field) {
+            0 => "dual_grid",
+            1 => "tile_size",
+            2 => "atlas_columns",
+            3 => "atlas_rows",
+            else => return,
+        };
+        const value: ecs.Value = switch (field) {
+            1 => blk: {
+                const parsed = std.fmt.parseFloat(f64, text) catch {
+                    self.setStatusFmt("Invalid number for tilemap.tile_size: {s}", .{text});
+                    return;
+                };
+                if (!std.math.isFinite(parsed)) {
+                    self.setStatusFmt("Invalid number for tilemap.tile_size: {s}", .{text});
+                    return;
+                }
+                break :blk .{ .f32 = @floatCast(std.math.clamp(parsed, 0.05, 16.0)) };
+            },
+            0, 2, 3 => blk: {
+                const parsed = std.fmt.parseInt(u64, text, 10) catch {
+                    self.setStatusFmt("Invalid integer for tilemap.{s}: {s}", .{ field_name, text });
+                    return;
+                };
+                const clamped: u64 = switch (field) {
+                    0 => if (parsed == 0) 0 else 1,
+                    2, 3 => std.math.clamp(parsed, 1, 16),
+                    else => parsed,
+                };
+                break :blk .{ .u64 = clamped };
+            },
+            else => return,
+        };
+        _ = self.state.setNodeField(node_id, "render.TilemapRenderer", field_name, value) catch |err| {
+            self.setStatusFmt("tilemap field failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Updated tilemap.{s}", .{field_name});
+    }
+
+    fn syncTilemapUi(self: *Runtime) void {
+        const node = self.state.selectedNode() orelse {
+            loomis_ui_set_tilemap(0, 1, 1, 4, 4);
+            return;
+        };
+        var found = false;
+        var dual_grid: u32 = 1;
+        var tile_size: f32 = 1.0;
+        var atlas_columns: u32 = 4;
+        var atlas_rows: u32 = 4;
+        for (node.components) |component| {
+            if (!std.mem.eql(u8, component.name, "render.TilemapRenderer")) continue;
+            found = true;
+            if (fieldNumber(component.fields, "dual_grid")) |value| dual_grid = if (value == 0.0) 0 else 1;
+            if (fieldNumber(component.fields, "tile_size")) |value| tile_size = @floatCast(value);
+            if (fieldNumber(component.fields, "atlas_columns")) |value| atlas_columns = @intFromFloat(@max(value, 1.0));
+            if (fieldNumber(component.fields, "atlas_rows")) |value| atlas_rows = @intFromFloat(@max(value, 1.0));
+            break;
+        }
+        if (!found) {
+            loomis_ui_set_tilemap(0, 1, 1, 4, 4);
+            return;
+        }
+        loomis_ui_set_tilemap(1, @floatFromInt(dual_grid), tile_size, @floatFromInt(atlas_columns), @floatFromInt(atlas_rows));
+    }
+
     fn addCameraNode(self: *Runtime) void {
         var id = Id.fromWords(0xED170002, self.next_node_id);
         while (self.state.document.findNodeConst(id) != null) {
@@ -3339,6 +3479,7 @@ pub const Runtime = struct {
         self.syncTerrainUi();
         self.syncSdfUi();
         self.syncVoxelUi();
+        self.syncTilemapUi();
 
         loomis_ui_clear_scenes();
         for (self.project.scenes.items, 0..) |entry, index| {
@@ -4040,6 +4181,14 @@ pub const Runtime = struct {
 
     pub fn debugVoxelBusy(self: *const Runtime) bool {
         return self.scene_renderer.voxelBusy();
+    }
+
+    pub fn debugTilesDrawn(self: *const Runtime) i32 {
+        return @intCast(self.scene_renderer.stats.tiles_drawn);
+    }
+
+    pub fn debugSwitchScene(self: *Runtime, index: i32) void {
+        self.switchScene(index);
     }
 
     pub fn debugUiRect(self: *const Runtime, id: []const u8) ?[4]i32 {

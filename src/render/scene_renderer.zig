@@ -330,6 +330,15 @@ pub const SceneRenderer = struct {
                     else
                         tilemap.tiles[y * tilemap.width + x];
                     if (tile == 0) continue;
+                    const tint = if (map_renderer.dual_grid != 0)
+                        types.Color{
+                            .r = 0.28 + 0.035 * @as(f32, @floatFromInt(tile)),
+                            .g = 0.52 + 0.018 * @as(f32, @floatFromInt(15 - @min(tile, 15))),
+                            .b = 0.62,
+                            .a = 1.0,
+                        }
+                    else
+                        types.white;
                     self.stats.tiles_drawn += 1;
                     const atlas_index = tile - 1;
                     const column = @as(f32, @floatFromInt(atlas_index % map_renderer.atlas_columns));
@@ -344,7 +353,7 @@ pub const SceneRenderer = struct {
                         .{ x0, y0 },
                         .{ x0 + map_renderer.tile_size, y0 + map_renderer.tile_size },
                         .{ tex_u0, tex_v0, tex_u0 + 1.0 / columns, tex_v0 + 1.0 / rows },
-                        types.white,
+                        tint,
                     );
                 }
             }

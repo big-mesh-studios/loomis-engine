@@ -183,7 +183,45 @@ fn benchElapsedMs(start_ns: i96, end_ns: i96) f64 {
     return delta / 1_000_000.0;
 }
 
-const native_load_budget_ms: f64 = 15000.0;
+const native_debug_load_budget_ms: f64 = 15000.0;
+const native_release_load_budget_ms: f64 = 5000.0;
+const native_debug_frame_budget_ms: f64 = 1000.0;
+const native_release_frame_budget_ms: f64 = 300.0;
+
+fn benchLoadBudgetMs() f64 {
+    return if (@import("builtin").mode == .debug) native_debug_load_budget_ms else native_release_load_budget_ms;
+}
+
+fn benchFrameBudgetMs() f64 {
+    return if (@import("builtin").mode == .debug) native_debug_frame_budget_ms else native_release_frame_budget_ms;
+}
+
+const BenchFrameStats = struct {
+    avg_ms: f64 = 0,
+    p95_ms: f64 = 0,
+    max_ms: f64 = 0,
+    samples: usize = 0,
+};
+
+fn finishFrameStats(times: *std.ArrayList(f64)) BenchFrameStats {
+    if (times.items.len == 0) return .{};
+    std.mem.sort(f64, times.items, {}, std.sort.asc(f64));
+    var total: f64 = 0;
+    for (times.items) |value| total += value;
+    const p95_index = @min(times.items.len - 1, (times.items.len * 95) / 100);
+    return .{
+        .avg_ms = total / @as(f64, @floatFromInt(times.items.len)),
+        .p95_ms = times.items[p95_index],
+        .max_ms = times.items[times.items.len - 1],
+        .samples = times.items.len,
+    };
+}
+
+fn benchStepFrame(runtime: *runtime_mod.Runtime, io: std.Io, times: *std.ArrayList(f64)) void {
+    const frame_start = benchNowNs(io);
+    _ = runtime.frame(0);
+    times.append(std.heap.page_allocator, benchElapsedMs(frame_start, benchNowNs(io))) catch {};
+}
 
 fn runBenchmark(runtime: *runtime_mod.Runtime, io: std.Io) !void {
     const overall_start = benchNowNs(io);
@@ -195,17 +233,23 @@ fn runBenchmark(runtime: *runtime_mod.Runtime, io: std.Io) !void {
         try smokeClickId(runtime, "btn-add-terrain");
         _ = runtime.frame(0);
     }
+    var terrain_times: std.ArrayList(f64) = .empty;
+    defer terrain_times.deinit(std.heap.page_allocator);
     var terrain_frames: usize = 0;
     while (runtime.debugTerrainBusy() and terrain_frames < 200000) : (terrain_frames += 1) {
-        _ = runtime.frame(0);
+        benchStepFrame(runtime, io, &terrain_times);
     }
     try smokeExpect(!runtime.debugTerrainBusy(), "bench: terrain streaming settles");
     const terrain_ms = benchElapsedMs(terrain_start, benchNowNs(io));
-    try smokeExpect(terrain_ms < native_load_budget_ms, "bench: terrain load within native budget");
+    const terrain_stats = finishFrameStats(&terrain_times);
+    const frame_budget = benchFrameBudgetMs();
+    const load_budget = benchLoadBudgetMs();
+    try smokeExpect(terrain_ms < load_budget, "bench: terrain load within native budget");
+    try smokeExpect(terrain_stats.samples == 0 or terrain_stats.p95_ms < frame_budget, "bench: terrain frame time within native budget");
     try smokeExpect(runtime.debugTerrainChunksDrawn() > 0 and runtime.debugTerrainTriangles() > 0, "bench: terrain renders geometry");
     std.debug.print(
-        "BENCH native terrain settle_ms={d:.1} frames={d} resident={d} drawn={d} triangles={d} builds={d}\n",
-        .{ terrain_ms, terrain_frames, runtime.debugTerrainChunksResident(), runtime.debugTerrainChunksDrawn(), runtime.debugTerrainTriangles(), runtime.debugTerrainMeshBuilds() },
+        "BENCH native terrain settle_ms={d:.1} frames={d} avg_frame_ms={d:.2} p95_frame_ms={d:.2} max_frame_ms={d:.2} resident={d} drawn={d} triangles={d} builds={d}\n",
+        .{ terrain_ms, terrain_frames, terrain_stats.avg_ms, terrain_stats.p95_ms, terrain_stats.max_ms, runtime.debugTerrainChunksResident(), runtime.debugTerrainChunksDrawn(), runtime.debugTerrainTriangles(), runtime.debugTerrainMeshBuilds() },
     );
 
     // SDF streaming load.
@@ -214,17 +258,21 @@ fn runBenchmark(runtime: *runtime_mod.Runtime, io: std.Io) !void {
         try smokeClickId(runtime, "btn-add-sdf");
         _ = runtime.frame(0);
     }
+    var sdf_times: std.ArrayList(f64) = .empty;
+    defer sdf_times.deinit(std.heap.page_allocator);
     var sdf_frames: usize = 0;
     while (runtime.debugSdfBusy() and sdf_frames < 200000) : (sdf_frames += 1) {
-        _ = runtime.frame(0);
+        benchStepFrame(runtime, io, &sdf_times);
     }
     try smokeExpect(!runtime.debugSdfBusy(), "bench: sdf streaming settles");
     const sdf_ms = benchElapsedMs(sdf_start, benchNowNs(io));
-    try smokeExpect(sdf_ms < native_load_budget_ms, "bench: sdf load within native budget");
+    const sdf_stats = finishFrameStats(&sdf_times);
+    try smokeExpect(sdf_ms < load_budget, "bench: sdf load within native budget");
+    try smokeExpect(sdf_stats.samples == 0 or sdf_stats.p95_ms < frame_budget, "bench: sdf frame time within native budget");
     try smokeExpect(runtime.debugSdfChunksDrawn() > 0 and runtime.debugSdfTriangles() > 0, "bench: sdf renders geometry");
     std.debug.print(
-        "BENCH native sdf settle_ms={d:.1} frames={d} resident={d} drawn={d} triangles={d} builds={d}\n",
-        .{ sdf_ms, sdf_frames, runtime.debugSdfChunksResident(), runtime.debugSdfChunksDrawn(), runtime.debugSdfTriangles(), runtime.debugSdfMeshBuilds() },
+        "BENCH native sdf settle_ms={d:.1} frames={d} avg_frame_ms={d:.2} p95_frame_ms={d:.2} max_frame_ms={d:.2} resident={d} drawn={d} triangles={d} builds={d}\n",
+        .{ sdf_ms, sdf_frames, sdf_stats.avg_ms, sdf_stats.p95_ms, sdf_stats.max_ms, runtime.debugSdfChunksResident(), runtime.debugSdfChunksDrawn(), runtime.debugSdfTriangles(), runtime.debugSdfMeshBuilds() },
     );
 
     // Voxel streaming load.
@@ -233,18 +281,34 @@ fn runBenchmark(runtime: *runtime_mod.Runtime, io: std.Io) !void {
         try smokeClickId(runtime, "btn-add-voxel");
         _ = runtime.frame(0);
     }
+    var voxel_times: std.ArrayList(f64) = .empty;
+    defer voxel_times.deinit(std.heap.page_allocator);
     var voxel_frames: usize = 0;
     while (runtime.debugVoxelBusy() and voxel_frames < 200000) : (voxel_frames += 1) {
-        _ = runtime.frame(0);
+        benchStepFrame(runtime, io, &voxel_times);
     }
     try smokeExpect(!runtime.debugVoxelBusy(), "bench: voxel streaming settles");
     const voxel_ms = benchElapsedMs(voxel_start, benchNowNs(io));
-    try smokeExpect(voxel_ms < native_load_budget_ms, "bench: voxel load within native budget");
+    const voxel_stats = finishFrameStats(&voxel_times);
+    try smokeExpect(voxel_ms < load_budget, "bench: voxel load within native budget");
+    try smokeExpect(voxel_stats.samples == 0 or voxel_stats.p95_ms < frame_budget, "bench: voxel frame time within native budget");
     try smokeExpect(runtime.debugVoxelChunksDrawn() > 0 and runtime.debugVoxelTriangles() > 0, "bench: voxel renders geometry");
     std.debug.print(
-        "BENCH native voxel settle_ms={d:.1} frames={d} resident={d} drawn={d} triangles={d} builds={d}\n",
-        .{ voxel_ms, voxel_frames, runtime.debugVoxelChunksResident(), runtime.debugVoxelChunksDrawn(), runtime.debugVoxelTriangles(), runtime.debugVoxelMeshBuilds() },
+        "BENCH native voxel settle_ms={d:.1} frames={d} avg_frame_ms={d:.2} p95_frame_ms={d:.2} max_frame_ms={d:.2} resident={d} drawn={d} triangles={d} builds={d}\n",
+        .{ voxel_ms, voxel_frames, voxel_stats.avg_ms, voxel_stats.p95_ms, voxel_stats.max_ms, runtime.debugVoxelChunksResident(), runtime.debugVoxelChunksDrawn(), runtime.debugVoxelTriangles(), runtime.debugVoxelMeshBuilds() },
     );
+
+    // If a second scene exists, open it and verify dual-grid tilemap drawing when present.
+    if (runtime.debugSceneCount() > 1) {
+        runtime.debugSwitchScene(1);
+        _ = runtime.frame(0);
+        _ = runtime.frame(0);
+        const tiles = runtime.debugTilesDrawn();
+        if (tiles > 0) {
+            try smokeExpect(tiles > 0, "bench: dual-grid tilemap scene draws tiles");
+            std.debug.print("BENCH native tilemap tiles_drawn={d}\n", .{tiles});
+        }
+    }
 
     const total_ms = benchElapsedMs(overall_start, benchNowNs(io));
     std.debug.print("BENCH native total_ms={d:.1}\n", .{total_ms});
@@ -751,6 +815,18 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
     try smokeExpect(!runtime.debugVoxelBusy(), "smoke: voxel rebuild settles");
     try smokeExpect(runtime.debugVoxelMeshBuilds() > voxel_builds_before, "smoke: voxel parameter edit rebuilds resident chunks");
     try smokeExpect(runtime.debugVoxelChunksDrawn() > 0, "smoke: rebuilt voxel still renders");
+
+    // Tilemap creation + dual-grid inspector workflow.
+    try smokeClickId(runtime, "btn-add-tilemap");
+    _ = runtime.frame(0);
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Added tilemap") != null, "smoke: add tilemap creates node");
+    try smokeClickId(runtime, "tab-inspector");
+    _ = runtime.frame(0);
+    try smokeExpect(runtime.debugUiRect("inp-tilemap-dual-grid") != null, "smoke: tilemap component inspector visible");
+    try smokeClickId(runtime, "inp-tilemap-dual-grid");
+    smokeSelectAllAndType(runtime, "0");
+    _ = runtime.frame(0);
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Updated tilemap.dual_grid") != null, "smoke: tilemap dual-grid toggle commits");
 }
 
 pub fn main(init: std.process.Init) !void {

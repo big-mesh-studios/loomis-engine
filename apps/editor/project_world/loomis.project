@@ -1,3 +1,4 @@
 loomis_project = 1
 name = Loomis World Demo
 scene = scenes/world.scene
+scene = scenes/tilemap.scene
