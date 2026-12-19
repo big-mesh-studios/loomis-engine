@@ -194,7 +194,7 @@ pub const AddedChild = struct {
     components: []const GeneratedComponent = &.{},
 };
 
-const Instance = struct {
+pub const Instance = struct {
     id: Id,
     definition_name: []const u8,
     values: []ParamValue,
