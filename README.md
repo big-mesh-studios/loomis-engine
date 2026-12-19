@@ -49,10 +49,11 @@ python3 -m http.server 8787 --bind 127.0.0.1 --directory zig-out/editor-web
 LOOMIS_URL=http://127.0.0.1:8787/index.html node apps/editor/web/smoke.cjs
 ```
 
-Pushes to `main` build and publish `zig-out/editor-web` to GitHub Pages through
-`.github/workflows/pages.yml` (enable **Settings → Pages → Source: GitHub Actions** once in
-the repository). The workflow uses `tools/build_web_deps.sh` to build/cache the pinned RmlUi 6.3
-and Luau 0.751 prefixes, runs the browser smoke test, and uploads the static site.
+Pushes to `main` build and publish `zig-out/editor-web` to the `gh-pages` branch through
+`.github/workflows/pages.yml` (enable **Settings → Pages → Deploy from a branch → `gh-pages` /
+`/ (root)`** once in the repository). The workflow uses `tools/build_web_deps.sh` to
+build/cache the pinned RmlUi 6.3 and Luau 0.751 prefixes, runs the browser smoke test, and
+publishes the static site with `peaceiris/actions-gh-pages`.
 
 The native hosts additionally need SDL3 3.4.x and an OpenGL 3.3 driver. No Vulkan context is
 required. The browser Luau static libraries must be compiled with `-fexceptions` (and the bridge

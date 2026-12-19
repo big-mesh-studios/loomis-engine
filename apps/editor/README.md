@@ -117,8 +117,9 @@ Screenshots are written to `LOOMIS_SHOT_DIR`.
 `.github/workflows/pages.yml` runs on pushes to `main` (and manually via `workflow_dispatch`):
 it provisions Zig 0.17.1 and Emscripten 3.1.74, builds/caches the pinned RmlUi 6.3 and Luau 0.751
 prefixes with `tools/build_web_deps.sh`, builds `editor-web`, runs the browser smoke test, and
-uploads `zig-out/editor-web` as the Pages artifact. Enable **Settings → Pages → Source:
-GitHub Actions** once in the repository settings to publish it.
+publishes `zig-out/editor-web` to the `gh-pages` branch with `peaceiris/actions-gh-pages`. Enable
+**Settings → Pages → Deploy from a branch → `gh-pages` / `/(root)`** once in the repository
+settings to serve it.
 
 ## Current scope and remaining polish
 

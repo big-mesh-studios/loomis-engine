@@ -640,8 +640,9 @@ handles, persists the handle in IndexedDB for reconnect, and polls folder handle
 script/model/texture/mesh hot reload; browsers without directory pickers keep the served/
 in-memory fallback. The browser editor now also has a GitHub Actions workflow
 (`.github/workflows/pages.yml`) that builds/caches the pinned web dependencies, runs the browser
-smoke, and publishes `zig-out/editor-web` to GitHub Pages on pushes to main (with
-`tools/build_web_deps.sh` for reproducible Luau/RmlUi prefixes). Remaining web/platform items
+smoke, and publishes `zig-out/editor-web` to the `gh-pages` branch for GitHub Pages on pushes to
+main via `peaceiris/actions-gh-pages` (with `tools/build_web_deps.sh` for reproducible
+Luau/RmlUi prefixes). Remaining web/platform items
 are the Phase 5.1 polish items (virtualized docking, DPR/IME/clipboard; DPR/IME also required
 later for Android) and the parked Android target.
 
