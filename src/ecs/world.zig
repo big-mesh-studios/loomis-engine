@@ -42,6 +42,7 @@ pub const Error = error{
     FieldNotFound,
     FieldTypeMismatch,
     HierarchyCycle,
+    WorldNotEmpty,
     ComponentNameInUse,
     TypeAlreadyRegistered,
     UnsupportedComponent,
@@ -395,6 +396,49 @@ pub const World = struct {
         slot.generation +%= 1;
         if (slot.generation == 0) slot.generation = 1;
         self.free_indices.appendAssumeCapacity(entity.index);
+    }
+
+    pub const EntitySlotState = struct {
+        generation: u32,
+        alive: bool,
+        reserved: bool,
+    };
+
+    pub fn slotCount(self: *const World) usize {
+        return self.entity_slots.items.len;
+    }
+
+    pub fn slotState(self: *const World, index: usize) EntitySlotState {
+        const slot = self.entity_slots.items[index];
+        return .{ .generation = slot.generation, .alive = slot.alive, .reserved = slot.reserved };
+    }
+
+    /// Entity handle currently occupying a slot index, including dead/reserved slots.
+    pub fn entityAtSlot(self: *const World, index: usize) Entity {
+        return .{ .index = @intCast(index), .generation = self.entity_slots.items[index].generation };
+    }
+
+    pub fn childIndexAt(self: *const Column, dense_index: usize) u32 {
+        return self.dense.items[dense_index];
+    }
+
+    /// Replace an empty world's entity-slot allocator state from a snapshot. Only valid before
+    /// any entities have been created directly.
+    pub fn restoreEntitySlots(self: *World, states: []const EntitySlotState) Error!void {
+        if (self.entity_slots.items.len != 0 or self.free_indices.items.len != 0) return error.WorldNotEmpty;
+        try self.entity_slots.ensureTotalCapacity(self.allocator, states.len);
+        for (states, 0..) |state, index| {
+            self.entity_slots.appendAssumeCapacity(.{
+                .generation = state.generation,
+                .alive = state.alive,
+                .reserved = state.reserved,
+            });
+            if (!state.alive and !state.reserved) self.free_indices.append(self.allocator, @intCast(index)) catch |err| {
+                self.entity_slots.items.len = 0;
+                self.free_indices.clearRetainingCapacity();
+                return err;
+            };
+        }
     }
 
     pub fn isAlive(self: *const World, entity: Entity) bool {
