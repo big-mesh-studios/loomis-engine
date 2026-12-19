@@ -76,6 +76,7 @@ On this machine Zig 0.17.1 is installed under
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.
 - `spikes/luau/` — Phase 0 Luau direct-binding coroutine probe, natively and in wasm/browser.
+- `spikes/rmlui/` — Phase 5 evaluation spike: RmlUi 6.3 retained editor shell behind a Loomis facade, native SDL3/OpenGL + WebGL2/wasm, event-driven redraw and viewport-first mobile drawer.
 - `docs/PLAN.md` — agreed architecture and phased gates.
 - `docs/adr/` — decisions that affect formats or public contracts.
 - `docs/measurements/` — Phase 0 footprint and spike measurements.

@@ -88,6 +88,8 @@ pub fn build(b: *std.Build) void {
     const luau_prefix = b.option([]const u8, "luau-prefix", "Luau 0.751 prefix containing include/{VM,Compiler,Ast,Common} and lib/libLuau.*.a");
     const emxx = b.option([]const u8, "emxx", "Emscripten em++ path for the browser Luau module");
     const luau_wasm_lib = b.option([]const u8, "luau-wasm-lib", "Directory containing Emscripten-built libLuau.*.a libraries");
+    const rmlui_prefix = b.option([]const u8, "rmlui-prefix", "RmlUi 6.3 native prefix containing include/, backends/, and lib/librmlui.a");
+    const rmlui_wasm_prefix = b.option([]const u8, "rmlui-wasm-prefix", "RmlUi 6.3 Emscripten prefix containing include/, backends/, and lib/librmlui.a");
 
     // Cook the checked-in sandbox project into a runtime pack. The same bytes are copied to
     // both host outputs and can be regenerated with `zig build sandbox-cook`.
@@ -225,6 +227,51 @@ pub fn build(b: *std.Build) void {
         animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(luau_web_module, .prefix, "animal-hospital-web/luau_web.mjs").step);
     }
 
+    const rmlui_spike_web_step = b.step("rmlui-spike-web", "Build the RmlUi retained-UI spike for the browser");
+    const rmlui_spike_native_step = b.step("rmlui-spike-native", "Build the RmlUi retained-UI spike natively");
+
+    if (emxx != null and rmlui_wasm_prefix != null) {
+        const rmlui_web = b.addSystemCommand(&.{emxx.?});
+        rmlui_web.addArgs(&.{
+            "-O2",
+            "-std=c++17",
+            "-fexceptions",
+            "-DRMLUI_STATIC_LIB",
+            "-sUSE_FREETYPE=1",
+            "-sMAX_WEBGL_VERSION=2",
+            "-sMIN_WEBGL_VERSION=2",
+            "-sALLOW_MEMORY_GROWTH=1",
+        });
+        rmlui_web.addArg(b.fmt("-I{s}/include", .{rmlui_wasm_prefix.?}));
+        rmlui_web.addArg(b.fmt("-I{s}/backends", .{rmlui_wasm_prefix.?}));
+        rmlui_web.addFileArg(b.path("spikes/rmlui/src/facade.cpp"));
+        rmlui_web.addFileArg(.{
+            .cwd_relative = b.pathJoin(&.{ rmlui_wasm_prefix.?, "backends", "RmlUi_Renderer_GL3.cpp" }),
+        });
+        rmlui_web.addFileArg(.{
+            .cwd_relative = b.pathJoin(&.{ rmlui_wasm_prefix.?, "lib", "librmlui.a" }),
+        });
+        rmlui_web.addArgs(&.{
+            "--no-entry",
+            "-sMODULARIZE=1",
+            "-sEXPORT_ES6=1",
+            "-sENVIRONMENT=web,node",
+            "-sSINGLE_FILE=1",
+            "-sEXPORTED_FUNCTIONS=[\"_loomis_ui_init\",\"_loomis_ui_init_memory\",\"_loomis_ui_shutdown\",\"_loomis_ui_resize\",\"_loomis_ui_set_coarse_pointer\",\"_loomis_ui_is_dirty\",\"_loomis_ui_frame\",\"_loomis_ui_pointer_move\",\"_loomis_ui_pointer_down\",\"_loomis_ui_pointer_up\",\"_loomis_ui_pointer_leave\",\"_loomis_ui_wheel\",\"_loomis_ui_key_down\",\"_loomis_ui_key_up\",\"_loomis_ui_text_input\",\"_loomis_ui_text_input_codepoint\",\"_loomis_ui_selected_index\",\"_loomis_ui_selected_name\",\"_loomis_ui_gizmo_mode\",\"_loomis_ui_is_mobile\",\"_loomis_ui_drawer_open\",\"_loomis_ui_frame_count\",\"_loomis_ui_is_playing\",\"_malloc\",\"_free\"]",
+            "-sEXPORTED_RUNTIME_METHODS=[\"HEAPU8\",\"UTF8ToString\"]",
+            "-o",
+        });
+        const rmlui_web_module = rmlui_web.addOutputFileArg("rmlui_web.mjs");
+        rmlui_spike_web_step.dependOn(&b.addInstallFileWithDir(rmlui_web_module, .prefix, "rmlui-spike-web/rmlui_web.mjs").step);
+        rmlui_spike_web_step.dependOn(&b.addInstallFileWithDir(b.path("spikes/rmlui/web/index.html"), .prefix, "rmlui-spike-web/index.html").step);
+        rmlui_spike_web_step.dependOn(&b.addInstallFileWithDir(b.path("spikes/rmlui/web/host.js"), .prefix, "rmlui-spike-web/host.js").step);
+        rmlui_spike_web_step.dependOn(&b.addInstallFileWithDir(b.path("spikes/rmlui/assets/LatoLatin-Regular.ttf"), .prefix, "rmlui-spike-web/LatoLatin-Regular.ttf").step);
+    } else {
+        rmlui_spike_web_step.dependOn(&b.addFail(
+            "the RmlUi web spike needs -Demxx=/path/to/em++ -Drmlui-wasm-prefix=/path/to/rmlui-wasm-prefix",
+        ).step);
+    }
+
     // Native host: SDL3 provides the window, GL context, and input events. Point
     // `-Dsdl3-prefix=` at an SDL3 install prefix containing include/ and lib/.
     const native_step = b.step("native", "Build the Phase 0 SDL3 + OpenGL spike");
@@ -346,6 +393,57 @@ pub fn build(b: *std.Build) void {
                 "the native animal-hospital app needs a Luau prefix: add -Dluau-prefix=/path/to/luau-prefix",
             ).step);
         }
+        if (rmlui_prefix) |rp| {
+            const rmlui_facade = b.addSystemCommand(&.{ "g++", "-O2", "-std=c++17", "-fPIC", "-DRMLUI_STATIC_LIB" });
+            rmlui_facade.addArg(b.fmt("-I{s}/include", .{rp}));
+            rmlui_facade.addArg(b.fmt("-I{s}/backends", .{rp}));
+            rmlui_facade.addArg("-c");
+            rmlui_facade.addFileArg(b.path("spikes/rmlui/src/facade.cpp"));
+            rmlui_facade.addArg("-o");
+            const rmlui_facade_object = rmlui_facade.addOutputFileArg("rmlui_facade.o");
+
+            const rmlui_renderer = b.addSystemCommand(&.{ "g++", "-O2", "-std=c++17", "-fPIC", "-DRMLUI_STATIC_LIB" });
+            rmlui_renderer.addArg(b.fmt("-I{s}/include", .{rp}));
+            rmlui_renderer.addArg(b.fmt("-I{s}/backends", .{rp}));
+            rmlui_renderer.addArg("-c");
+            rmlui_renderer.addFileArg(.{
+                .cwd_relative = b.pathJoin(&.{ rp, "backends", "RmlUi_Renderer_GL3.cpp" }),
+            });
+            rmlui_renderer.addArg("-o");
+            const rmlui_renderer_object = rmlui_renderer.addOutputFileArg("RmlUi_Renderer_GL3.o");
+
+            const rmlui_native_module = b.createModule(.{
+                .root_source_file = b.path("spikes/rmlui/src/main_native.zig"),
+                .target = target,
+                .optimize = optimize,
+            });
+            rmlui_native_module.addImport("sdl3", sdl3_module);
+            rmlui_native_module.link_libc = true;
+            rmlui_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
+            rmlui_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
+            rmlui_native_module.linkSystemLibrary("SDL3", .{});
+            rmlui_native_module.addObjectFile(rmlui_facade_object);
+            rmlui_native_module.addObjectFile(rmlui_renderer_object);
+            rmlui_native_module.addObjectFile(.{
+                .cwd_relative = b.pathJoin(&.{ rp, "lib", "librmlui.a" }),
+            });
+            rmlui_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libstdc++.so.6" });
+            rmlui_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1" });
+            rmlui_native_module.linkSystemLibrary("m", .{});
+            rmlui_native_module.linkSystemLibrary("dl", .{});
+            rmlui_native_module.linkSystemLibrary("freetype", .{});
+            const rmlui_native_exe = b.addExecutable(.{
+                .name = "loomis_rmlui_spike_native",
+                .root_module = rmlui_native_module,
+            });
+            rmlui_spike_native_step.dependOn(&b.addInstallArtifact(rmlui_native_exe, .{
+                .dest_dir = .{ .override = .prefix },
+            }).step);
+        } else {
+            rmlui_spike_native_step.dependOn(&b.addFail(
+                "the RmlUi native spike needs -Drmlui-prefix=/path/to/rmlui-prefix",
+            ).step);
+        }
     } else {
         native_step.dependOn(&b.addFail(
             "the native spike needs an SDL3 prefix: zig build native -Dsdl3-prefix=/path/to/sdl3",
@@ -355,6 +453,9 @@ pub fn build(b: *std.Build) void {
         ).step);
         animal_hospital_native_step.dependOn(&b.addFail(
             "the native animal-hospital app needs an SDL3 prefix: zig build animal-hospital-native -Dsdl3-prefix=/path/to/sdl3",
+        ).step);
+        rmlui_spike_native_step.dependOn(&b.addFail(
+            "the native RmlUi spike needs an SDL3 prefix: zig build rmlui-spike-native -Dsdl3-prefix=/path/to/sdl3",
         ).step);
     }
 }

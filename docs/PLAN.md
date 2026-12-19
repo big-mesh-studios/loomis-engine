@@ -351,10 +351,12 @@ Progress (2026-12-19): Zig 0.17.1 is pinned; the shared no-DOM UI app runs throu
 SDL3 + OpenGL 3.3; basic ASCII text entry, caret editing, hit testing, and layout work on
 both hosts; ADR 0003 records the in-house RHI decision; footprint and build measurements are
 in `docs/measurements/2026-12-19-phase0-platform.md`. The Luau 0.751 direct-binding coroutine
-probe runs natively and as a wasm module in headless Chromium (`spikes/luau/`). Still open for
-this phase: the dvui/UI-toolkit evaluation behind a Loomis facade, automated input coverage
-on the native host, and integrating the Emscripten-built Luau module with the Zig host/module
-instead of the probe's generated ES glue.
+probe runs natively and as a wasm module in headless Chromium (`spikes/luau/`); the production
+Luau integration now uses a separately compiled Emscripten module with direct JS closures.
+The retained UI-toolkit evaluation is also complete: `spikes/rmlui/` proves RmlUi 6.3 behind a
+Loomis-owned C ABI facade on native SDL3/OpenGL and browser WebGL2 with retained widgets,
+editable text, mobile viewport/drawer layout, and event-driven redraw (idle frames do not
+advance). Still open for this phase: automated input coverage on the native host.
 
 **Gate:** the same minimal app runs natively and in a browser, and expensive unknowns have
 measured answers.
@@ -536,6 +538,32 @@ rewrite generic widgets, layout, text editing, or docking from scratch unless th
 libraries fail the retained/input/renderer integration requirements. The editor's retained
 state, command model, undo integration, and redraw scheduling stay Loomis-owned so the UI
 library remains replaceable.
+
+UI direction update (2026-12-19): the RmlUi 6.3 spike (`spikes/rmlui/`) passed its native and
+WebGL2/browser evaluation behind a small C ABI facade, so RmlUi is the first retained-widget
+candidate behind a Loomis UI facade. The facade keeps selection, transforms, reference image
+state, gizmo mode, panel/drawer state, history, and dirty scheduling Loomis-owned; RmlUi supplies
+retained widgets/layout/text. The spike also records the editor interaction direction:
+
+- **Mobile is viewport-first.** Below the narrow/coarse-pointer breakpoint, scene graph and
+  panels disappear behind a top-bar Menu button that toggles a full-screen drawer under a
+  `Scene / Tools / Inspect / Ref / File` tab row. Closing the drawer leaves the level viewport
+  with only compact HUD pills, maximizing visible level-design area. Touch targets are at least
+  40px, tree rows 42px, fields 42px, and gizmo hit radius follows the references' finger-sized
+  22px rule. Desktop keeps the scene graph beside the viewport and a tabbed right-hand panel.
+- **Scene graph + inspector + viewport are linked.** The scene tree remains a primary navigation
+  surface, with numeric inspector fields as the exact/secondary path alongside viewport gizmos
+  (voxelscape/spacescape pattern).
+- **Reference-image tracing is editor-only chrome.** It carries placement/width/rotation/
+  opacity/visibility as a reference overlay, never level geometry or play-mode content, and is
+  edited from its own panel (`spacescape` image-plane/ReferencePanel pattern).
+- **Gizmo math stays renderer-independent.** Port the pure screen-space projection/hit-test/
+  drag arithmetic from spacescape's `move-handle` (originated in `sdf-modeller`) and rotate-handle
+  modules, and add scale handles with the same screen-projected approach. Gizmos draw over the
+  scene with depth testing off and are tested by numeric unit tests before rendering.
+- **The real 3D viewport remains Loomis-rendered.** RmlUi chrome and the Loomis scene renderer
+  must share the GL/WebGL2 context; the spike's direct RmlUi GL3 renderer is evaluation-only and
+  the production facade needs an RHI-backed render interface plus DPR/IME/clipboard handling.
 
 **Gate:** a user can build, customize, save, and run the shed and tile scenes in Loomis,
 edit the associated Luau scripts in an external IDE with generated typings, and see script
