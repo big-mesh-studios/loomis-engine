@@ -840,11 +840,68 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
     try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Updated tilemap.dual_grid") != null, "smoke: tilemap dual-grid toggle commits");
 }
 
+fn cookProject(io: std.Io, allocator: std.mem.Allocator, project_dir: []const u8, parsed: *const loomis.project.Project, output_path: []const u8) !void {
+    const cook = loomis.assets.cook;
+    var pack = loomis.assets.AssetPack.init(allocator);
+    defer pack.deinit();
+    for (parsed.textures.items) |asset| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(32 * 1024 * 1024)) catch |err| {
+            std.debug.print("cook: failed to read texture {s}: {s}\n", .{ asset.path, @errorName(err) });
+            return err;
+        };
+        cook.cookTexture(&pack, asset.name, bytes) catch |err| {
+            std.debug.print("cook: texture {s} failed: {s}\n", .{ asset.path, @errorName(err) });
+            return err;
+        };
+    }
+    for (parsed.meshes.items) |asset| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(64 * 1024 * 1024)) catch |err| {
+            std.debug.print("cook: failed to read mesh {s}: {s}\n", .{ asset.path, @errorName(err) });
+            return err;
+        };
+        cook.cookMesh(&pack, asset.name, asset.path, bytes, asset.import.scale, asset.import.fit) catch |err| {
+            std.debug.print("cook: mesh {s} failed: {s}\n", .{ asset.path, @errorName(err) });
+            return err;
+        };
+    }
+    for (parsed.sounds.items) |asset| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(32 * 1024 * 1024)) catch |err| {
+            std.debug.print("cook: failed to read sound {s}: {s}\n", .{ asset.path, @errorName(err) });
+            return err;
+        };
+        cook.cookWavAudio(&pack, asset.name, bytes) catch |err| {
+            std.debug.print("cook: sound {s} failed: {s}\n", .{ asset.path, @errorName(err) });
+            return err;
+        };
+    }
+    for (parsed.scripts.items) |asset| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+        const source = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(8 * 1024 * 1024)) catch |err| {
+            std.debug.print("cook: failed to read script {s}: {s}\n", .{ asset.path, @errorName(err) });
+            return err;
+        };
+        try pack.addScript(asset.name, source);
+    }
+    const bytes = try pack.encode(allocator);
+    if (std.fs.path.dirname(output_path)) |parent| {
+        if (parent.len > 0) std.Io.Dir.cwd().createDirPath(io, parent) catch {};
+    }
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = output_path, .data = bytes });
+    std.debug.print(
+        "cooked {d} textures, {d} meshes, {d} sounds, {d} scripts -> {s} ({d} bytes)\n",
+        .{ pack.textures.items.len, pack.meshes.items.len, pack.audios.items.len, pack.scripts.items.len, output_path, bytes.len },
+    );
+}
+
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     var smoke = false;
     var benchmark = false;
+    var cook_output: ?[]const u8 = null;
     var external_editor: ?[]const u8 = init.environ_map.get("LOOMIS_EXTERNAL_EDITOR");
     var positional: [2][]const u8 = undefined;
     var positional_count: usize = 0;
@@ -855,6 +912,12 @@ pub fn main(init: std.process.Init) !void {
             smoke = true;
         } else if (std.mem.eql(u8, argument, "--benchmark")) {
             benchmark = true;
+        } else if (std.mem.eql(u8, argument, "--cook")) {
+            if (argument_index + 1 >= args.len) return error.MissingCookOutput;
+            argument_index += 1;
+            cook_output = args[argument_index];
+        } else if (std.mem.startsWith(u8, argument, "--cook=")) {
+            cook_output = argument["--cook=".len..];
         } else if (std.mem.eql(u8, argument, "--editor")) {
             if (argument_index + 1 >= args.len) return error.MissingEditorCommand;
             argument_index += 1;
@@ -872,6 +935,10 @@ pub fn main(init: std.process.Init) !void {
     const manifest_path = try std.fs.path.join(arena, &.{ project_dir, "loomis.project" });
     const manifest_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, manifest_path, arena, .limited(4 * 1024 * 1024));
     const parsed_project = try loomis.project.Project.parse(arena, manifest_bytes);
+    if (cook_output) |output| {
+        try cookProject(init.io, arena, project_dir, &parsed_project, output);
+        return;
+    }
     if (parsed_project.scenes.items.len == 0) return error.NoScenesInProject;
     var scene_files = try arena.alloc(runtime_mod.SceneFile, parsed_project.scenes.items.len);
     for (parsed_project.scenes.items, 0..) |scene_path, index| {

@@ -57,8 +57,11 @@ facade on both native and browser targets.
 - **glTF/GLB import + profiler**: manifest mesh entries accept self-contained `.gltf`/`.glb`
   files (embedded base64 or GLB binary buffers, node transforms, materials, multi-part meshes)
   alongside OBJ/STL/3MF; `apps/editor/project_world/scenes/gltf.scene` demonstrates the imported
-  pyramid mesh. Tools → Profiler reports CPU frame average/peak, draw calls, mesh culling, tiles,
-  and terrain/SDF/voxel chunk/triangle/build counts each frame.
+  pyramid mesh. Texture import supports PNG/PPM/PGM and sound cooking supports PCM16 WAV.
+  `loomis_editor_native --cook <out.lmpack> [project]` cooks manifest textures, meshes, WAV
+  sounds, and scripts into a deterministic `AssetPack` archive. Tools → Profiler reports CPU
+  frame average/peak, draw calls, mesh culling, tiles, and terrain/SDF/voxel chunk/triangle/build
+  counts each frame.
 - **Retained RmlUi chrome** (`src/editor_ui.cpp`): scene graph, definition list, inspector,
   tools/gizmo/camera controls, reference panel, multi-scene File panel (open scene, new scene,
   save, save all), Scripts panel, and the viewport-first mobile Menu drawer. Widgets only queue

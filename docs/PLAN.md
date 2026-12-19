@@ -750,7 +750,18 @@ Tools panel fed by a new `loomis_ui_set_profiler` facade: CPU frame time average
 drawn/culled meshes, tile count, and terrain/SDF/voxel chunk/triangle/build counters, exposed in
 native/browser smoke checks and browser state. Remaining Phase 7 work: PNG/audio/font cooking,
 cooked pack project integration and incremental cache, stronger lighting/materials, collision
-queries, animation, modern native backend, and migration rules.
+queries, animation, modern native backend, and migration rules. Second Phase 7 slice (2026-12-19):
+added `src/assets/png.zig` (8-bit grayscale/RGB/RGBA non-interlaced PNG with zlib IDAT and all
+five scanline filters, CRC validation), `src/assets/wav.zig` (uncompressed PCM16 mono/stereo
+WAV), and `src/assets/cook.zig` helpers that cook textures (PNG/PPM/PGM), meshes
+(OBJ/STL/3MF/glTF/GLB with scale/fit), WAV audio, and scripts into the deterministic
+`AssetPack` container. Editor texture loading/hot reload now recognizes PNG alongside PPM/PGM.
+Added `loomis_editor_native --cook <out.lmpack> [project]` to cook a project's manifest assets;
+cooking `apps/editor/project_world` (which now includes `assets/tiles.png`, `assets/blip.wav`,
+and `scripts/world.luau`) produces byte-identical packs across runs
+(1 texture, 1 mesh, 1 sound, 1 script, 5823 bytes, sha256 cdc3c4ee...). Remaining Phase 7:
+cooked-pack project loading/streaming integration, incremental cook cache metadata, stronger
+lighting/materials, collision queries, animation, modern native backend, and migration rules.
 
 **Gate:** projects cook and package reproducibly; a modern native backend and WebGL2 web
 target run the same content; compatibility tests cover released file formats.

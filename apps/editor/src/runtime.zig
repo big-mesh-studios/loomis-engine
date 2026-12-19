@@ -24,6 +24,7 @@ const types = render.types;
 const math = render.math;
 const ppm = loomis.assets.ppm;
 const gltf_asset = loomis.assets.gltf;
+const png_asset = loomis.assets.png;
 const obj_asset = loomis.assets.obj;
 const stl_asset = loomis.assets.stl;
 const three_mf_asset = loomis.assets.three_mf;
@@ -379,6 +380,10 @@ const PanelDrag = struct {
 };
 
 fn decodeImage(allocator: Allocator, bytes: []const u8) !ppm.Image {
+    if (bytes.len >= png_asset.signature.len and std.mem.eql(u8, bytes[0..png_asset.signature.len], &png_asset.signature)) {
+        const image = try png_asset.parse(allocator, bytes);
+        return .{ .width = image.width, .height = image.height, .rgba = image.rgba };
+    }
     if (std.mem.startsWith(u8, bytes, "P5")) return ppm.parsePgm(allocator, bytes);
     return ppm.parse(allocator, bytes);
 }
@@ -3734,7 +3739,7 @@ pub const Runtime = struct {
 
     pub fn reloadTextureSource(self: *Runtime, path: []const u8, bytes: []const u8) bool {
         var image = decodeImage(self.allocator, bytes) catch {
-            self.setStatusFmt("Texture {s} reload failed (invalid PPM/PGM)", .{path});
+            self.setStatusFmt("Texture {s} reload failed (invalid PPM/PGM/PNG)", .{path});
             return false;
         };
         defer image.deinit(self.allocator);
