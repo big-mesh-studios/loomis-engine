@@ -633,12 +633,14 @@ built-in `editor-box` definition. The demo uses `models/crate.lmdef` and a manif
 the second scene. Scripts, textures, meshes, and model definitions all hot reload on native and
 browser. Deferred platform work tracked for a later milestone: native Android editor target
 (GLES3 RHI, SDL3 Android packaging, touch/DPR/IME) is parked until after the browser/web
-workflow and world-geometry work. Nearer-term web/platform items are GitHub Actions publishing
-of the browser editor to GitHub Pages on pushes to main, folder-backed browser projects via the
-File System Access API (`showDirectoryPicker`, directory-handle reopen via IndexedDB, async
-writeback and handle polling for hot reload; with capability detection and fallback for
-browsers without directory pickers), and the Phase 5.1 polish items (virtualized docking,
-DPR/IME/clipboard; DPR/IME also required later for Android).
+workflow and world-geometry work. Browser folder-backed projects are now implemented: `Connect Folder` in the browser editor
+uses the File System Access API directory picker, reads the manifest/scenes/scripts/models/
+textures/meshes into the live runtime, writes Save/Save All/typings back through directory
+handles, persists the handle in IndexedDB for reconnect, and polls folder handles for
+script/model/texture/mesh hot reload; browsers without directory pickers keep the served/
+in-memory fallback. The remaining web/platform items are a GitHub Actions workflow that
+publishes the browser editor to GitHub Pages on pushes to main and the Phase 5.1 polish items
+(virtualized docking, DPR/IME/clipboard; DPR/IME also required later for Android).
 
 **Gate:** a user can build, customize, save, and run the shed and tile scenes in Loomis,
 edit the associated Luau scripts in an external IDE with generated typings, and see script

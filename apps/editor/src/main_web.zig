@@ -299,6 +299,64 @@ export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8,
     return 1;
 }
 
+export fn loomis_editor_reopen_project() i32 {
+    if (!initialized) return 0;
+    if (preload_manifest.len == 0 or preload_scenes.items.len == 0) {
+        const message = "missing project preload";
+        @memcpy(error_buffer[0..message.len], message);
+        error_length = message.len;
+        return 0;
+    }
+    const scene_files = allocator.alloc(runtime_mod.SceneFile, preload_scenes.items.len) catch return 0;
+    defer allocator.free(scene_files);
+    for (preload_scenes.items, 0..) |scene, index| {
+        scene_files[index] = .{ .path = scene.path, .bytes = scene.bytes };
+    }
+    const script_files = allocator.alloc(runtime_mod.ScriptFile, preload_scripts.items.len) catch return 0;
+    defer allocator.free(script_files);
+    for (preload_scripts.items, 0..) |script, index| {
+        script_files[index] = .{ .name = script.name, .path = script.path, .source = script.source };
+    }
+    const texture_files = allocator.alloc(runtime_mod.TextureFile, preload_textures.items.len) catch return 0;
+    defer allocator.free(texture_files);
+    for (preload_textures.items, 0..) |texture, index| {
+        texture_files[index] = .{ .name = texture.name, .path = texture.path, .bytes = texture.bytes };
+    }
+    const model_files = allocator.alloc(runtime_mod.ModelFile, preload_models.items.len) catch return 0;
+    defer allocator.free(model_files);
+    for (preload_models.items, 0..) |model_file, index| {
+        model_files[index] = .{ .name = model_file.name, .path = model_file.path, .bytes = model_file.bytes };
+    }
+    const mesh_files = allocator.alloc(runtime_mod.MeshFile, preload_meshes.items.len) catch return 0;
+    defer allocator.free(mesh_files);
+    for (preload_meshes.items, 0..) |mesh_file, index| {
+        mesh_files[index] = .{
+            .name = mesh_file.name,
+            .path = mesh_file.path,
+            .bytes = mesh_file.bytes,
+            .scale = mesh_file.scale,
+            .fit = if (mesh_file.fit > 0) mesh_file.fit else null,
+        };
+    }
+    runtime.openProject(preload_manifest, scene_files, script_files, texture_files, model_files, mesh_files) catch |err| {
+        setError(err);
+        freePreload();
+        return 0;
+    };
+    freePreload();
+    return 1;
+}
+
+export fn loomis_editor_host_status(text_pointer: [*]const u8, text_length: usize) void {
+    if (!initialized) return;
+    runtime.setHostStatus(text_pointer[0..text_length]);
+}
+
+export fn loomis_editor_write_result(path_pointer: [*]const u8, path_length: usize, ok: u32) void {
+    if (!initialized) return;
+    runtime.notifyWriteResult(path_pointer[0..path_length], ok != 0);
+}
+
 export fn loomis_editor_error_pointer() u32 {
     return @intCast(@intFromPtr(&error_buffer));
 }

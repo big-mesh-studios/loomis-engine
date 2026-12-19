@@ -158,6 +158,8 @@ extern fn loomis_ui_command_flag() c_int;
 extern fn loomis_ui_command_value(index: c_int) f64;
 extern fn loomis_ui_command_text_copy(out: [*]u8, capacity: c_int) c_int;
 extern fn loomis_ui_element_rect(id: [*]const u8, id_length: c_int, x: *i32, y: *i32, width: *i32, height: *i32) c_int;
+extern fn loomis_host_write_file(path: [*]const u8, path_len: usize, data: [*]const u8, data_len: usize) c_int;
+extern fn loomis_host_pick_folder() c_int;
 
 const CommandKind = enum(c_int) {
     none = 0,
@@ -196,6 +198,7 @@ const CommandKind = enum(c_int) {
     clear_model_overrides = 33,
     add_camera = 34,
     use_camera = 35,
+    connect_folder = 36,
     _,
 };
 
@@ -479,11 +482,8 @@ pub const Runtime = struct {
     typing_status: [160]u8 = @splat(0),
     typing_status_len: usize = 0,
 
-    pub fn init(
+    fn loadProjectData(
         self: *Runtime,
-        width: i32,
-        height: i32,
-        io: ?std.Io,
         project_dir: ?[]const u8,
         manifest_bytes: []const u8,
         scenes: []const SceneFile,
@@ -491,26 +491,8 @@ pub const Runtime = struct {
         texture_files: []const TextureFile,
         model_files: []const ModelFile,
         mesh_files: []const MeshFile,
-        font_data: []const u8,
     ) !void {
-        const allocator = std.heap.page_allocator;
-        self.* = .{
-            .allocator = allocator,
-            .io = io,
-            .project = undefined,
-            .state = undefined,
-            .preview = project.session.PlaySession.init(allocator),
-            .play = project.session.PlaySession.init(allocator),
-            .scripts = script_runtime_mod.ScriptRuntime.init(allocator),
-            .definitions = &.{},
-            .model_definitions = .empty,
-            .textures = .empty,
-            .meshes = .empty,
-            .assets = scene_renderer.RenderAssets.init(allocator),
-            .width = @max(width, 1),
-            .height = @max(height, 1),
-        };
-
+        const allocator = self.allocator;
         const manifest = try project.Project.parse(allocator, manifest_bytes);
         for (model_files) |model_file| {
             if (model_file.name.len == 0) continue;
@@ -562,8 +544,8 @@ pub const Runtime = struct {
         self.state.setViewportSize(self.width, self.height);
         self.selectInitialCamera();
 
-        try self.renderer.init();
-        self.scene_renderer = scene_renderer.SceneRenderer.init(allocator, &self.renderer, &self.assets);
+        self.assets.meshes.clearRetainingCapacity();
+        self.assets.tilemaps.clearRetainingCapacity();
         _ = try self.assets.addMesh(&self.renderer, mesh_data.cube());
         _ = try self.assets.addMesh(&self.renderer, mesh_data.plane());
         try self.scripts.addMeshName("cube", 1);
@@ -590,6 +572,93 @@ pub const Runtime = struct {
         }
 
         try self.preview.start(&self.state.document, self.definitions, script_binder);
+    }
+
+    fn clearProjectData(self: *Runtime) void {
+        self.scripts.stop();
+        self.scripts.deinit();
+        self.scripts = script_runtime_mod.ScriptRuntime.init(self.allocator);
+        self.play.stop();
+        self.preview.stop();
+        self.state.deinit();
+        self.project.deinit();
+        for (self.meshes.items) |mesh| {
+            self.allocator.free(mesh.name);
+            self.allocator.free(mesh.base_name);
+            self.allocator.free(mesh.path);
+        }
+        self.meshes.clearRetainingCapacity();
+        for (self.textures.items) |texture| {
+            self.allocator.free(texture.name);
+            self.allocator.free(texture.path);
+        }
+        self.textures.clearRetainingCapacity();
+        for (self.model_definitions.items) |*parsed| parsed.deinit();
+        self.model_definitions.clearRetainingCapacity();
+        if (self.definitions.len != 0) self.allocator.free(self.definitions);
+        self.definitions = &.{};
+        self.assets.meshes.clearRetainingCapacity();
+        self.assets.tilemaps.clearRetainingCapacity();
+        self.overlay_vertices.clearRetainingCapacity();
+        self.preview_camera = null;
+        self.play_camera = null;
+        self.active_camera_node_id = null;
+        self.last_preview_camera = null;
+        self.camera_manual_override = false;
+        self.authored_camera_valid = false;
+        self.camera_matches_3d = true;
+        self.gizmo_drag = null;
+        self.camera_drag = null;
+        self.active_gizmo_axis = null;
+        self.selected_script = 0;
+        self.scene_counter = 2;
+        self.typing_status_len = 0;
+        self.preview_dirty = false;
+    }
+
+    pub fn init(
+        self: *Runtime,
+        width: i32,
+        height: i32,
+        io: ?std.Io,
+        project_dir: ?[]const u8,
+        manifest_bytes: []const u8,
+        scenes: []const SceneFile,
+        script_files: []const ScriptFile,
+        texture_files: []const TextureFile,
+        model_files: []const ModelFile,
+        mesh_files: []const MeshFile,
+        font_data: []const u8,
+    ) !void {
+        const allocator = std.heap.page_allocator;
+        self.* = .{
+            .allocator = allocator,
+            .io = io,
+            .project = undefined,
+            .state = undefined,
+            .preview = project.session.PlaySession.init(allocator),
+            .play = project.session.PlaySession.init(allocator),
+            .scripts = script_runtime_mod.ScriptRuntime.init(allocator),
+            .definitions = &.{},
+            .model_definitions = .empty,
+            .textures = .empty,
+            .meshes = .empty,
+            .assets = scene_renderer.RenderAssets.init(allocator),
+            .width = @max(width, 1),
+            .height = @max(height, 1),
+        };
+
+        try self.renderer.init();
+        self.scene_renderer = scene_renderer.SceneRenderer.init(allocator, &self.renderer, &self.assets);
+        try self.loadProjectData(
+            project_dir,
+            manifest_bytes,
+            scenes,
+            script_files,
+            texture_files,
+            model_files,
+            mesh_files,
+        );
 
         const font_ptr: ?[*]const u8 = if (font_data.len > 0) font_data.ptr else null;
         if (loomis_ui_init_memory(self.width, self.height, font_ptr, @intCast(font_data.len)) == 0) {
@@ -601,31 +670,42 @@ pub const Runtime = struct {
         self.redraw_requested = true;
     }
 
+    pub fn openProject(
+        self: *Runtime,
+        manifest_bytes: []const u8,
+        scenes: []const SceneFile,
+        script_files: []const ScriptFile,
+        texture_files: []const TextureFile,
+        model_files: []const ModelFile,
+        mesh_files: []const MeshFile,
+    ) !void {
+        if (!self.initialized) return error.EditorNotInitialized;
+        self.clearProjectData();
+        try self.loadProjectData(
+            null,
+            manifest_bytes,
+            scenes,
+            script_files,
+            texture_files,
+            model_files,
+            mesh_files,
+        );
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatus("Opened project from folder");
+        self.syncUi();
+    }
+
     pub fn deinit(self: *Runtime) void {
         if (self.initialized) {
             loomis_ui_shutdown();
-            self.overlay_vertices.deinit(self.allocator);
-            self.scripts.stop();
+            self.clearProjectData();
             self.scripts.deinit();
-            for (self.meshes.items) |mesh| {
-                self.allocator.free(mesh.name);
-                self.allocator.free(mesh.base_name);
-                self.allocator.free(mesh.path);
-            }
-            self.meshes.deinit(self.allocator);
-            for (self.textures.items) |texture| {
-                self.allocator.free(texture.name);
-                self.allocator.free(texture.path);
-            }
-            self.textures.deinit(self.allocator);
-            for (self.model_definitions.items) |*parsed| parsed.deinit();
-            self.model_definitions.deinit(self.allocator);
-            if (self.definitions.len != 0) self.allocator.free(self.definitions);
-            self.definitions = &.{};
             self.play.deinit();
             self.preview.deinit();
-            self.state.deinit();
-            self.project.deinit();
+            self.overlay_vertices.deinit(self.allocator);
+            self.scene_renderer.deinit();
+            self.assets.deinit();
             self.initialized = false;
         }
     }
@@ -1243,6 +1323,7 @@ pub const Runtime = struct {
             .clear_model_overrides => self.clearSelectedModelOverrides(),
             .add_camera => self.addCameraNode(),
             .use_camera => self.useSelectedCamera(),
+            .connect_folder => self.connectFolder(),
             else => {},
         }
     }
@@ -1288,6 +1369,34 @@ pub const Runtime = struct {
         try self.project.replaceSceneBytes(active, bytes);
     }
 
+    fn connectFolder(self: *Runtime) void {
+        if (comptime builtin.target.os.tag == .freestanding) {
+            if (loomis_host_pick_folder() != 0) {
+                self.setStatus("Choose a project folder...");
+            } else {
+                self.setStatus("Folder picker unavailable (requires Chromium secure context)");
+            }
+        } else {
+            self.setStatus("Connect Folder is available in the browser editor");
+        }
+        self.ui_model_dirty = true;
+    }
+
+    pub fn setHostStatus(self: *Runtime, message: []const u8) void {
+        self.setStatus(message);
+        self.redraw_requested = true;
+    }
+
+    pub fn notifyWriteResult(self: *Runtime, path: []const u8, ok: bool) void {
+        if (ok) {
+            self.setStatusFmt("Saved {s} to project folder", .{path});
+        } else {
+            self.setStatusFmt("Folder save failed: {s}", .{path});
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
     fn saveProject(self: *Runtime) void {
         const active = self.project.active_scene;
         self.flushStateToSession() catch |err| {
@@ -1302,10 +1411,36 @@ pub const Runtime = struct {
                         self.setStatusFmt("save disk failed: {s}", .{@errorName(err)});
                         return;
                     };
+                    if (self.project.manifest_dirty) {
+                        self.project.saveManifest(io) catch |err| {
+                            self.setStatusFmt("save manifest failed: {s}", .{@errorName(err)});
+                            return;
+                        };
+                    }
                     self.state.markSaved();
                     self.setStatus("Saved scene to project folder");
                     return;
                 }
+            }
+        } else {
+            const entry = self.project.activeEntry() orelse return;
+            const bytes = self.project.encodeScene(active) catch |err| {
+                self.setStatusFmt("save encode failed: {s}", .{@errorName(err)});
+                return;
+            };
+            defer self.allocator.free(bytes);
+            if (loomis_host_write_file(entry.path.ptr, entry.path.len, bytes.ptr, bytes.len) != 0) {
+                if (self.project.manifest_dirty) {
+                    if (self.project.encodeManifest()) |manifest_bytes| {
+                        defer self.allocator.free(manifest_bytes);
+                        if (loomis_host_write_file("loomis.project".ptr, "loomis.project".len, manifest_bytes.ptr, manifest_bytes.len) != 0) {
+                            self.project.markManifestClean();
+                        }
+                    } else |_| {}
+                }
+                self.state.markSaved();
+                self.setStatusFmt("Saving {s} to project folder", .{entry.path});
+                return;
             }
         }
         self.state.markSaved();
@@ -1329,8 +1464,31 @@ pub const Runtime = struct {
                     return;
                 }
             }
+        } else {
+            var queued = false;
+            for (0..self.project.sceneCount()) |index| {
+                const entry = self.project.sceneEntry(index) orelse continue;
+                const bytes = self.project.encodeScene(index) catch |err| {
+                    self.setStatusFmt("save encode failed: {s}", .{@errorName(err)});
+                    return;
+                };
+                defer self.allocator.free(bytes);
+                if (loomis_host_write_file(entry.path.ptr, entry.path.len, bytes.ptr, bytes.len) != 0) queued = true;
+            }
+            if (queued) {
+                if (self.project.encodeManifest()) |manifest_bytes| {
+                    defer self.allocator.free(manifest_bytes);
+                    _ = loomis_host_write_file("loomis.project".ptr, "loomis.project".len, manifest_bytes.ptr, manifest_bytes.len);
+                } else |_| {}
+                for (0..self.project.sceneCount()) |index| self.project.markSceneClean(index) catch {};
+                self.project.markManifestClean();
+                self.state.markSaved();
+                self.setStatus("Saving project scenes and manifest to folder");
+                return;
+            }
         }
         for (0..self.project.sceneCount()) |index| self.project.markSceneClean(index) catch {};
+        self.project.markManifestClean();
         self.state.markSaved();
         self.setStatus("Saved project in memory");
     }
@@ -1739,6 +1897,14 @@ pub const Runtime = struct {
                     self.setStatusFmt("Generated typings ({d} bytes)", .{bytes.len});
                     return;
                 }
+            }
+        }
+        if (comptime builtin.target.os.tag == .freestanding) {
+            const typings_path = ".loomis/generated/loomis.d.luau";
+            if (loomis_host_write_file(typings_path.ptr, typings_path.len, bytes.ptr, bytes.len) != 0) {
+                self.setTypingStatusFmt("Generated {d} bytes -> {s}", .{ bytes.len, typings_path });
+                self.setStatusFmt("Saving typings to project folder ({d} bytes)", .{bytes.len});
+                return;
             }
         }
         self.setTypingStatusFmt("Generated {d} bytes (browser preview)", .{bytes.len});

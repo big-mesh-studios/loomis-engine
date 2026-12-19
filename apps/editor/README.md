@@ -62,6 +62,11 @@ facade on both native and browser targets.
   canvas WebGL2 context, supplies engine GL imports, forwards the RmlUi facade ABI to the
   co-loaded Emscripten UI module, bridges the Emscripten Luau module's typed callbacks, preloads
   manifest scenes/scripts/textures, and schedules rAF only when work is pending. No DOM UI.
+- **Folder-backed browser projects**: `Connect Folder` in the File panel uses the browser File
+  System Access API (`showDirectoryPicker`) to read a real project folder, reopens the live
+  editor on that project, writes Save/Save All/typings changes back through directory handles,
+  remembers the handle in IndexedDB, and watches directory handles for script/model/texture/mesh
+  hot reload. Browsers without the directory picker fall back to the served/in-memory project.
 
 ## Build and run
 
@@ -116,11 +121,9 @@ module loading and state-preserving hot reload, script diagnostics/typings/exter
 and script + texture hot reload on both targets.
 
 Remaining polish deferred to a later phase: DPR/IME/clipboard handling, virtualized/drop-target
-docking beyond the current fixed desktop panels + mobile drawer, browser project
-save/download/upload persistence beyond the in-memory session, native `xdg-open` integration
-tests with an actual IDE, and nested/advanced `.lmdef` generator features. Planned web/platform
-follow-ups: folder-backed browser projects using the File System Access API (directory picker,
-writes through directory handles, and handle polling for hot reload, with fallback when the API
-is unavailable) and a GitHub Actions workflow that publishes the browser editor to GitHub Pages
-on pushes to main. A native Android editor target (GLES3 RHI + SDL3 Android packaging +
+docking beyond the current fixed desktop panels + mobile drawer, native `xdg-open` integration
+tests with an actual IDE, nested/advanced `.lmdef` generator features, and non-Chromium browser
+fallback persistence (download/upload/OPFS-backed project workflow). Planned web/platform
+follow-ups: a GitHub Actions workflow that publishes the browser editor to GitHub Pages on
+pushes to main. A native Android editor target (GLES3 RHI + SDL3 Android packaging +
 touch/DPR/IME) is parked behind the web workflow and world-geometry work.

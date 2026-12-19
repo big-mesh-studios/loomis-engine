@@ -671,6 +671,174 @@ async function connectPage(wsUrl) {
     check(current.name === "Jelly Mobile", `mobile inspector edit commits (${JSON.stringify(current)})`);
     await screenshot("editor-mobile-inspector-edited.png");
 
+    // Folder-backed browser project via File System Access API (OPFS-backed handle in
+    // headless Chromium, with the picker replaced by a test handle).
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await sleep(280);
+    const prepared = await cdp.evaluate(`(async () => {
+      const files = [
+        "loomis.project",
+        "scenes/main.scene",
+        "scenes/level2.scene",
+        "scripts/jelly.luau",
+        "models/crate.lmdef",
+        "assets/reference.ppm",
+        "assets/pyramid.obj",
+      ];
+      const base = new URL("./project/", location.href);
+      const root = await navigator.storage.getDirectory();
+      try { await root.removeEntry("smoke-project", { recursive: true }); } catch {}
+      const dir = await root.getDirectoryHandle("smoke-project", { create: true });
+      async function writeFile(directory, relative, data) {
+        const parts = relative.split("/");
+        let current = directory;
+        for (let i = 0; i < parts.length - 1; i += 1) {
+          current = await current.getDirectoryHandle(parts[i], { create: true });
+        }
+        const handle = await current.getFileHandle(parts[parts.length - 1], { create: true });
+        const writable = await handle.createWritable();
+        await writable.write(data);
+        await writable.close();
+      }
+      const originals = {};
+      for (const file of files) {
+        const response = await fetch(new URL(file, base));
+        const data = new Uint8Array(await response.arrayBuffer());
+        originals[file] = data;
+        await writeFile(dir, file, data);
+      }
+      window.__loomisSmokeOriginals = originals;
+      window.showDirectoryPicker = async () => dir;
+      return { files: files.length, directory: dir.name };
+    })()`);
+    check(prepared.files === 7, "OPFS test project prepared for folder mode");
+    await clickId("tab-file");
+    check((await rect("btn-connect-folder")) !== null, "Connect Folder button is present");
+    await clickId("btn-connect-folder");
+    let folderOpened = false;
+    {
+      const started = Date.now();
+      while (Date.now() - started < 6000) {
+        await sleep(150);
+        current = await state();
+        if (current && current.folder === "smoke-project") {
+          folderOpened = true;
+          break;
+        }
+      }
+    }
+    check(
+      folderOpened && current.nodes === 7 && current.scenes === 2 && current.scripts === 1,
+      `Connect Folder opens project through browser folder handle (${JSON.stringify(current)})`,
+    );
+    await screenshot("editor-desktop-folder.png");
+
+    await clickId("node-row-3");
+    await clickId("tab-inspector");
+    await clickId("inp-name");
+    await selectAllAndType("Folder Crate");
+    await pressEnter();
+    await clickId("tab-file");
+    await clickId("btn-save");
+    let savedToFolder = false;
+    {
+      const started = Date.now();
+      while (Date.now() - started < 5000) {
+        await sleep(150);
+        current = await state();
+        if (current && current.status.includes("Saved scenes/main.scene to project folder")) {
+          savedToFolder = true;
+          break;
+        }
+      }
+    }
+    check(savedToFolder && !current.dirty, `Save writes scene through folder handle (${current ? current.status : ""})`);
+    const persisted = await cdp.evaluate(`(async () => {
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle("smoke-project");
+      const scenes = await dir.getDirectoryHandle("scenes");
+      const handle = await scenes.getFileHandle("main.scene");
+      const bytes = new Uint8Array(await (await handle.getFile()).arrayBuffer());
+      const original = new Uint8Array(window.__loomisSmokeOriginals["scenes/main.scene"]);
+      let same = bytes.length === original.length;
+      if (same) {
+        for (let i = 0; i < bytes.length; i += 1) {
+          if (bytes[i] !== original[i]) { same = false; break; }
+        }
+      }
+      return { length: bytes.length, same };
+    })()`);
+    check(!persisted.same && persisted.length > 0, "folder Save updated the real scene file bytes");
+
+    const storedHandle = await cdp.evaluate(`(async () => {
+      return await new Promise((resolve) => {
+        const request = indexedDB.open("loomis-editor", 1);
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction("handles", "readonly");
+          const get = tx.objectStore("handles").get("project");
+          get.onsuccess = () => resolve(get.result ? get.result.name : null);
+          get.onerror = () => resolve(null);
+        };
+        request.onerror = () => resolve(null);
+      });
+    })()`);
+    check(storedHandle === "smoke-project", "folder handle persisted in IndexedDB for reconnect");
+
+    // Folder-handle hot reload for scripts.
+    const touched = await cdp.evaluate(`(async () => {
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle("smoke-project");
+      const scripts = await dir.getDirectoryHandle("scripts");
+      const handle = await scripts.getFileHandle("jelly.luau", { create: true });
+      const writable = await handle.createWritable();
+      await writable.write("return { update = function(");
+      await writable.close();
+      return true;
+    })()`);
+    let folderScriptError = false;
+    {
+      const started = Date.now();
+      while (Date.now() - started < 5000) {
+        await sleep(150);
+        current = await state();
+        if (current && current.scriptInfos[0] && !current.scriptInfos[0].ok) {
+          folderScriptError = true;
+          break;
+        }
+      }
+    }
+    check(folderScriptError, "folder watcher hot reload surfaces script diagnostic");
+    await cdp.evaluate(`(async () => {
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle("smoke-project");
+      const scripts = await dir.getDirectoryHandle("scripts");
+      const handle = await scripts.getFileHandle("jelly.luau", { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(new Uint8Array(window.__loomisSmokeOriginals["scripts/jelly.luau"]));
+      await writable.close();
+      return true;
+    })()`);
+    let folderScriptRestored = false;
+    {
+      const started = Date.now();
+      while (Date.now() - started < 5000) {
+        await sleep(150);
+        current = await state();
+        if (current && current.scriptInfos[0] && current.scriptInfos[0].ok) {
+          folderScriptRestored = true;
+          break;
+        }
+      }
+    }
+    check(folderScriptRestored, "folder watcher hot reload restores valid script");
+    await screenshot("editor-desktop-folder-saved.png");
+
     const exceptionEvents = cdp.events.filter(
       (event) =>
         event.method === "Runtime.exceptionThrown" ||

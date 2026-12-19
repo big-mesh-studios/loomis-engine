@@ -762,7 +762,13 @@ body.mobile .bar { margin-bottom: 16px; }
               <button id="btn-play-here" class="primary">Play Here</button>
             </div>
           </div>
-          <div class="muted">Save writes the active scene through the project session on desktop; web keeps the live session in memory.</div>
+          <div class="bar">
+            <span class="bar-label">PROJECT FOLDER (BROWSER)</span>
+            <div class="bar-actions">
+              <button id="btn-connect-folder">Connect Folder</button>
+            </div>
+          </div>
+          <div class="muted">Connect Folder opens a writable project folder through the browser File System Access API; native builds use the project path on disk. Without a folder, web keeps the live session in memory.</div>
           <div id="log-line" class="log-line">ready</div>
         </div>
 
@@ -838,6 +844,7 @@ enum CommandKind {
     CLEAR_MODEL_OVERRIDES = 33,
     ADD_CAMERA = 34,
     USE_CAMERA = 35,
+    CONNECT_FOLDER = 36,
 };
 
 struct NodeRow {
@@ -1412,6 +1419,7 @@ void bindListeners() {
     addListenerById("btn-redo", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REDO); });
     addListenerById("btn-new-scene", Rml::EventId::Click, [](Rml::Event&) { pushCommand(NEW_SCENE); });
     addListenerById("btn-save-all", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SAVE_ALL); });
+    addListenerById("btn-connect-folder", Rml::EventId::Click, [](Rml::Event&) { pushCommand(CONNECT_FOLDER); });
     addListenerById("btn-script-reload", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RELOAD_SCRIPT); });
     addListenerById("btn-script-ide", Rml::EventId::Click, [](Rml::Event&) { pushCommand(OPEN_SCRIPT_IDE); });
     addListenerById("btn-generate-typings", Rml::EventId::Click, [](Rml::Event&) { pushCommand(GENERATE_TYPINGS); });

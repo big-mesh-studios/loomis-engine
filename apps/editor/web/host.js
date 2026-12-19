@@ -24,6 +24,11 @@
   let scheduled = false;
   let frames = 0;
   let lastFrameTime = 0;
+  let projectDirectoryHandle = null;
+  let projectDirectoryName = "";
+  let storedDirectoryHandle = null;
+  let httpProjectBase = null;
+  let projectSnapshots = new Map();
 
   const KEY_BACKSPACE = 1;
   const KEY_TAB = 2;
@@ -755,6 +760,28 @@
       if (luau && context) luau._loomis_luau_context_destroy(context);
     },
 
+    // Browser folder-backed project hooks (native hosts use disk directly).
+    loomis_host_pick_folder() {
+      if (!("showDirectoryPicker" in window)) return 0;
+      void pickProjectFolder();
+      return 1;
+    },
+
+    loomis_host_write_file(pathPointer, pathLength, dataPointer, dataLength) {
+      if (!projectDirectoryHandle || !wasm) return 0;
+      const relative = decoder.decode(bytes(pathPointer, pathLength));
+      const copy = new Uint8Array(memory.buffer, dataPointer, dataLength).slice();
+      const handle = projectDirectoryHandle;
+      void writeDirectoryFile(handle, relative, copy).then(() => {
+        projectSnapshots.set(relative, copy);
+        notifyWriteResult(relative, true);
+      }).catch((error) => {
+        console.error("[loomis] folder write failed", relative, error);
+        notifyWriteResult(relative, false);
+      });
+      return 1;
+    },
+
   };
 
   function readLuauCString(pointer) {
@@ -1355,6 +1382,386 @@
     return { scenes, scripts, textures, models, meshes };
   }
 
+  function notifyHostStatus(message) {
+    if (!wasm || !ready) return;
+    const textBytes = encoder.encode(message);
+    const pointer = wasm.loomis_alloc(Math.max(textBytes.length, 1));
+    if (!pointer) return;
+    if (textBytes.length > 0) new Uint8Array(memory.buffer, pointer, textBytes.length).set(textBytes);
+    wasm.loomis_editor_host_status(pointer, textBytes.length);
+    wasm.loomis_free(pointer, Math.max(textBytes.length, 1));
+    requestFrame();
+  }
+
+  function notifyWriteResult(relative, ok) {
+    if (!wasm || !ready) return;
+    const pathBytes = encoder.encode(relative);
+    const pointer = wasm.loomis_alloc(Math.max(pathBytes.length, 1));
+    if (!pointer) return;
+    if (pathBytes.length > 0) new Uint8Array(memory.buffer, pointer, pathBytes.length).set(pathBytes);
+    wasm.loomis_editor_write_result(pointer, pathBytes.length, ok ? 1 : 0);
+    wasm.loomis_free(pointer, Math.max(pathBytes.length, 1));
+    requestFrame();
+  }
+
+  async function readDirectoryFile(root, relativePath) {
+    const parts = relativePath.split("/").filter((part) => part.length > 0);
+    if (parts.length === 0) throw new Error("empty path");
+    let directory = root;
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      directory = await directory.getDirectoryHandle(parts[index]);
+    }
+    const handle = await directory.getFileHandle(parts[parts.length - 1]);
+    const file = await handle.getFile();
+    return new Uint8Array(await file.arrayBuffer());
+  }
+
+  async function writeDirectoryFile(root, relativePath, data) {
+    const parts = relativePath.split("/").filter((part) => part.length > 0);
+    if (parts.length === 0) throw new Error("empty path");
+    let directory = root;
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      directory = await directory.getDirectoryHandle(parts[index], { create: true });
+    }
+    const handle = await directory.getFileHandle(parts[parts.length - 1], { create: true });
+    const writable = await handle.createWritable();
+    await writable.write(data);
+    await writable.close();
+  }
+
+  let handleDbPromise = null;
+  function openHandleDb() {
+    if (!handleDbPromise) {
+      handleDbPromise = new Promise((resolve, reject) => {
+        const request = indexedDB.open("loomis-editor", 1);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains("handles")) db.createObjectStore("handles");
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    }
+    return handleDbPromise;
+  }
+
+  async function storeDirectoryHandle(handle) {
+    if (!("indexedDB" in window)) return;
+    try {
+      const db = await openHandleDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("handles", "readwrite");
+        tx.objectStore("handles").put(handle, "project");
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (error) {
+      console.warn("[loomis] could not persist folder handle", error);
+    }
+  }
+
+  async function loadStoredDirectoryHandle() {
+    if (!("indexedDB" in window)) return null;
+    try {
+      const db = await openHandleDb();
+      return await new Promise((resolve) => {
+        const tx = db.transaction("handles", "readonly");
+        const request = tx.objectStore("handles").get("project");
+        request.onsuccess = () => resolve(request.result || null);
+        request.onerror = () => resolve(null);
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  function preloadProjectData(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries) {
+    wasm.loomis_editor_preload_reset();
+    {
+      const manifest = allocAndSet(manifestBytes);
+      const ok = wasm.loomis_editor_preload_manifest(manifest.pointer, manifestBytes.length);
+      wasm.loomis_free(manifest.pointer, manifest.size);
+      if (!ok) throw new Error("could not preload project manifest");
+    }
+    for (const entry of sceneEntries) {
+      const pathBytes = encoder.encode(entry.path);
+      const path = allocAndSet(pathBytes);
+      const scene = allocAndSet(entry.bytes);
+      const ok = wasm.loomis_editor_preload_scene(path.pointer, pathBytes.length, scene.pointer, entry.bytes.length);
+      wasm.loomis_free(path.pointer, path.size);
+      wasm.loomis_free(scene.pointer, scene.size);
+      if (!ok) throw new Error(`could not preload scene ${entry.path}`);
+    }
+    for (const entry of scriptEntries) {
+      const nameBytes = encoder.encode(entry.name);
+      const pathBytes = encoder.encode(entry.path);
+      const name = allocAndSet(nameBytes);
+      const path = allocAndSet(pathBytes);
+      const source = allocAndSet(entry.source);
+      const ok = wasm.loomis_editor_preload_script(
+        name.pointer, nameBytes.length,
+        path.pointer, pathBytes.length,
+        source.pointer, entry.source.length,
+      );
+      wasm.loomis_free(name.pointer, name.size);
+      wasm.loomis_free(path.pointer, path.size);
+      wasm.loomis_free(source.pointer, source.size);
+      if (!ok) throw new Error(`could not preload script ${entry.name}`);
+    }
+    for (const entry of textureEntries) {
+      const nameBytes = encoder.encode(entry.name);
+      const pathBytes = encoder.encode(entry.path);
+      const name = allocAndSet(nameBytes);
+      const path = allocAndSet(pathBytes);
+      const data = allocAndSet(entry.bytes);
+      const ok = wasm.loomis_editor_preload_texture(
+        name.pointer, nameBytes.length,
+        path.pointer, pathBytes.length,
+        data.pointer, entry.bytes.length,
+      );
+      wasm.loomis_free(name.pointer, name.size);
+      wasm.loomis_free(path.pointer, path.size);
+      wasm.loomis_free(data.pointer, data.size);
+      if (!ok) throw new Error(`could not preload texture ${entry.name}`);
+    }
+    for (const entry of modelEntries) {
+      const nameBytes = encoder.encode(entry.name);
+      const pathBytes = encoder.encode(entry.path);
+      const name = allocAndSet(nameBytes);
+      const path = allocAndSet(pathBytes);
+      const data = allocAndSet(entry.bytes);
+      const ok = wasm.loomis_editor_preload_model(
+        name.pointer, nameBytes.length,
+        path.pointer, pathBytes.length,
+        data.pointer, entry.bytes.length,
+      );
+      wasm.loomis_free(name.pointer, name.size);
+      wasm.loomis_free(path.pointer, path.size);
+      wasm.loomis_free(data.pointer, data.size);
+      if (!ok) throw new Error(`could not preload model definition ${entry.name}`);
+    }
+    for (const entry of meshEntries) {
+      const nameBytes = encoder.encode(entry.name);
+      const pathBytes = encoder.encode(entry.path);
+      const name = allocAndSet(nameBytes);
+      const path = allocAndSet(pathBytes);
+      const data = allocAndSet(entry.bytes);
+      const ok = wasm.loomis_editor_preload_mesh(
+        name.pointer, nameBytes.length,
+        path.pointer, pathBytes.length,
+        data.pointer, entry.bytes.length,
+        entry.scale, entry.fit || 0,
+      );
+      wasm.loomis_free(name.pointer, name.size);
+      wasm.loomis_free(path.pointer, path.size);
+      wasm.loomis_free(data.pointer, data.size);
+      if (!ok) throw new Error(`could not preload mesh ${entry.name}`);
+    }
+  }
+
+  function seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries) {
+    projectSnapshots = new Map();
+    for (const entry of scriptEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.source));
+    for (const entry of textureEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
+    for (const entry of modelEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
+    for (const entry of meshEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
+  }
+
+  async function connectProjectDirectory(handle) {
+    if (!ready || !wasm || !handle) return false;
+    try {
+      const manifestBytes = await readDirectoryFile(handle, "loomis.project");
+      const manifestText = decoder.decode(manifestBytes);
+      const project = parseProjectManifest(manifestText);
+      if (project.scenes.length === 0) throw new Error("loomis.project declares no scenes");
+      const readOrEmpty = async (relative) => {
+        try {
+          return await readDirectoryFile(handle, relative);
+        } catch {
+          return new Uint8Array(0);
+        }
+      };
+      const sceneEntries = [];
+      for (const scenePath of project.scenes) {
+        sceneEntries.push({ path: scenePath, bytes: await readOrEmpty(scenePath) });
+      }
+      const scriptEntries = [];
+      for (const script of project.scripts) {
+        scriptEntries.push({ name: script.name, path: script.path, source: await readOrEmpty(script.path) });
+      }
+      const textureEntries = [];
+      for (const texture of project.textures || []) {
+        textureEntries.push({ name: texture.name, path: texture.path, bytes: await readOrEmpty(texture.path) });
+      }
+      const modelEntries = [];
+      for (const model of project.models || []) {
+        modelEntries.push({ name: model.name, path: model.path, bytes: await readOrEmpty(model.path) });
+      }
+      const meshEntries = [];
+      for (const mesh of project.meshes || []) {
+        meshEntries.push({
+          name: mesh.name,
+          path: mesh.path,
+          bytes: await readOrEmpty(mesh.path),
+          scale: mesh.scale,
+          fit: mesh.fit,
+        });
+      }
+      preloadProjectData(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries);
+      if (!wasm.loomis_editor_reopen_project()) {
+        const message = readEngineStringAt(
+          wasm.loomis_editor_error_pointer(),
+          wasm.loomis_editor_error_length(),
+        );
+        throw new Error(message || "reopen failed");
+      }
+      projectDirectoryHandle = handle;
+      projectDirectoryName = handle.name || "project";
+      scriptPaths = new Map(scriptEntries.map((entry) => [entry.name, entry.path]));
+      scriptRelativePaths = new Map(scriptEntries.map((entry) => [entry.name, entry.path]));
+      projectTextureEntries = textureEntries;
+      projectModelEntries = modelEntries;
+      projectMeshEntries = meshEntries;
+      seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries);
+      storedDirectoryHandle = handle;
+      await storeDirectoryHandle(handle);
+      notifyHostStatus(`Opened folder ${projectDirectoryName}`);
+      requestFrame();
+      return true;
+    } catch (error) {
+      console.error("[loomis] open project folder failed", error);
+      notifyHostStatus(`Open folder failed: ${(error && error.message) || error}`);
+      return false;
+    }
+  }
+
+  async function pickProjectFolder() {
+    try {
+      if (!("showDirectoryPicker" in window)) {
+        notifyHostStatus("File System Access API unavailable in this browser");
+        return;
+      }
+      let handle = null;
+      if (storedDirectoryHandle) {
+        try {
+          const options = { mode: "readwrite" };
+          let permission = await storedDirectoryHandle.queryPermission(options);
+          if (permission === "prompt") permission = await storedDirectoryHandle.requestPermission(options);
+          if (permission === "granted") handle = storedDirectoryHandle;
+        } catch {
+          handle = null;
+        }
+      }
+      if (!handle) {
+        handle = await window.showDirectoryPicker({ id: "loomis-project", mode: "readwrite" });
+      }
+      if (handle) await connectProjectDirectory(handle);
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        notifyHostStatus("Folder selection cancelled");
+        return;
+      }
+      console.error("[loomis] folder picker failed", error);
+      notifyHostStatus(`Folder picker failed: ${(error && error.message) || error}`);
+    }
+  }
+
+  async function tryReconnectStoredFolder() {
+    if (!ready) return;
+    storedDirectoryHandle = await loadStoredDirectoryHandle();
+    if (!storedDirectoryHandle) return;
+    try {
+      const permission = await storedDirectoryHandle.queryPermission({ mode: "readwrite" });
+      if (permission === "granted") {
+        await connectProjectDirectory(storedDirectoryHandle);
+      } else {
+        notifyHostStatus("Stored project folder ready — press Connect Folder to reconnect");
+      }
+    } catch {
+      storedDirectoryHandle = null;
+    }
+  }
+
+  async function readActiveProjectFile(relative) {
+    if (projectDirectoryHandle) {
+      try {
+        return await readDirectoryFile(projectDirectoryHandle, relative);
+      } catch {
+        return null;
+      }
+    }
+    if (!httpProjectBase) return null;
+    try {
+      const url = new URL(relative, httpProjectBase);
+      url.searchParams.set("t", String(Date.now()));
+      const response = await fetch(url, { cache: "no-store" });
+      if (!response.ok) return null;
+      return new Uint8Array(await response.arrayBuffer());
+    } catch {
+      return null;
+    }
+  }
+
+  async function startProjectWatchers() {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("hot") === "0") return;
+    let polling = false;
+    const poll = async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        for (const name of wasmScriptNames()) {
+          const relative = scriptRelativePaths.get(name);
+          if (!relative) continue;
+          const data = await readActiveProjectFile(relative);
+          if (!data) continue;
+          const previous = projectSnapshots.get(relative);
+          if (previous && bytesEqual(data, previous)) continue;
+          if (reloadWasmScript(name, decoder.decode(data))) {
+            console.info(`[loomis] hot reloaded script ${relative}`);
+          } else {
+            console.warn(`[loomis] script ${name} reload failed; keeping previous context`);
+          }
+          projectSnapshots.set(relative, data);
+        }
+        for (const entry of projectModelEntries || []) {
+          const data = await readActiveProjectFile(entry.path);
+          if (!data) continue;
+          const previous = projectSnapshots.get(entry.path);
+          if (previous && bytesEqual(data, previous)) continue;
+          if (reloadWasmModel(entry.name, data)) {
+            console.info(`[loomis] hot reloaded model definition ${entry.path}`);
+          }
+          projectSnapshots.set(entry.path, data);
+        }
+        for (const entry of projectTextureEntries || []) {
+          const data = await readActiveProjectFile(entry.path);
+          if (!data) continue;
+          const previous = projectSnapshots.get(entry.path);
+          if (previous && bytesEqual(data, previous)) continue;
+          if (reloadWasmTexture(entry.path, data)) {
+            console.info(`[loomis] hot reloaded texture ${entry.path}`);
+          }
+          projectSnapshots.set(entry.path, data);
+        }
+        for (const entry of projectMeshEntries || []) {
+          const data = await readActiveProjectFile(entry.path);
+          if (!data) continue;
+          const previous = projectSnapshots.get(entry.path);
+          if (previous && bytesEqual(data, previous)) continue;
+          if (reloadWasmMesh(entry.path, data)) {
+            console.info(`[loomis] hot reloaded mesh ${entry.path}`);
+          }
+          projectSnapshots.set(entry.path, data);
+        }
+      } finally {
+        polling = false;
+      }
+      setTimeout(poll, 600);
+    };
+    setTimeout(poll, 600);
+  }
+
   function wasmScriptNames() {
     if (!wasm) return [];
     const count = wasm.loomis_script_count();
@@ -1459,124 +1866,6 @@
     return result !== 0;
   }
 
-  async function startTextureHotReload() {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("hot") === "0") return;
-    if ((!projectTextureEntries || projectTextureEntries.length === 0) && (!projectModelEntries || projectModelEntries.length === 0) && (!projectMeshEntries || projectMeshEntries.length === 0)) return;
-    const projectBase = params.get("projectBase") || "./project/";
-    const baseUrl = new URL(projectBase.endsWith("/") ? projectBase : `${projectBase}/`, window.location.href);
-    const watched = new Map();
-    for (const entry of projectTextureEntries) {
-      watched.set(entry.path, new Uint8Array(entry.bytes));
-    }
-    const watchedModels = new Map();
-    for (const entry of projectModelEntries || []) {
-      watchedModels.set(entry.name, { path: entry.path, bytes: new Uint8Array(entry.bytes) });
-    }
-    const watchedMeshes = new Map();
-    for (const entry of projectMeshEntries || []) {
-      watchedMeshes.set(entry.path, new Uint8Array(entry.bytes));
-    }
-    let polling = false;
-    const poll = async () => {
-      if (polling) return;
-      polling = true;
-      try {
-        for (const [relative, previous] of watched) {
-          try {
-            const url = new URL(relative, baseUrl);
-            url.searchParams.set("t", String(Date.now()));
-            const response = await fetch(url, { cache: "no-store" });
-            if (!response.ok) continue;
-            const bytes = new Uint8Array(await response.arrayBuffer());
-            if (bytesEqual(bytes, previous)) continue;
-            if (reloadWasmTexture(relative, bytes)) {
-              watched.set(relative, bytes);
-              console.info(`[loomis] hot reloaded texture ${relative}`);
-            }
-          } catch {}
-        }
-        for (const [name, entry] of watchedModels) {
-          try {
-            const url = new URL(entry.path, baseUrl);
-            url.searchParams.set("t", String(Date.now()));
-            const response = await fetch(url, { cache: "no-store" });
-            if (!response.ok) continue;
-            const bytes = new Uint8Array(await response.arrayBuffer());
-            if (bytesEqual(bytes, entry.bytes)) continue;
-            if (reloadWasmModel(name, bytes)) {
-              entry.bytes = bytes;
-              console.info(`[loomis] hot reloaded model definition ${entry.path}`);
-            }
-          } catch {}
-        }
-        for (const [relative, previous] of watchedMeshes) {
-          try {
-            const url = new URL(relative, baseUrl);
-            url.searchParams.set("t", String(Date.now()));
-            const response = await fetch(url, { cache: "no-store" });
-            if (!response.ok) continue;
-            const bytes = new Uint8Array(await response.arrayBuffer());
-            if (bytesEqual(bytes, previous)) continue;
-            if (reloadWasmMesh(relative, bytes)) {
-              watchedMeshes.set(relative, bytes);
-              console.info(`[loomis] hot reloaded mesh ${relative}`);
-            }
-          } catch {}
-        }
-      } finally {
-        polling = false;
-      }
-      setTimeout(poll, 700);
-    };
-    setTimeout(poll, 700);
-  }
-
-  async function startScriptHotReload() {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("hot") === "0") return;
-    const projectBase = params.get("projectBase") || "./project/";
-    const baseUrl = new URL(projectBase.endsWith("/") ? projectBase : `${projectBase}/`, window.location.href);
-    const fetchSource = async (name) => {
-      const relative = scriptRelativePaths.get(name);
-      if (!relative) return null;
-      try {
-        const url = new URL(relative, baseUrl);
-        url.searchParams.set("t", String(Date.now()));
-        const response = await fetch(url, { cache: "no-store" });
-        if (!response.ok) return null;
-        return await response.text();
-      } catch {
-        return null;
-      }
-    };
-    const watched = new Map();
-    for (const name of wasmScriptNames()) {
-      const source = await fetchSource(name);
-      if (source !== null) watched.set(name, source);
-    }
-    if (watched.size === 0) return;
-    let polling = false;
-    const poll = async () => {
-      if (polling) return;
-      polling = true;
-      try {
-        for (const [name, previousSource] of watched) {
-          const source = await fetchSource(name);
-          if (source === null || source.length === 0 || source === previousSource) continue;
-          const ok = reloadWasmScript(name, source);
-          watched.set(name, source);
-          if (ok) console.info(`[loomis] hot reloaded ${scriptRelativePaths.get(name) || name}`);
-          else console.warn(`[loomis] script ${name} reload failed; keeping previous context`);
-        }
-      } finally {
-        polling = false;
-      }
-      setTimeout(poll, 500);
-    };
-    setTimeout(poll, 500);
-  }
-
   async function start() {
     const { width, height } = cssSize();
     canvas.width = width;
@@ -1600,6 +1889,7 @@
 
     try {
       const projectBase = new URL("./project/", window.location.href);
+      httpProjectBase = projectBase;
       const [uiFactory, wasmResponse, fontResponse, manifestResponse] = await Promise.all([
         import("./editor_ui_web.mjs"),
         fetch("./loomis_editor.wasm"),
@@ -1668,6 +1958,7 @@
         meshEntries.push({ name: mesh.name, path: mesh.path, bytes, scale: mesh.scale, fit: mesh.fit });
       }
       projectMeshEntries = meshEntries;
+      seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries);
 
       rml = await uiFactory.default({ canvas });
       const luauFactory = await import("./luau_web.mjs");
@@ -1782,8 +2073,8 @@
       const coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
       wasm.loomis_editor_set_coarse_pointer(coarse ? 1 : 0);
       canvas.focus();
-      startScriptHotReload();
-      startTextureHotReload();
+      startProjectWatchers();
+      void tryReconnectStoredFolder();
       requestFrame();
     } catch (error) {
       fatal(error instanceof Error ? error.stack || error.message : String(error));
@@ -1798,6 +2089,12 @@
   window.__loomisEditor = {
     get frames() {
       return frames;
+    },
+    get supportsDirectoryPicker() {
+      return "showDirectoryPicker" in window && Boolean(window.isSecureContext);
+    },
+    connectDirectoryHandle(handle) {
+      return connectProjectDirectory(handle);
     },
     rect(id) {
       if (!ready || !rml) return null;
@@ -1879,6 +2176,7 @@
         selectedModelWidth: wasm.loomis_editor_debug_selected_model_width(),
         selectedModelOverrides: wasm.loomis_editor_debug_selected_model_override_count(),
         selectedModelRemoved: wasm.loomis_editor_debug_selected_model_removed() !== 0,
+        folder: projectDirectoryName,
       };
     },
     gizmoArm(axis) {

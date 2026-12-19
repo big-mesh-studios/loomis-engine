@@ -213,6 +213,10 @@ pub const ProjectSession = struct {
         self.manifest_dirty = true;
     }
 
+    pub fn markManifestClean(self: *ProjectSession) void {
+        self.manifest_dirty = false;
+    }
+
     pub fn dirtySceneCount(self: *const ProjectSession) usize {
         var count: usize = 0;
         for (self.scenes.items) |entry| {
