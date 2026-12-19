@@ -1,0 +1,64 @@
+# Loomis
+
+Loomis is a Zig game engine for 2D and 3D games, with a tree-and-parameters editor over an
+ECS runtime. The architecture and delivery plan are in [`docs/PLAN.md`](docs/PLAN.md).
+
+The repository is at the foundation stage. It currently contains the first part of the core
+runtime (persistent IDs, a schema-backed deterministic ECS, deferred commands, resources, and
+ordered schedules) and the Phase 0 platform spike: one canvas-only UI app running through both
+WebGL2 in the browser and SDL3 + OpenGL on native Linux. The engine renderer and editor proper
+have not been started yet.
+
+## Toolchain
+
+The project pins **Zig 0.17.1**. `build.zig.zon` records the minimum version. The engine core
+has no external package dependencies, so no package fetch is needed for the current tests.
+
+```sh
+zig version        # expect 0.17.1
+zig build test
+zig build web      # Phase 0 WebGL2 spike -> zig-out/web
+```
+
+The native Phase 0 spike additionally needs SDL3 3.4.x and an OpenGL 3.3 driver:
+
+```sh
+zig build native -Dsdl3-prefix=/path/to/sdl3
+```
+
+See [`spikes/platform/README.md`](spikes/platform/README.md) for running both hosts and the
+optional browser interaction smoke test.
+
+On this machine the pinned toolchain was installed outside the repository at
+`/tmp/opencode/toolchains/zig/zig`; use that path in place of `zig` if it is not on `PATH`.
+
+## Current layout
+
+- `src/core/id.zig` — persistent 128-bit IDs, hex encoding, namespaced derivation.
+- `src/ecs/entity.zig` — runtime entity handles with generations.
+- `src/ecs/component.zig` — component IDs, schema metadata, and the plain-data rule.
+- `src/ecs/resource.zig` — world-level plain-data singletons with change timestamps.
+- `src/ecs/world.zig` — sparse-set storage, change ticks, queries, lifecycle, and resources.
+- `src/ecs/commands.zig` — deferred spawn/despawn/set/remove over reserved entities.
+- `src/ecs/schedule.zig` — deterministic, explicitly ordered system execution.
+- `src/loomis.zig` — public module surface.
+- `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.
+- `docs/PLAN.md` — agreed architecture and phased gates.
+- `docs/adr/` — decisions that affect formats or public contracts.
+- `docs/measurements/` — Phase 0 footprint and spike measurements.
+
+## Core rules already in code
+
+- Authored data uses persistent `Id` values. Runtime `Entity` handles are never saved.
+- Components are registered plain data. Use resources, assets, or handles for owned
+  allocations so copying and snapshotting remain deterministic.
+- `set` and `getMut` mark a component changed at the current world tick. `get` does not.
+- Queries are read-only and pick the smallest selected column as their driver. Structural
+  changes go through `Commands`; spawned entities are reserved immediately and become visible
+  only when the buffer is applied at a safe point. A buffer dropped without applying releases
+  its reservations.
+- A schedule runs systems in registration order. Named `after` dependencies must already be
+  registered, so moving code cannot silently change ordering.
+- Resources are the world-level place for clocks, input snapshots, and owned state. They use
+  the same plain-data rule as components.
+- IDs derived for model slots use semantic names, never list positions.

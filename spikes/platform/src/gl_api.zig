@@ -1,0 +1,168 @@
+//! Semantic GL operations required by the Phase 0 renderer.
+//!
+//! On wasm these are imports supplied by web/host.js. On native they are exported wrappers
+//! around function pointers loaded through SDL_GL_GetProcAddress. Keeping GL enums and state
+//! details inside the backends lets the shared renderer stay target-agnostic.
+
+pub const ShaderKind = enum(u32) {
+    vertex = 0,
+    fragment = 1,
+};
+
+extern fn loomis_gl_clear(r: f32, g: f32, b: f32, a: f32) void;
+extern fn loomis_gl_viewport(width: i32, height: i32) void;
+
+extern fn loomis_gl_create_shader(kind: ShaderKind) u32;
+extern fn loomis_gl_shader_source(shader: u32, source: [*]const u8, len: usize) void;
+extern fn loomis_gl_compile_shader(shader: u32) void;
+extern fn loomis_gl_shader_compiled(shader: u32) u32;
+
+extern fn loomis_gl_create_program() u32;
+extern fn loomis_gl_attach_shader(program: u32, shader: u32) void;
+extern fn loomis_gl_link_program(program: u32) void;
+extern fn loomis_gl_program_linked(program: u32) u32;
+extern fn loomis_gl_use_program(program: u32) void;
+extern fn loomis_gl_get_uniform(program: u32, name: [*]const u8, len: usize) i32;
+extern fn loomis_gl_uniform_1i(location: i32, value: i32) void;
+extern fn loomis_gl_uniform_2f(location: i32, x: f32, y: f32) void;
+
+extern fn loomis_gl_create_vertex_array() u32;
+extern fn loomis_gl_bind_vertex_array(vertex_array: u32) void;
+extern fn loomis_gl_create_buffer() u32;
+extern fn loomis_gl_bind_array_buffer(buffer: u32) void;
+extern fn loomis_gl_upload_array_buffer(data: [*]const u8, len: usize) void;
+extern fn loomis_gl_enable_attribute(index: u32) void;
+extern fn loomis_gl_set_attribute(
+    index: u32,
+    component_count: i32,
+    stride_bytes: i32,
+    offset_bytes: usize,
+) void;
+
+extern fn loomis_gl_create_texture() u32;
+extern fn loomis_gl_bind_texture_2d(texture: u32) void;
+extern fn loomis_gl_upload_rgba_texture(width: i32, height: i32, pixels: [*]const u8) void;
+extern fn loomis_gl_texture_nearest_clamp() void;
+extern fn loomis_gl_active_texture_zero() void;
+
+extern fn loomis_gl_enable_blend() void;
+extern fn loomis_gl_draw_triangles(first: i32, count: i32) void;
+
+pub fn clear(r: f32, g: f32, b: f32, a: f32) void {
+    loomis_gl_clear(r, g, b, a);
+}
+
+pub fn viewport(width: i32, height: i32) void {
+    loomis_gl_viewport(width, height);
+}
+
+pub fn createShader(kind: ShaderKind) u32 {
+    return loomis_gl_create_shader(kind);
+}
+
+pub fn shaderSource(shader: u32, source: []const u8) void {
+    loomis_gl_shader_source(shader, source.ptr, source.len);
+}
+
+pub fn compileShader(shader: u32) void {
+    loomis_gl_compile_shader(shader);
+}
+
+pub fn shaderCompiled(shader: u32) bool {
+    return loomis_gl_shader_compiled(shader) != 0;
+}
+
+pub fn createProgram() u32 {
+    return loomis_gl_create_program();
+}
+
+pub fn attachShader(program: u32, shader: u32) void {
+    loomis_gl_attach_shader(program, shader);
+}
+
+pub fn linkProgram(program: u32) void {
+    loomis_gl_link_program(program);
+}
+
+pub fn programLinked(program: u32) bool {
+    return loomis_gl_program_linked(program) != 0;
+}
+
+pub fn useProgram(program: u32) void {
+    loomis_gl_use_program(program);
+}
+
+pub fn getUniform(program: u32, name: []const u8) i32 {
+    return loomis_gl_get_uniform(program, name.ptr, name.len);
+}
+
+pub fn uniform1i(location: i32, value: i32) void {
+    loomis_gl_uniform_1i(location, value);
+}
+
+pub fn uniform2f(location: i32, x: f32, y: f32) void {
+    loomis_gl_uniform_2f(location, x, y);
+}
+
+pub fn createVertexArray() u32 {
+    return loomis_gl_create_vertex_array();
+}
+
+pub fn bindVertexArray(vertex_array: u32) void {
+    loomis_gl_bind_vertex_array(vertex_array);
+}
+
+pub fn createBuffer() u32 {
+    return loomis_gl_create_buffer();
+}
+
+pub fn bindArrayBuffer(buffer: u32) void {
+    loomis_gl_bind_array_buffer(buffer);
+}
+
+pub fn uploadArrayBuffer(data: []const u8) void {
+    loomis_gl_upload_array_buffer(data.ptr, data.len);
+}
+
+pub fn enableAttribute(index: u32) void {
+    loomis_gl_enable_attribute(index);
+}
+
+pub fn setAttribute(index: u32, component_count: i32, stride_bytes: i32, offset_bytes: usize) void {
+    loomis_gl_set_attribute(index, component_count, stride_bytes, offset_bytes);
+}
+
+pub fn createTexture() u32 {
+    return loomis_gl_create_texture();
+}
+
+pub fn bindTexture2d(texture: u32) void {
+    loomis_gl_bind_texture_2d(texture);
+}
+
+pub fn uploadRgbaTexture(width: i32, height: i32, pixels: [*]const u8) void {
+    loomis_gl_upload_rgba_texture(width, height, pixels);
+}
+
+pub fn textureNearestClamp() void {
+    loomis_gl_texture_nearest_clamp();
+}
+
+pub fn activeTextureZero() void {
+    loomis_gl_active_texture_zero();
+}
+
+pub fn enableBlend() void {
+    loomis_gl_enable_blend();
+}
+
+pub fn drawTriangles(first: i32, count: i32) void {
+    loomis_gl_draw_triangles(first, count);
+}
+
+/// Host logging import. The web backend writes to the console; native writes to stderr.
+extern fn loomis_log(ptr: [*]const u8, len: usize) void;
+
+pub fn log(comptime message: []const u8) void {
+    loomis_log(message.ptr, message.len);
+}

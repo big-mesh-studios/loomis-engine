@@ -1,0 +1,383 @@
+# Loomis engine plan
+
+Status: agreed working plan. This is a direction document and delivery checklist, not a
+promise of dates. Update it when a gate is met or a decision below is superseded by an ADR.
+
+## Confirmed assumptions
+
+- **WebGL2 works everywhere; modern native backends are accelerators.** The first renderer
+  targets the common subset available through WebGL2 and desktop OpenGL/GLES. Vulkan, Metal,
+  and D3D12 class backends come before a production 1.0 release.
+- **No DOM UI permits a nonvisual browser host.** A small JavaScript shim supplies the canvas,
+  WebGL2 context, events, files, clipboard, storage, workers, and audio. It does not draw
+  widgets. A hidden input may be used where browser IME requires one.
+- **Mesh-only 3D needs automatic slicing later.** Large meshes should eventually be split into
+  spatially bounded render chunks so culling, uploads, and LOD behave more like voxel/SDF
+  chunks. This is a later rendering optimisation, not a requirement for the geometry
+  interfaces or the first mesh renderer.
+
+## What the reference projects contribute
+
+The references are sources of working ideas, not architectures to port.
+
+- `online-quote-beta/apps/online-quote` stores model edits as sparse component changes keyed
+  by stable model-node paths and reapplies them over a regenerated parametric tree. Its
+  reactive layer delivers updates; the override semantics do not depend on reactivity.
+  Loomis keeps the stable-address and override model and starts with explicit invalidation and
+  ECS change ticks.
+- `big-mesh-studios/apps/voxelscape` and `.../spacescape` both render through WebGL2 and
+  produce voxel/SDF geometry as chunks before the render pass. Useful patterns are bounded
+  uploads, cancellation, worker jobs, padding between chunks, Surface Nets, and optional
+  Dual Contouring/QEF for sharp SDF features. The TypeScript/Three.js structure does not
+  carry over.
+- `spacescape`'s Luau integration places the VM behind a command bridge, schedules
+  coroutines within host-owned budgets, and pins one VM version. Loomis uses the same
+  boundary.
+
+## The central design: three layers
+
+The scene tree a user edits and the ECS world a game runs are separate representations.
+
+```text
+Project document                         Runtime
+────────────────                         ───────
+Scene nodes, model instances,     expand     Runtime ECS world
+stable IDs, parameter values  ────────────▶  entities + components
+definition references, overrides             │
+                                             ▼
+                                       Game systems + Luau
+                                             │
+                                             ▼
+                                       Render extraction
+                                             │
+                              ┌──────────────┴──────────────┐
+                              ▼                             ▼
+                       2D render domain              3D render domain
+                       Camera2D + layers             Camera3D + layers
+                              │                             │
+                              └─────────── RHI ─────────────┘
+```
+
+1. **The project document is authoritative for authored state.** It contains scene nodes,
+   model definitions, instances, parameter values, overrides, scripts, and asset references.
+   It uses persistent IDs and the same component schemas as runtime, but it is not an ECS
+   world.
+2. **Expansion produces a resolved scene, then reconciles it into ECS.** Each resolved node
+   has a stable address and normally becomes one runtime entity with generated hierarchy and
+   components. The editor tree is a view of the document with resolved instances expanded.
+   Runtime `Parent`/`Children` relationships exist for systems; mutating a runtime entity does
+   not edit the document.
+3. **Play mode starts from a fresh runtime world.** Gameplay changes do not leak into the
+   authored scene. Play-in-editor runs a forked world and discards it on stop unless the user
+   explicitly applies something back.
+
+This prevents the usual conflict between a node tree and an ECS: the tree is an authoring
+interface; ECS ownership, queries, and scheduling belong to the live game.
+
+## Parametric model system
+
+A **model definition** owns parameters and semantically named child slots. A **model
+instance** references a definition, supplies parameter values, and owns an override tree.
+Plain scene nodes are edited directly. Instances generate resolved children, which may
+include nested instances.
+
+### Changes and overrides
+
+- Parameter changes regenerate the unmodified result first.
+- Overrides are applied afterward by stable target address: child slot, nested instance,
+  component, and field.
+- Values are generally **absolute overrides**, not deltas. Regenerating a wall with a new
+  width does not alter an overridden window material or local transform unless that field is
+  explicitly designed as an offset.
+- A parent change never erases overrides. If a target disappears or changes type, the
+  override remains stored but inactive, with a diagnostic and ways to remove or rebind it.
+- Children added to an instance are stored outside the generated tree and anchored to a slot,
+  so regeneration does not absorb or discard them.
+- **Bake/explode** replaces an instance with concrete editable nodes. **Edit definition**
+  changes the shared definition and affects instances that have not overridden that detail.
+  These are visibly different modes.
+- Generated identities come from stable semantic keys, never array indices or hashes of
+  generated geometry. Repeated children such as studs use a stable role/coordinate key so
+  insertion does not rename following children.
+
+### Invalidation and reconciliation
+
+ECS change events cannot drive expansion because affected entities do not exist yet.
+Generators have a dependency graph keyed by parameter inputs, definition versions, override
+changes, and edit layers. Unchanged subtrees reuse cached output. Changed output is compared
+structurally by stable address and reconciled into ECS. This is memoized evaluation with
+explicit invalidation, not a reactive framework. ECS change ticks remain available for
+gameplay and editor views later.
+
+Geometry requests are versioned and asynchronous. A scene commit can publish a new node
+immediately; jobs for superseded versions are cancelled and stale geometry is never
+displayed. Material or transform overrides do not trigger remeshing; geometry-affecting
+inputs do.
+
+### Component and domain edits
+
+Component overrides handle custom doors, materials, transforms, and similar node-level
+changes. Landscapes, voxels, tiles, and SDFs also need **sparse edits in the generator's
+input domain**: height offsets, painted tiles, added/removed voxels, carving operations, or
+extra SDF boolean operations. These are not edits to the resulting mesh. A noise parameter
+can change the terrain while a carved tunnel or flattened building pad stays anchored.
+
+Each domain edit declares whether it is anchored in object-local space or world space.
+
+## Runtime ECS
+
+The ECS is Bevy-like in capabilities, not necessarily storage implementation.
+
+- Generational entity handles and registered component schemas.
+- Dynamic component addition/removal through commands at safe points.
+- Ordered schedules with explicit system ordering; fixed-step simulation is separate from
+  rendering.
+- Per-component change ticks, added/changed/removed queries, and buffered events.
+- Hierarchy/relations and typed resources.
+- Runtime reflection for serialization, the inspector, and generated Luau bindings.
+
+Start with dynamic component storage behind a typed Zig API and benchmark before committing
+to archetypes. Editor and scripted components are numerous and change shape frequently.
+Parallel system execution comes later. A deterministic single-threaded schedule first is
+easier to test and is the only option available on the web without extra requirements.
+
+## Rendering, 2D, and 3D
+
+The first native backend exposes the WebGL2-compatible subset through desktop
+OpenGL/GLES. Core features avoid compute, storage buffers, and bindless resources. Those
+become capabilities of advanced backends later.
+
+A small RHI owns command buffers, resources, pipeline state, targets, and frame submission.
+Above it:
+
+- Batched 2D sprites, text, and tilemaps.
+- A 3D mesh path for static/dynamic meshes and instances.
+- Cameras as components with projection, viewport, target, clear behaviour, render order,
+  and layer mask.
+- Render targets for minimaps, previews, and split views.
+
+**2D and 3D are separate render domains.** 2D uses `Transform2D`; 3D is right-handed, Y-up
+`Transform3D` with metres as the base unit. A `Camera2D` selects 2D layers and a `Camera3D`
+selects 3D layers. Sprites in a 3D world use a separate 3D sprite/billboard component.
+
+Choosing the active camera is a viewport/runtime setting, not an operation that deletes or
+hides other nodes. Objects outside a camera's layers still exist and simulate. The editor
+can select a scene camera or use its own free camera. Several cameras can draw to different
+viewports or targets.
+
+Tilemaps, voxel volumes, SDF solids, and ordinary meshes converge as **geometry chunks
+submitted to the renderer**. Only their generators differ.
+
+### Mesh auto-slicing (later pass)
+
+Mesh-only objects should not render all their geometry as one unbounded unit. A later
+geometry-processing pass can split a mesh into chunks along a spatial grid, deduplicating
+vertices on chunk boundaries and retaining the original mesh as the authoring/collision
+source. It should reuse the same chunk submission, bounds, cancellation, and upload-budget
+mechanisms as voxel/SDF chunks. Trigger thresholds, chunk shape, skinned meshes, and handling
+of meshes that move as rigid bodies need their own design and benchmarks. Do not block the
+first mesh renderer or the chunk interface on this.
+
+### Voxels and SDFs
+
+- Voxel worlds are chunked volume data plus sparse edit layers, never entities per voxel.
+  Meshing uses face culling/greedy merging, lighting/AO, chunk padding, and LOD.
+- SDFs are chunked fields built from primitives and CSG operations plus edit operations.
+  The baseline converts them to meshes, initially with Surface Nets and Dual Contouring/QEF
+  where sharp edges matter. Fullscreen raymarching can be an optional effect later.
+- Generation and meshing use a job interface with native threads and a cooperative
+  main-thread fallback on the web. Web Workers and shared memory are optimisations, not
+  requirements.
+- Collision queries operate on voxel/SDF data directly, not on the display mesh.
+- Chunk coordinates and world positions use wide integers/double precision on the CPU.
+  Rendering uses camera-relative transforms so float32 GPUs remain usable far from origin.
+
+## Luau
+
+Luau scripts are written by the project's own users, not run as third-party code. They are
+**trusted project code**, so the engine does not need the strict sandbox that a service
+running untrusted scripts would require. We should trade those security boundaries for
+performance and a direct authoring API.
+
+- Bind the Luau C API directly to typed Zig functions and lightweight userdata/handles.
+  Components and engine values cross the boundary without JSON, per-call serialization, or
+  snapshot copies. Entity handles retain generation checks.
+- Scripts run on the world thread at defined points in the schedule and may mutate the world
+  through the engine API. Structural changes still need defined safe points so iteration and
+  ownership remain valid; this is a correctness rule, not a security boundary.
+- Coroutines are resumed by the host scheduler. Keep instruction/time and memory budgets as
+  optional diagnostics and editor safeguards against accidental runaway loops, not as a
+  hostile-code containment mechanism. File access and OS-facing editor APIs can be exposed
+  where useful; access to filesystem or process facilities is not treated as a privilege
+  escalation.
+- Component/API definitions used by the inspector and serializer also generate Luau
+  documentation and typings. Hot reload replaces script state in the editor while preserving
+  entity identity. The Luau analyzer is a separate editor-only artifact, never required by a
+  shipped game.
+
+Official Luau is pinned and adapted directly. An early spike must prove native and browser
+execution and measure the direct-binding path. For wasm, the preferred shape is an
+in-process Luau VM compiled with the engine so calls stay direct. If the C++ runtime cannot
+link cleanly into the Zig wasm module, a separately compiled pinned Luau wasm module is the
+fallback; the binding should still pass typed values and handles directly through linear
+memory rather than JSON strings.
+
+## Editor and no-DOM UI
+
+The editor and game UI use the same renderer on desktop and web. A thin platform layer
+handles windows natively. On the web, a small JavaScript host supplies canvas, WebGL2,
+input, resizing, files, clipboard, storage, audio, and workers.
+
+The editor is command-driven so undo/redo and panel synchronization do not depend on widget
+state. Core views:
+
+- Project/assets, scene tree, viewport, inspector, console, history, script editor.
+- Clear separation between a **definition tree** and an **instance tree**.
+- Resolved values alongside override badges; direct viewport edits create overrides.
+- Camera creation, selection, preview, layers, and drag/drop into the scene.
+- A "play here" launch that creates the separate runtime world.
+
+Do not write a general-purpose UI toolkit first. Evaluate **dvui** (Zig 0.17, SDL3, web,
+docking) behind a Loomis UI facade. Adopt base widgets if RHI and input integration work on
+both targets; keep tree views, inspectors, docking policy, gizmos, and the code editor as
+editor-owned controls. A custom draw-list renderer remains the fallback.
+
+Canvas text needs careful selection, clipboard, and browser IME handling. Screen-reader
+accessibility needs an optional semantic bridge later. Both are real editor work.
+
+## Build, assets, and disk usage
+
+Pin **Zig 0.17.1** and upgrade deliberately. Zig is pre-1.0 and its build API changes
+substantially between releases; core engine code should depend mainly on the standard
+library and Loomis abstractions. External Zig packages, C libraries, and UI code stay behind
+adapters.
+
+- Native windowing/input: SDL3 first.
+- C/C++ dependencies: pinned and built with the Zig toolchain where practical. No Cargo or
+  Node toolchain in the normal engine build. Luau and the wasm host are the spikes to
+  validate.
+- Source assets use persistent IDs and meta sidecars. Imported data is content-addressed and
+  cached separately from Zig's build cache.
+- Native games load a cooked pack. Web games load the same data through streamed fetches.
+  Scripts are compiled, textures/materials target-specific, and caches are never committed.
+- CI records clean cache size, incremental rebuild cost, binary size, and web pack size.
+  Budgets come from initial measurements and then become regression gates.
+
+## Delivery order
+
+Gates, not calendar estimates. This is a multi-year project for a small team; phases 2, 3,
+and 5 are the largest.
+
+### Phase 0 — De-risk and establish the baseline
+
+Pin Zig, establish modules and CI, and build small spikes: one native/WebGL2 canvas app
+sharing most code, a no-DOM UI panel with real text input, a Luau native/browser coroutine
+test using the direct binding path, and disk-footprint measurements of toolchain and
+dependencies. Record ADRs for RHI baseline, UI approach, scripting host, and wasm toolchain.
+
+Progress (2026-12-19): Zig 0.17.1 is pinned; the shared no-DOM UI app runs through WebGL2 and
+SDL3 + OpenGL 3.3; basic ASCII text entry, caret editing, hit testing, and layout work on
+both hosts; ADR 0003 records the in-house RHI decision; footprint and build measurements are
+in `docs/measurements/2026-12-19-phase0-platform.md`. Still open for this phase: the Luau
+native/browser direct-binding spike, the dvui/UI-toolkit evaluation behind a Loomis facade,
+and automated input coverage on the native host.
+
+**Gate:** the same minimal app runs natively and in a browser, and expensive unknowns have
+measured answers.
+
+### Phase 1 — Core runtime and schemas
+
+Math, IDs, component registry/reflection, ECS storage, commands, schedules, change ticks,
+events, hierarchy, serialization/versioning, snapshotting, and undoable document commands.
+
+**Gate:** deterministic replay, snapshot round trips, and changed-component queries pass;
+ECS iteration has a benchmark baseline.
+
+### Phase 2 — Parametric documents and reconciliation
+
+Model definitions, instances, stable addresses, parameter evaluation, override replay,
+orphan diagnostics, added children, bake, incremental output-to-ECS reconciliation, and
+the sparse-edit contract. Build a diagnostic harness rather than the full editor.
+
+**Gate:** changing shed width or roof pitch preserves a customized door and nested instance;
+a terrain noise change preserves a carved tunnel and flattened pad; nested instances,
+deletion, and undo work. Incremental expansion must equal a cold rebuild for the same
+document.
+
+### Phase 3 — First running world
+
+RHI and initial GL/WebGL2 backend, 2D sprite/tile renderer, basic 3D mesh renderer, cameras
+and layers, input, minimal audio, asset loading, cooked runtime packs, and Luau-free sample
+logic.
+
+**Gate:** a small tile game and walkable 3D scene run on desktop and in the browser, with 2D
+and 3D cameras coexisting and selectable.
+
+### Phase 4 — Luau gameplay runtime
+
+Direct typed bindings, world mutation at defined schedule points, generated bindings,
+coroutine scheduling, optional runaway-loop guards, errors, hot reload, and browser/native
+parity.
+
+**Gate:** sample game logic runs in Luau through the direct bindings without JSON; accidental
+runaway loops can be interrupted; fixed-step results repeat and match across targets for the
+supported feature set.
+
+### Phase 5 — Editor MVP
+
+Both editor targets, docking/panels, scene and definition trees, inspector with resolved and
+overridden states, viewport picking/gizmos, override creation, camera management, undo/redo,
+save/load, play-in-editor, basic Luau editor, and generated API information.
+
+**Gate:** a user can build, customize, save, and run the shed and tile scenes without
+editing files by hand.
+
+### Phase 6 — World geometry
+
+Chunk/job layer, tilemaps, voxel volumes and terrain edits, SDF primitives/CSG and edits,
+Surface Nets, optional sharp-edge meshing, chunk padding/seams, streaming, LOD, cancellation,
+upload budgets, and the wasm fallback scheduler.
+
+**Gate:** representative voxel and SDF scenes from the references run, remain editable
+while procedural parameters change, and meet measured frame/load budgets on both targets.
+
+### Phase 7 — Production pipeline and platform hardening
+
+Full asset import and incremental cooking, glTF/textures/fonts/audio, streaming packs, the
+modern native GPU backend, stronger lighting/materials, collision and character queries,
+basic animation, profiling tools, and migration/versioning rules. Mesh auto-slicing can be
+added here once mesh rendering workloads justify it.
+
+**Gate:** projects cook and package reproducibly; a modern native backend and WebGL2 web
+target run the same content; compatibility tests cover released file formats.
+
+### Phase 8 — 1.0
+
+Complete two substantial sample games: one 2D tile-based and one 3D using mesh plus
+voxel/SDF content. Fix API and file-format issues revealed by building them, then document
+and freeze extension surfaces.
+
+**Gate:** both games ship from the editor without engine-side patches, and supported
+format, scripting, and plugin contracts are clear.
+
+## Cross-cutting work
+
+- Deterministic and incremental-equals-cold tests.
+- Image tests across native and browser rendering.
+- Malformed-file tests and tests for accidental script failures or runaway loops.
+- Footprint measurements and performance benchmarks.
+- Short architecture records for decisions affecting file formats or public APIs.
+- The plan is updated when a gate is met.
+
+## Deliberate first-release non-goals
+
+- A full visual scripting graph. Luau is the scripting language; model definitions are
+  tree/parameter driven.
+- A general rigid-body physics engine initially. Collision queries, character controllers,
+  voxel/SDF queries, and mesh queries come first.
+- Compute-based voxel meshing or GI, primary ray-marched SDF rendering, or bindless-class
+  rendering while WebGL2 is the baseline.
+- Mobile, consoles, multiplayer/networking, and third-party scripting languages.
+- Full DOM-rendered accessibility in the browser editor; an optional bridge comes later.
+- Mesh auto-slicing in the first renderer; design it once chunked mesh rendering has real
+  workloads to measure.

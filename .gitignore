@@ -1,0 +1,8 @@
+.zig-cache/
+.zig-cache-local/
+zig-out/
+.tools/
+.cache/
+dist/
+*.log
+.DS_Store

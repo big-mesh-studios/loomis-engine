@@ -1,0 +1,333 @@
+// Browser host for the Phase 0 spike.
+//
+// This file supplies only platform services: WebGL2 calls, canvas sizing, events, and logging.
+// UI layout, hit testing, text editing, shaders, vertex generation, and drawing decisions all
+// live in the Zig wasm module. There is no DOM widget layer and no frameworks.
+
+(() => {
+  "use strict";
+
+  const canvas = document.getElementById("canvas");
+  const status = document.getElementById("status");
+  const decoder = new TextDecoder();
+
+  let gl = null;
+  let wasm = null;
+  let memory = null;
+
+  // WebGL objects are JavaScript objects, but wasm sees only u32/i32. GL object handles
+  // therefore cross the boundary as integer IDs into these tables.
+  const shaders = new Map();
+  const programs = new Map();
+  const vertexArrays = new Map();
+  const buffers = new Map();
+  const textures = new Map();
+  const uniformLocations = new Map();
+  let nextHandle = 1;
+
+  function own(table, object) {
+    const handle = nextHandle++;
+    table.set(handle, object);
+    return handle;
+  }
+
+  function get(table, handle, kind) {
+    const object = table.get(handle);
+    if (!object) throw new TypeError(`${kind} handle ${handle} is not valid`);
+    return object;
+  }
+
+  function fatal(message) {
+    status.textContent = message;
+    console.error(message);
+  }
+
+  function bytes(pointer, length) {
+    return new Uint8Array(memory.buffer, pointer, length);
+  }
+
+  function shaderLog(shader) {
+    return gl.getShaderInfoLog(shader) || "(no shader info log)";
+  }
+
+  function programLog(program) {
+    return gl.getProgramInfoLog(program) || "(no program info log)";
+  }
+
+  // Imported by gl_api.zig. Names match its `loomis_gl_*` extern declarations.
+  const imports = {
+    loomis_log(pointer, length) {
+      const message = decoder.decode(bytes(pointer, length));
+      fatal(message);
+    },
+
+    loomis_gl_clear(r, g, b, a) {
+      gl.clearColor(r, g, b, a);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    },
+
+    loomis_gl_viewport(width, height) {
+      gl.viewport(0, 0, width, height);
+    },
+
+    loomis_gl_create_shader(kind) {
+      const shader = gl.createShader(kind === 0 ? gl.VERTEX_SHADER : gl.FRAGMENT_SHADER);
+      if (!shader) throw new Error(`could not create shader for kind ${kind}`);
+      return own(shaders, shader);
+    },
+
+    loomis_gl_shader_source(handle, pointer, length) {
+      gl.shaderSource(get(shaders, handle, "shader"), decoder.decode(bytes(pointer, length)));
+    },
+
+    loomis_gl_compile_shader(handle) {
+      gl.compileShader(get(shaders, handle, "shader"));
+    },
+
+    loomis_gl_shader_compiled(handle) {
+      const shader = get(shaders, handle, "shader");
+      const ok = gl.getShaderParameter(shader, gl.COMPILE_STATUS);
+      if (!ok) console.error(shaderLog(shader));
+      return ok ? 1 : 0;
+    },
+
+    loomis_gl_create_program() {
+      const program = gl.createProgram();
+      if (!program) throw new Error("could not create shader program");
+      return own(programs, program);
+    },
+
+    loomis_gl_attach_shader(programHandle, shaderHandle) {
+      gl.attachShader(
+        get(programs, programHandle, "program"),
+        get(shaders, shaderHandle, "shader"),
+      );
+    },
+
+    loomis_gl_link_program(handle) {
+      gl.linkProgram(get(programs, handle, "program"));
+    },
+
+    loomis_gl_program_linked(handle) {
+      const program = get(programs, handle, "program");
+      const ok = gl.getProgramParameter(program, gl.LINK_STATUS);
+      if (!ok) console.error(programLog(program));
+      return ok ? 1 : 0;
+    },
+
+    loomis_gl_use_program(handle) {
+      gl.useProgram(get(programs, handle, "program"));
+    },
+
+    loomis_gl_get_uniform(programHandle, pointer, length) {
+      const program = get(programs, programHandle, "program");
+      const location = gl.getUniformLocation(program, decoder.decode(bytes(pointer, length)));
+      return location === null ? -1 : own(uniformLocations, location);
+    },
+
+    loomis_gl_uniform_1i(locationHandle, value) {
+      gl.uniform1i(get(uniformLocations, locationHandle, "uniform"), value);
+    },
+
+    loomis_gl_uniform_2f(locationHandle, x, y) {
+      gl.uniform2f(get(uniformLocations, locationHandle, "uniform"), x, y);
+    },
+
+    loomis_gl_create_vertex_array() {
+      const vertexArray = gl.createVertexArray();
+      if (!vertexArray) throw new Error("could not create vertex array");
+      return own(vertexArrays, vertexArray);
+    },
+
+    loomis_gl_bind_vertex_array(handle) {
+      gl.bindVertexArray(get(vertexArrays, handle, "vertex array"));
+    },
+
+    loomis_gl_create_buffer() {
+      const buffer = gl.createBuffer();
+      if (!buffer) throw new Error("could not create buffer");
+      return own(buffers, buffer);
+    },
+
+    loomis_gl_bind_array_buffer(handle) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, get(buffers, handle, "buffer"));
+    },
+
+    loomis_gl_upload_array_buffer(pointer, length) {
+      gl.bufferData(gl.ARRAY_BUFFER, bytes(pointer, length), gl.DYNAMIC_DRAW);
+    },
+
+    loomis_gl_enable_attribute(index) {
+      gl.enableVertexAttribArray(index);
+    },
+
+    loomis_gl_set_attribute(index, componentCount, strideBytes, offsetBytes) {
+      gl.vertexAttribPointer(index, componentCount, gl.FLOAT, false, strideBytes, offsetBytes);
+    },
+
+    loomis_gl_create_texture() {
+      const texture = gl.createTexture();
+      if (!texture) throw new Error("could not create texture");
+      return own(textures, texture);
+    },
+
+    loomis_gl_bind_texture_2d(handle) {
+      gl.bindTexture(gl.TEXTURE_2D, get(textures, handle, "texture"));
+    },
+
+    loomis_gl_upload_rgba_texture(width, height, pointer) {
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        width,
+        height,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        bytes(pointer, width * height * 4),
+      );
+    },
+
+    loomis_gl_texture_nearest_clamp() {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    },
+
+    loomis_gl_active_texture_zero() {
+      gl.activeTexture(gl.TEXTURE0);
+    },
+
+    loomis_gl_enable_blend() {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    },
+
+    loomis_gl_draw_triangles(first, count) {
+      gl.drawArrays(gl.TRIANGLES, first, count);
+    },
+  };
+
+  function resize() {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = Math.max(1, Math.round(rect.width * dpr));
+    const height = Math.max(1, Math.round(rect.height * dpr));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+      if (wasm) wasm.loomis_resize(width, height);
+    }
+  }
+
+  function position(event) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((event.clientX - rect.left) / rect.width) * canvas.width,
+      y: ((event.clientY - rect.top) / rect.height) * canvas.height,
+    };
+  }
+
+  canvas.addEventListener("pointermove", (event) => {
+    if (!wasm) return;
+    const p = position(event);
+    wasm.loomis_pointer_move(p.x, p.y);
+  });
+
+  canvas.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || !wasm) return;
+    event.preventDefault();
+    canvas.focus();
+    const p = position(event);
+    wasm.loomis_pointer_down(p.x, p.y);
+  });
+
+  canvas.addEventListener("pointerup", (event) => {
+    if (event.button !== 0 || !wasm) return;
+    const p = position(event);
+    wasm.loomis_pointer_up(p.x, p.y);
+  });
+
+  canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+
+  const specialKeys = {
+    Backspace: 1,
+    ArrowLeft: 2,
+    ArrowRight: 3,
+    Enter: 4,
+    Escape: 5,
+  };
+
+  window.addEventListener("keydown", (event) => {
+    if (!wasm || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+
+    const special = specialKeys[event.key];
+    if (special !== undefined) {
+      event.preventDefault();
+      wasm.loomis_special_key(special);
+      return;
+    }
+
+    // Printable keys are taken directly from the key event. This is enough for the spike's
+    // ASCII field. IME composition and full Unicode input need a deliberate follow-up.
+    if (event.key.length === 1) {
+      event.preventDefault();
+      const codePoint = event.key.codePointAt(0);
+      if (codePoint !== undefined) wasm.loomis_char_input(codePoint);
+    }
+  });
+
+  window.addEventListener("paste", (event) => {
+    if (!wasm || !event.clipboardData) return;
+    const text = event.clipboardData.getData("text/plain");
+    if (!text) return;
+    event.preventDefault();
+    for (const character of text) {
+      const codePoint = character.codePointAt(0);
+      if (codePoint !== undefined) wasm.loomis_char_input(codePoint);
+    }
+  });
+
+  window.addEventListener("resize", resize);
+  if ("ResizeObserver" in window) new ResizeObserver(resize).observe(canvas);
+
+  function frame() {
+    if (wasm) wasm.loomis_frame();
+    requestAnimationFrame(frame);
+  }
+
+  async function start() {
+    resize();
+    gl = canvas.getContext("webgl2", {
+      alpha: false,
+      antialias: true,
+      depth: false,
+      stencil: false,
+      powerPreference: "high-performance",
+    });
+    if (!gl) {
+      fatal("WebGL2 is required but this browser did not provide a context.");
+      return;
+    }
+
+    try {
+      const response = await fetch("./loomis_phase0.wasm");
+      if (!response.ok) throw new Error(`wasm request failed: ${response.status}`);
+      const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {
+        env: imports,
+      });
+      wasm = instance.exports;
+      memory = wasm.memory;
+      if (!memory) throw new Error("wasm module did not export memory");
+      wasm.loomis_init(canvas.width, canvas.height);
+      canvas.focus();
+      requestAnimationFrame(frame);
+    } catch (error) {
+      fatal(error instanceof Error ? error.stack || error.message : String(error));
+    }
+  }
+
+  start();
+})();

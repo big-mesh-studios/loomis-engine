@@ -1,0 +1,91 @@
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    const loomis = b.addModule("loomis", .{
+        .root_source_file = b.path("src/loomis.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const tests = b.addTest(.{
+        .root_module = loomis,
+    });
+    const run_tests = b.addRunArtifact(tests);
+
+    const spike_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("spikes/platform/src/spike_tests.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const run_spike_tests = b.addRunArtifact(spike_tests);
+
+    const test_step = b.step("test", "Run the Loomis core and Phase 0 tests");
+    test_step.dependOn(&run_tests.step);
+    test_step.dependOn(&run_spike_tests.step);
+
+    // Browser host: a freestanding wasm module with no entry point. The checked-in JS host
+    // supplies WebGL2 and canvas input. Node is not part of this build.
+    const wasm_target = b.resolveTargetQuery(.{
+        .cpu_arch = .wasm32,
+        .os_tag = .freestanding,
+    });
+    const web_module = b.createModule(.{
+        .root_source_file = b.path("spikes/platform/src/main_web.zig"),
+        .target = wasm_target,
+        .optimize = .ReleaseSmall,
+    });
+    const web_exe = b.addExecutable(.{
+        .name = "loomis_phase0",
+        .root_module = web_module,
+    });
+    web_exe.entry = .disabled;
+    web_exe.export_memory = true;
+    web_exe.rdynamic = true;
+
+    const web_step = b.step("web", "Build the Phase 0 WebGL2 spike into zig-out/web");
+    web_step.dependOn(&b.addInstallFileWithDir(web_exe.getEmittedBin(), .prefix, "web/loomis_phase0.wasm").step);
+    web_step.dependOn(&b.addInstallFileWithDir(b.path("spikes/platform/web/index.html"), .prefix, "web/index.html").step);
+    web_step.dependOn(&b.addInstallFileWithDir(b.path("spikes/platform/web/host.js"), .prefix, "web/host.js").step);
+
+    // Native host: SDL3 provides the window, GL context, and input events. Point
+    // `-Dsdl3-prefix=` at an SDL3 install prefix containing include/ and lib/.
+    const native_step = b.step("native", "Build the Phase 0 SDL3 + OpenGL spike");
+    if (b.option([]const u8, "sdl3-prefix", "SDL3 install prefix containing include/ and lib/")) |prefix| {
+        const native_module = b.createModule(.{
+            .root_source_file = b.path("spikes/platform/src/main_native.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
+        native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
+        native_module.linkSystemLibrary("SDL3", .{});
+
+        // Zig 0.17 has no @cImport. Translate the small SDL3 header at build time and import
+        // the generated Zig module instead.
+        const sdl_translate = b.addTranslateC(.{
+            .root_source_file = b.path("spikes/platform/src/sdl3_bindings.h"),
+            .target = target,
+            .optimize = optimize,
+        });
+        sdl_translate.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "include" }) });
+        native_module.addImport("sdl3", sdl_translate.createModule());
+
+        const native_exe = b.addExecutable(.{
+            .name = "loomis_phase0_native",
+            .root_module = native_module,
+        });
+        const install_native = b.addInstallArtifact(native_exe, .{
+            .dest_dir = .{ .override = .prefix },
+        });
+        native_step.dependOn(&install_native.step);
+    } else {
+        native_step.dependOn(&b.addFail(
+            "the native spike needs an SDL3 prefix: zig build native -Dsdl3-prefix=/path/to/sdl3",
+        ).step);
+    }
+}

@@ -1,0 +1,30 @@
+//! Loomis engine public module.
+//!
+//! The core is deliberately independent of the windowing, rendering, asset, and scripting
+//! layers. Those layers consume this API rather than owning parallel scene representations.
+
+pub const core = @import("core/id.zig");
+pub const ecs = struct {
+    pub const Entity = @import("ecs/entity.zig").Entity;
+    pub const ResourceId = @import("ecs/resource.zig").ResourceId;
+    pub const ComponentId = @import("ecs/component.zig").ComponentId;
+    pub const ComponentMeta = @import("ecs/component.zig").ComponentMeta;
+    pub const World = @import("ecs/world.zig").World;
+    pub const QueryOptions = @import("ecs/world.zig").QueryOptions;
+    pub const Query = @import("ecs/world.zig").Query;
+    pub const Commands = @import("ecs/commands.zig").Commands;
+    pub const Schedule = @import("ecs/schedule.zig").Schedule;
+    pub const SystemFn = @import("ecs/schedule.zig").SystemFn;
+    pub const AddOptions = @import("ecs/schedule.zig").AddOptions;
+};
+pub const Id = @import("core/id.zig").Id;
+
+test {
+    _ = @import("core/id.zig");
+    _ = @import("ecs/entity.zig");
+    _ = @import("ecs/component.zig");
+    _ = @import("ecs/resource.zig");
+    _ = @import("ecs/world.zig");
+    _ = @import("ecs/commands.zig");
+    _ = @import("ecs/schedule.zig");
+}
