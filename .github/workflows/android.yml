@@ -62,16 +62,16 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            ~/.local/share/loomis-android/freetype/2.13.3
-            ~/.local/share/loomis-android/rmlui/6.3
-            ~/.local/share/loomis-android/luau/0.751
-          key: ${{ runner.os }}-loomis-android-deps-v1-ft2.13.3-rmlui6.3-luau0.751-${{ hashFiles('tools/build_android_deps.sh', '.github/workflows/android.yml') }}
+            ~/.local/share/loomis/android/freetype/2.13.3
+            ~/.local/share/loomis/android/rmlui/6.3
+            ~/.local/share/loomis/android/luau/0.751
+          key: ${{ runner.os }}-loomis-android-deps-v2-ft2.13.3-rmlui6.3-luau0.751-${{ hashFiles('tools/deps.env', 'tools/build_android_deps.sh', '.github/workflows/android.yml') }}
 
       - name: Build pinned Android editor dependencies
-        run: tools/build_android_deps.sh
+        run: ./bootstrap.sh android
 
       - name: Build Android editor APK
-        run: tools/build_android.sh
+        run: ./build.sh android
 
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4

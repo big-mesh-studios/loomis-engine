@@ -87,18 +87,16 @@ apps/animal-hospital/
 zig build animal-hospital-cook
 
 # Native
-zig build animal-hospital-native \
-  -Dsdl3-prefix=/tmp/opencode/deps/sdl3 \
-  -Dluau-prefix=$HOME/.local/share/luau/0.751
+./bootstrap.sh
+./build.sh animal-hospital-native
 ./zig-out/loomis_animal_hospital_native
 
 # Browser
-zig build animal-hospital-web \
-  -Demxx=$HOME/emsdk/upstream/emscripten/em++ \
-  -Dluau-prefix=$HOME/.local/share/luau/0.751 \
-  -Dluau-wasm-lib=$HOME/.local/share/luau/0.751-wasm/lib
+./bootstrap.sh web
+./build.sh animal-hospital-web
 python3 -m http.server 8771 --bind 127.0.0.1 --directory zig-out/animal-hospital-web
 # open http://127.0.0.1:8771/index.html
 ```
 
-The browser Luau static libraries must be built with `-fexceptions` (see the sandbox README).
+The browser Luau static libraries are built with `-fexceptions` by `./bootstrap.sh web`
+(see the sandbox README).

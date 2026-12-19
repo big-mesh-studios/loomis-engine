@@ -6,13 +6,16 @@
 #   - JDK (javac and jar) on PATH
 #   - Android SDK (ANDROID_SDK_ROOT or ANDROID_HOME) with platforms/android-35 or newer,
 #     build-tools (aapt2/d8/apksigner/zipalign) and an NDK installation
-#   - Android arm64 dependencies from tools/build_android_deps.sh (FreeType, RmlUi, Luau)
+#   - Android arm64 dependencies from tools/bootstrap.sh android or tools/build_android_deps.sh
+#     (FreeType, RmlUi, Luau)
 # Output:
 #   zig-out/android/loomis-editor-android-debug.apk
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+# shellcheck source=tools/deps.env
+source "$root/tools/deps.env"
 
 min_sdk=${LOOMIS_ANDROID_MIN_SDK:-24}
 target_sdk=${LOOMIS_ANDROID_TARGET_SDK:-35}
@@ -60,12 +63,12 @@ if [ ! -x "$d8" ]; then
   exit 2
 fi
 
-deps_root=${LOOMIS_ANDROID_DEPS_PREFIX:-"$HOME/.local/share/loomis-android"}
-rmlui_prefix=${LOOMIS_ANDROID_RMLUI_PREFIX:-"$deps_root/rmlui/6.3"}
-freetype_prefix=${LOOMIS_ANDROID_FREETYPE_PREFIX:-"$deps_root/freetype/2.13.3"}
-luau_prefix=${LOOMIS_ANDROID_LUAU_PREFIX:-"$deps_root/luau/0.751"}
+deps_root="$LOOMIS_ANDROID_DEPS_PREFIX"
+rmlui_prefix=${LOOMIS_ANDROID_RMLUI_PREFIX:-"$deps_root/rmlui/$LOOMIS_RMLUI_VERSION"}
+freetype_prefix=${LOOMIS_ANDROID_FREETYPE_PREFIX:-"$deps_root/freetype/$LOOMIS_FREETYPE_VERSION"}
+luau_prefix=${LOOMIS_ANDROID_LUAU_PREFIX:-"$deps_root/luau/$LOOMIS_LUAU_VERSION"}
 if [ ! -f "$rmlui_prefix/lib/librmlui.a" ] || [ ! -f "$freetype_prefix/lib/libfreetype.a" ] || [ ! -f "$luau_prefix/lib/libLuau.VM.a" ]; then
-  echo "Android editor dependencies missing under $deps_root; run tools/build_android_deps.sh first" >&2
+  echo "Android editor dependencies missing under $deps_root; run ./bootstrap.sh android first" >&2
   exit 2
 fi
 

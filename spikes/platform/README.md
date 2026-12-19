@@ -19,9 +19,13 @@ only element besides the canvas is an initially empty status/error area.
   shared app on the web without DOM controls.
 - The browser build needs no Emscripten, Node, Cargo, or rendering framework. The JS file is
   a host shim, not a renderer.
-- The native build needs Zig, SDL3, and OpenGL. It does not create or use a Vulkan context.
+- The native build needs Zig and OpenGL; `./bootstrap.sh` supplies the pinned SDL3 dependency.
+  It does not create or use a Vulkan context.
 
 ## Build and run
+
+The engine core has no external package dependencies, so the core tests and WebGL2 spike work
+right away:
 
 ```sh
 zig build test
@@ -32,25 +36,18 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory zig-out/web
 
 The web step writes `zig-out/web/index.html`, `host.js`, and `loomis_phase0.wasm`.
 
-Native builds need an SDL3 prefix containing `include/` and `lib/`. The Phase 0 environment
-used SDL 3.4.22 built as a shared library. A small Linux build configuration is:
+Native host (from the repository root):
 
 ```sh
-cmake -S SDL3-3.4.22 -B sdl3-build \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/sdl3" \
-  -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
-  -DSDL_WAYLAND=OFF -DSDL_X11_XSCRNSAVER=OFF -DSDL_X11_XSHAPE=OFF \
-  -DSDL_X11_XSYNC=OFF -DSDL_X11_XTEST=OFF -DSDL_X11_XCURSOR=OFF \
-  -DSDL_X11_XFIXES=OFF -DSDL_X11_XDBE=OFF -DSDL_X11_XINPUT=OFF \
-  -DSDL_X11_XRANDR=OFF
-cmake --build sdl3-build -j4
-cmake --install sdl3-build
-zig build native -Dsdl3-prefix="$PWD/sdl3"
+./bootstrap.sh native
+./build.sh native
 ./zig-out/loomis_phase0_native
 ```
 
-SDL3 bindings are generated at build time with `translate-c`; Zig 0.17 no longer has
-`@cImport`.
+`./bootstrap.sh` pins and caches SDL3 3.4.22 under `~/.local/share/loomis/sdl3/3.4.22`
+(override with `LOOMIS_DEPS_PREFIX`). For a manual SDK layout, `zig build native
+-Dsdl3-prefix=/path/to/sdl3` still works. SDL3 bindings are generated at build time with
+`translate-c`; Zig 0.17 no longer has `@cImport`.
 
 For a machine without a display server, the spike was checked with software GL:
 

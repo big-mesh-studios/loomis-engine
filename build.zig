@@ -3,6 +3,8 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const deps_prefix = b.option([]const u8, "deps-prefix", "Dependency cache prefix (default: $LOOMIS_DEPS_PREFIX or ~/.local/share/loomis)") orelse defaultDepsPrefix(b);
+    const cxx = b.option([]const u8, "cxx", "C++ compiler for native objects and C++ runtime lookup") orelse getEnv(b, "CXX") orelse "g++";
 
     const loomis = b.addModule("loomis", .{
         .root_source_file = b.path("src/loomis.zig"),
@@ -85,11 +87,37 @@ pub fn build(b: *std.Build) void {
     const luau_types_step = b.step("luau-types", "Build the project Luau/LuaLS type generator");
     luau_types_step.dependOn(&b.addInstallArtifact(luau_types_exe, .{}).step);
 
-    const luau_prefix = b.option([]const u8, "luau-prefix", "Luau 0.751 prefix containing include/{VM,Compiler,Ast,Common} and lib/libLuau.*.a");
-    const emxx = b.option([]const u8, "emxx", "Emscripten em++ path for the browser Luau module");
-    const luau_wasm_lib = b.option([]const u8, "luau-wasm-lib", "Directory containing Emscripten-built libLuau.*.a libraries");
-    const rmlui_prefix = b.option([]const u8, "rmlui-prefix", "RmlUi 6.3 native prefix containing include/, backends/, and lib/librmlui.a");
-    const rmlui_wasm_prefix = b.option([]const u8, "rmlui-wasm-prefix", "RmlUi 6.3 Emscripten prefix containing include/, backends/, and lib/librmlui.a");
+    const sdl3_prefix = prefixOrDefault(
+        b,
+        b.option([]const u8, "sdl3-prefix", "SDL3 install prefix containing include/ and lib/"),
+        b.pathJoin(&.{ deps_prefix, "sdl3", "3.4.22" }),
+        "include/SDL3/SDL.h",
+    );
+    const luau_prefix = prefixOrDefault(
+        b,
+        b.option([]const u8, "luau-prefix", "Luau 0.751 prefix containing include/{VM,Compiler,Ast,Common} and lib/libLuau.*.a"),
+        b.pathJoin(&.{ deps_prefix, "luau", "0.751" }),
+        "include/VM/lua.h",
+    );
+    const emxx = b.option([]const u8, "emxx", "Emscripten em++ path for browser modules") orelse findEmxx(b);
+    const luau_wasm_lib = prefixOrDefault(
+        b,
+        b.option([]const u8, "luau-wasm-lib", "Directory containing Emscripten-built libLuau.*.a libraries"),
+        b.pathJoin(&.{ deps_prefix, "luau", "0.751-wasm", "lib" }),
+        "libLuau.VM.a",
+    );
+    const rmlui_prefix = prefixOrDefault(
+        b,
+        b.option([]const u8, "rmlui-prefix", "RmlUi 6.3 native prefix containing include/, backends/, and lib/librmlui.a"),
+        b.pathJoin(&.{ deps_prefix, "rmlui", "6.3" }),
+        "lib/librmlui.a",
+    );
+    const rmlui_wasm_prefix = prefixOrDefault(
+        b,
+        b.option([]const u8, "rmlui-wasm-prefix", "RmlUi 6.3 Emscripten prefix containing include/, backends/, and lib/librmlui.a"),
+        b.pathJoin(&.{ deps_prefix, "rmlui", "6.3-wasm" }),
+        "lib/librmlui.a",
+    );
 
     // Cook the checked-in sandbox project into a runtime pack. The same bytes are copied to
     // both host outputs and can be regenerated with `zig build sandbox-cook`.
@@ -274,7 +302,7 @@ pub fn build(b: *std.Build) void {
         rmlui_spike_web_step.dependOn(&b.addInstallFileWithDir(b.path("spikes/rmlui/assets/LatoLatin-Regular.ttf"), .prefix, "rmlui-spike-web/LatoLatin-Regular.ttf").step);
     } else {
         rmlui_spike_web_step.dependOn(&b.addFail(
-            "the RmlUi web spike needs -Demxx=/path/to/em++ -Drmlui-wasm-prefix=/path/to/rmlui-wasm-prefix",
+            "the RmlUi web spike needs em++ and the RmlUi wasm prefix; run ./bootstrap.sh web (or pass -Demxx=... -Ddeps-prefix=...)",
         ).step);
     }
 
@@ -341,16 +369,17 @@ pub fn build(b: *std.Build) void {
         editor_web_step.dependOn(&b.addInstallFileWithDir(luau_web_output.?, .prefix, "editor-web/luau_web.mjs").step);
     } else {
         editor_web_step.dependOn(&b.addFail(
-            "the editor web build needs -Demxx=/path/to/em++ -Drmlui-wasm-prefix=/path/to/rmlui-wasm-prefix -Dluau-prefix=/path/to/luau -Dluau-wasm-lib=/path/to/luau-wasm-libs",
+            "the editor web build needs em++ and the web dependency prefixes; run ./bootstrap.sh web (or pass -Demxx=... -Ddeps-prefix=...)",
         ).step);
     }
 
-    // Native host: SDL3 provides the window, GL context, and input events. Point
-    // `-Dsdl3-prefix=` at an SDL3 install prefix containing include/ and lib/.
+    // Native host: SDL3 provides the window, GL context, and input events. Dependencies
+    // default to the cache populated by ./bootstrap.sh; override with -Ddeps-prefix=... or
+    // the individual -D...-prefix options.
     const native_step = b.step("native", "Build the Phase 0 SDL3 + OpenGL spike");
     const sandbox_native_step = b.step("sandbox-native", "Build the sandbox natively with SDL3 + OpenGL + Luau");
     const animal_hospital_native_step = b.step("animal-hospital-native", "Build the Animal Hospital proof slice natively");
-    if (b.option([]const u8, "sdl3-prefix", "SDL3 install prefix containing include/ and lib/")) |prefix| {
+    if (sdl3_prefix) |prefix| {
         const native_module = b.createModule(.{
             .root_source_file = b.path("spikes/platform/src/main_native.zig"),
             .target = target,
@@ -410,7 +439,7 @@ pub fn build(b: *std.Build) void {
             sandbox_native_step.dependOn(&install_sandbox_native.step);
             sandbox_native_step.dependOn(&b.addInstallFileWithDir(cooked_pack, .prefix, "sandbox-project/sandbox.pack").step);
 
-            const bridge = b.addSystemCommand(&.{ "g++", "-O2", "-std=c++17", "-fPIC" });
+            const bridge = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC" });
             for ([_][]const u8{ "VM", "Compiler", "Ast", "Common" }) |include_dir| {
                 bridge.addArg(b.fmt("-I{s}/include/{s}", .{ lp, include_dir }));
             }
@@ -424,9 +453,7 @@ pub fn build(b: *std.Build) void {
                     .cwd_relative = b.pathJoin(&.{ lp, "lib", b.fmt("libLuau.{s}.a", .{library}) }),
                 });
             }
-            // Luau is built by g++, so link against the system libstdc++ ABI it uses.
-            sandbox_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libstdc++.so.6" });
-            sandbox_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1" });
+            addCxxRuntime(b, cxx, sandbox_native_module);
             sandbox_native_module.linkSystemLibrary("m", .{});
 
             const animal_hospital_native_module = b.createModule(.{
@@ -456,19 +483,18 @@ pub fn build(b: *std.Build) void {
                     .cwd_relative = b.pathJoin(&.{ lp, "lib", b.fmt("libLuau.{s}.a", .{library}) }),
                 });
             }
-            animal_hospital_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libstdc++.so.6" });
-            animal_hospital_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1" });
+            addCxxRuntime(b, cxx, animal_hospital_native_module);
             animal_hospital_native_module.linkSystemLibrary("m", .{});
         } else {
             sandbox_native_step.dependOn(&b.addFail(
-                "the native sandbox needs a Luau prefix: add -Dluau-prefix=/path/to/luau-prefix",
+                "the native sandbox needs a Luau prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
             ).step);
             animal_hospital_native_step.dependOn(&b.addFail(
-                "the native animal-hospital app needs a Luau prefix: add -Dluau-prefix=/path/to/luau-prefix",
+                "the native animal-hospital app needs a Luau prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
             ).step);
         }
         if (rmlui_prefix) |rp| {
-            const rmlui_facade = b.addSystemCommand(&.{ "g++", "-O2", "-std=c++17", "-fPIC", "-DRMLUI_STATIC_LIB" });
+            const rmlui_facade = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC", "-DRMLUI_STATIC_LIB" });
             rmlui_facade.addArg(b.fmt("-I{s}/include", .{rp}));
             rmlui_facade.addArg(b.fmt("-I{s}/backends", .{rp}));
             rmlui_facade.addArg("-c");
@@ -476,7 +502,7 @@ pub fn build(b: *std.Build) void {
             rmlui_facade.addArg("-o");
             const rmlui_facade_object = rmlui_facade.addOutputFileArg("rmlui_facade.o");
 
-            const rmlui_renderer = b.addSystemCommand(&.{ "g++", "-O2", "-std=c++17", "-fPIC", "-DRMLUI_STATIC_LIB" });
+            const rmlui_renderer = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC", "-DRMLUI_STATIC_LIB" });
             rmlui_renderer.addArg(b.fmt("-I{s}/include", .{rp}));
             rmlui_renderer.addArg(b.fmt("-I{s}/backends", .{rp}));
             rmlui_renderer.addArg("-c");
@@ -501,8 +527,7 @@ pub fn build(b: *std.Build) void {
             rmlui_native_module.addObjectFile(.{
                 .cwd_relative = b.pathJoin(&.{ rp, "lib", "librmlui.a" }),
             });
-            rmlui_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libstdc++.so.6" });
-            rmlui_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1" });
+            addCxxRuntime(b, cxx, rmlui_native_module);
             rmlui_native_module.linkSystemLibrary("m", .{});
             rmlui_native_module.linkSystemLibrary("dl", .{});
             rmlui_native_module.linkSystemLibrary("freetype", .{});
@@ -515,7 +540,7 @@ pub fn build(b: *std.Build) void {
             }).step);
 
             // Loomis editor (native): shared Zig runtime + RmlUi facade on the SDL OpenGL context.
-            const editor_facade = b.addSystemCommand(&.{ "g++", "-O2", "-std=c++17", "-fPIC", "-DRMLUI_STATIC_LIB" });
+            const editor_facade = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC", "-DRMLUI_STATIC_LIB" });
             editor_facade.addArg(b.fmt("-I{s}/include", .{rp}));
             editor_facade.addArg(b.fmt("-I{s}/backends", .{rp}));
             editor_facade.addArg(b.fmt("-I{s}/include", .{prefix}));
@@ -525,7 +550,7 @@ pub fn build(b: *std.Build) void {
             const editor_facade_object = editor_facade.addOutputFileArg("editor_ui.o");
 
             if (luau_prefix) |lp| {
-                const editor_luau_bridge = b.addSystemCommand(&.{ "g++", "-O2", "-std=c++17", "-fPIC" });
+                const editor_luau_bridge = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC" });
                 for ([_][]const u8{ "VM", "Compiler", "Ast", "Common" }) |include_dir| {
                     editor_luau_bridge.addArg(b.fmt("-I{s}/include/{s}", .{ lp, include_dir }));
                 }
@@ -557,8 +582,7 @@ pub fn build(b: *std.Build) void {
                         .cwd_relative = b.pathJoin(&.{ lp, "lib", b.fmt("libLuau.{s}.a", .{library}) }),
                     });
                 }
-                editor_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libstdc++.so.6" });
-                editor_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1" });
+                addCxxRuntime(b, cxx, editor_native_module);
                 editor_native_module.linkSystemLibrary("m", .{});
                 editor_native_module.linkSystemLibrary("dl", .{});
                 editor_native_module.linkSystemLibrary("freetype", .{});
@@ -571,32 +595,32 @@ pub fn build(b: *std.Build) void {
                 }).step);
             } else {
                 editor_native_step.dependOn(&b.addFail(
-                    "the native editor needs a Luau prefix: add -Dluau-prefix=/path/to/luau-prefix",
+                    "the native editor needs a Luau prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
                 ).step);
             }
         } else {
             rmlui_spike_native_step.dependOn(&b.addFail(
-                "the RmlUi native spike needs -Drmlui-prefix=/path/to/rmlui-prefix",
+                "the RmlUi native spike needs an RmlUi prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
             ).step);
             editor_native_step.dependOn(&b.addFail(
-                "the native editor needs -Drmlui-prefix=/path/to/rmlui-prefix",
+                "the native editor needs an RmlUi prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
             ).step);
         }
     } else {
         native_step.dependOn(&b.addFail(
-            "the native spike needs an SDL3 prefix: zig build native -Dsdl3-prefix=/path/to/sdl3",
+            "the native spike needs an SDL3 prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
         ).step);
         sandbox_native_step.dependOn(&b.addFail(
-            "the native sandbox needs an SDL3 prefix: zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3",
+            "the native sandbox needs an SDL3 prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
         ).step);
         animal_hospital_native_step.dependOn(&b.addFail(
-            "the native animal-hospital app needs an SDL3 prefix: zig build animal-hospital-native -Dsdl3-prefix=/path/to/sdl3",
+            "the native animal-hospital app needs an SDL3 prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
         ).step);
         rmlui_spike_native_step.dependOn(&b.addFail(
-            "the native RmlUi spike needs an SDL3 prefix: zig build rmlui-spike-native -Dsdl3-prefix=/path/to/sdl3",
+            "the native RmlUi spike needs an SDL3 prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
         ).step);
         editor_native_step.dependOn(&b.addFail(
-            "the native editor needs an SDL3 prefix: zig build editor-native -Dsdl3-prefix=/path/to/sdl3 -Drmlui-prefix=/path/to/rmlui",
+            "the native editor needs SDL3, RmlUi, and Luau prefixes; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
         ).step);
     }
 
@@ -661,4 +685,88 @@ pub fn build(b: *std.Build) void {
         .prefix,
         "android/libloomis_android_editor_core.a",
     ).step);
+}
+
+fn getEnv(b: *std.Build, key: []const u8) ?[]const u8 {
+    return b.graph.environ_map.get(key);
+}
+
+fn defaultDepsPrefix(b: *std.Build) []const u8 {
+    if (getEnv(b, "LOOMIS_DEPS_PREFIX")) |prefix| return prefix;
+    if (getEnv(b, "XDG_DATA_HOME")) |data_home| return b.pathJoin(&.{ data_home, "loomis" });
+    if (getEnv(b, "HOME")) |home| return b.pathJoin(&.{ home, ".local", "share", "loomis" });
+    return b.pathResolve(&.{ ".deps" });
+}
+
+fn pathExists(b: *std.Build, path: []const u8) bool {
+    std.Io.Dir.cwd().access(b.graph.io, path, .{}) catch return false;
+    return true;
+}
+
+fn prefixOrDefault(
+    b: *std.Build,
+    override: ?[]const u8,
+    default_path: []const u8,
+    marker: []const u8,
+) ?[]const u8 {
+    if (override) |prefix| return prefix;
+    b.graph.cache_poison = .poisoned;
+    if (pathExists(b, b.pathJoin(&.{ default_path, marker }))) return default_path;
+    return null;
+}
+
+fn findInPath(b: *std.Build, name: []const u8) ?[]const u8 {
+    const path_env = getEnv(b, "PATH") orelse return null;
+    var it = std.mem.tokenizeScalar(u8, path_env, std.fs.path.delimiter);
+    while (it.next()) |dir| {
+        const candidate = b.pathJoin(&.{ dir, name });
+        if (pathExists(b, candidate)) {
+            b.graph.cache_poison = .poisoned;
+            return candidate;
+        }
+    }
+    return null;
+}
+
+fn findEmxx(b: *std.Build) ?[]const u8 {
+    if (getEnv(b, "EMXX")) |emxx| return emxx;
+    if (findInPath(b, "em++")) |emxx| return emxx;
+    if (getEnv(b, "EMSDK")) |emsdk| {
+        const candidate = b.pathJoin(&.{ emsdk, "upstream", "emscripten", "em++" });
+        if (pathExists(b, candidate)) {
+            b.graph.cache_poison = .poisoned;
+            return candidate;
+        }
+    }
+    return null;
+}
+
+fn queryCompilerFile(b: *std.Build, cxx: []const u8, name: []const u8) ?[]const u8 {
+    const print_arg = b.fmt("-print-file-name={s}", .{name});
+    const result = std.process.run(b.allocator, b.graph.io, .{
+        .argv = &.{ cxx, print_arg },
+    }) catch return null;
+    if (!result.term.success()) return null;
+    const path = std.mem.trim(u8, result.stdout, " \t\r\n");
+    if (path.len == 0 or std.mem.indexOfScalar(u8, path, std.fs.path.sep) == null) return null;
+    if (!pathExists(b, path)) return null;
+    b.graph.cache_poison = .poisoned;
+    return b.graph.dupeString(path);
+}
+
+fn addCxxRuntime(b: *std.Build, cxx: []const u8, module: *std.Build.Module) void {
+    const candidates = [_][]const u8{ "libstdc++.so.6", "libc++_shared.so" };
+    for (candidates) |name| {
+        if (queryCompilerFile(b, cxx, name)) |path| {
+            module.addObjectFile(.{ .cwd_relative = path });
+            if (std.mem.eql(u8, name, "libstdc++.so.6")) {
+                if (queryCompilerFile(b, cxx, "libgcc_s.so.1")) |gcc_s| {
+                    module.addObjectFile(.{ .cwd_relative = gcc_s });
+                }
+            }
+            return;
+        }
+    }
+    module.linkSystemLibrary("stdc++", .{});
+    module.linkSystemLibrary("gcc_s", .{});
 }

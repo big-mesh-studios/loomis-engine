@@ -37,6 +37,12 @@ if [ ! -f "$source_dir/CMakeLists.txt" ] || [ ! -d "$source_dir/Source/Core" ]; 
   exit 2
 fi
 
+# CMake >=3.21 emits an install(TARGETS ... RUNTIME_DEPENDENCY_SET ...) here even
+# when building a static library. Android/Termux host detection rejects that install
+# form, while the static archive does not need runtime dependency installation.
+sed -i 's/set(RMLUI_RUNTIME_DEPENDENCY_SET_ARG RUNTIME_DEPENDENCY_SET rmlui_runtime_dependencies PARENT_SCOPE)/set(RMLUI_RUNTIME_DEPENDENCY_SET_ARG "" PARENT_SCOPE)/' \
+  "$source_dir/CMake/RuntimeUtilities.cmake"
+
 work=$(mktemp -d "${TMPDIR:-/tmp}/loomis-rmlui-build.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 

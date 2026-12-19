@@ -109,21 +109,22 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
 # Cook only
 zig build sandbox-cook
 
-# Browser (with Luau VM; omit the optional flags to build the built-in-system fallback).
-# The wasm Luau static libraries must be compiled with -fexceptions so errors/pcall work.
+# Browser (with Luau VM; the wasm libraries are built with -fexceptions).
 # This also installs project scripts under zig-out/sandbox-web/scripts/ for hot reload.
-zig build sandbox-web -Demxx=$HOME/emsdk/upstream/emscripten/em++ \
-  -Dluau-prefix=$HOME/.local/share/luau/0.751 \
-  -Dluau-wasm-lib=$HOME/.local/share/luau/0.751-wasm/lib
+./bootstrap.sh web
+./build.sh sandbox-web
 python3 -m http.server 8767 --bind 127.0.0.1 --directory zig-out/sandbox-web
 # open http://127.0.0.1:8767/index.html and press 1 / 2
 # Edit zig-out/sandbox-web/scripts/player.luau to see browser hot reload.
 # Or serve the repo root and point at the authored scripts:
 #   python3 -m http.server 8767 --bind 127.0.0.1
 #   open http://127.0.0.1:8767/zig-out/sandbox-web/index.html?scriptBase=../../apps/sandbox/project/scripts/
+# For the built-in-system browser fallback, run `zig build sandbox-web` directly without
+# bootstrapped dependency prefixes.
 
 # Native (default pack path: zig-out/sandbox-project/sandbox.pack)
-zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3 -Dluau-prefix=$HOME/.local/share/luau/0.751
+./bootstrap.sh
+./build.sh sandbox-native
 ./zig-out/loomis_sandbox_native
 # optional arguments: [pack-path] [script-path]
 ./zig-out/loomis_sandbox_native path/to/another.pack path/to/player.luau

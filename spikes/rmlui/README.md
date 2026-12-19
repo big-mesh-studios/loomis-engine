@@ -42,29 +42,29 @@ approach.
 
 ## Build and run
 
-RmlUi sources are pinned externally at tag `6.3` like Luau; they are not committed. Build the
-native and Emscripten static prefixes once:
+RmlUi sources are pinned externally at tag `6.3` like Luau; they are not committed. The root
+bootstrap builds the native and Emscripten prefixes under
+`${LOOMIS_DEPS_PREFIX:-$HOME/.local/share/loomis}`:
 
 ```sh
-spikes/rmlui/build_deps.sh /path/to/RmlUi-6.3 \
-  "$HOME/.local/share/rmlui/6.3" \
-  "$HOME/.local/share/rmlui/6.3-wasm" \
-  "$HOME/emsdk/upstream/emscripten/em++"
+./bootstrap.sh native
+./bootstrap.sh web
 ```
+
+For a manual dependency layout, `spikes/rmlui/build_deps.sh /path/to/RmlUi-6.3 \
+  "$HOME/.local/share/loomis/rmlui/6.3" \
+  "$HOME/.local/share/loomis/rmlui/6.3-wasm" \
+  "$HOME/emsdk/upstream/emscripten/em++"` still works.
 
 Then:
 
 ```sh
 # Native (run from the repo root or pass the font path as the first argument)
-zig build rmlui-spike-native \
-  -Dsdl3-prefix=/tmp/opencode/deps/sdl3 \
-  -Drmlui-prefix=$HOME/.local/share/rmlui/6.3
+./build.sh rmlui-spike-native
 ./zig-out/loomis_rmlui_spike_native
 
 # Browser
-zig build rmlui-spike-web \
-  -Demxx=$HOME/emsdk/upstream/emscripten/em++ \
-  -Drmlui-wasm-prefix=$HOME/.local/share/rmlui/6.3-wasm
+./build.sh rmlui-spike-web
 python3 -m http.server 8786 --bind 127.0.0.1 --directory zig-out/rmlui-spike-web
 # open http://127.0.0.1:8786/index.html
 ```

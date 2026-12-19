@@ -14,7 +14,7 @@ and browser WebGL2.
 ## Toolchain
 
 The project pins **Zig 0.17.1**. `build.zig.zon` records the minimum version. The engine core
-has no external package dependencies, so no package fetch is needed for the current tests.
+has no external package dependencies, so these work from a fresh clone without bootstrapping:
 
 ```sh
 zig version        # expect 0.17.1
@@ -22,40 +22,75 @@ zig build test
 zig build web      # Phase 0 WebGL2 spike -> zig-out/web
 ```
 
-Build and run the Phase 3 sandbox:
+Install Zig 0.17.1 and put it on `PATH`. Editor builds also need Git, CMake, Ninja, and a C++17
+compiler. Native builds need FreeType development headers/libraries and an OpenGL 3.3 driver;
+browser builds need Emscripten; Android builds need a JDK plus the Android SDK and NDK.
+On Termux, target the browser editor (`./bootstrap.sh web` / `./build.sh web`); native editor
+builds are intended for desktop development machines.
+
+### Quick start: editor builds
+
+Dependencies are pinned and cached outside the repo by `./bootstrap.sh`. `./build.sh` runs the
+matching bootstrap automatically when a prefix is missing. Run these from the repository root.
+
+Native editor:
 
 ```sh
-zig build sandbox-web -Demxx=$HOME/emsdk/upstream/emscripten/em++ \
-  -Dluau-prefix=$HOME/.local/share/luau/0.751 -Dluau-wasm-lib=$HOME/.local/share/luau/0.751-wasm/lib
-zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3 -Dluau-prefix=$HOME/.local/share/luau/0.751
-```
-
-Build and run the Phase 5 editor shell:
-
-```sh
-zig build editor-native \
-  -Dsdl3-prefix=/tmp/opencode/deps/sdl3 \
-  -Drmlui-prefix=$HOME/.local/share/rmlui/6.3 \
-  -Dluau-prefix=$HOME/.local/share/luau/0.751
+./bootstrap.sh
+./build.sh
 ./zig-out/loomis_editor_native
 xvfb-run -a ./zig-out/loomis_editor_native --smoke
+```
 
-zig build editor-web \
-  -Demxx=$HOME/emsdk/upstream/emscripten/em++ \
-  -Drmlui-wasm-prefix=$HOME/.local/share/rmlui/6.3-wasm \
-  -Dluau-prefix=$HOME/.local/share/luau/0.751 \
-  -Dluau-wasm-lib=$HOME/.local/share/luau/0.751-wasm/lib
+Browser editor:
+
+```sh
+./bootstrap.sh web
+./build.sh web
 python3 -m http.server 8787 --bind 127.0.0.1 --directory zig-out/editor-web
 LOOMIS_URL=http://127.0.0.1:8787/index.html node apps/editor/web/smoke.cjs
 ```
 
+`./build.sh web` auto-detects `em++` from `PATH`; activate `emsdk` or set `EMXX`/`EMSDK` if it
+is not on `PATH`.
+
+Android arm64 debug APK:
+
+```sh
+./bootstrap.sh android
+./build.sh android
+# output: zig-out/android/loomis-editor-android-debug.apk
+```
+
+Other targets and options:
+
+```sh
+./build.sh test                      # zig build test
+./build.sh sandbox-native            # other zig build steps are accepted
+./build.sh sandbox-web
+./build.sh native -Doptimize=ReleaseFast
+LOOMIS_NO_BOOTSTRAP=1 ./build.sh web # fail instead of bootstrapping
+```
+
+Dependencies default to `~/.local/share/loomis`:
+
+```text
+sdl3/3.4.22/           rmlui/6.3/         rmlui/6.3-wasm/
+luau/0.751/            luau/0.751-wasm/   android/{freetype,rmlui,luau}/
+```
+
+Override the cache with `LOOMIS_DEPS_PREFIX`, `LOOMIS_WEB_DEPS_PREFIX`, or
+`LOOMIS_ANDROID_DEPS_PREFIX`. `build.zig` also accepts a single `-Ddeps-prefix=/path` or the
+individual `-Dsdl3-prefix`, `-Drmlui-prefix`, `-Dluau-prefix`, `-Drmlui-wasm-prefix`, and
+`-Dluau-wasm-lib` options for manual setups.
+
 Pushes to `main` build and publish `zig-out/editor-web` to the `gh-pages` branch through
 `.github/workflows/pages.yml` (enable **Settings → Pages → Deploy from a branch → `gh-pages` /
-`/ (root)`** once in the repository). The workflow uses `tools/build_web_deps.sh` to
-build/cache the pinned RmlUi 6.3 and Luau 0.751 prefixes, runs the browser smoke test, and
-publishes the static site with `peaceiris/actions-gh-pages`.
+`/ (root)`** once in the repository). The workflow uses `./bootstrap.sh web` and `./build.sh web`,
+runs the browser smoke test, and publishes the static site with `peaceiris/actions-gh-pages`.
 
-The native hosts additionally need SDL3 3.4.x and an OpenGL 3.3 driver. No Vulkan context is
+The native hosts additionally need an OpenGL 3.3 driver; `./bootstrap.sh` builds and caches
+the pinned SDL3 3.4.22 shared library, RmlUi 6.3, and Luau 0.751 prefixes. No Vulkan context is
 required. The browser Luau static libraries must be compiled with `-fexceptions` (and the bridge
 is compiled with the same flag) so Luau runtime errors and `pcall` are catchable in wasm; see
 `spikes/luau/build_wasm.sh`. Both sandbox hosts support script hot reload (the browser polls
@@ -64,10 +99,6 @@ See [`apps/sandbox/README.md`](apps/sandbox/README.md) for controls, hot-reload 
 
 See [`spikes/platform/README.md`](spikes/platform/README.md) for running both hosts and the
 optional browser interaction smoke test.
-
-On this machine Zig 0.17.1 is installed under
-`~/.local/share/zig/zig-x86_64-linux-0.17.1` and linked as `~/.local/bin/zig`, which is on
-`PATH`.
 
 ## Current layout
 
@@ -106,10 +137,11 @@ On this machine Zig 0.17.1 is installed under
 - `platform/` — shared web and native host bindings (WebGL2/WebAudio host script, SDL3/OpenGL/audio wrappers), plus the `android/` EGL/GLES3 NativeActivity host.
 - Android: `platform/android/` hosts the compiled editor (`editor_main.zig` + the shared
   `apps/editor/src/runtime.zig`) in a NativeActivity with EGL/GLES3, the native RmlUi GL3 chrome,
-  and Luau scripts. `tools/build_android_deps.sh` cross-builds the pinned Android arm64 FreeType,
-  RmlUi 6.3, and Luau 0.751 prefixes; `tools/build_android.sh` builds the Zig editor core, links
-  the NDK host + C++ facade into `libloomis_android.so`, bundles the default editor project and
-  font as APK assets, and packages a signed debug APK
+  and Luau scripts. `./bootstrap.sh android` (`tools/build_android_deps.sh`) cross-builds the
+  pinned Android arm64 FreeType, RmlUi 6.3, and Luau 0.751 prefixes; `./build.sh android`
+  (`tools/build_android.sh`) builds the Zig editor core, links the NDK host + C++ facade into
+  `libloomis_android.so`, bundles the default editor project and font as APK assets, and
+  packages a signed debug APK
   (`zig-out/android/loomis-editor-android-debug.apk`). `.github/workflows/android.yml` builds and
   uploads the editor APK + `.so` artifacts with the Android NDK.
 - `src/loomis.zig` — public module surface.

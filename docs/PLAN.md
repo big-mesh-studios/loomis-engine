@@ -631,9 +631,8 @@ script mesh names, PPM/PGM textures load into RHI textures, and project `.lmdef`
 parametric generators (typed parameters + generated node templates) registered beside the
 built-in `editor-box` definition. The demo uses `models/crate.lmdef` and a manifest OBJ mesh in
 the second scene. Scripts, textures, meshes, and model definitions all hot reload on native and
-browser. Deferred platform work tracked for a later milestone: native Android editor target
-(GLES3 RHI, SDL3 Android packaging, touch/DPR/IME) is parked until after the browser/web
-workflow and world-geometry work. Browser folder-backed projects are now implemented: `Connect Folder` in the browser editor
+browser. (The native Android editor target described below was subsequently implemented with
+GLES3 RHI, EGL/NativeActivity, RmlUi/Luau, and touch/DPR/IME.) Browser folder-backed projects are now implemented: `Connect Folder` in the browser editor
 uses the File System Access API directory picker, reads the manifest/scenes/scripts/models/
 textures/meshes into the live runtime, writes Save/Save All/typings back through directory
 handles, persists the handle in IndexedDB for reconnect, and polls folder handles for
@@ -641,8 +640,8 @@ script/model/texture/mesh hot reload; browsers without directory pickers keep th
 in-memory fallback. The browser editor now also has a GitHub Actions workflow
 (`.github/workflows/pages.yml`) that builds/caches the pinned web dependencies, runs the browser
 smoke, and publishes `zig-out/editor-web` to the `gh-pages` branch for GitHub Pages on pushes to
-main via `peaceiris/actions-gh-pages` (with `tools/build_web_deps.sh` for reproducible
-Luau/RmlUi prefixes).
+main via `peaceiris/actions-gh-pages` (with `./bootstrap.sh web` / `./build.sh web`, backed by
+`tools/build_web_deps.sh`, for reproducible Luau/RmlUi prefixes).
 
 Phase 5.1 input/display polish (2026-12-19): the browser host now sizes the canvas backing store
 by `devicePixelRatio`, passes physical dimensions to the engine/RmlUi, and scales RmlUi `dp`
@@ -757,8 +756,12 @@ ECS demo scene rendered through the shared RHI/SceneRenderer, an `android-engine
 `tools/build_android.sh` to link NDK native_app_glue + engine into `libloomis_android.so` and
 package/sign a debug APK (`zig-out/android/loomis-android-debug.apk`). A GitHub Actions workflow
 `.github/workflows/android.yml` installs Android SDK/build-tools/NDK on pushes to main/wip and
-uploads the APK + `.so` artifacts. This is a buildable minimal platform target; the full
-RmlUi/Luau editor Android port (touch/DPR/IME, SDL3 Android packaging) remains future work.
+uploads the APK + `.so` artifacts. The editor Android port now builds the shared Loomis editor
+runtime (`platform/android/editor_main.zig` + `apps/editor/src/runtime.zig`) into a
+NativeActivity with EGL/GLES3, native RmlUi GL3 chrome, Luau scripts, touch/DPR input, and
+bundled project/font assets (`zig-out/android/loomis-editor-android-debug.apk`). The root
+`./bootstrap.sh android` and `./build.sh android` wrappers (with `tools/deps.env` for pinned
+versions) reproduce that build.
 Second Phase 7 slice (2026-12-19):
 added `src/assets/png.zig` (8-bit grayscale/RGB/RGBA non-interlaced PNG with zlib IDAT and all
 five scanline filters, CRC validation), `src/assets/wav.zig` (uncompressed PCM16 mono/stereo

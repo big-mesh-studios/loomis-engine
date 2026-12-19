@@ -3,26 +3,29 @@
 #
 # Usage: tools/build_web_deps.sh
 # Optional arguments: <RmlUi source dir> <Luau source dir>
-# Prefixes are installed under ${LOOMIS_WEB_DEPS_PREFIX:-$HOME/.local/share}/{rmlui,luau}.
+# Prefixes are installed under ${LOOMIS_WEB_DEPS_PREFIX:-${LOOMIS_DEPS_PREFIX:-$HOME/.local/share/loomis}}:
+#   rmlui/6.3, rmlui/6.3-wasm, luau/0.751, luau/0.751-wasm/lib
 # Existing prefixes are reused so the script can be called every build and cached in CI.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-prefix_root=${LOOMIS_WEB_DEPS_PREFIX:-"$HOME/.local/share"}
+# shellcheck source=tools/deps.env
+source "$root/tools/deps.env"
+prefix_root="$LOOMIS_WEB_DEPS_PREFIX"
 rmlui_src=${1:-}
 luau_src=${2:-}
 
-rmlui_native="$prefix_root/rmlui/6.3"
-rmlui_wasm="$prefix_root/rmlui/6.3-wasm"
-luau_local="$prefix_root/luau/0.751"
-luau_wasm="$prefix_root/luau/0.751-wasm/lib"
+rmlui_native="$prefix_root/rmlui/$LOOMIS_RMLUI_VERSION"
+rmlui_wasm="$prefix_root/rmlui/$LOOMIS_RMLUI_VERSION-wasm"
+luau_local="$prefix_root/luau/$LOOMIS_LUAU_VERSION"
+luau_wasm="$prefix_root/luau/$LOOMIS_LUAU_VERSION-wasm/lib"
 
 if [ -f "$rmlui_wasm/lib/librmlui.a" ] && [ -f "$luau_wasm/libLuau.VM.a" ] && [ -f "$luau_local/include/VM/lua.h" ]; then
   echo "web dependencies already present under $prefix_root"
   exit 0
 fi
 
-emxx=${EMXX:-$(command -v em++ || true)}
+emxx=$(loomis_find_emxx || true)
 if [ -z "$emxx" ]; then
   echo "could not find em++ (activate emsdk or set EMXX)" >&2
   exit 2
@@ -40,16 +43,16 @@ trap 'rm -rf "$work"' EXIT
 
 if [ ! -f "$rmlui_wasm/lib/librmlui.a" ]; then
   if [ -z "$rmlui_src" ]; then
-    rmlui_src="$work/RmlUi-6.3"
-    git clone --depth 1 --branch 6.3 https://github.com/mikke89/RmlUi.git "$rmlui_src"
+    rmlui_src="$work/RmlUi-$LOOMIS_RMLUI_VERSION"
+    git clone --depth 1 --branch "$LOOMIS_RMLUI_VERSION" https://github.com/mikke89/RmlUi.git "$rmlui_src"
   fi
   "$root/spikes/rmlui/build_deps.sh" "$rmlui_src" "$rmlui_native" "$rmlui_wasm" "$emxx"
 fi
 
 if [ ! -f "$luau_wasm/libLuau.VM.a" ] || [ ! -f "$luau_local/include/VM/lua.h" ]; then
   if [ -z "$luau_src" ]; then
-    luau_src="$work/luau-0.751"
-    git clone --depth 1 --branch 0.751 https://github.com/luau-lang/luau.git "$luau_src"
+    luau_src="$work/luau-$LOOMIS_LUAU_VERSION"
+    git clone --depth 1 --branch "$LOOMIS_LUAU_VERSION" https://github.com/luau-lang/luau.git "$luau_src"
   fi
   mkdir -p "$luau_local/include" "$luau_wasm"
   rm -rf "$luau_local/include/VM" "$luau_local/include/Compiler" "$luau_local/include/Ast" "$luau_local/include/Common"

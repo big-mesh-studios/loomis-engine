@@ -1,6 +1,7 @@
 .zig-cache/
 .zig-cache-local/
 zig-out/
+.deps/
 .tools/
 .cache/
 dist/

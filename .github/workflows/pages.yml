@@ -41,22 +41,18 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            ~/.local/share/rmlui/6.3
-            ~/.local/share/rmlui/6.3-wasm
-            ~/.local/share/luau/0.751
-            ~/.local/share/luau/0.751-wasm
-          key: ${{ runner.os }}-loomis-web-deps-v1-rmlui6.3-luau0.751-${{ hashFiles('tools/build_web_deps.sh', 'spikes/rmlui/build_deps.sh', '.github/workflows/pages.yml') }}
+            ~/.local/share/loomis/rmlui/6.3
+            ~/.local/share/loomis/rmlui/6.3-wasm
+            ~/.local/share/loomis/luau/0.751
+            ~/.local/share/loomis/luau/0.751-wasm
+          key: ${{ runner.os }}-loomis-web-deps-v2-rmlui6.3-luau0.751-${{ hashFiles('tools/deps.env', 'tools/build_web_deps.sh', 'spikes/rmlui/build_deps.sh', '.github/workflows/pages.yml') }}
 
       - name: Build pinned web dependencies
-        run: tools/build_web_deps.sh
+        run: ./bootstrap.sh web
 
       - name: Build browser editor
         run: |
-          zig build editor-web \
-            -Demxx="$(command -v em++)" \
-            -Drmlui-wasm-prefix="$HOME/.local/share/rmlui/6.3-wasm" \
-            -Dluau-prefix="$HOME/.local/share/luau/0.751" \
-            -Dluau-wasm-lib="$HOME/.local/share/luau/0.751-wasm/lib"
+          ./build.sh web
           touch zig-out/editor-web/.nojekyll
 
       - name: Smoke test browser editor

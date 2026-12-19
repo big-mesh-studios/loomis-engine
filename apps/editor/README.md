@@ -109,26 +109,27 @@ facade on both native and browser targets.
 
 ## Build and run
 
-Dependencies are external prefixes (RmlUi 6.3 is built by `spikes/rmlui/build_deps.sh`; Luau
-0.751 native and wasm prefixes are described in `docs/PLAN.md`):
+Run from the repository root. Dependencies are pinned and cached under
+`~/.local/share/loomis` by `./bootstrap.sh` (see the root `README.md` for prerequisites and
+cache overrides). `./build.sh` runs the matching bootstrap automatically if a prefix is missing.
 
 ```sh
 # Native
-zig build editor-native \
-  -Dsdl3-prefix=/tmp/opencode/deps/sdl3 \
-  -Drmlui-prefix=$HOME/.local/share/rmlui/6.3 \
-  -Dluau-prefix=$HOME/.local/share/luau/0.751
+./bootstrap.sh
+./build.sh
 ./zig-out/loomis_editor_native [project_dir] [font_path]
 
 # Browser
-zig build editor-web \
-  -Demxx=$HOME/emsdk/upstream/emscripten/em++ \
-  -Drmlui-wasm-prefix=$HOME/.local/share/rmlui/6.3-wasm \
-  -Dluau-prefix=$HOME/.local/share/luau/0.751 \
-  -Dluau-wasm-lib=$HOME/.local/share/luau/0.751-wasm/lib
+./bootstrap.sh web
+./build.sh web
 python3 -m http.server 8787 --bind 127.0.0.1 --directory zig-out/editor-web
 # open http://127.0.0.1:8787/index.html
 ```
+
+`./build.sh` forwards extra arguments to `zig build` (for example,
+`./build.sh native -Doptimize=ReleaseFast`). `build.zig` still accepts `-Ddeps-prefix=/path` or
+the individual `-Dsdl3-prefix`, `-Drmlui-prefix`, `-Dluau-prefix`,
+`-Drmlui-wasm-prefix`, and `-Dluau-wasm-lib` options for manual dependency layouts.
 
 ## Smoke tests
 
@@ -159,8 +160,9 @@ fallback reopen, project ZIP download, and file import. Screenshots are written 
 
 `.github/workflows/pages.yml` runs on pushes to `main` (and manually via `workflow_dispatch`):
 it provisions Zig 0.17.1 and Emscripten 3.1.74, builds/caches the pinned RmlUi 6.3 and Luau 0.751
-prefixes with `tools/build_web_deps.sh`, builds `editor-web`, runs the browser smoke test, and
-publishes `zig-out/editor-web` to the `gh-pages` branch with `peaceiris/actions-gh-pages`. Enable
+prefixes with `./bootstrap.sh web`, builds `editor-web` with `./build.sh web`, runs the browser
+smoke test, and publishes `zig-out/editor-web` to the `gh-pages` branch with
+`peaceiris/actions-gh-pages`. Enable
 **Settings → Pages → Deploy from a branch → `gh-pages` / `/(root)`** once in the repository
 settings to serve it.
 
@@ -178,7 +180,8 @@ editor launch, nested/expression-capable `.lmdef` generators, and generic defini
 are all implemented and covered by the smoke suites. The browser editor is published to GitHub
 Pages by `.github/workflows/pages.yml` on pushes to main. The NativeActivity Android editor
 target (`platform/android/`, GLES3 RHI + native RmlUi GL3 chrome + Luau) is built by
-`.github/workflows/android.yml` with `tools/build_android_deps.sh` and `tools/build_android.sh`;
-it bundles `apps/editor/project` and the Lato font as APK assets and supports touch/DPR input,
+`.github/workflows/android.yml` with `./bootstrap.sh android` and `./build.sh android`
+(`tools/build_android_deps.sh` / `tools/build_android.sh`); it bundles `apps/editor/project`
+and the Lato font as APK assets and supports touch/DPR input,
 basic soft-keyboard text entry/deletion, and an in-memory clipboard. Richer IME composition and
 touch gestures remain future polish.

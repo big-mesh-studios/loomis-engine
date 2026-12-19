@@ -6,7 +6,7 @@
 #   - Android SDK + NDK (ANDROID_NDK_HOME / ANDROID_NDK_ROOT, or an NDK under ANDROID_SDK_ROOT)
 #   - cmake and ninja on PATH
 #
-# Prefixes are installed under ${LOOMIS_ANDROID_DEPS_PREFIX:-$HOME/.local/share/loomis-android}:
+# Prefixes are installed under ${LOOMIS_ANDROID_DEPS_PREFIX:-${LOOMIS_DEPS_PREFIX:-$HOME/.local/share/loomis}/android}:
 #   freetype/2.13.3  include/freetype2, lib/libfreetype.a
 #   rmlui/6.3        include/RmlUi, backends/RmlUi_Renderer_GL3.*, lib/librmlui.a
 #   luau/0.751       include/{VM,Compiler,Ast,Common}, lib/libLuau.*.a
@@ -14,7 +14,9 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-prefix_root=${LOOMIS_ANDROID_DEPS_PREFIX:-"$HOME/.local/share/loomis-android"}
+# shellcheck source=tools/deps.env
+source "$root/tools/deps.env"
+prefix_root="$LOOMIS_ANDROID_DEPS_PREFIX"
 api=${LOOMIS_ANDROID_MIN_SDK:-24}
 abi=${LOOMIS_ANDROID_ABI:-arm64-v8a}
 
@@ -40,9 +42,9 @@ if ! command -v cmake >/dev/null 2>&1 || ! command -v ninja >/dev/null 2>&1; the
   exit 2
 fi
 
-freetype_prefix="$prefix_root/freetype/2.13.3"
-rmlui_prefix="$prefix_root/rmlui/6.3"
-luau_prefix="$prefix_root/luau/0.751"
+freetype_prefix="$prefix_root/freetype/$LOOMIS_FREETYPE_VERSION"
+rmlui_prefix="$prefix_root/rmlui/$LOOMIS_RMLUI_VERSION"
+luau_prefix="$prefix_root/luau/$LOOMIS_LUAU_VERSION"
 
 if [ -f "$freetype_prefix/lib/libfreetype.a" ] \
   && [ -f "$rmlui_prefix/lib/librmlui.a" ] \
@@ -63,8 +65,8 @@ cmake_common=(
 )
 
 if [ ! -f "$freetype_prefix/lib/libfreetype.a" ]; then
-  echo "Building FreeType 2.13.3 for $abi..."
-  git clone --depth 1 --branch VER-2-13-3 https://github.com/freetype/freetype.git "$work/freetype" >/dev/null
+  echo "Building FreeType $LOOMIS_FREETYPE_VERSION for $abi..."
+  git clone --depth 1 --branch "VER-$LOOMIS_FREETYPE_VERSION" https://github.com/freetype/freetype.git "$work/freetype" >/dev/null
   cmake -S "$work/freetype" -B "$work/freetype-build" "${cmake_common[@]}" \
     -DBUILD_SHARED_LIBS=OFF \
     -DFT_DISABLE_ZLIB=TRUE \
@@ -77,14 +79,15 @@ if [ ! -f "$freetype_prefix/lib/libfreetype.a" ]; then
 fi
 
 if [ ! -f "$rmlui_prefix/lib/librmlui.a" ]; then
-  echo "Building RmlUi 6.3 for $abi..."
-  git clone --depth 1 --branch 6.3 https://github.com/mikke89/RmlUi.git "$work/RmlUi-6.3" >/dev/null
+  echo "Building RmlUi $LOOMIS_RMLUI_VERSION for $abi..."
+  rmlui_src="$work/RmlUi-$LOOMIS_RMLUI_VERSION"
+  git clone --depth 1 --branch "$LOOMIS_RMLUI_VERSION" https://github.com/mikke89/RmlUi.git "$rmlui_src" >/dev/null
   # CMake >=3.21 emits an install(TARGETS ... RUNTIME_DEPENDENCY_SET ...) here even on
   # Android, where that install form is unsupported. RmlUi's Android build only needs the
   # static archive, so disable the dependency-set argument before configuring.
   sed -i 's/set(RMLUI_RUNTIME_DEPENDENCY_SET_ARG RUNTIME_DEPENDENCY_SET rmlui_runtime_dependencies PARENT_SCOPE)/set(RMLUI_RUNTIME_DEPENDENCY_SET_ARG "" PARENT_SCOPE)/' \
-    "$work/RmlUi-6.3/CMake/RuntimeUtilities.cmake"
-  cmake -S "$work/RmlUi-6.3" -B "$work/rmlui-build" "${cmake_common[@]}" \
+    "$rmlui_src/CMake/RuntimeUtilities.cmake"
+  cmake -S "$rmlui_src" -B "$work/rmlui-build" "${cmake_common[@]}" \
     -DBUILD_SHARED_LIBS=OFF \
     -DRMLUI_SAMPLES=OFF \
     -DRMLUI_TESTS=OFF \
@@ -99,23 +102,24 @@ if [ ! -f "$rmlui_prefix/lib/librmlui.a" ]; then
   cmake --build "$work/rmlui-build" --target rmlui_core -j2 >/dev/null
   mkdir -p "$rmlui_prefix/include" "$rmlui_prefix/backends" "$rmlui_prefix/lib"
   rm -rf "$rmlui_prefix/include/RmlUi"
-  cp -a "$work/RmlUi-6.3/Include/RmlUi" "$rmlui_prefix/include/RmlUi"
-  cp "$work/RmlUi-6.3/Backends/RmlUi_Renderer_GL3.h" "$rmlui_prefix/backends/"
-  cp "$work/RmlUi-6.3/Backends/RmlUi_Renderer_GL3.cpp" "$rmlui_prefix/backends/"
-  cp "$work/RmlUi-6.3/Backends/RmlUi_Include_GL3.h" "$rmlui_prefix/backends/"
+  cp -a "$rmlui_src/Include/RmlUi" "$rmlui_prefix/include/RmlUi"
+  cp "$rmlui_src/Backends/RmlUi_Renderer_GL3.h" "$rmlui_prefix/backends/"
+  cp "$rmlui_src/Backends/RmlUi_Renderer_GL3.cpp" "$rmlui_prefix/backends/"
+  cp "$rmlui_src/Backends/RmlUi_Include_GL3.h" "$rmlui_prefix/backends/"
   cp "$work/rmlui-build/librmlui.a" "$rmlui_prefix/lib/librmlui.a"
 fi
 
 if [ ! -f "$luau_prefix/lib/libLuau.VM.a" ]; then
-  echo "Building Luau 0.751 for $abi..."
-  git clone --depth 1 --branch 0.751 https://github.com/luau-lang/luau.git "$work/luau-0.751" >/dev/null
+  echo "Building Luau $LOOMIS_LUAU_VERSION for $abi..."
+  luau_src="$work/luau-$LOOMIS_LUAU_VERSION"
+  git clone --depth 1 --branch "$LOOMIS_LUAU_VERSION" https://github.com/luau-lang/luau.git "$luau_src" >/dev/null
   mkdir -p "$luau_prefix/include" "$luau_prefix/lib"
   rm -rf "$luau_prefix/include/VM" "$luau_prefix/include/Compiler" "$luau_prefix/include/Ast" "$luau_prefix/include/Common"
-  cp -a "$work/luau-0.751/VM/include" "$luau_prefix/include/VM"
-  cp -a "$work/luau-0.751/Compiler/include" "$luau_prefix/include/Compiler"
-  cp -a "$work/luau-0.751/Ast/include" "$luau_prefix/include/Ast"
-  cp -a "$work/luau-0.751/Common/include" "$luau_prefix/include/Common"
-  cmake -S "$work/luau-0.751" -B "$work/luau-build" "${cmake_common[@]}" \
+  cp -a "$luau_src/VM/include" "$luau_prefix/include/VM"
+  cp -a "$luau_src/Compiler/include" "$luau_prefix/include/Compiler"
+  cp -a "$luau_src/Ast/include" "$luau_prefix/include/Ast"
+  cp -a "$luau_src/Common/include" "$luau_prefix/include/Common"
+  cmake -S "$luau_src" -B "$work/luau-build" "${cmake_common[@]}" \
     -DLUAU_BUILD_CLI=OFF \
     -DLUAU_BUILD_TESTS=OFF \
     -DLUAU_BUILD_WEB=OFF \
