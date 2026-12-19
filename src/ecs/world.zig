@@ -18,6 +18,8 @@ const component = @import("component.zig");
 const resource = @import("resource.zig");
 const ComponentId = component.ComponentId;
 const ComponentMeta = component.ComponentMeta;
+const FieldMeta = component.FieldMeta;
+const Value = component.Value;
 const ResourceId = resource.ResourceId;
 const Resources = resource.Resources;
 const isPlainData = component.isPlainData;
@@ -34,6 +36,9 @@ pub const Error = error{
     EntityDead,
     EntityNotReserved,
     ComponentNotRegistered,
+    ComponentNotPresent,
+    FieldNotFound,
+    FieldTypeMismatch,
     ComponentNameInUse,
     TypeAlreadyRegistered,
     UnsupportedComponent,
@@ -283,6 +288,7 @@ pub const World = struct {
             .type_name = type_name,
             .size = @sizeOf(T),
             .alignment = @alignOf(T),
+            .fields = component.fieldMetas(T),
         });
         errdefer _ = self.components.pop();
 
@@ -452,6 +458,40 @@ pub const World = struct {
         col.changed_at.items[dense_index] = self.tick;
         const ptr = col.valuePtr(dense_index);
         return @ptrCast(@alignCast(ptr));
+    }
+
+    /// Read a reflected component field. Scalar fields are returned by value; composite
+    /// fields borrow component storage and remain valid until that component is mutated.
+    pub fn getField(
+        self: *const World,
+        entity: Entity,
+        id: ComponentId,
+        field_name: []const u8,
+    ) Error!?Value {
+        if (@backingInt(id) >= self.components.items.len) return error.ComponentNotRegistered;
+        const meta = &self.components.items[@backingInt(id)];
+        const field = component.findField(meta.fields, field_name) orelse return error.FieldNotFound;
+        const pointer = self.getWithId(entity, id) orelse return null;
+        return component.readField(pointer, field);
+    }
+
+    /// Write a reflected scalar or byte field and mark the component changed. Entity and
+    /// component liveness are checked before storage is touched.
+    pub fn setField(
+        self: *World,
+        entity: Entity,
+        id: ComponentId,
+        field_name: []const u8,
+        value: Value,
+    ) Error!void {
+        if (@backingInt(id) >= self.components.items.len) return error.ComponentNotRegistered;
+        if (!self.isAlive(entity)) return error.EntityDead;
+        const meta = &self.components.items[@backingInt(id)];
+        const field = component.findField(meta.fields, field_name) orelse return error.FieldNotFound;
+        const col = &self.columns.items[@backingInt(id)];
+        const dense_index = col.denseIndexOf(entity.index) orelse return error.ComponentNotPresent;
+        component.writeField(col.valuePtr(dense_index), field, value) catch return error.FieldTypeMismatch;
+        col.changed_at.items[dense_index] = self.tick;
     }
 
     pub fn hasId(self: *const World, entity: Entity, id: ComponentId) bool {
@@ -781,3 +821,54 @@ test "invalid query options are rejected" {
     try testing.expectError(error.InvalidQuery, world.query(.{Position}, .{ .changed_mask = 1 }));
     try testing.expectError(error.InvalidQuery, world.query(.{Position}, .{ .since_tick = 1, .changed_mask = 2 }));
 }
+
+const Stats = struct {
+    health: u32,
+    ratio: f32,
+    alive: bool,
+    tag: [4]u8,
+};
+
+test "reflected fields expose scalar and composite values and mark changes" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    const stats_id = try world.registerComponent(Stats, "test.Stats");
+    const meta = world.componentMeta(stats_id);
+    try testing.expectEqual(@as(usize, 4), meta.fields.len);
+    try testing.expectEqual(Component.FieldKind.u64, component.findField(meta.fields, "health").?.kind);
+    try testing.expectEqual(Component.FieldKind.f32, component.findField(meta.fields, "ratio").?.kind);
+    try testing.expectEqual(Component.FieldKind.boolean, component.findField(meta.fields, "alive").?.kind);
+    try testing.expectEqual(Component.FieldKind.bytes, component.findField(meta.fields, "tag").?.kind);
+
+    const entity = try world.spawn();
+    try world.set(entity, Stats{ .health = 50, .ratio = 0.5, .alive = true, .tag = "hero".* });
+
+    try testing.expectEqual(@as(u64, 50), (try world.getField(entity, stats_id, "health")).?.u64);
+    try testing.expectEqual(@as(f32, 0.5), (try world.getField(entity, stats_id, "ratio")).?.f32);
+    try testing.expectEqual(true, (try world.getField(entity, stats_id, "alive")).?.boolean);
+    try testing.expectEqualStrings("hero", (try world.getField(entity, stats_id, "tag")).?.bytes);
+
+    world.advanceTick();
+    const tick_before = world.tick - 1;
+    try world.setField(entity, stats_id, "health", .{ .u64 = 75 });
+    try testing.expectEqual(@as(u64, 75), (try world.getField(entity, stats_id, "health")).?.u64);
+    try testing.expectEqual(@as(u32, 75), world.get(entity, Stats).?.health);
+    var changed = try world.query(.{Stats}, .{ .since_tick = tick_before, .changed_mask = 1 });
+    try testing.expect(changed.next() != null);
+
+    world.advanceTick();
+    try world.setField(entity, stats_id, "tag", .{ .bytes = "boss".*[0..] });
+    try testing.expectEqualStrings("boss", (try world.getField(entity, stats_id, "tag")).?.bytes);
+
+    try testing.expectError(error.FieldNotFound, world.getField(entity, stats_id, "missing"));
+    try testing.expectError(error.FieldTypeMismatch, world.setField(entity, stats_id, "health", .{ .f32 = 1.0 }));
+    try testing.expectError(error.FieldTypeMismatch, world.setField(entity, stats_id, "tag", .{ .bytes = "x" }));
+    try testing.expect((try world.getField(entity, stats_id, "health")).?.u64 == 75);
+    const empty = try world.spawn();
+    try testing.expectError(error.ComponentNotPresent, world.setField(empty, stats_id, "health", .{ .u64 = 1 }));
+    try world.despawn(empty);
+    try world.despawn(entity);
+    try testing.expect((try world.getField(entity, stats_id, "health")) == null);
+}
+
+const Component = component;
