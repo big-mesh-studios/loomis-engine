@@ -1,18 +1,22 @@
-//! First engine RHI: one coloured/textured triangle shader over the GL/WebGL2 common subset.
+//! First engine RHI: coloured/textured triangles with optional directional lighting.
 //!
-//! It is intentionally small. 2D sprites/tile maps and unlit 3D meshes both submit `Vertex`
-//! arrays with a model/view-projection matrix and a texture. Lighting, multi-texture batches,
-//! render targets, and advanced backends arrive in later slices without changing this API.
+//! 2D sprites/tile maps submit CPU-built vertex batches. 3D meshes are indexed GPU meshes drawn
+//! with a model matrix and lighting. Both paths use the same vertex layout and shader program,
+//! staying inside the GL 3.3 / WebGL2 common subset.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const gl = @import("gl_api.zig");
 const types = @import("types.zig");
 const math = @import("math.zig");
+const mesh_data = @import("mesh.zig");
 
 pub const Vertex = types.Vertex;
 pub const Color = types.Color;
 pub const TextureHandle = types.TextureHandle;
+pub const Material = types.Material;
+pub const Lighting = types.Lighting;
+pub const MeshData = mesh_data.MeshData;
 pub const Mat4 = math.Mat4;
 
 const is_wasm = builtin.cpu.arch.isWasm();
@@ -24,13 +28,18 @@ else
 
 const vertex_body =
     \\layout(location = 0) in vec3 a_position;
-    \\layout(location = 1) in vec2 a_uv;
-    \\layout(location = 2) in vec4 a_color;
+    \\layout(location = 1) in vec3 a_normal;
+    \\layout(location = 2) in vec2 a_uv;
+    \\layout(location = 3) in vec4 a_color;
     \\uniform mat4 u_view_projection;
+    \\uniform mat4 u_model;
     \\out vec2 v_uv;
     \\out vec4 v_color;
+    \\out vec3 v_world_normal;
     \\void main() {
-    \\    gl_Position = u_view_projection * vec4(a_position, 1.0);
+    \\    vec4 world_position = u_model * vec4(a_position, 1.0);
+    \\    gl_Position = u_view_projection * world_position;
+    \\    v_world_normal = mat3(u_model[0].xyz, u_model[1].xyz, u_model[2].xyz) * a_normal;
     \\    v_uv = a_uv;
     \\    v_color = a_color;
     \\}
@@ -39,15 +48,35 @@ const vertex_body =
 const fragment_body =
     \\in vec2 v_uv;
     \\in vec4 v_color;
+    \\in vec3 v_world_normal;
     \\uniform sampler2D u_atlas;
+    \\uniform vec4 u_tint;
+    \\uniform vec3 u_light_direction;
+    \\uniform float u_ambient;
+    \\uniform float u_diffuse;
+    \\uniform int u_lighting;
     \\out vec4 frag_color;
     \\void main() {
-    \\    frag_color = texture(u_atlas, v_uv) * v_color;
+    \\    vec4 base = texture(u_atlas, v_uv) * v_color * u_tint;
+    \\    vec3 lit_color = base.rgb;
+    \\    if (u_lighting != 0) {
+    \\        vec3 normal = normalize(v_world_normal);
+    \\        float direct = max(dot(normal, normalize(u_light_direction)), 0.0);
+    \\        lit_color *= u_ambient + u_diffuse * direct;
+    \\    }
+    \\    frag_color = vec4(lit_color, base.a);
     \\}
 ;
 
 const vertex_source = shader_header ++ vertex_body;
 const fragment_source = shader_header ++ fragment_body;
+
+pub const GpuMesh = struct {
+    vertex_array: u32,
+    vertex_buffer: u32,
+    index_buffer: u32,
+    index_count: u32,
+};
 
 pub const Renderer = struct {
     initialized: bool = false,
@@ -56,7 +85,13 @@ pub const Renderer = struct {
     vertex_buffer: u32 = 0,
     solid_texture: TextureHandle = .{},
     view_projection_uniform: i32 = -1,
+    model_uniform: i32 = -1,
     atlas_uniform: i32 = -1,
+    tint_uniform: i32 = -1,
+    light_direction_uniform: i32 = -1,
+    ambient_uniform: i32 = -1,
+    diffuse_uniform: i32 = -1,
+    lighting_uniform: i32 = -1,
     depth_enabled: bool = false,
 
     pub fn init(self: *Renderer) !void {
@@ -86,19 +121,19 @@ pub const Renderer = struct {
             return error.ProgramLinkFailed;
         }
         self.view_projection_uniform = gl.getUniform(self.program, "u_view_projection");
+        self.model_uniform = gl.getUniform(self.program, "u_model");
         self.atlas_uniform = gl.getUniform(self.program, "u_atlas");
+        self.tint_uniform = gl.getUniform(self.program, "u_tint");
+        self.light_direction_uniform = gl.getUniform(self.program, "u_light_direction");
+        self.ambient_uniform = gl.getUniform(self.program, "u_ambient");
+        self.diffuse_uniform = gl.getUniform(self.program, "u_diffuse");
+        self.lighting_uniform = gl.getUniform(self.program, "u_lighting");
 
         self.vertex_array = gl.createVertexArray();
-        gl.bindVertexArray(self.vertex_array);
         self.vertex_buffer = gl.createBuffer();
+        gl.bindVertexArray(self.vertex_array);
         gl.bindArrayBuffer(self.vertex_buffer);
-        const stride: i32 = @intCast(@sizeOf(Vertex));
-        gl.enableAttribute(0);
-        gl.setAttribute(0, 3, stride, @offsetOf(Vertex, "position"));
-        gl.enableAttribute(1);
-        gl.setAttribute(1, 2, stride, @offsetOf(Vertex, "uv"));
-        gl.enableAttribute(2);
-        gl.setAttribute(2, 4, stride, @offsetOf(Vertex, "color"));
+        configureVertexAttributes();
 
         gl.enableBlend();
         const white = [4]u8{ 255, 255, 255, 255 };
@@ -116,6 +151,33 @@ pub const Renderer = struct {
         return .{ .id = texture };
     }
 
+    /// Upload an indexed CPU mesh into a dedicated VAO/VBO/EBO.
+    pub fn createMesh(self: *Renderer, data: *const MeshData) !GpuMesh {
+        _ = self;
+        if (data.vertices.len == 0 or data.indices.len == 0) return error.EmptyMesh;
+        const vertex_array = gl.createVertexArray();
+        const vertex_buffer = gl.createBuffer();
+        const index_buffer = gl.createBuffer();
+        if (vertex_array == 0 or vertex_buffer == 0 or index_buffer == 0) return error.MeshCreationFailed;
+
+        gl.bindVertexArray(vertex_array);
+        gl.bindArrayBuffer(vertex_buffer);
+        const vertex_bytes: [*]const u8 = @ptrCast(data.vertices.ptr);
+        gl.uploadArrayBuffer(vertex_bytes[0 .. data.vertices.len * @sizeOf(Vertex)]);
+
+        gl.bindElementArrayBuffer(index_buffer);
+        const index_bytes: [*]const u8 = @ptrCast(data.indices.ptr);
+        gl.uploadElementBuffer(index_bytes[0 .. data.indices.len * @sizeOf(u32)]);
+        configureVertexAttributes();
+
+        return .{
+            .vertex_array = vertex_array,
+            .vertex_buffer = vertex_buffer,
+            .index_buffer = index_buffer,
+            .index_count = @intCast(data.indices.len),
+        };
+    }
+
     /// Start a frame. Colour and depth are cleared once; batches choose whether depth test is
     /// active (2D off, 3D on).
     pub fn beginFrame(self: *Renderer, width: i32, height: i32, clear: Color) void {
@@ -125,6 +187,7 @@ pub const Renderer = struct {
         gl.clearDepth();
     }
 
+    /// Draw a CPU-built triangle batch in world space (2D or unlit use).
     pub fn drawBatch(
         self: *Renderer,
         vertices: []const Vertex,
@@ -133,22 +196,45 @@ pub const Renderer = struct {
         use_depth: bool,
     ) void {
         if (!self.initialized or vertices.len == 0) return;
-        if (use_depth != self.depth_enabled) {
-            if (use_depth) gl.enableDepth() else gl.disableDepth();
-            self.depth_enabled = use_depth;
-        }
-
+        self.setDepth(use_depth);
         gl.useProgram(self.program);
         gl.uniformMat4(self.view_projection_uniform, &view_projection);
-        gl.uniform1i(self.atlas_uniform, 0);
-        gl.activeTextureZero();
-        gl.bindTexture2d(if (texture.id != 0) texture.id else self.solid_texture.id);
+        gl.uniformMat4(self.model_uniform, &math.identity);
+        self.bindTextures(texture);
+        gl.uniform4f(self.tint_uniform, 1, 1, 1, 1);
+        gl.uniform1i(self.lighting_uniform, 0);
 
         gl.bindVertexArray(self.vertex_array);
         gl.bindArrayBuffer(self.vertex_buffer);
         const bytes: [*]const u8 = @ptrCast(vertices.ptr);
         gl.uploadArrayBuffer(bytes[0 .. vertices.len * @sizeOf(Vertex)]);
         gl.drawTriangles(0, @intCast(vertices.len));
+    }
+
+    /// Draw an indexed GPU mesh with a model matrix, optional directional lighting, and a
+    /// material tint/texture.
+    pub fn drawMesh(
+        self: *Renderer,
+        mesh: GpuMesh,
+        material: Material,
+        view_projection: Mat4,
+        model: Mat4,
+        lighting: Lighting,
+    ) void {
+        if (!self.initialized or mesh.index_count == 0) return;
+        self.setDepth(true);
+        gl.useProgram(self.program);
+        gl.uniformMat4(self.view_projection_uniform, &view_projection);
+        gl.uniformMat4(self.model_uniform, &model);
+        self.bindTextures(material.texture);
+        gl.uniform4f(self.tint_uniform, material.tint.r, material.tint.g, material.tint.b, material.tint.a);
+        gl.uniform3f(self.light_direction_uniform, lighting.direction[0], lighting.direction[1], lighting.direction[2]);
+        gl.uniform1f(self.ambient_uniform, lighting.ambient);
+        gl.uniform1f(self.diffuse_uniform, lighting.diffuse);
+        gl.uniform1i(self.lighting_uniform, if (lighting.enabled) 1 else 0);
+
+        gl.bindVertexArray(mesh.vertex_array);
+        gl.drawElementsTriangles(@intCast(mesh.index_count));
     }
 
     pub fn endFrame(self: *Renderer) void {
@@ -161,12 +247,51 @@ pub const Renderer = struct {
     pub fn solidTexture(self: *const Renderer) TextureHandle {
         return self.solid_texture;
     }
+
+    fn setDepth(self: *Renderer, use_depth: bool) void {
+        if (use_depth == self.depth_enabled) return;
+        if (use_depth) gl.enableDepth() else gl.disableDepth();
+        self.depth_enabled = use_depth;
+    }
+
+    fn bindTextures(self: *Renderer, texture: TextureHandle) void {
+        gl.uniform1i(self.atlas_uniform, 0);
+        gl.activeTextureZero();
+        gl.bindTexture2d(if (texture.id != 0) texture.id else self.solid_texture.id);
+    }
 };
 
+fn configureVertexAttributes() void {
+    const stride: i32 = @intCast(@sizeOf(Vertex));
+    gl.enableAttribute(0);
+    gl.setAttribute(0, 3, stride, @offsetOf(Vertex, "position"));
+    gl.enableAttribute(1);
+    gl.setAttribute(1, 3, stride, @offsetOf(Vertex, "normal"));
+    gl.enableAttribute(2);
+    gl.setAttribute(2, 2, stride, @offsetOf(Vertex, "uv"));
+    gl.enableAttribute(3);
+    gl.setAttribute(3, 4, stride, @offsetOf(Vertex, "color"));
+}
+
 test "engine vertex layout is tightly packed for the shader attribute offsets" {
-    try std.testing.expectEqual(@as(usize, 36), @sizeOf(Vertex));
+    try std.testing.expectEqual(@as(usize, 48), @sizeOf(Vertex));
     try std.testing.expectEqual(@as(usize, 0), @offsetOf(Vertex, "position"));
-    try std.testing.expectEqual(@as(usize, 12), @offsetOf(Vertex, "uv"));
-    try std.testing.expectEqual(@as(usize, 20), @offsetOf(Vertex, "color"));
+    try std.testing.expectEqual(@as(usize, 12), @offsetOf(Vertex, "normal"));
+    try std.testing.expectEqual(@as(usize, 24), @offsetOf(Vertex, "uv"));
+    try std.testing.expectEqual(@as(usize, 32), @offsetOf(Vertex, "color"));
     try std.testing.expect(std.mem.indexOf(u8, vertex_source, "u_view_projection") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fragment_source, "u_lighting") != null);
+}
+
+test "built-in meshes have valid index ranges and vertex normals" {
+    const meshes = [_]MeshData{ mesh_data.cube(), mesh_data.plane(), mesh_data.pyramid() };
+    for (meshes) |data| {
+        try std.testing.expect(data.indices.len % 3 == 0);
+        for (data.indices) |index| try std.testing.expect(index < data.vertices.len);
+        for (data.vertices) |vertex| {
+            const length = @sqrt(vertex.normal[0] * vertex.normal[0] + vertex.normal[1] * vertex.normal[1] + vertex.normal[2] * vertex.normal[2]);
+            try std.testing.expect(length > 0.5);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 36), mesh_data.cube().indices.len);
 }

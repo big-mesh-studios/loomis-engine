@@ -335,10 +335,11 @@ logic.
 Progress: the first vertical slice exists in `apps/sandbox/` and `src/render/`. It has engine
 math (matrices, quaternions), a shared RHI, ECS render components, a `Camera2D`/`Camera3D`
 domain split with layer masks, orthographic 2D tilemap/sprite rendering, an unlit 3D cube mesh
-path with depth testing, and ECS animation systems. It runs in WebGL2 (headless Chromium) and
-natively through SDL3 + OpenGL 3.3. Still open: runtime asset/pack loading, audio, indexed/general
-meshes, materials/lighting, culling and batching, text/game UI, voxel/SDF chunk renderers, and
-native/web host consolidation.
+path with depth testing, general indexed mesh upload/draw (`MeshData`, built-in cube/plane/
+pyramid), material tint/texture, directional lighting with ambient fill, and ECS animation
+systems. It runs in WebGL2 (headless Chromium) and natively through SDL3 + OpenGL 3.3. Still
+open: runtime asset/pack loading, audio, culling and batching, text/game UI, voxel/SDF chunk
+renderers, and native/web host consolidation.
 
 **Gate:** a small tile game and walkable 3D scene run on desktop and in the browser, with 2D
 and 3D cameras coexisting and selectable.

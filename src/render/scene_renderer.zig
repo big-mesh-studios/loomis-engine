@@ -12,6 +12,8 @@ const math = @import("math.zig");
 const rhi = @import("rhi.zig");
 const types = @import("types.zig");
 const components = @import("components.zig");
+const mesh_data = @import("mesh.zig");
+const MeshData = mesh_data.MeshData;
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -29,6 +31,7 @@ pub const Tilemap = struct {
 pub const RenderAssets = struct {
     allocator: Allocator,
     tilemaps: ArrayList(Tilemap) = .empty,
+    meshes: ArrayList(rhi.GpuMesh) = .empty,
 
     pub fn init(allocator: Allocator) RenderAssets {
         return .{ .allocator = allocator };
@@ -36,6 +39,7 @@ pub const RenderAssets = struct {
 
     pub fn deinit(self: *RenderAssets) void {
         self.tilemaps.deinit(self.allocator);
+        self.meshes.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -48,6 +52,18 @@ pub const RenderAssets = struct {
     pub fn getTilemap(self: *const RenderAssets, handle: u32) ?*const Tilemap {
         if (handle == 0 or handle > self.tilemaps.items.len) return null;
         return &self.tilemaps.items[handle - 1];
+    }
+
+    /// Upload a CPU mesh to the GPU and return its one-based RenderAssets handle.
+    pub fn addMesh(self: *RenderAssets, renderer: *rhi.Renderer, data: MeshData) !u32 {
+        const mesh = try renderer.createMesh(&data);
+        try self.meshes.append(self.allocator, mesh);
+        return @intCast(self.meshes.items.len);
+    }
+
+    pub fn getMesh(self: *const RenderAssets, handle: u32) ?rhi.GpuMesh {
+        if (handle == 0 or handle > self.meshes.items.len) return null;
+        return self.meshes.items[handle - 1];
     }
 };
 
@@ -102,7 +118,7 @@ pub const SceneRenderer = struct {
             try self.render2D(world, camera.*, aspect);
         } else if (world.get(camera_entity, components.Camera3D)) |camera| {
             self.renderer.beginFrame(width, height, camera.background);
-            self.render3D(world, camera.*, aspect);
+            try self.render3D(world, camera.*, aspect);
         } else {
             return error.EntityIsNotACamera;
         }
@@ -180,28 +196,27 @@ pub const SceneRenderer = struct {
         if (have_batch) self.flush(current_texture, view_projection, false);
     }
 
-    fn render3D(self: *SceneRenderer, world: *const World, camera: components.Camera3D, aspect: f32) void {
+    fn render3D(self: *SceneRenderer, world: *const World, camera: components.Camera3D, aspect: f32) !void {
         const view_projection = camera3DViewProjection(camera, aspect);
-        var meshes = world.query(.{ components.Transform3D, components.MeshInstance3D }, .{}) catch return;
+        const lighting: types.Lighting = .{};
+        var meshes = try world.query(.{ components.Transform3D, components.MeshInstance3D }, .{});
         while (meshes.next()) |item| {
             const transform = item.values[0];
             const instance = item.values[1];
             if ((instance.layer_mask & camera.layer_mask) == 0) continue;
+            const gpu_mesh = self.assets.getMesh(instance.mesh) orelse return error.InvalidMeshHandle;
             const scale = if (world.get(item.entity, components.Scale3D)) |scale_component| scale_component.scale else [3]f32{ 1, 1, 1 };
-            switch (instance.mesh) {
-                .cube => {
-                    self.scratch.clearRetainingCapacity();
-                    appendCube(&self.scratch, self.allocator, instance.color) catch continue;
-                    const model_view_projection = math.multiply(view_projection, transform.modelMatrix(scale));
-                    self.renderer.drawBatch(
-                        self.scratch.items,
-                        self.renderer.solidTexture(),
-                        model_view_projection,
-                        true,
-                    );
-                    self.scratch.clearRetainingCapacity();
-                },
-            }
+            const material: types.Material = .{
+                .tint = instance.tint,
+                .texture = instance.texture,
+            };
+            self.renderer.drawMesh(
+                gpu_mesh,
+                material,
+                view_projection,
+                transform.modelMatrix(scale),
+                lighting,
+            );
         }
     }
 
@@ -252,39 +267,6 @@ fn appendQuadCorners(
     }
 }
 
-fn appendQuad3D(
-    scratch: *ArrayList(Vertex),
-    allocator: Allocator,
-    a: [3]f32,
-    b: [3]f32,
-    c: [3]f32,
-    d: [3]f32,
-    color: Color,
-) !void {
-    const corners = [4][3]f32{ a, b, c, d };
-    const order = [6]usize{ 0, 1, 2, 0, 2, 3 };
-    for (order) |index| {
-        try scratch.append(allocator, .{
-            .position = corners[index],
-            .uv = .{ 0.5, 0.5 },
-            .color = color,
-        });
-    }
-}
-
-fn shaded(color: Color, factor: f32) Color {
-    return .{ .r = color.r * factor, .g = color.g * factor, .b = color.b * factor, .a = color.a };
-}
-
-fn appendCube(scratch: *ArrayList(Vertex), allocator: Allocator, color: Color) !void {
-    try appendQuad3D(scratch, allocator, .{ -1, -1, 1 }, .{ 1, -1, 1 }, .{ 1, 1, 1 }, .{ -1, 1, 1 }, shaded(color, 1.0));
-    try appendQuad3D(scratch, allocator, .{ 1, -1, -1 }, .{ -1, -1, -1 }, .{ -1, 1, -1 }, .{ 1, 1, -1 }, shaded(color, 0.6));
-    try appendQuad3D(scratch, allocator, .{ 1, -1, 1 }, .{ 1, -1, -1 }, .{ 1, 1, -1 }, .{ 1, 1, 1 }, shaded(color, 0.85));
-    try appendQuad3D(scratch, allocator, .{ -1, -1, -1 }, .{ -1, -1, 1 }, .{ -1, 1, 1 }, .{ -1, 1, -1 }, shaded(color, 0.7));
-    try appendQuad3D(scratch, allocator, .{ -1, 1, 1 }, .{ 1, 1, 1 }, .{ 1, 1, -1 }, .{ -1, 1, -1 }, shaded(color, 0.95));
-    try appendQuad3D(scratch, allocator, .{ -1, -1, -1 }, .{ 1, -1, -1 }, .{ 1, -1, 1 }, .{ -1, -1, 1 }, shaded(color, 0.45));
-}
-
 const testing = std.testing;
 
 test "2d and 3d camera projections differ by domain" {
@@ -310,21 +292,4 @@ test "render assets assign one-based tilemap handles" {
     try testing.expectEqual(@as(u32, 3), assets.getTilemap(handle).?.tiles[3]);
     try testing.expect(assets.getTilemap(0) == null);
     try testing.expect(assets.getTilemap(2) == null);
-}
-
-test "cube geometry has six coloured quads and a stable vertex count" {
-    var vertices: ArrayList(Vertex) = .empty;
-    defer vertices.deinit(testing.allocator);
-    try appendCube(&vertices, testing.allocator, .{ .r = 1, .g = 0, .b = 0, .a = 1 });
-    try testing.expectEqual(@as(usize, 36), vertices.items.len);
-    var min: f32 = 10;
-    var max: f32 = -10;
-    for (vertices.items) |vertex| {
-        for (vertex.position) |coordinate| {
-            min = @min(min, coordinate);
-            max = @max(max, coordinate);
-        }
-    }
-    try testing.expectEqual(@as(f32, -1), min);
-    try testing.expectEqual(@as(f32, 1), max);
 }

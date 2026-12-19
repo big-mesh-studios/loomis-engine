@@ -3,8 +3,9 @@
 A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 + OpenGL 3.3.
 
 - 2D domain: a 16x10 tile map plus five ECS-driven moving sprites through a `Camera2D`.
-- 3D domain: four rotating cubes through a `Camera3D`, using quaternion transforms, optional
-  `Scale3D`, a perspective camera, depth testing, and per-face colour shading.
+- 3D domain: indexed cube/pyramid meshes and a ground plane through a `Camera3D`, using
+  quaternion transforms, optional `Scale3D`, a perspective camera, depth testing, a material
+  tint, and directional lambert lighting with ambient fill.
 - Keys `1` and `2` select the active 2D or 3D camera; Space or Enter toggles between them;
   Escape quits the native sandbox.
 - The world is a normal ECS world: render components live on entities, animation runs as ECS
@@ -39,7 +40,6 @@ table into the engine platform layer is a cleanup for the next Phase 3 slice.
 
 ## Not in this slice yet
 
-Asset import and runtime packs, audio, text/UI rendering in the engine, general mesh assets and
-indexed buffers, lighting/materials, Frustum culling, sprite/tile batching optimisation, voxel
-and SDF chunk meshing, and the dual-grid tile representation. Those arrive in subsequent
-Phase 3/6 slices.
+Asset import and runtime packs, audio, text/UI rendering in the engine, textured/skinned mesh
+materials, shadows, frustum culling, sprite/tile batching optimisation, voxel and SDF chunk
+meshing, and the dual-grid tile representation. Those arrive in subsequent Phase 3/6 slices.

@@ -105,6 +105,9 @@ pub const Runtime = struct {
         try self.renderer.init();
         self.scene_renderer = scene.SceneRenderer.init(allocator, &self.renderer, &self.assets);
         self.tile_atlas = try self.createTileAtlas();
+        const cube_mesh = try self.assets.addMesh(&self.renderer, render.mesh.cube());
+        const plane_mesh = try self.assets.addMesh(&self.renderer, render.mesh.plane());
+        const pyramid_mesh = try self.assets.addMesh(&self.renderer, render.mesh.pyramid());
 
         self.camera2d = try self.world.spawn();
         try self.world.set(self.camera2d, comp.Camera2D{
@@ -183,6 +186,15 @@ pub const Runtime = struct {
         }
 
         // Rotating 3D cubes, including one stacked above the centre.
+        const ground = try self.world.spawn();
+        try self.world.set(ground, comp.Transform3D{ .position = .{ 0, 0, 0 } });
+        try self.world.set(ground, comp.MeshInstance3D{
+            .mesh = plane_mesh,
+            .tint = .{ .r = 0.42, .g = 0.48, .b = 0.44, .a = 1 },
+            .texture = self.renderer.solidTexture(),
+            .layer_mask = 2,
+        });
+
         const cube_colors = [_]Color{
             .{ .r = 0.96, .g = 0.52, .b = 0.24, .a = 1 },
             .{ .r = 0.25, .g = 0.78, .b = 0.90, .a = 1 },
@@ -195,7 +207,7 @@ pub const Runtime = struct {
             .{ -2.4, 0.55, -0.5 },
             .{ 0.0, 2.25, 0.0 },
         };
-        const cube_scales = [_]f32{ 1.0, 0.65, 0.75, 0.55 };
+        const cube_scales = [_]f32{ 1.0, 0.65, 1.15, 0.55 };
         for (cube_colors, 0..) |color, index| {
             const entity = try self.world.spawn();
             try self.world.set(entity, comp.Transform3D{
@@ -205,8 +217,9 @@ pub const Runtime = struct {
                 .scale = .{ cube_scales[index], cube_scales[index], cube_scales[index] },
             });
             try self.world.set(entity, comp.MeshInstance3D{
-                .mesh = .cube,
-                .color = color,
+                .mesh = if (index == 2) pyramid_mesh else cube_mesh,
+                .tint = color,
+                .texture = self.renderer.solidTexture(),
                 .layer_mask = 2,
             });
             try self.world.set(entity, Spinner3D{

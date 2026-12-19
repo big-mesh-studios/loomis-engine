@@ -27,12 +27,17 @@ extern fn loomis_gl_get_uniform(program: u32, name: [*]const u8, len: usize) i32
 extern fn loomis_gl_uniform_1i(location: i32, value: i32) void;
 extern fn loomis_gl_uniform_2f(location: i32, x: f32, y: f32) void;
 extern fn loomis_gl_uniform_mat4(location: i32, matrix: [*]const f32) void;
+extern fn loomis_gl_uniform_1f(location: i32, value: f32) void;
+extern fn loomis_gl_uniform_3f(location: i32, x: f32, y: f32, z: f32) void;
+extern fn loomis_gl_uniform_4f(location: i32, x: f32, y: f32, z: f32, w: f32) void;
 
 extern fn loomis_gl_create_vertex_array() u32;
 extern fn loomis_gl_bind_vertex_array(vertex_array: u32) void;
 extern fn loomis_gl_create_buffer() u32;
 extern fn loomis_gl_bind_array_buffer(buffer: u32) void;
 extern fn loomis_gl_upload_array_buffer(data: [*]const u8, len: usize) void;
+extern fn loomis_gl_bind_element_array_buffer(buffer: u32) void;
+extern fn loomis_gl_upload_element_buffer(data: [*]const u8, len: usize) void;
 extern fn loomis_gl_enable_attribute(index: u32) void;
 extern fn loomis_gl_set_attribute(
     index: u32,
@@ -52,6 +57,7 @@ extern fn loomis_gl_enable_depth() void;
 extern fn loomis_gl_disable_depth() void;
 extern fn loomis_gl_clear_depth() void;
 extern fn loomis_gl_draw_triangles(first: i32, count: i32) void;
+extern fn loomis_gl_draw_elements_triangles(count: i32) void;
 
 pub fn clear(r: f32, g: f32, b: f32, a: f32) void {
     loomis_gl_clear(r, g, b, a);
@@ -113,6 +119,18 @@ pub fn uniformMat4(location: i32, matrix: *const [16]f32) void {
     loomis_gl_uniform_mat4(location, matrix);
 }
 
+pub fn uniform1f(location: i32, value: f32) void {
+    loomis_gl_uniform_1f(location, value);
+}
+
+pub fn uniform3f(location: i32, x: f32, y: f32, z: f32) void {
+    loomis_gl_uniform_3f(location, x, y, z);
+}
+
+pub fn uniform4f(location: i32, x: f32, y: f32, z: f32, w: f32) void {
+    loomis_gl_uniform_4f(location, x, y, z, w);
+}
+
 pub fn createVertexArray() u32 {
     return loomis_gl_create_vertex_array();
 }
@@ -131,6 +149,14 @@ pub fn bindArrayBuffer(buffer: u32) void {
 
 pub fn uploadArrayBuffer(data: []const u8) void {
     loomis_gl_upload_array_buffer(data.ptr, data.len);
+}
+
+pub fn bindElementArrayBuffer(buffer: u32) void {
+    loomis_gl_bind_element_array_buffer(buffer);
+}
+
+pub fn uploadElementBuffer(data: []const u8) void {
+    loomis_gl_upload_element_buffer(data.ptr, data.len);
 }
 
 pub fn enableAttribute(index: u32) void {
@@ -183,6 +209,10 @@ pub fn drawTriangles(first: i32, count: i32) void {
 
 /// Host logging import. The web backend writes to the console; native writes to stderr.
 extern fn loomis_log(ptr: [*]const u8, len: usize) void;
+
+pub fn drawElementsTriangles(count: i32) void {
+    loomis_gl_draw_elements_triangles(count);
+}
 
 pub fn log(comptime message: []const u8) void {
     loomis_log(message.ptr, message.len);

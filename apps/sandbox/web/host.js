@@ -138,6 +138,18 @@
       gl.uniformMatrix4fv(get(uniformLocations, locationHandle, "uniform"), false, matrix);
     },
 
+    loomis_gl_uniform_1f(locationHandle, value) {
+      gl.uniform1f(get(uniformLocations, locationHandle, "uniform"), value);
+    },
+
+    loomis_gl_uniform_3f(locationHandle, x, y, z) {
+      gl.uniform3f(get(uniformLocations, locationHandle, "uniform"), x, y, z);
+    },
+
+    loomis_gl_uniform_4f(locationHandle, x, y, z, w) {
+      gl.uniform4f(get(uniformLocations, locationHandle, "uniform"), x, y, z, w);
+    },
+
     loomis_gl_create_vertex_array() {
       const vertexArray = gl.createVertexArray();
       if (!vertexArray) throw new Error("could not create vertex array");
@@ -160,6 +172,14 @@
 
     loomis_gl_upload_array_buffer(pointer, length) {
       gl.bufferData(gl.ARRAY_BUFFER, bytes(pointer, length), gl.DYNAMIC_DRAW);
+    },
+
+    loomis_gl_bind_element_array_buffer(handle) {
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, get(buffers, handle, "buffer"));
+    },
+
+    loomis_gl_upload_element_buffer(pointer, length) {
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, bytes(pointer, length), gl.STATIC_DRAW);
     },
 
     loomis_gl_enable_attribute(index) {
@@ -226,6 +246,10 @@
 
     loomis_gl_draw_triangles(first, count) {
       gl.drawArrays(gl.TRIANGLES, first, count);
+    },
+
+    loomis_gl_draw_elements_triangles(count) {
+      gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
     },
   };
 

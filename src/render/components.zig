@@ -73,13 +73,11 @@ pub const TilemapRenderer = struct {
     tile_size: f32 = 1.0,
 };
 
-pub const MeshKind = enum(u32) {
-    cube = 1,
-};
-
+/// One-based handle into RenderAssets' GPU mesh table.
 pub const MeshInstance3D = struct {
-    mesh: MeshKind = .cube,
-    color: Color = .{ .r = 0.8, .g = 0.8, .b = 0.85, .a = 1 },
+    mesh: u32 = 0,
+    tint: Color = .{ .r = 0.8, .g = 0.8, .b = 0.85, .a = 1 },
+    texture: TextureHandle = .{},
     layer_mask: u32 = 2,
 };
 

@@ -32,6 +32,9 @@ const gl_triangles: u32 = 0x0004;
 const gl_depth_test: u32 = 0x0B71;
 const gl_depth_buffer_bit: u32 = 0x0100;
 const gl_lequal: u32 = 0x0203;
+const gl_element_array_buffer: u32 = 0x8893;
+const gl_static_draw: u32 = 0x88E4;
+const gl_unsigned_int: u32 = 0x1405;
 
 const GlClearColor = *const fn (f32, f32, f32, f32) callconv(.c) void;
 const GlClear = *const fn (u32) callconv(.c) void;
@@ -49,6 +52,9 @@ const GlGetUniformLocation = *const fn (u32, [*]const u8) callconv(.c) i32;
 const GlUniform1i = *const fn (i32, i32) callconv(.c) void;
 const GlUniform2f = *const fn (i32, f32, f32) callconv(.c) void;
 const GlUniformMat4 = *const fn (i32, u32, u8, [*]const f32) callconv(.c) void;
+const GlUniform1f = *const fn (i32, f32) callconv(.c) void;
+const GlUniform3f = *const fn (i32, f32, f32, f32) callconv(.c) void;
+const GlUniform4f = *const fn (i32, f32, f32, f32, f32) callconv(.c) void;
 const GlGenVertexArrays = *const fn (i32, [*]u32) callconv(.c) void;
 const GlBindVertexArray = *const fn (u32) callconv(.c) void;
 const GlGenBuffers = *const fn (i32, [*]u32) callconv(.c) void;
@@ -67,6 +73,7 @@ const GlDepthFunc = *const fn (u32) callconv(.c) void;
 const GlClearDepth = *const fn (f64) callconv(.c) void;
 const GlBlendFunc = *const fn (u32, u32) callconv(.c) void;
 const GlDrawArrays = *const fn (u32, i32, i32) callconv(.c) void;
+const GlDrawElements = *const fn (u32, i32, u32, ?*const anyopaque) callconv(.c) void;
 
 const Functions = struct {
     clear_color: GlClearColor,
@@ -85,6 +92,9 @@ const Functions = struct {
     uniform1i: GlUniform1i,
     uniform2f: GlUniform2f,
     uniform_matrix4fv: GlUniformMat4,
+    uniform1f: GlUniform1f,
+    uniform3f: GlUniform3f,
+    uniform4f: GlUniform4f,
     gen_vertex_arrays: GlGenVertexArrays,
     bind_vertex_array: GlBindVertexArray,
     gen_buffers: GlGenBuffers,
@@ -103,6 +113,7 @@ const Functions = struct {
     clear_depth: GlClearDepth,
     blend_func: GlBlendFunc,
     draw_arrays: GlDrawArrays,
+    draw_elements: GlDrawElements,
 };
 
 var functions: Functions = undefined;
@@ -133,6 +144,9 @@ pub fn load() !void {
     functions.uniform1i = try loadProc(GlUniform1i, "glUniform1i");
     functions.uniform2f = try loadProc(GlUniform2f, "glUniform2f");
     functions.uniform_matrix4fv = try loadProc(GlUniformMat4, "glUniformMatrix4fv");
+    functions.uniform1f = try loadProc(GlUniform1f, "glUniform1f");
+    functions.uniform3f = try loadProc(GlUniform3f, "glUniform3f");
+    functions.uniform4f = try loadProc(GlUniform4f, "glUniform4f");
     functions.gen_vertex_arrays = try loadProc(GlGenVertexArrays, "glGenVertexArrays");
     functions.bind_vertex_array = try loadProc(GlBindVertexArray, "glBindVertexArray");
     functions.gen_buffers = try loadProc(GlGenBuffers, "glGenBuffers");
@@ -151,6 +165,7 @@ pub fn load() !void {
     functions.clear_depth = try loadProc(GlClearDepth, "glClearDepth");
     functions.blend_func = try loadProc(GlBlendFunc, "glBlendFunc");
     functions.draw_arrays = try loadProc(GlDrawArrays, "glDrawArrays");
+    functions.draw_elements = try loadProc(GlDrawElements, "glDrawElements");
 }
 
 export fn loomis_gl_clear(r: f32, g: f32, b: f32, a: f32) callconv(.c) void {
@@ -224,6 +239,18 @@ export fn loomis_gl_uniform_mat4(location: i32, matrix: [*]const f32) callconv(.
     functions.uniform_matrix4fv(location, 1, 0, matrix);
 }
 
+export fn loomis_gl_uniform_1f(location: i32, value: f32) callconv(.c) void {
+    functions.uniform1f(location, value);
+}
+
+export fn loomis_gl_uniform_3f(location: i32, x: f32, y: f32, z: f32) callconv(.c) void {
+    functions.uniform3f(location, x, y, z);
+}
+
+export fn loomis_gl_uniform_4f(location: i32, x: f32, y: f32, z: f32, w: f32) callconv(.c) void {
+    functions.uniform4f(location, x, y, z, w);
+}
+
 export fn loomis_gl_create_vertex_array() callconv(.c) u32 {
     var vertex_array: u32 = 0;
     functions.gen_vertex_arrays(1, @ptrCast(&vertex_array));
@@ -246,6 +273,14 @@ export fn loomis_gl_bind_array_buffer(buffer: u32) callconv(.c) void {
 
 export fn loomis_gl_upload_array_buffer(data: [*]const u8, len: usize) callconv(.c) void {
     functions.buffer_data(gl_array_buffer, @intCast(len), @ptrCast(data), gl_dynamic_draw);
+}
+
+export fn loomis_gl_bind_element_array_buffer(buffer: u32) callconv(.c) void {
+    functions.bind_buffer(gl_element_array_buffer, buffer);
+}
+
+export fn loomis_gl_upload_element_buffer(data: [*]const u8, len: usize) callconv(.c) void {
+    functions.buffer_data(gl_element_array_buffer, @intCast(len), @ptrCast(data), gl_static_draw);
 }
 
 export fn loomis_gl_enable_attribute(index: u32) callconv(.c) void {
@@ -318,6 +353,10 @@ export fn loomis_gl_clear_depth() callconv(.c) void {
 
 export fn loomis_gl_draw_triangles(first: i32, count: i32) callconv(.c) void {
     functions.draw_arrays(gl_triangles, first, count);
+}
+
+export fn loomis_gl_draw_elements_triangles(count: i32) callconv(.c) void {
+    functions.draw_elements(gl_triangles, count, gl_unsigned_int, null);
 }
 
 export fn loomis_log(pointer: [*]const u8, length: usize) callconv(.c) void {
