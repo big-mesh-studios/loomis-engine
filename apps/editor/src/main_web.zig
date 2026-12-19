@@ -871,6 +871,41 @@ export fn loomis_editor_debug_selected_yaw() f64 {
     return runtime.debugSelectedYaw();
 }
 
+export fn loomis_editor_debug_terrain_chunks_drawn() i32 {
+    if (!initialized) return 0;
+    return runtime.debugTerrainChunksDrawn();
+}
+
+export fn loomis_editor_debug_terrain_chunks_resident() i32 {
+    if (!initialized) return 0;
+    return runtime.debugTerrainChunksResident();
+}
+
+export fn loomis_editor_debug_terrain_triangles() i32 {
+    if (!initialized) return 0;
+    return runtime.debugTerrainTriangles();
+}
+
+export fn loomis_editor_debug_terrain_lod(lod: i32) i32 {
+    if (!initialized) return 0;
+    return runtime.debugTerrainLod(lod);
+}
+
+export fn loomis_editor_debug_terrain_resident_lod(lod: i32) i32 {
+    if (!initialized) return 0;
+    return runtime.debugTerrainResidentLod(lod);
+}
+
+export fn loomis_editor_debug_terrain_mesh_builds() i32 {
+    if (!initialized) return 0;
+    return runtime.debugTerrainMeshBuilds();
+}
+
+export fn loomis_editor_debug_terrain_busy() i32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.debugTerrainBusy());
+}
+
 export fn loomis_editor_debug_selected_model_param(index: i32) f64 {
     if (!initialized) return 0;
     return runtime.debugSelectedModelParam(index);

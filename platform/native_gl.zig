@@ -57,7 +57,9 @@ const GlUniform3f = *const fn (i32, f32, f32, f32) callconv(.c) void;
 const GlUniform4f = *const fn (i32, f32, f32, f32, f32) callconv(.c) void;
 const GlGenVertexArrays = *const fn (i32, [*]u32) callconv(.c) void;
 const GlBindVertexArray = *const fn (u32) callconv(.c) void;
+const GlDeleteVertexArrays = *const fn (i32, [*]const u32) callconv(.c) void;
 const GlGenBuffers = *const fn (i32, [*]u32) callconv(.c) void;
+const GlDeleteBuffers = *const fn (i32, [*]const u32) callconv(.c) void;
 const GlBindBuffer = *const fn (u32, u32) callconv(.c) void;
 const GlBufferData = *const fn (u32, isize, ?*const anyopaque, u32) callconv(.c) void;
 const GlEnableVertexAttribArray = *const fn (u32) callconv(.c) void;
@@ -97,7 +99,9 @@ const Functions = struct {
     uniform4f: GlUniform4f,
     gen_vertex_arrays: GlGenVertexArrays,
     bind_vertex_array: GlBindVertexArray,
+    delete_vertex_arrays: GlDeleteVertexArrays,
     gen_buffers: GlGenBuffers,
+    delete_buffers: GlDeleteBuffers,
     bind_buffer: GlBindBuffer,
     buffer_data: GlBufferData,
     enable_vertex_attrib_array: GlEnableVertexAttribArray,
@@ -149,7 +153,9 @@ pub fn load() !void {
     functions.uniform4f = try loadProc(GlUniform4f, "glUniform4f");
     functions.gen_vertex_arrays = try loadProc(GlGenVertexArrays, "glGenVertexArrays");
     functions.bind_vertex_array = try loadProc(GlBindVertexArray, "glBindVertexArray");
+    functions.delete_vertex_arrays = try loadProc(GlDeleteVertexArrays, "glDeleteVertexArrays");
     functions.gen_buffers = try loadProc(GlGenBuffers, "glGenBuffers");
+    functions.delete_buffers = try loadProc(GlDeleteBuffers, "glDeleteBuffers");
     functions.bind_buffer = try loadProc(GlBindBuffer, "glBindBuffer");
     functions.buffer_data = try loadProc(GlBufferData, "glBufferData");
     functions.enable_vertex_attrib_array = try loadProc(GlEnableVertexAttribArray, "glEnableVertexAttribArray");
@@ -261,6 +267,11 @@ export fn loomis_gl_create_vertex_array() callconv(.c) u32 {
     return vertex_array;
 }
 
+export fn loomis_gl_delete_vertex_array(vertex_array: u32) callconv(.c) void {
+    const arrays = [1]u32{vertex_array};
+    functions.delete_vertex_arrays(1, @ptrCast(&arrays));
+}
+
 export fn loomis_gl_bind_vertex_array(vertex_array: u32) callconv(.c) void {
     functions.bind_vertex_array(vertex_array);
 }
@@ -269,6 +280,11 @@ export fn loomis_gl_create_buffer() callconv(.c) u32 {
     var buffer: u32 = 0;
     functions.gen_buffers(1, @ptrCast(&buffer));
     return buffer;
+}
+
+export fn loomis_gl_delete_buffer(buffer: u32) callconv(.c) void {
+    const buffers = [1]u32{buffer};
+    functions.delete_buffers(1, @ptrCast(&buffers));
 }
 
 export fn loomis_gl_bind_array_buffer(buffer: u32) callconv(.c) void {

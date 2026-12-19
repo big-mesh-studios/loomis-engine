@@ -178,6 +178,15 @@ pub const Renderer = struct {
         };
     }
 
+    /// Release a mesh's GPU buffers. Used by chunk streaming when a chunk leaves the window;
+    /// stale vertex/index buffers would otherwise accumulate for the renderer's lifetime.
+    pub fn deleteMesh(self: *Renderer, mesh: GpuMesh) void {
+        _ = self;
+        if (mesh.vertex_array != 0) gl.deleteVertexArray(mesh.vertex_array);
+        if (mesh.vertex_buffer != 0) gl.deleteBuffer(mesh.vertex_buffer);
+        if (mesh.index_buffer != 0) gl.deleteBuffer(mesh.index_buffer);
+    }
+
     /// Reset the viewport to the full frame for an overlay pass without clearing. Depth test
     /// is turned off so editor gizmos draw over the scene.
     pub fn beginOverlay(self: *Renderer, width: i32, height: i32) void {

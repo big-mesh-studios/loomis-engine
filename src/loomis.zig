@@ -57,6 +57,9 @@ pub const assets = struct {
     pub const stl = @import("assets/stl.zig");
     pub const three_mf = @import("assets/three_mf.zig");
 };
+pub const world = struct {
+    pub const terrain = @import("world/terrain.zig");
+};
 pub const render = struct {
     pub const math = @import("render/math.zig");
     pub const types = @import("render/types.zig");
@@ -100,6 +103,7 @@ test {
     _ = @import("assets/three_mf.zig");
     _ = @import("project/manifest.zig");
     _ = @import("project/session.zig");
+    _ = @import("world/terrain.zig");
     _ = @import("render/math.zig");
     _ = @import("render/rhi.zig");
     _ = @import("render/components.zig");

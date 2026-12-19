@@ -13,6 +13,7 @@ const rhi = @import("rhi.zig");
 const types = @import("types.zig");
 const components = @import("components.zig");
 const mesh_data = @import("mesh.zig");
+const terrain_renderer = @import("terrain_renderer.zig");
 const MeshData = mesh_data.MeshData;
 
 const Allocator = std.mem.Allocator;
@@ -127,6 +128,11 @@ pub const RenderStats = struct {
     tiles_drawn: u32 = 0,
     sprites_drawn: u32 = 0,
     sprites_culled: u32 = 0,
+    terrain_chunks_resident: u32 = 0,
+    terrain_chunks_drawn: u32 = 0,
+    terrain_triangles: u32 = 0,
+    terrain_lods: [3]u32 = .{ 0, 0, 0 },
+    terrain_resident_lods: [3]u32 = .{ 0, 0, 0 },
 };
 
 pub const Frustum = struct {
@@ -197,14 +203,25 @@ pub const SceneRenderer = struct {
     assets: *const RenderAssets,
     scratch: ArrayList(Vertex) = .empty,
     stats: RenderStats = .{},
+    terrain: terrain_renderer.TerrainRenderer,
 
     pub fn init(allocator: Allocator, renderer: *rhi.Renderer, assets: *const RenderAssets) SceneRenderer {
-        return .{ .allocator = allocator, .renderer = renderer, .assets = assets };
+        return .{
+            .allocator = allocator,
+            .renderer = renderer,
+            .assets = assets,
+            .terrain = terrain_renderer.TerrainRenderer.init(allocator, renderer),
+        };
     }
 
     pub fn deinit(self: *SceneRenderer) void {
+        self.terrain.deinit();
         self.scratch.deinit(self.allocator);
         self.* = undefined;
+    }
+
+    pub fn terrainBusy(self: *const SceneRenderer) bool {
+        return self.terrain.busy();
     }
 
     pub fn renderCamera(
@@ -366,6 +383,14 @@ pub const SceneRenderer = struct {
             self.stats.meshes_drawn += 1;
             self.stats.draw_calls += 1;
         }
+
+        self.terrain.render(world, camera, view_projection, &frustum.planes);
+        self.stats.terrain_chunks_resident = self.terrain.stats.chunks_resident;
+        self.stats.terrain_chunks_drawn = self.terrain.stats.chunks_drawn;
+        self.stats.terrain_triangles = self.terrain.stats.triangles_drawn;
+        self.stats.terrain_lods = self.terrain.stats.lod_drawn;
+        self.stats.terrain_resident_lods = self.terrain.stats.lod_resident;
+        self.stats.draw_calls += self.terrain.stats.chunks_drawn;
     }
 
     fn flush(self: *SceneRenderer, texture: TextureHandle, view_projection: math.Mat4, use_depth: bool) void {

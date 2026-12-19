@@ -29,6 +29,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef __EMSCRIPTEN__
@@ -654,6 +655,7 @@ body.mobile .bar { margin-bottom: 16dp; }
       </div>
       <div class="panel-actions">
         <button id="btn-add-cube">+ Cube</button>
+        <button id="btn-add-terrain">+ Terrain</button>
         <button id="btn-delete-node" class="danger">Delete</button>
       </div>
     </aside>
@@ -747,6 +749,34 @@ body.mobile .bar { margin-bottom: 16dp; }
             </div>
             <div id="model-info" class="muted"></div>
             <div id="model-overrides" class="log-line"></div>
+          </div>
+          <div id="pane-terrain" class="bar hidden">
+            <span class="bar-label">TERRAIN COMPONENT</span>
+            <div class="field-row">
+              <span class="field-label">Amplitude</span>
+              <input id="inp-terrain-amplitude" type="text" class="field-input" value="7.00"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Frequency</span>
+              <input id="inp-terrain-frequency" type="text" class="field-input" value="0.032"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Base H</span>
+              <input id="inp-terrain-base" type="text" class="field-input" value="0.00"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Seed</span>
+              <input id="inp-terrain-seed" type="text" class="field-input" value="1337"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Radius</span>
+              <input id="inp-terrain-radius" type="text" class="field-input" value="4"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Chunk</span>
+              <input id="inp-terrain-chunk" type="text" class="field-input" value="32"/>
+            </div>
+            <div class="muted">Chunked heightfield with full / coarse / far LOD rings; edits rebuild resident chunks with undo.</div>
           </div>
           <div class="bar">
             <span class="bar-label">TRANSFORM</span>
@@ -910,6 +940,8 @@ enum CommandKind {
     DOWNLOAD_PROJECT = 40,
     COPY_SCRIPT_PATH = 41,
     SET_MODEL_PARAM = 42,
+    ADD_TERRAIN = 43,
+    SET_TERRAIN_FIELD = 44,
 };
 
 struct NodeRow {
@@ -1047,6 +1079,13 @@ struct UiState {
     std::string script_diagnostic;
     std::string typing_status;
     bool script_ok = true;
+    bool has_terrain = false;
+    double terrain_amplitude = 7.0;
+    double terrain_frequency = 0.032;
+    double terrain_base_height = 0.0;
+    double terrain_seed = 1337.0;
+    double terrain_view_radius = 4.0;
+    double terrain_chunk_size = 32.0;
 
     std::vector<DefinitionRow> definitions;
     bool has_model = false;
@@ -1323,6 +1362,7 @@ std::string kindLabel(int kind) {
     case 7: return "Sprite";
     case 8: return "Tilemap";
     case 9: return "Prop";
+    case 10: return "Terrain";
     default: return "Node";
     }
 }
@@ -1337,7 +1377,8 @@ std::string kindClass(int kind) {
     case 7: return "overlay";
     case 1:
     case 8:
-    case 9: return "box";
+    case 9:
+    case 10: return "box";
     default: return "prop";
     }
 }
@@ -1762,6 +1803,13 @@ void applyModelToUi() {
     }
 
     if (Rml::Element* pane = byId("pane-model")) pane->SetClass("hidden", !g_ui.has_model);
+    if (Rml::Element* pane = byId("pane-terrain")) pane->SetClass("hidden", !g_ui.has_terrain);
+    setInputValue("inp-terrain-amplitude", formatNumber(g_ui.terrain_amplitude, 3));
+    setInputValue("inp-terrain-frequency", formatNumber(g_ui.terrain_frequency, 4));
+    setInputValue("inp-terrain-base", formatNumber(g_ui.terrain_base_height, 2));
+    setInputValue("inp-terrain-seed", formatNumber(g_ui.terrain_seed, 0));
+    setInputValue("inp-terrain-radius", formatNumber(g_ui.terrain_view_radius, 0));
+    setInputValue("inp-terrain-chunk", formatNumber(g_ui.terrain_chunk_size, 1));
     if (Rml::Element* element = byId("model-name")) element->SetInnerRML(escapeRml(g_ui.has_model ? ("Definition: " + g_ui.model_name) : ""));
     if (Rml::Element* element = byId("model-info")) element->SetInnerRML(escapeRml(g_ui.model_info));
     if (Rml::Element* element = byId("model-overrides")) element->SetInnerRML(escapeRml(g_ui.model_overrides));
@@ -1866,6 +1914,7 @@ void bindListeners() {
     addListenerById("gizmo-off-btn", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_GIZMO, 0); });
 
     addListenerById("btn-add-cube", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_NODE); });
+    addListenerById("btn-add-terrain", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_TERRAIN); });
     addListenerById("btn-delete-node", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REMOVE_NODE); });
     addListenerById("btn-apply", Rml::EventId::Click, [](Rml::Event&) { queueTransformFromFields(); });
     addListenerById("btn-reset", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RESET_TRANSFORM); });
@@ -1901,6 +1950,21 @@ void bindListeners() {
     });
     for (const char* id : {"inp-x", "inp-y", "inp-z", "inp-yaw", "inp-sx", "inp-sy", "inp-sz"}) {
         addTextCommitListeners(id, []() { queueTransformFromFields(); });
+    }
+    for (const auto& entry : std::initializer_list<std::pair<const char*, int>>{
+             {"inp-terrain-amplitude", 0},
+             {"inp-terrain-frequency", 1},
+             {"inp-terrain-base", 2},
+             {"inp-terrain-seed", 3},
+             {"inp-terrain-radius", 4},
+             {"inp-terrain-chunk", 5},
+         }) {
+        const char* id = entry.first;
+        const int field = entry.second;
+        addTextCommitListeners(id, [id, field]() {
+            auto* input = inputById(id);
+            if (input) pushCommand(SET_TERRAIN_FIELD, field, 0, 0, 0, 0, 0, 0, 0, 0, input->GetValue().c_str());
+        });
     }
     addListenerById("inp-visible", Rml::EventId::Change, [](Rml::Event& event) {
         if (g_ui.syncing) return;
@@ -2371,6 +2435,16 @@ void loomis_ui_set_script_details(
     g_ui.script_diagnostic.assign(diagnostic ? diagnostic : "", diagnostic ? static_cast<size_t>(diagnostic_length) : 0);
     g_ui.typing_status.assign(typing_status ? typing_status : "", typing_status ? static_cast<size_t>(typing_status_length) : 0);
     applyModelToUi();
+}
+
+void loomis_ui_set_terrain(int visible, double amplitude, double frequency, double base_height, double seed, double view_radius, double chunk_size) {
+    g_ui.has_terrain = visible != 0;
+    g_ui.terrain_amplitude = amplitude;
+    g_ui.terrain_frequency = frequency;
+    g_ui.terrain_base_height = base_height;
+    g_ui.terrain_seed = seed;
+    g_ui.terrain_view_radius = view_radius;
+    g_ui.terrain_chunk_size = chunk_size;
 }
 
 void loomis_ui_set_selection(

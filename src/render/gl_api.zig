@@ -33,8 +33,10 @@ extern fn loomis_gl_uniform_3f(location: i32, x: f32, y: f32, z: f32) void;
 extern fn loomis_gl_uniform_4f(location: i32, x: f32, y: f32, z: f32, w: f32) void;
 
 extern fn loomis_gl_create_vertex_array() u32;
+extern fn loomis_gl_delete_vertex_array(vertex_array: u32) void;
 extern fn loomis_gl_bind_vertex_array(vertex_array: u32) void;
 extern fn loomis_gl_create_buffer() u32;
+extern fn loomis_gl_delete_buffer(buffer: u32) void;
 extern fn loomis_gl_bind_array_buffer(buffer: u32) void;
 extern fn loomis_gl_upload_array_buffer(data: [*]const u8, len: usize) void;
 extern fn loomis_gl_bind_element_array_buffer(buffer: u32) void;
@@ -140,12 +142,20 @@ pub fn createVertexArray() u32 {
     return loomis_gl_create_vertex_array();
 }
 
+pub fn deleteVertexArray(vertex_array: u32) void {
+    loomis_gl_delete_vertex_array(vertex_array);
+}
+
 pub fn bindVertexArray(vertex_array: u32) void {
     loomis_gl_bind_vertex_array(vertex_array);
 }
 
 pub fn createBuffer() u32 {
     return loomis_gl_create_buffer();
+}
+
+pub fn deleteBuffer(buffer: u32) void {
+    loomis_gl_delete_buffer(buffer);
 }
 
 pub fn bindArrayBuffer(buffer: u32) void {

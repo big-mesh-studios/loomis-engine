@@ -118,6 +118,23 @@ pub const MeshInstance3D = struct {
     layer_mask: u32 = 2,
 };
 
+/// Optional chunked heightfield terrain component. Geometry only exists when an entity carries
+/// this component; `TerrainRenderer` queries it and streams LOD chunks around the active
+/// camera. Changing these fields invalidates and rebuilds resident chunks through the same
+/// generation-tagged job path.
+pub const Terrain3D = extern struct {
+    seed: u64 = 1337,
+    amplitude: f32 = 7.0,
+    frequency: f32 = 0.032,
+    base_height: f32 = 0.0,
+    chunk_size: f32 = 32.0,
+    view_radius: u32 = 4,
+    lod_full: u32 = 2,
+    lod_coarse: u32 = 3,
+    segments: u32 = 16,
+    upload_budget: u32 = 2,
+};
+
 test "3d model matrix composes translation, rotation, and scale" {
     const transform = Transform3D{
         .position = .{ 2, 3, 4 },

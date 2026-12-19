@@ -150,6 +150,7 @@ extern fn loomis_ui_set_model(
 extern fn loomis_ui_clear_model_params() void;
 extern fn loomis_ui_add_model_param(name: [*]const u8, name_len: c_int, kind: c_int, value: [*]const u8, value_len: c_int) void;
 extern fn loomis_ui_commit_model_params() void;
+extern fn loomis_ui_set_terrain(visible: c_int, amplitude: f64, frequency: f64, base_height: f64, seed: f64, view_radius: f64, chunk_size: f64) void;
 extern fn loomis_ui_set_script_details(
     name: [*]const u8,
     name_len: c_int,
@@ -221,6 +222,8 @@ const CommandKind = enum(c_int) {
     download_project = 40,
     copy_script_path = 41,
     set_model_param = 42,
+    add_terrain = 43,
+    set_terrain_field = 44,
     _,
 };
 
@@ -465,6 +468,21 @@ fn overlayAxisColor(axis: gizmo.Axis, held: bool) types.Color {
         .b = @min(base[2] * boost, 1.0),
         .a = 1.0,
     };
+}
+
+fn fieldNumber(fields: []const model.FieldValue, name: []const u8) ?f64 {
+    for (fields) |field| {
+        if (!std.mem.eql(u8, field.name, name)) continue;
+        return switch (field.value) {
+            .f32 => |value| @floatCast(value),
+            .f64 => |value| value,
+            .i64 => |value| @floatFromInt(value),
+            .u64 => |value| @floatFromInt(value),
+            .boolean => |value| if (value) 1.0 else 0.0,
+            .bytes => null,
+        };
+    }
+    return null;
 }
 
 fn hostPersistenceMode() c_int {
@@ -1383,7 +1401,7 @@ pub const Runtime = struct {
 
     pub fn needsRedraw(self: *const Runtime) bool {
         if (!self.initialized) return false;
-        return self.redraw_requested or self.state.playing or self.ui_model_dirty or self.preview_dirty or loomis_ui_is_dirty() != 0;
+        return self.redraw_requested or self.state.playing or self.ui_model_dirty or self.preview_dirty or self.scene_renderer.terrainBusy() or loomis_ui_is_dirty() != 0;
     }
 
     pub fn frame(self: *Runtime, dt: f32) bool {
@@ -1590,6 +1608,8 @@ pub const Runtime = struct {
             .generate_typings => self.generateTypings(),
             .set_model_params => self.setSelectedModelParams(values),
             .set_model_param => self.setSelectedModelParam(index, text),
+            .add_terrain => self.addTerrainNode(),
+            .set_terrain_field => self.setSelectedTerrainField(index, text),
             .override_model_tint => self.overrideSelectedModelTint(),
             .remove_model_generated => self.toggleSelectedModelRemoved(),
             .clear_model_overrides => self.clearSelectedModelOverrides(),
@@ -2108,6 +2128,151 @@ pub const Runtime = struct {
         self.active_camera_node_id = null;
     }
 
+    fn addTerrainNode(self: *Runtime) void {
+        var id = Id.fromWords(0xED170003, self.next_node_id);
+        while (self.state.document.findNodeConst(id) != null) {
+            self.next_node_id += 1;
+            id = Id.fromWords(0xED170003, self.next_node_id);
+        }
+        self.next_node_id += 1;
+        const defaults = comp.Terrain3D{};
+        var fields = [_]model.FieldValue{
+            .{ .name = "seed", .value = .{ .u64 = defaults.seed } },
+            .{ .name = "amplitude", .value = .{ .f32 = defaults.amplitude } },
+            .{ .name = "frequency", .value = .{ .f32 = defaults.frequency } },
+            .{ .name = "base_height", .value = .{ .f32 = defaults.base_height } },
+            .{ .name = "chunk_size", .value = .{ .f32 = defaults.chunk_size } },
+            .{ .name = "view_radius", .value = .{ .u64 = defaults.view_radius } },
+            .{ .name = "lod_full", .value = .{ .u64 = defaults.lod_full } },
+            .{ .name = "lod_coarse", .value = .{ .u64 = defaults.lod_coarse } },
+            .{ .name = "segments", .value = .{ .u64 = defaults.segments } },
+            .{ .name = "upload_budget", .value = .{ .u64 = defaults.upload_budget } },
+        };
+        var components = [_]model.GeneratedComponent{
+            .{ .name = "render.Terrain3D", .fields = &fields },
+        };
+        const parent_id: ?Id = blk: {
+            for (self.state.document.nodes.items) |node| {
+                if (node.parent == null) break :blk node.id;
+            }
+            break :blk null;
+        };
+        const name = std.fmt.allocPrint(self.allocator, "Terrain {d}", .{self.next_node_id}) catch return;
+        defer self.allocator.free(name);
+        const node = scene_document.SceneNode{
+            .id = id,
+            .parent = parent_id,
+            .name = name,
+            .kind = .terrain,
+            .components = &components,
+        };
+        self.state.addNode(self.state.document.nodes.items.len, node) catch |err| {
+            self.setStatusFmt("add terrain failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Added terrain {s}", .{name});
+    }
+
+    fn setSelectedTerrainField(self: *Runtime, field: i32, raw_text: []const u8) void {
+        const node_id = self.state.selection orelse {
+            self.setStatus("Select a terrain node first");
+            return;
+        };
+        const text = std.mem.trim(u8, raw_text, " \t\r\n");
+        if (text.len == 0) {
+            self.setStatus("Terrain field cannot be empty");
+            return;
+        }
+        const field_name: []const u8 = switch (field) {
+            0 => "amplitude",
+            1 => "frequency",
+            2 => "base_height",
+            3 => "seed",
+            4 => "view_radius",
+            5 => "chunk_size",
+            else => return,
+        };
+        const value: ecs.Value = switch (field) {
+            0, 1, 2, 5 => blk: {
+                const parsed = std.fmt.parseFloat(f64, text) catch {
+                    self.setStatusFmt("Invalid number for terrain.{s}: {s}", .{ field_name, text });
+                    return;
+                };
+                if (!std.math.isFinite(parsed)) {
+                    self.setStatusFmt("Invalid number for terrain.{s}: {s}", .{ field_name, text });
+                    return;
+                }
+                const clamped: f32 = switch (field) {
+                    0 => @floatCast(std.math.clamp(parsed, 0.0, 128.0)),
+                    1 => @floatCast(std.math.clamp(parsed, 0.0001, 2.0)),
+                    2 => @floatCast(std.math.clamp(parsed, -256.0, 256.0)),
+                    5 => @floatCast(std.math.clamp(parsed, 4.0, 256.0)),
+                    else => 0,
+                };
+                break :blk .{ .f32 = clamped };
+            },
+            3 => blk: {
+                const parsed = std.fmt.parseInt(u64, text, 10) catch {
+                    self.setStatusFmt("Invalid integer for terrain.seed: {s}", .{text});
+                    return;
+                };
+                break :blk .{ .u64 = parsed };
+            },
+            4 => blk: {
+                const parsed = std.fmt.parseInt(u64, text, 10) catch {
+                    self.setStatusFmt("Invalid integer for terrain.view_radius: {s}", .{text});
+                    return;
+                };
+                break :blk .{ .u64 = std.math.clamp(parsed, 0, 16) };
+            },
+            else => return,
+        };
+        _ = self.state.setNodeField(node_id, "render.Terrain3D", field_name, value) catch |err| {
+            self.setStatusFmt("terrain field failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Updated terrain.{s}", .{field_name});
+    }
+
+    fn syncTerrainUi(self: *Runtime) void {
+        const node = self.state.selectedNode() orelse {
+            loomis_ui_set_terrain(0, 7.0, 0.032, 0.0, 1337.0, 4.0, 32.0);
+            return;
+        };
+        var found = false;
+        var params = comp.Terrain3D{};
+        for (node.components) |component| {
+            if (!std.mem.eql(u8, component.name, "render.Terrain3D")) continue;
+            found = true;
+            if (fieldNumber(component.fields, "seed")) |value| params.seed = @intFromFloat(@max(value, 0.0));
+            if (fieldNumber(component.fields, "amplitude")) |value| params.amplitude = @floatCast(value);
+            if (fieldNumber(component.fields, "frequency")) |value| params.frequency = @floatCast(value);
+            if (fieldNumber(component.fields, "base_height")) |value| params.base_height = @floatCast(value);
+            if (fieldNumber(component.fields, "chunk_size")) |value| params.chunk_size = @floatCast(value);
+            if (fieldNumber(component.fields, "view_radius")) |value| params.view_radius = @intFromFloat(@max(value, 0.0));
+            break;
+        }
+        if (!found) {
+            loomis_ui_set_terrain(0, 7.0, 0.032, 0.0, 1337.0, 4.0, 32.0);
+            return;
+        }
+        loomis_ui_set_terrain(
+            1,
+            params.amplitude,
+            params.frequency,
+            params.base_height,
+            @floatFromInt(params.seed),
+            @floatFromInt(params.view_radius),
+            params.chunk_size,
+        );
+    }
+
     fn addCameraNode(self: *Runtime) void {
         var id = Id.fromWords(0xED170002, self.next_node_id);
         while (self.state.document.findNodeConst(id) != null) {
@@ -2291,7 +2456,7 @@ pub const Runtime = struct {
         if (!term.success()) {
             switch (term) {
                 .exited => |code| self.setStatusFmt("external editor '{s}' exited with code {d}", .{ command_name, code }),
-                .signal => |signal| self.setStatusFmt("external editor '{s}' terminated by signal {d}", .{ command_name, @as(u32, @intFromEnum(signal)) }),
+                .signal => |signal| self.setStatusFmt("external editor '{s}' terminated by signal {d}", .{ command_name, @as(u32, @backingInt(signal)) }),
                 else => self.setStatusFmt("external editor '{s}' did not exit normally", .{command_name}),
             }
             return;
@@ -2636,6 +2801,7 @@ pub const Runtime = struct {
         loomis_ui_commit_definitions();
 
         self.syncModelUi();
+        self.syncTerrainUi();
 
         loomis_ui_clear_scenes();
         for (self.project.scenes.items, 0..) |entry, index| {
@@ -3257,6 +3423,36 @@ pub const Runtime = struct {
     pub fn debugTextInputActive(self: *const Runtime) bool {
         if (!self.initialized) return false;
         return loomis_ui_text_input_active() != 0;
+    }
+
+    pub fn debugTerrainChunksDrawn(self: *const Runtime) i32 {
+        return @intCast(self.scene_renderer.stats.terrain_chunks_drawn);
+    }
+
+    pub fn debugTerrainChunksResident(self: *const Runtime) i32 {
+        return @intCast(self.scene_renderer.stats.terrain_chunks_resident);
+    }
+
+    pub fn debugTerrainTriangles(self: *const Runtime) i32 {
+        return @intCast(self.scene_renderer.stats.terrain_triangles);
+    }
+
+    pub fn debugTerrainLod(self: *const Runtime, lod: i32) i32 {
+        if (lod < 0 or lod >= 3) return 0;
+        return @intCast(self.scene_renderer.stats.terrain_lods[@intCast(lod)]);
+    }
+
+    pub fn debugTerrainResidentLod(self: *const Runtime, lod: i32) i32 {
+        if (lod < 0 or lod >= 3) return 0;
+        return @intCast(self.scene_renderer.stats.terrain_resident_lods[@intCast(lod)]);
+    }
+
+    pub fn debugTerrainMeshBuilds(self: *const Runtime) i32 {
+        return @intCast(@min(self.scene_renderer.terrain.stats.mesh_builds, std.math.maxInt(i32)));
+    }
+
+    pub fn debugTerrainBusy(self: *const Runtime) bool {
+        return self.scene_renderer.terrainBusy();
     }
 
     pub fn debugUiRect(self: *const Runtime, id: []const u8) ?[4]i32 {

@@ -572,6 +572,37 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
     try smokeClickId(runtime, "btn-script-copy-path");
     _ = runtime.frame(0);
     try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Copied script path: scripts/jelly.luau"), "smoke: copy script path command reports status");
+
+    // Optional world geometry: terrain only exists once an entity has render.Terrain3D.
+    try smokeExpect(runtime.debugTerrainChunksResident() == 0, "smoke: no terrain geometry before component exists");
+    try smokeClickId(runtime, "btn-add-terrain");
+    _ = runtime.frame(0);
+    try smokeExpect(runtime.debugTerrainBusy(), "smoke: adding terrain schedules chunk jobs");
+    var terrain_frames: usize = 0;
+    while (runtime.debugTerrainBusy() and terrain_frames < 400) : (terrain_frames += 1) {
+        _ = runtime.frame(0);
+    }
+    try smokeExpect(!runtime.debugTerrainBusy(), "smoke: terrain streaming settles under budgets");
+    try smokeExpect(runtime.debugTerrainChunksDrawn() > 0, "smoke: terrain chunks render");
+    try smokeExpect(runtime.debugTerrainTriangles() > 1000, "smoke: terrain draws real triangle geometry");
+    try smokeExpect(runtime.debugTerrainResidentLod(0) > 0 and runtime.debugTerrainResidentLod(1) > 0 and runtime.debugTerrainResidentLod(2) > 0, "smoke: terrain streams full, coarse, and far LOD rings");
+    try smokeExpect(runtime.debugTerrainChunksResident() >= 40, "smoke: terrain window holds expected resident chunks");
+    try smokeClickId(runtime, "tab-inspector");
+    _ = runtime.frame(0);
+    try smokeExpect(runtime.debugUiRect("inp-terrain-amplitude") != null, "smoke: terrain component inspector visible");
+    const terrain_builds_before = runtime.debugTerrainMeshBuilds();
+    try smokeClickId(runtime, "inp-terrain-amplitude");
+    smokeSelectAllAndType(runtime, "10");
+    _ = runtime.frame(0);
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Updated terrain.amplitude") != null, "smoke: terrain parameter edit commits");
+    try smokeExpect(runtime.debugTerrainBusy(), "smoke: terrain parameter edit schedules rebuild");
+    terrain_frames = 0;
+    while (runtime.debugTerrainBusy() and terrain_frames < 400) : (terrain_frames += 1) {
+        _ = runtime.frame(0);
+    }
+    try smokeExpect(!runtime.debugTerrainBusy(), "smoke: terrain rebuild settles");
+    try smokeExpect(runtime.debugTerrainMeshBuilds() > terrain_builds_before, "smoke: terrain parameter edit rebuilds resident chunks");
+    try smokeExpect(runtime.debugTerrainChunksDrawn() > 0, "smoke: rebuilt terrain still renders");
 }
 
 pub fn main(init: std.process.Init) !void {

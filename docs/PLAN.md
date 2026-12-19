@@ -689,6 +689,14 @@ Chunk/job layer, tilemaps, voxel volumes and terrain edits, SDF primitives/CSG a
 Surface Nets, optional sharp-edge meshing, chunk padding/seams, streaming, LOD, cancellation,
 upload budgets, and the wasm fallback scheduler.
 
+Progress: the first component-gated heightfield terrain slice is implemented in
+`src/world/terrain.zig` and `src/render/terrain_renderer.zig`. Entities carrying
+`render.Terrain3D` stream chunk meshes with constant world extents across three distance LOD
+bands, budgeted cooperative mesh jobs and GPU uploads, generation-based cancellation on
+parameter/band changes, skirt seams, GPU mesh eviction/deletion, and editor `+ Terrain` creation
+with undoable component-field edits. The remaining Phase 6 geometry (tilemaps, voxel/SDF
+volumes, Surface Nets, padding/CSG, native worker threads) is still pending.
+
 **Gate:** representative voxel and SDF scenes from the references run, remain editable
 while procedural parameters change, and meet measured frame/load budgets on both targets.
 

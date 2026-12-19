@@ -34,6 +34,7 @@
   let fallbackInitialized = false;
   let fallbackActive = false;
   let clipboardCache = "";
+  let clipboardWriteChain = Promise.resolve();
   let imeInput = null;
   let imeComposing = false;
   let imeJustEnded = false;
@@ -115,7 +116,9 @@
       clipboardCache = value;
       try {
         if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(value).catch(() => {});
+          clipboardWriteChain = clipboardWriteChain
+            .then(() => navigator.clipboard.writeText(value))
+            .catch(() => {});
         }
       } catch {
         // Clipboard API may be unavailable in non-secure contexts; the in-host cache still works.
@@ -238,6 +241,12 @@
       return own(vertexArrays, vertexArray);
     },
 
+    loomis_gl_delete_vertex_array(handle) {
+      if (!vertexArrays.has(handle)) return;
+      gl.deleteVertexArray(vertexArrays.get(handle));
+      vertexArrays.delete(handle);
+    },
+
     loomis_gl_bind_vertex_array(handle) {
       gl.bindVertexArray(get(vertexArrays, handle, "vertex array"));
     },
@@ -246,6 +255,12 @@
       const buffer = gl.createBuffer();
       if (!buffer) throw new Error("could not create buffer");
       return own(buffers, buffer);
+    },
+
+    loomis_gl_delete_buffer(handle) {
+      if (!buffers.has(handle)) return;
+      gl.deleteBuffer(buffers.get(handle));
+      buffers.delete(handle);
     },
 
     loomis_gl_bind_array_buffer(handle) {
@@ -452,6 +467,10 @@
 
     loomis_ui_set_panel_layout(leftWidth, rightWidth, sideDock) {
       rml._loomis_ui_set_panel_layout(leftWidth, rightWidth, sideDock);
+    },
+
+    loomis_ui_set_terrain(visible, amplitude, frequency, baseHeight, seed, viewRadius, chunkSize) {
+      rml._loomis_ui_set_terrain(visible, amplitude, frequency, baseHeight, seed, viewRadius, chunkSize);
     },
 
     loomis_ui_clear_nodes() {
@@ -1506,6 +1525,7 @@
     pasteInFlight = true;
     let text = clipboardCache;
     try {
+      await clipboardWriteChain;
       if (navigator.clipboard && navigator.clipboard.readText) {
         text = await navigator.clipboard.readText();
       }
@@ -2860,6 +2880,21 @@
         selectedModelWidth: wasm.loomis_editor_debug_selected_model_width(),
         selectedModelOverrides: wasm.loomis_editor_debug_selected_model_override_count(),
         selectedModelRemoved: wasm.loomis_editor_debug_selected_model_removed() !== 0,
+        terrainChunks: wasm.loomis_editor_debug_terrain_chunks_drawn(),
+        terrainResident: wasm.loomis_editor_debug_terrain_chunks_resident(),
+        terrainTriangles: wasm.loomis_editor_debug_terrain_triangles(),
+        terrainLods: [
+          wasm.loomis_editor_debug_terrain_lod(0),
+          wasm.loomis_editor_debug_terrain_lod(1),
+          wasm.loomis_editor_debug_terrain_lod(2),
+        ],
+        terrainResidentLods: [
+          wasm.loomis_editor_debug_terrain_resident_lod(0),
+          wasm.loomis_editor_debug_terrain_resident_lod(1),
+          wasm.loomis_editor_debug_terrain_resident_lod(2),
+        ],
+        terrainBuilds: wasm.loomis_editor_debug_terrain_mesh_builds(),
+        terrainBusy: wasm.loomis_editor_debug_terrain_busy() !== 0,
         textInputActive: wasm.loomis_editor_debug_text_input_active() !== 0,
         dpr: currentDpr(),
         folder: projectDirectoryName,

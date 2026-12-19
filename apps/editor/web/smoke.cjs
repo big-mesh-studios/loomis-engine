@@ -1215,6 +1215,99 @@ async function connectPage(wsUrl) {
       `Import Files reopens a project folder in any browser (${JSON.stringify({ imported, status: current.status, nodes: current.nodes })})`,
     );
 
+    // Optional world geometry: terrain appears only once an entity has render.Terrain3D.
+    await clickId("btn-add-terrain");
+    let terrainSettled = false;
+    let terrainState = null;
+    {
+      const started = Date.now();
+      while (Date.now() - started < 15000) {
+        await sleep(150);
+        terrainState = await state();
+        if (
+          terrainState &&
+          terrainState.terrainChunks > 0 &&
+          !terrainState.terrainBusy &&
+          terrainState.terrainResident >= 40
+        ) {
+          terrainSettled = true;
+          break;
+        }
+      }
+    }
+    check(
+      terrainSettled,
+      `terrain streams and renders chunks (${JSON.stringify(terrainState && {
+        drawn: terrainState.terrainChunks,
+        resident: terrainState.terrainResident,
+        triangles: terrainState.terrainTriangles,
+        residentLods: terrainState.terrainResidentLods,
+        busy: terrainState.terrainBusy,
+      })})`,
+    );
+    check(
+      terrainState && terrainState.terrainTriangles > 1000,
+      `terrain draws real chunk triangle geometry (${terrainState ? terrainState.terrainTriangles : 0})`,
+    );
+    check(
+      terrainState &&
+        terrainState.terrainResidentLods[0] > 0 &&
+        terrainState.terrainResidentLods[1] > 0 &&
+        terrainState.terrainResidentLods[2] > 0,
+      `terrain streams full, coarse, and far LOD rings (${terrainState ? terrainState.terrainResidentLods : "null"})`,
+    );
+    await screenshot("editor-desktop-terrain.png");
+    await clickId("tab-inspector");
+    check((await rect("inp-terrain-amplitude")) !== null, "terrain component inspector visible");
+    const terrainBuildsBefore = terrainState ? terrainState.terrainBuilds : 0;
+    await clickId("inp-terrain-amplitude");
+    await selectAllAndType("10");
+    await pressEnter();
+    let terrainEditCommitted = false;
+    let terrainSawBusy = false;
+    {
+      const started = Date.now();
+      while (Date.now() - started < 3000) {
+        current = await state();
+        if (current && current.status.includes("Updated terrain.amplitude")) {
+          terrainEditCommitted = true;
+          if (current.terrainBusy) terrainSawBusy = true;
+          break;
+        }
+        await sleep(100);
+      }
+    }
+    check(
+      terrainEditCommitted,
+      `terrain parameter edit commits (${current ? current.status : "null"})`,
+    );
+    let terrainRebuilt = false;
+    {
+      const started = Date.now();
+      while (Date.now() - started < 15000) {
+        await sleep(150);
+        current = await state();
+        if (
+          current &&
+          !current.terrainBusy &&
+          current.terrainBuilds > terrainBuildsBefore &&
+          current.terrainChunks > 0
+        ) {
+          terrainRebuilt = true;
+          break;
+        }
+      }
+    }
+    check(
+      terrainRebuilt && (terrainSawBusy || current.terrainBuilds > terrainBuildsBefore),
+      `terrain parameter edit rebuilds resident chunks (${JSON.stringify(current && {
+        buildsBefore: terrainBuildsBefore,
+        buildsAfter: current.terrainBuilds,
+        drawn: current.terrainChunks,
+        sawBusy: terrainSawBusy,
+      })})`,
+    );
+
     const exceptionEvents = cdp.events.filter(
       (event) =>
         event.method === "Runtime.exceptionThrown" ||

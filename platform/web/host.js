@@ -166,6 +166,12 @@
       return own(vertexArrays, vertexArray);
     },
 
+    loomis_gl_delete_vertex_array(handle) {
+      if (!vertexArrays.has(handle)) return;
+      gl.deleteVertexArray(vertexArrays.get(handle));
+      vertexArrays.delete(handle);
+    },
+
     loomis_gl_bind_vertex_array(handle) {
       gl.bindVertexArray(get(vertexArrays, handle, "vertex array"));
     },
@@ -174,6 +180,12 @@
       const buffer = gl.createBuffer();
       if (!buffer) throw new Error("could not create buffer");
       return own(buffers, buffer);
+    },
+
+    loomis_gl_delete_buffer(handle) {
+      if (!buffers.has(handle)) return;
+      gl.deleteBuffer(buffers.get(handle));
+      buffers.delete(handle);
     },
 
     loomis_gl_bind_array_buffer(handle) {
