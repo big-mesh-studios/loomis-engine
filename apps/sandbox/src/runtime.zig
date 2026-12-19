@@ -56,6 +56,18 @@ pub const Player2D = struct {
     radius: f32 = 0.28,
 };
 
+pub const Collectible = struct {
+    points: u32 = 1,
+};
+
+pub const GameState = struct {
+    score: u32 = 0,
+    remaining: u32 = 0,
+    total: u32 = 0,
+    won: bool = false,
+    blip_sound: u32 = 0,
+};
+
 pub const OrbitController = struct {
     yaw: f32,
     pitch: f32,
@@ -165,6 +177,39 @@ fn systemOrbit3D(world: *World) anyerror!void {
     }
 }
 
+fn systemCollect(world: *World) anyerror!void {
+    var player_query = try world.query(.{ comp.Transform2D, Player2D }, .{});
+    const player_item = player_query.next() orelse return;
+    const player_position = player_item.values[0].position;
+
+    var collected: [32]Entity = undefined;
+    var count: usize = 0;
+    var points: u32 = 0;
+    var collect_query = try world.query(.{ comp.Transform2D, Collectible }, .{});
+    while (collect_query.next()) |item| {
+        const position = item.values[0].position;
+        const dx = position[0] - player_position[0];
+        const dy = position[1] - player_position[1];
+        if (dx * dx + dy * dy <= 0.58 * 0.58 and count < collected.len) {
+            collected[count] = item.entity;
+            count += 1;
+            points += item.values[1].points;
+        }
+    }
+    if (count == 0) return;
+
+    var commands = ecs.Commands.init(world.allocator, world);
+    defer commands.deinit();
+    for (collected[0..count]) |entity| try commands.despawn(entity);
+    try commands.apply();
+
+    const game = (try world.resourceMut(GameState)).?;
+    game.score += points;
+    game.remaining -|= @intCast(count);
+    if (game.remaining == 0) game.won = true;
+    loomis.audio.play(game.blip_sound, 0.6, false);
+}
+
 pub const Runtime = struct {
     world: World,
     renderer: rhi.Renderer = .{},
@@ -199,10 +244,12 @@ pub const Runtime = struct {
         _ = try self.world.registerComponent(Spinner3D, "sandbox.Spinner3D");
         _ = try self.world.registerComponent(Player2D, "sandbox.Player2D");
         _ = try self.world.registerComponent(OrbitController, "sandbox.OrbitController");
+        _ = try self.world.registerComponent(Collectible, "sandbox.Collectible");
         _ = try self.world.registerResource(TimeState, "sandbox.Time");
         _ = try self.world.registerResource(ViewState, "sandbox.View");
         _ = try self.world.registerResource(InputState, "sandbox.Input");
         _ = try self.world.registerResource(TileGrid, "sandbox.TileGrid");
+        _ = try self.world.registerResource(GameState, "sandbox.GameState");
 
         try self.renderer.init();
         self.scene_renderer = scene.SceneRenderer.init(allocator, &self.renderer, &self.assets);
@@ -299,6 +346,14 @@ pub const Runtime = struct {
             .layer_mask = 1,
         });
         try self.world.set(player, Player2D{});
+        try self.spawnCollectible(5.5, 2.5);
+        try self.spawnCollectible(8.5, 6.5);
+        try self.spawnCollectible(11.5, 3.5);
+        try self.world.insertResource(GameState{
+            .remaining = 3,
+            .total = 3,
+            .blip_sound = self.blip_sound,
+        });
 
         // Moving 2D sprites over the tile map.
         const sprite_colors = [_]Color{
@@ -372,6 +427,7 @@ pub const Runtime = struct {
         try self.schedule.add("animate_2d", systemAnimate2D, .{});
         try self.schedule.add("spin_3d", systemSpin3D, .{});
         try self.schedule.add("player_2d", systemPlayer2D, .{});
+        try self.schedule.add("collect", systemCollect, .{});
         try self.schedule.add("orbit_3d", systemOrbit3D, .{});
         self.initialized = true;
     }
@@ -399,6 +455,56 @@ pub const Runtime = struct {
             self.selectCamera(if (view.active_camera.eql(self.camera2d)) self.camera3d else self.camera2d);
             self.playBlip();
         }
+        if (code_point == 'r' or code_point == 'R') self.resetGame();
+    }
+
+    fn spawnCollectible(self: *Runtime, x: f32, y: f32) !void {
+        const entity = try self.world.spawn();
+        try self.world.set(entity, comp.Transform2D{ .position = .{ x, y } });
+        try self.world.set(entity, comp.Sprite{
+            .size = .{ 0.48, 0.48 },
+            .color = .{ .r = 0.25, .g = 0.95, .b = 0.92, .a = 1 },
+            .texture = self.renderer.solidTexture(),
+            .layer_mask = 1,
+        });
+        try self.world.set(entity, Collectible{});
+    }
+
+    fn resetGame(self: *Runtime) void {
+        var entities: [32]Entity = undefined;
+        var count: usize = 0;
+        {
+            var query = self.world.query(.{Collectible}, .{}) catch return;
+            while (query.next()) |item| {
+                if (count < entities.len) {
+                    entities[count] = item.entity;
+                    count += 1;
+                }
+            }
+        }
+        for (entities[0..count]) |entity| self.world.despawn(entity) catch {};
+
+        self.spawnCollectible(5.5, 2.5) catch {};
+        self.spawnCollectible(8.5, 6.5) catch {};
+        self.spawnCollectible(11.5, 3.5) catch {};
+
+        {
+            var query = self.world.query(.{ comp.Transform2D, Player2D }, .{}) catch return;
+            if (query.next()) |item| {
+                if (self.world.getMut(item.entity, comp.Transform2D) catch null) |transform| {
+                    transform.position = .{ 2.5, 2.5 };
+                    transform.rotation_radians = 0;
+                }
+            }
+        }
+        if (self.world.resourceMut(GameState) catch null) |game| {
+            game.score = 0;
+            game.remaining = 3;
+            game.total = 3;
+            game.won = false;
+            game.blip_sound = self.blip_sound;
+        }
+        self.playBlip();
     }
 
     fn playBlip(self: *Runtime) void {
@@ -444,12 +550,23 @@ pub const Runtime = struct {
         else
             "LOOMIS SANDBOX / 3D WALKABLE VIEW";
         const controls = if (is_2d)
-            "WASD: MOVE  1/2: CAMERAS  SPACE: TOGGLE"
+            "WASD: MOVE  R: RESET  1/2: CAMERAS  SPACE: TOGGLE"
         else
             "ARROWS: ORBIT  Q/E: ZOOM  1/2: CAMERAS";
-        self.ui.drawRect(view.width, view.height, 16, 14, 580, 84, .{ .r = 0.015, .g = 0.025, .b = 0.045, .a = 0.62 });
+        const panel_height: f32 = if (is_2d) 108 else 84;
+        self.ui.drawRect(view.width, view.height, 16, 14, 640, panel_height, .{ .r = 0.015, .g = 0.025, .b = 0.045, .a = 0.62 });
         self.ui.drawText(view.width, view.height, 28, 24, 2.0, title, .{ .r = 0.93, .g = 0.96, .b = 1.0, .a = 1.0 });
         self.ui.drawText(view.width, view.height, 28, 52, 2.0, controls, .{ .r = 0.60, .g = 0.72, .b = 0.86, .a = 1.0 });
+        if (is_2d) {
+            if (self.world.resource(GameState)) |game| {
+                var status_buffer: [96]u8 = undefined;
+                const status = if (game.won)
+                    "ALL COLLECTED! PRESS R TO RESET"
+                else
+                    std.fmt.bufPrint(&status_buffer, "SCORE: {d} / {d}   COLLECT THE CYAN GEMS", .{ game.score, game.total }) catch "";
+                self.ui.drawText(view.width, view.height, 28, 80, 2.0, status, .{ .r = 0.98, .g = 0.84, .b = 0.35, .a = 1.0 });
+            }
+        }
     }
 
     fn selectCamera(self: *Runtime, camera: Entity) void {

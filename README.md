@@ -3,7 +3,7 @@
 Loomis is a Zig game engine for 2D and 3D games, with a tree-and-parameters editor over an
 ECS runtime. The architecture and delivery plan are in [`docs/PLAN.md`](docs/PLAN.md).
 
-The repository is in early Phase 3. It contains the core runtime (persistent IDs, a
+The repository has reached the Phase 3 sandbox gate. It contains the core runtime (persistent IDs, a
 schema-backed deterministic ECS, hierarchy, snapshots, commands, schedules, events), the
 parametric model/override layer with domain edits, caching, persistence, and reconciliation, and
 a first running engine sandbox: an ECS world with a 2D tilemap/sprite camera and a 3D cube
@@ -62,7 +62,8 @@ On this machine Zig 0.17.1 is installed under
 - `src/project/manifest.zig` — `loomis.project` manifest parsing/serialization.
 - `tools/assetc.zig` — native source-asset cooker (`cook <project-dir> <out.pack>` or raw asset specs; meshes accept `.obj`, `.stl`, `.3mf`).
 - `apps/sandbox/project/` — checked-in sample project with manifest, scripts directory, and PPM/PGM/OBJ sources.
-- `apps/sandbox/` — Phase 3 running world with 2D/3D camera switching on web and native.
+- `apps/sandbox/` — Phase 3 running world: 2D collectible tile mini-game, 3D orbitable lit scene, web/native hosts.
+- `platform/` — shared web and native host bindings (WebGL2/WebAudio host script, SDL3/OpenGL/audio wrappers).
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.
 - `spikes/luau/` — Phase 0 Luau direct-binding coroutine probe, natively and in wasm/browser.

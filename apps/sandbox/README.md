@@ -2,15 +2,17 @@
 
 A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 + OpenGL 3.3.
 
-- 2D domain: a 16x10 tile map with a WASD-controlled player and tile collision, plus five
-  ECS-driven moving sprites through a `Camera2D`.
+- 2D domain: a small tile game — a 16x10 map, WASD-controlled player with tile collision,
+  three cyan collectible gems, score/won state, reset, and five ambient moving sprites through
+  a `Camera2D`.
 - 3D domain: indexed cube/pyramid meshes and a ground plane through an orbit/zoom `Camera3D`, using
   quaternion transforms, optional `Scale3D`, a perspective camera, depth testing, a material
   tint, and directional lambert lighting with ambient fill.
 - Keys `1` and `2` select the active 2D or 3D camera; Space or Enter toggles between them;
   Escape quits the native sandbox. In 2D, WASD moves the player (water and stone tiles block
-  movement). In 3D, arrow keys orbit the camera and Q/E zoom. Held-key state is tracked on both
-  native and web hosts.
+  movement). Collect all three cyan gems to win; `R` resets the player, gems, and score.
+  In 3D, arrow keys orbit the camera and Q/E zoom. Held-key state is tracked on both native and
+  web hosts.
 - The world is a normal ECS world: render components live on entities, animation runs as ECS
   systems in a schedule, and render extraction reads the active camera entity from a resource.
 - A small screen-space overlay draws a panel, the active domain title, and control hints using
@@ -37,8 +39,8 @@ zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3
 ./zig-out/loomis_sandbox_native path/to/another.pack
 ```
 
-The host shims are still separate from the Phase 0 spike hosts; promoting their common GL
-table into the engine platform layer is a cleanup for the next Phase 3 slice.
+The engine web host (`platform/web/host.js`) and native GL/audio bindings (`platform/native*.zig`)
+now live under `platform/`. The Phase 0 spike keeps its historical standalone copies.
 
 ## What this slice proves
 
@@ -49,7 +51,7 @@ table into the engine platform layer is a cleanup for the next Phase 3 slice.
 - Runtime 3D orientation is quaternion-based; Euler angles are not stored in `Transform3D`.
   Scale is an optional separate `Scale3D` component. Shear can later follow the same pattern.
 - The browser host renders without DOM widgets; the native host uses SDL3 for windowing,
-  input, and the OpenGL 3.3 context. No Vulkan context is required.
+  input, audio, and the OpenGL 3.3 context. No Vulkan context is required.
 - `project/loomis.project` is the authored project folder. `zig build sandbox-cook` (also a
   dependency of both sandbox builds) cooks its PPM/PGM/OBJ sources through `loomis-assetc` into
   a runtime pack. Native reads the pack file from disk; the browser fetches `sandbox.pack` and

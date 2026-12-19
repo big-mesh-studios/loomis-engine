@@ -108,6 +108,7 @@ pub fn main(init: std.process.Init) !void {
                     switch (event.key.key) {
                         sdl.SDLK_1 => runtime.charInput('1'),
                         sdl.SDLK_2 => runtime.charInput('2'),
+                        sdl.SDLK_R => runtime.charInput('r'),
                         sdl.SDLK_SPACE, sdl.SDLK_RETURN => runtime.charInput(' '),
                         sdl.SDLK_ESCAPE => running = false,
                         else => {},
