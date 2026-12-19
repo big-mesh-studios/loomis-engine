@@ -31,6 +31,38 @@ pub const ViewState = struct {
     height: i32 = 640,
 };
 
+pub const InputState = struct {
+    move_forward: bool = false,
+    move_back: bool = false,
+    move_left: bool = false,
+    move_right: bool = false,
+    orbit_left: bool = false,
+    orbit_right: bool = false,
+    orbit_up: bool = false,
+    orbit_down: bool = false,
+    zoom_in: bool = false,
+    zoom_out: bool = false,
+};
+
+pub const TileGrid = struct {
+    width: u32 = map_width,
+    height: u32 = map_height,
+    tile_size: f32 = 1.0,
+    blocked: [map_width * map_height]bool = @splat(false),
+};
+
+pub const Player2D = struct {
+    speed: f32 = 4.2,
+    radius: f32 = 0.28,
+};
+
+pub const OrbitController = struct {
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+    target: [3]f32,
+};
+
 pub const Mover2D = struct {
     center: [2]f32,
     radius: [2]f32,
@@ -70,6 +102,69 @@ fn systemSpin3D(world: *World) anyerror!void {
     }
 }
 
+fn cellBlocked(grid: *const TileGrid, x: f32, y: f32, radius: f32) bool {
+    const offsets = [5][2]f32{ .{ 0, 0 }, .{ -1, -1 }, .{ 1, -1 }, .{ 1, 1 }, .{ -1, 1 } };
+    for (offsets) |offset| {
+        const px = x + offset[0] * radius;
+        const py = y + offset[1] * radius;
+        const cx = @floor(px / grid.tile_size);
+        const cy = @floor(py / grid.tile_size);
+        if (cx < 0 or cy < 0) return true;
+        const ix: i32 = @intFromFloat(cx);
+        const iy: i32 = @intFromFloat(cy);
+        if (ix >= grid.width or iy >= grid.height) return true;
+        if (grid.blocked[@as(usize, @intCast(iy)) * grid.width + @as(usize, @intCast(ix))]) return true;
+    }
+    return false;
+}
+
+fn systemPlayer2D(world: *World) anyerror!void {
+    const time = world.resource(TimeState) orelse return;
+    const input = world.resource(InputState) orelse return;
+    const grid = world.resource(TileGrid) orelse return;
+    var dx: f32 = @as(f32, @floatFromInt(@intFromBool(input.move_right))) - @as(f32, @floatFromInt(@intFromBool(input.move_left)));
+    var dy: f32 = @as(f32, @floatFromInt(@intFromBool(input.move_forward))) - @as(f32, @floatFromInt(@intFromBool(input.move_back)));
+    if (dx == 0 and dy == 0) return;
+    const length = @sqrt(dx * dx + dy * dy);
+    dx /= length;
+    dy /= length;
+
+    var query = try world.query(.{ comp.Transform2D, Player2D }, .{});
+    while (query.next()) |item| {
+        const player = item.values[1];
+        const transform = (try world.getMut(item.entity, comp.Transform2D)).?;
+        const step = player.speed * time.delta_seconds;
+        const next_x = transform.position[0] + dx * step;
+        if (!cellBlocked(grid, next_x, transform.position[1], player.radius)) transform.position[0] = next_x;
+        const next_y = transform.position[1] + dy * step;
+        if (!cellBlocked(grid, transform.position[0], next_y, player.radius)) transform.position[1] = next_y;
+        transform.rotation_radians = 0;
+    }
+}
+
+fn systemOrbit3D(world: *World) anyerror!void {
+    const time = world.resource(TimeState) orelse return;
+    const input = world.resource(InputState) orelse return;
+    var query = try world.query(.{ comp.Camera3D, OrbitController }, .{});
+    while (query.next()) |item| {
+        const orbit = (try world.getMut(item.entity, OrbitController)).?;
+        const camera = (try world.getMut(item.entity, comp.Camera3D)).?;
+        const yaw_input: f32 = @as(f32, @floatFromInt(@intFromBool(input.orbit_right))) - @as(f32, @floatFromInt(@intFromBool(input.orbit_left)));
+        const pitch_input: f32 = @as(f32, @floatFromInt(@intFromBool(input.orbit_up))) - @as(f32, @floatFromInt(@intFromBool(input.orbit_down)));
+        const zoom_input: f32 = @as(f32, @floatFromInt(@intFromBool(input.zoom_out))) - @as(f32, @floatFromInt(@intFromBool(input.zoom_in)));
+        orbit.yaw += yaw_input * 1.8 * time.delta_seconds;
+        orbit.pitch = std.math.clamp(orbit.pitch + pitch_input * 1.2 * time.delta_seconds, 0.08, 1.25);
+        orbit.distance = std.math.clamp(orbit.distance + zoom_input * 5.0 * time.delta_seconds, 4.0, 14.0);
+        const horizontal = @cos(orbit.pitch) * orbit.distance;
+        camera.target = orbit.target;
+        camera.eye = .{
+            orbit.target[0] + @sin(orbit.yaw) * horizontal,
+            orbit.target[1] + @sin(orbit.pitch) * orbit.distance,
+            orbit.target[2] + @cos(orbit.yaw) * horizontal,
+        };
+    }
+}
+
 pub const Runtime = struct {
     world: World,
     renderer: rhi.Renderer = .{},
@@ -101,8 +196,12 @@ pub const Runtime = struct {
         _ = try self.world.registerComponent(comp.Scale3D, "render.Scale3D");
         _ = try self.world.registerComponent(Mover2D, "sandbox.Mover2D");
         _ = try self.world.registerComponent(Spinner3D, "sandbox.Spinner3D");
+        _ = try self.world.registerComponent(Player2D, "sandbox.Player2D");
+        _ = try self.world.registerComponent(OrbitController, "sandbox.OrbitController");
         _ = try self.world.registerResource(TimeState, "sandbox.Time");
         _ = try self.world.registerResource(ViewState, "sandbox.View");
+        _ = try self.world.registerResource(InputState, "sandbox.Input");
+        _ = try self.world.registerResource(TileGrid, "sandbox.TileGrid");
 
         try self.renderer.init();
         self.scene_renderer = scene.SceneRenderer.init(allocator, &self.renderer, &self.assets);
@@ -137,6 +236,12 @@ pub const Runtime = struct {
             .fov_degrees = 48.0,
             .layer_mask = 2,
         });
+        try self.world.set(self.camera3d, OrbitController{
+            .yaw = 0.62,
+            .pitch = 0.38,
+            .distance = 9.3,
+            .target = .{ 0.2, 0.9, 0.0 },
+        });
 
         try self.world.insertResource(ViewState{
             .active_camera = self.camera2d,
@@ -144,6 +249,7 @@ pub const Runtime = struct {
             .height = height,
         });
         try self.world.insertResource(TimeState{});
+        try self.world.insertResource(InputState{});
 
         // Build a small procedural tile map. 0 empty, 1 grass, 2 dirt, 3 water, 4 stone.
         for (0..map_height) |y| {
@@ -159,6 +265,11 @@ pub const Runtime = struct {
                 self.map_tiles[y * map_width + x] = tile;
             }
         }
+        var grid = TileGrid{};
+        for (self.map_tiles, 0..) |tile, index| {
+            grid.blocked[index] = tile == 3 or tile == 4; // water and stone walls
+        }
+        try self.world.insertResource(grid);
         const tilemap_handle = try self.assets.addTilemap(.{
             .width = map_width,
             .height = map_height,
@@ -173,6 +284,17 @@ pub const Runtime = struct {
             .atlas_rows = 1,
             .tile_size = 1.0,
         });
+
+        // Player-controlled 2D sprite with tile collision.
+        const player = try self.world.spawn();
+        try self.world.set(player, comp.Transform2D{ .position = .{ 2.5, 2.5 } });
+        try self.world.set(player, comp.Sprite{
+            .size = .{ 0.78, 0.78 },
+            .color = .{ .r = 1.0, .g = 0.96, .b = 0.72, .a = 1 },
+            .texture = self.renderer.solidTexture(),
+            .layer_mask = 1,
+        });
+        try self.world.set(player, Player2D{});
 
         // Moving 2D sprites over the tile map.
         const sprite_colors = [_]Color{
@@ -245,6 +367,8 @@ pub const Runtime = struct {
         self.schedule = ecs.Schedule.init(allocator, &self.world);
         try self.schedule.add("animate_2d", systemAnimate2D, .{});
         try self.schedule.add("spin_3d", systemSpin3D, .{});
+        try self.schedule.add("player_2d", systemPlayer2D, .{});
+        try self.schedule.add("orbit_3d", systemOrbit3D, .{});
         self.initialized = true;
     }
 
@@ -266,6 +390,29 @@ pub const Runtime = struct {
         }
     }
 
+    pub fn keyEvent(self: *Runtime, code: u32, down: bool) void {
+        if (!self.initialized) return;
+        const input = (self.world.resourceMut(InputState) catch return) orelse return;
+        switch (code) {
+            'W', 'w' => input.move_forward = down,
+            'S', 's' => input.move_back = down,
+            'A', 'a' => input.move_left = down,
+            'D', 'd' => input.move_right = down,
+            37 => input.orbit_left = down,
+            38 => input.orbit_up = down,
+            39 => input.orbit_right = down,
+            40 => input.orbit_down = down,
+            'Q', 'q' => input.zoom_in = down,
+            'E', 'e' => input.zoom_out = down,
+            else => {},
+        }
+    }
+
+    pub fn clearKeys(self: *Runtime) void {
+        if (!self.initialized) return;
+        if (self.world.resourceMut(InputState) catch null) |input| input.* = .{};
+    }
+
     pub fn frame(self: *Runtime, delta_seconds: f32) void {
         if (!self.initialized) return;
         const dt = std.math.clamp(delta_seconds, 0.0, 0.05);
@@ -276,13 +423,18 @@ pub const Runtime = struct {
         self.schedule.run() catch return;
         const view = self.world.resource(ViewState) orelse return;
         self.scene_renderer.renderCamera(&self.world, view.active_camera, view.width, view.height) catch return;
-        const title = if (view.active_camera.eql(self.camera2d))
-            "LOOMIS SANDBOX / 2D TILEMAP"
+        const is_2d = view.active_camera.eql(self.camera2d);
+        const title = if (is_2d)
+            "LOOMIS SANDBOX / 2D TILE GAME"
         else
-            "LOOMIS SANDBOX / 3D MESHES";
-        self.ui.drawRect(view.width, view.height, 16, 14, 560, 84, .{ .r = 0.015, .g = 0.025, .b = 0.045, .a = 0.62 });
+            "LOOMIS SANDBOX / 3D WALKABLE VIEW";
+        const controls = if (is_2d)
+            "WASD: MOVE  1/2: CAMERAS  SPACE: TOGGLE"
+        else
+            "ARROWS: ORBIT  Q/E: ZOOM  1/2: CAMERAS";
+        self.ui.drawRect(view.width, view.height, 16, 14, 580, 84, .{ .r = 0.015, .g = 0.025, .b = 0.045, .a = 0.62 });
         self.ui.drawText(view.width, view.height, 28, 24, 2.0, title, .{ .r = 0.93, .g = 0.96, .b = 1.0, .a = 1.0 });
-        self.ui.drawText(view.width, view.height, 28, 52, 2.0, "1: 2D  2: 3D  SPACE: TOGGLE  ESC: QUIT", .{ .r = 0.60, .g = 0.72, .b = 0.86, .a = 1.0 });
+        self.ui.drawText(view.width, view.height, 28, 52, 2.0, controls, .{ .r = 0.60, .g = 0.72, .b = 0.86, .a = 1.0 });
     }
 
     fn selectCamera(self: *Runtime, camera: Entity) void {

@@ -297,14 +297,32 @@
 
   const specialKeys = {
     Backspace: 1,
-    ArrowLeft: 2,
-    ArrowRight: 3,
     Enter: 4,
     Escape: 5,
   };
 
+  const heldKeys = {
+    KeyW: 87,
+    KeyA: 65,
+    KeyS: 83,
+    KeyD: 68,
+    KeyQ: 81,
+    KeyE: 69,
+    ArrowLeft: 37,
+    ArrowUp: 38,
+    ArrowRight: 39,
+    ArrowDown: 40,
+  };
+
   window.addEventListener("keydown", (event) => {
     if (!wasm || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+
+    const held = heldKeys[event.code];
+    if (held !== undefined) {
+      event.preventDefault();
+      wasm.loomis_key_event(held, 1);
+      return;
+    }
 
     const special = specialKeys[event.key];
     if (special !== undefined) {
@@ -320,6 +338,19 @@
       const codePoint = event.key.codePointAt(0);
       if (codePoint !== undefined) wasm.loomis_char_input(codePoint);
     }
+  });
+
+  window.addEventListener("keyup", (event) => {
+    if (!wasm) return;
+    const held = heldKeys[event.code];
+    if (held !== undefined) {
+      event.preventDefault();
+      wasm.loomis_key_event(held, 0);
+    }
+  });
+
+  window.addEventListener("blur", () => {
+    if (wasm) wasm.loomis_clear_keys();
   });
 
   window.addEventListener("paste", (event) => {

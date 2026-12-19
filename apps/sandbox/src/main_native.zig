@@ -23,6 +23,20 @@ fn setGlAttribute(attribute: sdl.SDL_GLAttr, value: i32) !void {
     }
 }
 
+fn heldKeyCode(key: sdl.SDL_Keycode) ?u32 {
+    if (key == sdl.SDLK_W) return 87;
+    if (key == sdl.SDLK_A) return 65;
+    if (key == sdl.SDLK_S) return 83;
+    if (key == sdl.SDLK_D) return 68;
+    if (key == sdl.SDLK_Q) return 81;
+    if (key == sdl.SDLK_E) return 69;
+    if (key == sdl.SDLK_UP) return 38;
+    if (key == sdl.SDLK_DOWN) return 40;
+    if (key == sdl.SDLK_LEFT) return 37;
+    if (key == sdl.SDLK_RIGHT) return 39;
+    return null;
+}
+
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
@@ -83,6 +97,10 @@ pub fn main(init: std.process.Init) !void {
                     }
                 },
                 sdl.SDL_EVENT_KEY_DOWN => {
+                    if (heldKeyCode(event.key.key)) |code| {
+                        runtime.keyEvent(code, true);
+                        continue;
+                    }
                     if (event.key.repeat) continue;
                     switch (event.key.key) {
                         sdl.SDLK_1 => runtime.charInput('1'),
@@ -92,6 +110,10 @@ pub fn main(init: std.process.Init) !void {
                         else => {},
                     }
                 },
+                sdl.SDL_EVENT_KEY_UP => {
+                    if (heldKeyCode(event.key.key)) |code| runtime.keyEvent(code, false);
+                },
+                sdl.SDL_EVENT_WINDOW_FOCUS_LOST => runtime.clearKeys(),
                 else => {},
             }
         }

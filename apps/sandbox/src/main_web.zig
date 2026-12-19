@@ -36,6 +36,14 @@ export fn loomis_special_key(code: u32) void {
     if (code == 4) runtime.charInput(' ');
 }
 
+export fn loomis_key_event(code: u32, down: u32) void {
+    runtime.keyEvent(code, down != 0);
+}
+
+export fn loomis_clear_keys() void {
+    runtime.clearKeys();
+}
+
 export fn loomis_frame(delta_seconds: f32) void {
     runtime.frame(delta_seconds);
 }
