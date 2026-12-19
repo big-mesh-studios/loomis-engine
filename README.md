@@ -34,8 +34,9 @@ required. See [`apps/sandbox/README.md`](apps/sandbox/README.md) for controls an
 See [`spikes/platform/README.md`](spikes/platform/README.md) for running both hosts and the
 optional browser interaction smoke test.
 
-On this machine the pinned toolchain was installed outside the repository at
-`/tmp/opencode/toolchains/zig/zig`; use that path in place of `zig` if it is not on `PATH`.
+On this machine Zig 0.17.1 is installed under
+`~/.local/share/zig/zig-x86_64-linux-0.17.1` and linked as `~/.local/bin/zig`, which is on
+`PATH`.
 
 ## Current layout
 

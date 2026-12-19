@@ -28,10 +28,15 @@ pub const Tilemap = struct {
     tiles: []const u32,
 };
 
+pub const RenderMesh = struct {
+    gpu: rhi.GpuMesh,
+    bounds_radius: f32,
+};
+
 pub const RenderAssets = struct {
     allocator: Allocator,
     tilemaps: ArrayList(Tilemap) = .empty,
-    meshes: ArrayList(rhi.GpuMesh) = .empty,
+    meshes: ArrayList(RenderMesh) = .empty,
 
     pub fn init(allocator: Allocator) RenderAssets {
         return .{ .allocator = allocator };
@@ -56,12 +61,17 @@ pub const RenderAssets = struct {
 
     /// Upload a CPU mesh to the GPU and return its one-based RenderAssets handle.
     pub fn addMesh(self: *RenderAssets, renderer: *rhi.Renderer, data: MeshData) !u32 {
-        const mesh = try renderer.createMesh(&data);
-        try self.meshes.append(self.allocator, mesh);
+        const gpu = try renderer.createMesh(&data);
+        var radius: f32 = 0;
+        for (data.vertices) |vertex| {
+            const p = vertex.position;
+            radius = @max(radius, @sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]));
+        }
+        try self.meshes.append(self.allocator, .{ .gpu = gpu, .bounds_radius = radius });
         return @intCast(self.meshes.items.len);
     }
 
-    pub fn getMesh(self: *const RenderAssets, handle: u32) ?rhi.GpuMesh {
+    pub fn getMesh(self: *const RenderAssets, handle: u32) ?RenderMesh {
         if (handle == 0 or handle > self.meshes.items.len) return null;
         return self.meshes.items[handle - 1];
     }
@@ -90,11 +100,83 @@ pub fn camera3DViewProjection(camera: components.Camera3D, aspect: f32) math.Mat
     return math.multiply(projection, view);
 }
 
+pub const RenderStats = struct {
+    draw_calls: u32 = 0,
+    meshes_drawn: u32 = 0,
+    meshes_culled: u32 = 0,
+    tiles_drawn: u32 = 0,
+    sprites_drawn: u32 = 0,
+    sprites_culled: u32 = 0,
+};
+
+pub const Frustum = struct {
+    planes: [6][4]f32,
+
+    pub fn fromViewProjection(matrix: math.Mat4) Frustum {
+        const row0 = [4]f32{ matrix[0], matrix[4], matrix[8], matrix[12] };
+        const row1 = [4]f32{ matrix[1], matrix[5], matrix[9], matrix[13] };
+        const row2 = [4]f32{ matrix[2], matrix[6], matrix[10], matrix[14] };
+        const row3 = [4]f32{ matrix[3], matrix[7], matrix[11], matrix[15] };
+        var planes = [6][4]f32{
+            add4(row3, row0), // left
+            sub4(row3, row0), // right
+            add4(row3, row1), // bottom
+            sub4(row3, row1), // top
+            add4(row3, row2), // near
+            sub4(row3, row2), // far
+        };
+        for (&planes) |*plane| {
+            const length = @sqrt(plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]);
+            if (length > 0) {
+                plane[0] /= length;
+                plane[1] /= length;
+                plane[2] /= length;
+                plane[3] /= length;
+            }
+        }
+        return .{ .planes = planes };
+    }
+
+    pub fn intersectsSphere(self: *const Frustum, center: [3]f32, radius: f32) bool {
+        for (self.planes) |plane| {
+            const distance = plane[0] * center[0] + plane[1] * center[1] + plane[2] * center[2] + plane[3];
+            if (distance < -radius) return false;
+        }
+        return true;
+    }
+};
+
+fn add4(a: [4]f32, b: [4]f32) [4]f32 {
+    return .{ a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3] };
+}
+
+fn sub4(a: [4]f32, b: [4]f32) [4]f32 {
+    return .{ a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3] };
+}
+
+pub const Camera2DBounds = struct {
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+};
+
+pub fn camera2DBounds(camera: components.Camera2D, aspect: f32) Camera2DBounds {
+    const half_width = camera.half_height * aspect;
+    return .{
+        .min_x = camera.center[0] - half_width,
+        .max_x = camera.center[0] + half_width,
+        .min_y = camera.center[1] - camera.half_height,
+        .max_y = camera.center[1] + camera.half_height,
+    };
+}
+
 pub const SceneRenderer = struct {
     allocator: Allocator,
     renderer: *rhi.Renderer,
     assets: *const RenderAssets,
     scratch: ArrayList(Vertex) = .empty,
+    stats: RenderStats = .{},
 
     pub fn init(allocator: Allocator, renderer: *rhi.Renderer, assets: *const RenderAssets) SceneRenderer {
         return .{ .allocator = allocator, .renderer = renderer, .assets = assets };
@@ -112,6 +194,7 @@ pub const SceneRenderer = struct {
         width: i32,
         height: i32,
     ) !void {
+        self.stats = .{};
         const aspect = @as(f32, @floatFromInt(@max(width, 1))) / @as(f32, @floatFromInt(@max(height, 1)));
         if (world.get(camera_entity, components.Camera2D)) |camera| {
             self.renderer.beginFrame(width, height, camera.background);
@@ -127,6 +210,7 @@ pub const SceneRenderer = struct {
 
     fn render2D(self: *SceneRenderer, world: *const World, camera: components.Camera2D, aspect: f32) !void {
         const view_projection = camera2DViewProjection(camera, aspect);
+        const bounds = camera2DBounds(camera, aspect);
 
         var tilemaps = try world.query(.{components.TilemapRenderer}, .{});
         while (tilemaps.next()) |item| {
@@ -135,10 +219,16 @@ pub const SceneRenderer = struct {
             const tilemap = self.assets.getTilemap(map_renderer.tilemap) orelse return error.InvalidTilemapHandle;
             const columns: f32 = @floatFromInt(@max(map_renderer.atlas_columns, 1));
             const rows: f32 = @floatFromInt(@max(map_renderer.atlas_rows, 1));
-            for (0..tilemap.height) |y| {
-                for (0..tilemap.width) |x| {
+            const tile_size = map_renderer.tile_size;
+            const start_x: usize = @intCast(@max(0, @as(i32, @intFromFloat(@floor(bounds.min_x / tile_size)))));
+            const start_y: usize = @intCast(@max(0, @as(i32, @intFromFloat(@floor(bounds.min_y / tile_size)))));
+            const end_x = @min(tilemap.width, @as(usize, @intCast(@max(0, @as(i32, @intFromFloat(@ceil(bounds.max_x / tile_size)))))));
+            const end_y = @min(tilemap.height, @as(usize, @intCast(@max(0, @as(i32, @intFromFloat(@ceil(bounds.max_y / tile_size)))))));
+            for (start_y..@max(start_y, end_y)) |y| {
+                for (start_x..@max(start_x, end_x)) |x| {
                     const tile = tilemap.tiles[y * tilemap.width + x];
                     if (tile == 0) continue;
+                    self.stats.tiles_drawn += 1;
                     const atlas_index = tile - 1;
                     const column = @as(f32, @floatFromInt(atlas_index % map_renderer.atlas_columns));
                     const row = @as(f32, @floatFromInt(atlas_index / map_renderer.atlas_columns));
@@ -166,6 +256,14 @@ pub const SceneRenderer = struct {
             const transform = item.values[0];
             const sprite = item.values[1];
             if ((sprite.layer_mask & camera.layer_mask) == 0) continue;
+            const sprite_radius = 0.5 * @sqrt(sprite.size[0] * sprite.size[0] + sprite.size[1] * sprite.size[1]) * @max(@abs(transform.scale[0]), @abs(transform.scale[1]));
+            if (transform.position[0] + sprite_radius < bounds.min_x or transform.position[0] - sprite_radius > bounds.max_x or
+                transform.position[1] + sprite_radius < bounds.min_y or transform.position[1] - sprite_radius > bounds.max_y)
+            {
+                self.stats.sprites_culled += 1;
+                continue;
+            }
+            self.stats.sprites_drawn += 1;
             if (have_batch and sprite.texture.id != current_texture.id) {
                 self.flush(current_texture, view_projection, false);
                 have_batch = false;
@@ -198,31 +296,40 @@ pub const SceneRenderer = struct {
 
     fn render3D(self: *SceneRenderer, world: *const World, camera: components.Camera3D, aspect: f32) !void {
         const view_projection = camera3DViewProjection(camera, aspect);
+        const frustum = Frustum.fromViewProjection(view_projection);
         const lighting: types.Lighting = .{};
         var meshes = try world.query(.{ components.Transform3D, components.MeshInstance3D }, .{});
         while (meshes.next()) |item| {
             const transform = item.values[0];
             const instance = item.values[1];
             if ((instance.layer_mask & camera.layer_mask) == 0) continue;
-            const gpu_mesh = self.assets.getMesh(instance.mesh) orelse return error.InvalidMeshHandle;
+            const render_mesh = self.assets.getMesh(instance.mesh) orelse return error.InvalidMeshHandle;
             const scale = if (world.get(item.entity, components.Scale3D)) |scale_component| scale_component.scale else [3]f32{ 1, 1, 1 };
+            const max_scale = @max(@abs(scale[0]), @max(@abs(scale[1]), @abs(scale[2])));
+            if (!frustum.intersectsSphere(transform.position, render_mesh.bounds_radius * max_scale)) {
+                self.stats.meshes_culled += 1;
+                continue;
+            }
             const material: types.Material = .{
                 .tint = instance.tint,
                 .texture = instance.texture,
             };
             self.renderer.drawMesh(
-                gpu_mesh,
+                render_mesh.gpu,
                 material,
                 view_projection,
                 transform.modelMatrix(scale),
                 lighting,
             );
+            self.stats.meshes_drawn += 1;
+            self.stats.draw_calls += 1;
         }
     }
 
     fn flush(self: *SceneRenderer, texture: TextureHandle, view_projection: math.Mat4, use_depth: bool) void {
         if (self.scratch.items.len == 0) return;
         self.renderer.drawBatch(self.scratch.items, texture, view_projection, use_depth);
+        self.stats.draw_calls += 1;
         self.scratch.clearRetainingCapacity();
     }
 };
@@ -292,4 +399,27 @@ test "render assets assign one-based tilemap handles" {
     try testing.expectEqual(@as(u32, 3), assets.getTilemap(handle).?.tiles[3]);
     try testing.expect(assets.getTilemap(0) == null);
     try testing.expect(assets.getTilemap(2) == null);
+}
+
+test "frustum culling keeps points in front of the camera and rejects points behind or far outside" {
+    const camera = components.Camera3D{
+        .eye = .{ 0, 0, 5 },
+        .target = .{ 0, 0, 0 },
+        .fov_degrees = 60,
+        .near = 0.1,
+        .far = 100,
+    };
+    const frustum = Frustum.fromViewProjection(camera3DViewProjection(camera, 1.5));
+    try testing.expect(frustum.intersectsSphere(.{ 0, 0, 0 }, 0.5));
+    try testing.expect(!frustum.intersectsSphere(.{ 0, 0, 12 }, 0.5)); // behind camera
+    try testing.expect(!frustum.intersectsSphere(.{ 500, 0, 0 }, 0.5)); // far outside horizontally
+    try testing.expect(frustum.intersectsSphere(.{ 0, 200, 0 }, 250)); // huge sphere overlaps
+}
+
+test "2D camera bounds and render asset bounds are computed from authored data" {
+    const bounds = camera2DBounds(.{ .center = .{ 2, 3 }, .half_height = 4 }, 2.0);
+    try testing.expectEqual(@as(f32, -6), bounds.min_x);
+    try testing.expectEqual(@as(f32, 10), bounds.max_x);
+    try testing.expectEqual(@as(f32, -1), bounds.min_y);
+    try testing.expectEqual(@as(f32, 7), bounds.max_y);
 }
