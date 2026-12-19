@@ -29,8 +29,10 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
 - The direct Luau API now includes `loomis.find(name)`, `get/set_position2d`, `get/set_position3d`,
   and `play_sound(0, volume, loop)` over named entities (`player`, `camera_2d`, `camera_3d`,
   `gem_0..2`, `ground`, `object_0..3`), generic reflected scalar fields via
-  `get_field(entity, "sandbox.Player2D", "speed")` / `set_field(...)`, plus input, player/camera
-  helpers, and `log`. Typings are generated from `src/scripting/typings.zig`.
+  `get_field(entity, "sandbox.Player2D", "speed")` / `set_field(...)`, multi-component queries via
+  `query("sandbox.Collectible", "render.Sprite")`, `is_alive(entity)`, and deferred
+  `despawn(entity)` applied at the end of the frame, plus input, player/camera helpers, and `log`.
+  Typings are generated from `src/scripting/typings.zig`.
 - Browser builds with the optional Emscripten flags load a separately compiled Luau VM module
   (`luau_web.mjs`) and drive the same `player.luau` script through JS closures that call the Zig
   engine exports directly. Without the module, the browser falls back to built-in systems.

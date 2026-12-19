@@ -119,6 +119,43 @@ export fn loomis_script_get_field(
     return @intCast(kind);
 }
 
+export fn loomis_script_query_count(
+    c1_pointer: [*]const u8,
+    c1_length: usize,
+    c2_pointer: [*]const u8,
+    c2_length: usize,
+    c3_pointer: [*]const u8,
+    c3_length: usize,
+) u32 {
+    const c1: ?[]const u8 = if (c1_length == 0) null else c1_pointer[0..c1_length];
+    const c2: ?[]const u8 = if (c2_length == 0) null else c2_pointer[0..c2_length];
+    const c3: ?[]const u8 = if (c3_length == 0) null else c3_pointer[0..c3_length];
+    return @intCast(runtime.scriptQueryCount(c1, c2, c3));
+}
+
+export fn loomis_script_query_entity(
+    c1_pointer: [*]const u8,
+    c1_length: usize,
+    c2_pointer: [*]const u8,
+    c2_length: usize,
+    c3_pointer: [*]const u8,
+    c3_length: usize,
+    index: u32,
+) f64 {
+    const c1: ?[]const u8 = if (c1_length == 0) null else c1_pointer[0..c1_length];
+    const c2: ?[]const u8 = if (c2_length == 0) null else c2_pointer[0..c2_length];
+    const c3: ?[]const u8 = if (c3_length == 0) null else c3_pointer[0..c3_length];
+    return runtime.scriptQueryEntity(c1, c2, c3, @intCast(index));
+}
+
+export fn loomis_script_is_alive(entity: f64) u32 {
+    return @intFromBool(runtime.scriptIsAlive(entity));
+}
+
+export fn loomis_script_despawn(entity: f64) u32 {
+    return @intFromBool(runtime.scriptDespawn(entity));
+}
+
 export fn loomis_script_set_field(
     entity: f64,
     component: [*]const u8,

@@ -27,6 +27,10 @@ typedef struct LoomisScriptHost {
     void (*play_sound)(void* userdata, int sound, double volume, int loop);
     int (*get_field)(void* userdata, double entity, const char* component, const char* field, double* out_number, int* out_boolean);
     int (*set_field)(void* userdata, double entity, const char* component, const char* field, int is_boolean, double number, int boolean);
+    int (*query_count)(void* userdata, const char* c1, const char* c2, const char* c3);
+    double (*query_entity)(void* userdata, const char* c1, const char* c2, const char* c3, int index);
+    int (*despawn)(void* userdata, double entity);
+    int (*is_alive)(void* userdata, double entity);
 } LoomisScriptHost;
 
 typedef struct LoomisLuauContext {
@@ -172,6 +176,38 @@ static int script_set_field(lua_State* state) {
     return 1;
 }
 
+static int script_query(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* c1 = lua_tostring(state, 1);
+    const char* c2 = lua_tostring(state, 2);
+    const char* c3 = lua_tostring(state, 3);
+    if (!context || !context->host.query_count || !context->host.query_entity) {
+        lua_newtable(state);
+        return 1;
+    }
+    int count = context->host.query_count(context->host.userdata, c1, c2, c3);
+    lua_createtable(state, count, 0);
+    for (int i = 0; i < count; ++i) {
+        lua_pushnumber(state, context->host.query_entity(context->host.userdata, c1, c2, c3, i));
+        lua_rawseti(state, -2, i + 1);
+    }
+    return 1;
+}
+
+static int script_despawn(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    int ok = context && context->host.despawn ? context->host.despawn(context->host.userdata, lua_tonumber(state, 1)) : 0;
+    lua_pushboolean(state, ok);
+    return 1;
+}
+
+static int script_is_alive(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    int alive = context && context->host.is_alive ? context->host.is_alive(context->host.userdata, lua_tonumber(state, 1)) : 0;
+    lua_pushboolean(state, alive);
+    return 1;
+}
+
 static void set_error(char* buffer, size_t capacity, const char* message) {
     if (!buffer || capacity == 0) return;
     const char* text = message ? message : "unknown Luau error";
@@ -219,6 +255,9 @@ void* loomis_luau_context_create(const LoomisScriptHost* host, const char* sourc
     register_function(state, context, "play_sound", script_play_sound);
     register_function(state, context, "get_field", script_get_field);
     register_function(state, context, "set_field", script_set_field);
+    register_function(state, context, "query", script_query);
+    register_function(state, context, "despawn", script_despawn);
+    register_function(state, context, "is_alive", script_is_alive);
     lua_setglobal(state, "loomis");
 
     size_t bytecode_size = 0;

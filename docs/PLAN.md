@@ -446,8 +446,9 @@ script-component-to-file mapping.
 
 Scripting API direction: the general Luau ECS API is the foundation; sandbox-oriented helpers
 such as `move_player`/`orbit_camera` are thin conveniences over it. Named entity lookup, transform
-access, sound playback, and generic scalar component-field reads/writes through ECS reflection
-(`get_field`/`set_field`) are the first general pieces. A concrete target for this phase and the
+access, sound playback, generic scalar component-field reads/writes through ECS reflection
+(`get_field`/`set_field`), and multi-component queries with deferred `despawn`/`is_alive`
+commands are the first general pieces. A concrete target for this phase and the
 editor ramp-up is recreating the `spacescape` `animal-hospital` game using Loomis's own API (API
 compatibility with the SpaceScape guest library is not required). That target will drive the
 needed ECS query/command surface, script components, timers/coroutines, audio, UI, and interaction

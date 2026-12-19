@@ -111,6 +111,23 @@ pub fn generate(allocator: Allocator) ![]u8 {
         \\---@return boolean
         \\function loomis.set_field(entity, component, field, value) end
         \\
+        \\---Return all live entities that have every listed component (1-3 component names).
+        \\---@param component1 string
+        \\---@param component2? string
+        \\---@param component3? string
+        \\---@return LoomisEntity[]
+        \\function loomis.query(component1, component2, component3) end
+        \\
+        \\---Queue an entity for despawn. Applied at the end of the current frame.
+        \\---@param entity LoomisEntity
+        \\---@return boolean
+        \\function loomis.despawn(entity) end
+        \\
+        \\---True when the entity handle is alive and not queued for despawn.
+        \\---@param entity LoomisEntity
+        \\---@return boolean
+        \\function loomis.is_alive(entity) end
+        \\
     );
     return output.toOwnedSlice(allocator);
 }
@@ -132,4 +149,7 @@ test "typing generator emits LuaLS metadata and direct API signatures" {
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.play_sound(sound, volume, loop) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.get_field(entity, component, field) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_field(entity, component, field, value) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.query(component1, component2, component3) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.despawn(entity) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.is_alive(entity) end") != null);
 }

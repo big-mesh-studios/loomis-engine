@@ -13,6 +13,7 @@ const types = render.types;
 const luau = loomis.scripting.luau;
 
 const Entity = ecs.Entity;
+const ComponentId = ecs.ComponentId;
 const World = ecs.World;
 const Color = types.Color;
 const TextureHandle = types.TextureHandle;
@@ -234,6 +235,8 @@ pub const Runtime = struct {
     font_texture: TextureHandle = .{},
     blip_sound: u32 = 0,
     script: ?*luau.Context = null,
+    pending_despawns: [32]u64 = undefined,
+    pending_despawn_count: usize = 0,
     ui: render.ui.UiRenderer = undefined,
     initialized: bool = false,
     map_tiles: [map_width * map_height]u32 = undefined,
@@ -569,6 +572,9 @@ pub const Runtime = struct {
         if (!(bits > 0) or bits > @as(f64, @floatFromInt(std.math.maxInt(u64)))) return null;
         const entity = Entity.fromBits(@intFromFloat(bits));
         if (!self.world.isAlive(entity)) return null;
+        for (self.pending_despawns[0..self.pending_despawn_count]) |pending| {
+            if (pending == entity.toBits()) return null;
+        }
         return entity;
     }
 
@@ -601,6 +607,80 @@ pub const Runtime = struct {
         const transform = (self.world.getMut(entity, comp.Transform3D) catch null) orelse return false;
         transform.position = .{ @floatCast(x), @floatCast(y), @floatCast(z) };
         return true;
+    }
+
+    fn queryIds(self: *const Runtime, names: [3]?[]const u8, ids: *[3]ComponentId) ?usize {
+        var count: usize = 0;
+        for (names) |maybe_name| {
+            const name = maybe_name orelse continue;
+            if (name.len == 0) continue;
+            ids[count] = self.world.componentIdByName(name) orelse return null;
+            count += 1;
+        }
+        if (count == 0) return null;
+        return count;
+    }
+
+    fn queryNth(self: *Runtime, names: [3]?[]const u8, wanted_index: i32, count_only: bool) struct { count: i32, entity: Entity } {
+        var ids: [3]ComponentId = undefined;
+        const component_count = self.queryIds(names, &ids) orelse return .{ .count = 0, .entity = Entity.null_entity };
+        var driver: usize = 0;
+        var smallest: usize = std.math.maxInt(usize);
+        for (ids[0..component_count], 0..) |id, index| {
+            const len = self.world.column(id).len();
+            if (len < smallest) {
+                smallest = len;
+                driver = index;
+            }
+        }
+        const driver_column = self.world.column(ids[driver]);
+        var total: i32 = 0;
+        for (0..driver_column.len()) |dense_index| {
+            const entity_index = driver_column.entityIndexAt(dense_index);
+            const entity = self.world.entityAtSlot(entity_index);
+            if (!self.world.isAlive(entity)) continue;
+            var matches = true;
+            for (ids[0..component_count]) |id| {
+                if (!self.world.hasId(entity, id)) {
+                    matches = false;
+                    break;
+                }
+            }
+            if (!matches) continue;
+            if (!count_only and total == wanted_index) return .{ .count = total + 1, .entity = entity };
+            total += 1;
+        }
+        return .{ .count = total, .entity = Entity.null_entity };
+    }
+
+    pub fn scriptQueryCount(self: *Runtime, c1: ?[]const u8, c2: ?[]const u8, c3: ?[]const u8) i32 {
+        return self.queryNth(.{ c1, c2, c3 }, 0, true).count;
+    }
+
+    pub fn scriptQueryEntity(self: *Runtime, c1: ?[]const u8, c2: ?[]const u8, c3: ?[]const u8, index: i32) f64 {
+        const result = self.queryNth(.{ c1, c2, c3 }, index, false);
+        if (result.entity.isNull()) return 0;
+        return @floatFromInt(result.entity.toBits());
+    }
+
+    pub fn scriptIsAlive(self: *Runtime, bits: f64) bool {
+        return self.entityFromScript(bits) != null;
+    }
+
+    pub fn scriptDespawn(self: *Runtime, bits: f64) bool {
+        const entity = self.entityFromScript(bits) orelse return false;
+        if (self.pending_despawn_count >= self.pending_despawns.len) return false;
+        self.pending_despawns[self.pending_despawn_count] = entity.toBits();
+        self.pending_despawn_count += 1;
+        return true;
+    }
+
+    fn applyPendingDespawns(self: *Runtime) void {
+        for (self.pending_despawns[0..self.pending_despawn_count]) |bits| {
+            const entity = Entity.fromBits(bits);
+            if (self.world.isAlive(entity)) self.world.despawn(entity) catch {};
+        }
+        self.pending_despawn_count = 0;
     }
 
     pub fn scriptGetField(self: *Runtime, bits: f64, component_name: []const u8, field_name: []const u8, out_number: *f64, out_boolean: *c_int) i32 {
@@ -735,6 +815,7 @@ pub const Runtime = struct {
         }
         self.schedule.run() catch return;
         if (self.script) |context| _ = luau.update(context, dt);
+        self.applyPendingDespawns();
         const view = self.world.resource(ViewState) orelse return;
         self.scene_renderer.renderCamera(&self.world, view.active_camera, view.width, view.height) catch return;
         const is_2d = view.active_camera.eql(self.camera2d);
@@ -841,6 +922,10 @@ fn scriptHost(self: *Runtime) luau.Host {
         .play_sound = cbPlaySound,
         .get_field = cbGetField,
         .set_field = cbSetField,
+        .query_count = cbQueryCount,
+        .query_entity = cbQueryEntity,
+        .despawn = cbDespawn,
+        .is_alive = cbIsAlive,
     };
 }
 
@@ -882,4 +967,29 @@ fn cbGetField(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8, fiel
 fn cbSetField(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8, field: [*:0]const u8, is_boolean: c_int, number: f64, boolean: c_int) callconv(.c) c_int {
     const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
     return @intFromBool(self.scriptSetField(entity, std.mem.sliceTo(component, 0), std.mem.sliceTo(field, 0), is_boolean, number, boolean));
+}
+
+fn optionalCName(pointer: ?[*:0]const u8) ?[]const u8 {
+    const valid = pointer orelse return null;
+    return std.mem.sliceTo(valid, 0);
+}
+
+fn cbQueryCount(userdata: ?*anyopaque, c1: ?[*:0]const u8, c2: ?[*:0]const u8, c3: ?[*:0]const u8) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return self.scriptQueryCount(optionalCName(c1), optionalCName(c2), optionalCName(c3));
+}
+
+fn cbQueryEntity(userdata: ?*anyopaque, c1: ?[*:0]const u8, c2: ?[*:0]const u8, c3: ?[*:0]const u8, index: c_int) callconv(.c) f64 {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return self.scriptQueryEntity(optionalCName(c1), optionalCName(c2), optionalCName(c3), index);
+}
+
+fn cbDespawn(userdata: ?*anyopaque, entity: f64) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return @intFromBool(self.scriptDespawn(entity));
+}
+
+fn cbIsAlive(userdata: ?*anyopaque, entity: f64) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return @intFromBool(self.scriptIsAlive(entity));
 }

@@ -414,10 +414,64 @@
       return ok;
     }, "iidiiidi");
 
+    function callQueryCount(componentPointers) {
+      if (!wasm) return 0;
+      const encoded = componentPointers.map((pointer) => (pointer ? encoder.encode(readLuauCString(pointer)) : null));
+      const allocated = encoded.map((bytes) => {
+        if (!bytes) return 0;
+        const pointer = wasm.loomis_alloc(bytes.length);
+        if (pointer) new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
+        return pointer;
+      });
+      const count = wasm.loomis_script_query_count(
+        allocated[0], encoded[0] ? encoded[0].length : 0,
+        allocated[1], encoded[1] ? encoded[1].length : 0,
+        allocated[2], encoded[2] ? encoded[2].length : 0,
+      );
+      for (let i = 0; i < 3; i += 1) {
+        if (allocated[i] && encoded[i]) wasm.loomis_free(allocated[i], encoded[i].length);
+      }
+      return count;
+    }
+
+    function callQueryEntity(componentPointers, index) {
+      if (!wasm) return 0;
+      const encoded = componentPointers.map((pointer) => (pointer ? encoder.encode(readLuauCString(pointer)) : null));
+      const allocated = encoded.map((bytes) => {
+        if (!bytes) return 0;
+        const pointer = wasm.loomis_alloc(bytes.length);
+        if (pointer) new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
+        return pointer;
+      });
+      const entity = wasm.loomis_script_query_entity(
+        allocated[0], encoded[0] ? encoded[0].length : 0,
+        allocated[1], encoded[1] ? encoded[1].length : 0,
+        allocated[2], encoded[2] ? encoded[2].length : 0,
+        index,
+      );
+      for (let i = 0; i < 3; i += 1) {
+        if (allocated[i] && encoded[i]) wasm.loomis_free(allocated[i], encoded[i].length);
+      }
+      return entity;
+    }
+
+    const queryCountFunction = luau.addFunction((_userdata, c1, c2, c3) => {
+      return callQueryCount([c1, c2, c3]);
+    }, "iiiii");
+    const queryEntityFunction = luau.addFunction((_userdata, c1, c2, c3, index) => {
+      return callQueryEntity([c1, c2, c3], index);
+    }, "diiiii");
+    const despawnFunction = luau.addFunction((_userdata, entity) => {
+      return wasm ? wasm.loomis_script_despawn(entity) : 0;
+    }, "iid");
+    const isAliveFunction = luau.addFunction((_userdata, entity) => {
+      return wasm ? wasm.loomis_script_is_alive(entity) : 0;
+    }, "iid");
+
     // LoomisScriptHost layout: userdata, log, input_axis, move_player, orbit_camera,
-    // find_entity, get/set_position2d, get/set_position3d, play_sound, get_field, set_field
-    // (13 fields).
-    luauHostPointer = luau._malloc(52);
+    // find_entity, get/set_position2d, get/set_position3d, play_sound, get_field, set_field,
+    // query_count, query_entity, despawn, is_alive (17 fields).
+    luauHostPointer = luau._malloc(68);
     const words = luauHostPointer >> 2;
     luau.HEAP32[words] = 0;
     luau.HEAP32[words + 1] = logFunction;
@@ -432,6 +486,10 @@
     luau.HEAP32[words + 10] = playSoundFunction;
     luau.HEAP32[words + 11] = getFieldFunction;
     luau.HEAP32[words + 12] = setFieldFunction;
+    luau.HEAP32[words + 13] = queryCountFunction;
+    luau.HEAP32[words + 14] = queryEntityFunction;
+    luau.HEAP32[words + 15] = despawnFunction;
+    luau.HEAP32[words + 16] = isAliveFunction;
   }
 
   function resize() {
