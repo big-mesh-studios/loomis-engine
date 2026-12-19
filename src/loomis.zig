@@ -26,6 +26,11 @@ pub const Id = @import("core/id.zig").Id;
 pub const model = @import("model.zig");
 pub const model_io = @import("model_io.zig");
 pub const scene = @import("scene.zig");
+pub const scene_document = @import("scene_document.zig");
+pub const editor = struct {
+    pub const state = @import("editor/state.zig");
+    pub const history = @import("editor/history.zig");
+};
 pub const history = @import("history.zig");
 pub const edits = @import("edits.zig");
 pub const audio = @import("audio.zig");
@@ -66,6 +71,9 @@ test {
     _ = @import("model.zig");
     _ = @import("model_io.zig");
     _ = @import("scene.zig");
+    _ = @import("scene_document.zig");
+    _ = @import("editor/state.zig");
+    _ = @import("editor/history.zig");
     _ = @import("history.zig");
     _ = @import("edits.zig");
     _ = @import("audio.zig");

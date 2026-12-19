@@ -57,7 +57,9 @@ On this machine Zig 0.17.1 is installed under
 - `src/ecs/snapshot.zig` — deterministic binary snapshots of slots, components, hierarchy, and tick.
 - `src/model.zig` — parametric documents, stable paths, override replay, nested instances, added children, and cached expansion.
 - `src/edits.zig` — sparse height, tile, voxel, and SDF edits applied in generator input domains.
-- `src/model_io.zig` — deterministic document save/load bytes.
+- `src/model_io.zig` — deterministic parametric model document save/load bytes.
+- `src/scene_document.zig` — deterministic authored scene document format (nodes, hierarchy, components, scripts, reference-image annotation, embedded model document).
+- `src/editor/` — Zig-owned editor state, mobile drawer/panel policy, and semantic scene undo/redo.
 - `src/scene.zig` — reconciliation of resolved nodes and reflected components into ECS with change-aware writes.
 - `src/history.zig` — undo/redo over semantic parameter, override, and field edits.
 - `src/render/` — math (column-major matrices, quaternions), RHI, mesh data, font atlas, overlay UI, render components, and ECS scene renderer.

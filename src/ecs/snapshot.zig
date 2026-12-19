@@ -1,8 +1,9 @@
 //! Deterministic binary snapshots of ECS world state.
 //!
 //! Captured: entity-slot generations, live/reserved state, reflected component field values,
-//! hierarchy parent links, and the world tick. Not captured: events, resources, and external
-//! handles (asset tables, GPU resources); those belong to higher-level snapshot sections.
+//! hierarchy parent links, present resources, and the world tick. Not captured: events and
+//! external handles (asset tables, GPU resources); those belong to higher-level snapshot
+//! sections.
 //!
 //! Restore requires the same logical component names to be registered in the destination
 //! world. Components are matched by stable name and fields by field name/kind/size, so field
@@ -10,6 +11,7 @@
 
 const std = @import("std");
 const component = @import("component.zig");
+const resource = @import("resource.zig");
 const world_mod = @import("world.zig");
 const World = world_mod.World;
 const Entity = @import("entity.zig").Entity;
@@ -20,7 +22,7 @@ const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 
 pub const magic = "LMSNAP01";
-pub const format_version: u32 = 1;
+pub const format_version: u32 = 2;
 
 const Writer = struct {
     allocator: Allocator,
@@ -189,6 +191,24 @@ pub fn encode(allocator: Allocator, world: *const World) ![]u8 {
         try writer.writeU32(link.parent.generation);
     }
 
+    var resources: ArrayList(resource.ResourceView) = .empty;
+    defer resources.deinit(allocator);
+    for (world.resources.metas.items) |meta| {
+        if (world.resources.view(meta.id)) |present| try resources.append(allocator, present);
+    }
+    std.mem.sort(resource.ResourceView, resources.items, {}, struct {
+        fn lessThan(_: void, a: resource.ResourceView, b: resource.ResourceView) bool {
+            return std.mem.order(u8, a.name, b.name) == .lt;
+        }
+    }.lessThan);
+    try writer.writeU32(@intCast(resources.items.len));
+    for (resources.items) |entry| {
+        try writer.writeString(entry.name);
+        try writer.writeU64(entry.changed_at);
+        try writer.writeU32(@intCast(entry.bytes.len));
+        try writer.raw(entry.bytes);
+    }
+
     return writer.finish();
 }
 
@@ -266,6 +286,19 @@ pub fn decode(allocator: Allocator, world: *World, bytes: []const u8) !void {
         const child: Entity = .{ .index = try reader.readU32(), .generation = try reader.readU32() };
         const parent: Entity = .{ .index = try reader.readU32(), .generation = try reader.readU32() };
         try world.setParent(child, parent);
+    }
+
+    const resource_count = try reader.readU32();
+    world.resources.clearPresent();
+    for (0..resource_count) |_| {
+        const resource_name = try reader.string();
+        const changed_at = try reader.readU64();
+        const saved_size = try reader.readU32();
+        const resource_bytes = try reader.take(saved_size);
+        const resource_id = world.resources.idForName(resource_name) orelse return error.UnknownSnapshotResource;
+        const meta = world.resources.meta(resource_id);
+        if (meta.size != saved_size) return error.ResourceSizeMismatch;
+        world.resources.restoreBytes(resource_id, resource_bytes, changed_at) catch return error.ResourceSizeMismatch;
     }
 
     if (reader.cursor != reader.bytes.len) return error.CorruptSnapshot;
@@ -386,4 +419,46 @@ test "restored world records component changes at the restored tick" {
     restored.advanceTick();
     _ = (try restored.getMut(entity, Position)).?;
     try testing.expectEqual(@as(u64, 43), restored.tick);
+}
+
+const TimeResource = struct { delta: f32, elapsed: f64 };
+const ScoreResource = struct { points: u32 };
+
+test "snapshot captures and restores present resources deterministically" {
+    var source = World.init(testing.allocator);
+    defer source.deinit();
+    _ = try source.registerResource(TimeResource, "test.Time");
+    _ = try source.registerResource(ScoreResource, "test.Score");
+
+    source.tick = 4;
+    try source.insertResource(TimeResource{ .delta = 0.016, .elapsed = 2.5 });
+    try source.insertResource(ScoreResource{ .points = 42 });
+    source.tick = 7;
+    const score = (try source.resourceMut(ScoreResource)).?;
+    score.points = 77;
+
+    const first = try encode(testing.allocator, &source);
+    defer testing.allocator.free(first);
+    const second = try encode(testing.allocator, &source);
+    defer testing.allocator.free(second);
+    try testing.expectEqualSlices(u8, first, second);
+
+    var restored = World.init(testing.allocator);
+    defer restored.deinit();
+    _ = try restored.registerResource(ScoreResource, "test.Score");
+    _ = try restored.registerResource(TimeResource, "test.Time");
+    const Extra = struct { flag: bool };
+    _ = try restored.registerResource(Extra, "test.Extra");
+    try restored.insertResource(Extra{ .flag = true });
+
+    try decode(testing.allocator, &restored, first);
+    try testing.expectEqual(@as(f64, 2.5), restored.resource(TimeResource).?.elapsed);
+    try testing.expectEqual(@as(u32, 77), restored.resource(ScoreResource).?.points);
+    try testing.expectEqual(@as(u64, 4), restored.resources.changedAt(TimeResource).?);
+    try testing.expectEqual(@as(u64, 7), restored.resources.changedAt(ScoreResource).?);
+    try testing.expect(restored.resource(Extra) == null);
+
+    var unknown = World.init(testing.allocator);
+    defer unknown.deinit();
+    try testing.expectError(error.UnknownSnapshotResource, decode(testing.allocator, &unknown, first));
 }

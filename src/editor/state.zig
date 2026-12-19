@@ -1,0 +1,467 @@
+//! Zig-owned retained editor state.
+//!
+//! This module is UI-toolkit agnostic. RmlUi (or any future facade) reads and mutates this
+//! state through commands; widgets never own the document, selection, history, panel layout,
+//! gizmo mode, or dirty flag.
+
+const std = @import("std");
+const Id = @import("../core/id.zig").Id;
+const component = @import("../ecs/component.zig");
+const model = @import("../model.zig");
+const scene_document = @import("../scene_document.zig");
+const history_mod = @import("history.zig");
+
+const Allocator = std.mem.Allocator;
+const SceneDocument = scene_document.SceneDocument;
+const SceneNode = scene_document.SceneNode;
+const ReferenceImage = scene_document.ReferenceImage;
+const Value = component.Value;
+const SceneHistory = history_mod.SceneHistory;
+pub const HistoryError = history_mod.HistoryError;
+
+pub const Panel = enum {
+    scene,
+    tools,
+    inspector,
+    reference,
+    file,
+};
+
+pub const GizmoMode = enum {
+    none,
+    move,
+    rotate,
+    scale,
+};
+
+pub const Tool = enum {
+    select,
+    walls,
+    prop,
+    image,
+};
+
+pub const LayoutMode = enum {
+    desktop,
+    mobile,
+};
+
+/// Narrow/coarse-pointer breakpoint used by the viewport-first mobile layout.
+pub const mobile_width_threshold: i32 = 850;
+
+pub const EditorState = struct {
+    allocator: Allocator,
+    document: SceneDocument,
+    history: SceneHistory,
+    selection: ?Id = null,
+    active_panel: Panel = .inspector,
+    mobile_panel: Panel = .scene,
+    drawer_open: bool = false,
+    layout: LayoutMode = .desktop,
+    coarse_pointer: bool = false,
+    gizmo: GizmoMode = .move,
+    tool: Tool = .select,
+    playing: bool = false,
+    /// Unsaved authored-document changes. UI-only state (panel, gizmo, drawer) never sets it.
+    dirty: bool = false,
+    viewport_width: i32 = 0,
+    viewport_height: i32 = 0,
+
+    pub fn init(allocator: Allocator) EditorState {
+        return .{
+            .allocator = allocator,
+            .document = SceneDocument.init(allocator),
+            .history = SceneHistory.init(allocator),
+        };
+    }
+
+    pub fn deinit(self: *EditorState) void {
+        self.history.deinit();
+        self.document.deinit();
+        self.* = undefined;
+    }
+
+    /// Replace the open document (for example after load/decode) and reset transient editor
+    /// state. History is cleared because entries refer to the previous document's edits.
+    pub fn loadDocument(self: *EditorState, document: SceneDocument) void {
+        self.history.deinit();
+        self.history = SceneHistory.init(self.allocator);
+        self.document.deinit();
+        self.document = document;
+        self.selection = null;
+        self.playing = false;
+        self.dirty = false;
+        self.drawer_open = false;
+        self.active_panel = .inspector;
+        self.mobile_panel = .scene;
+        self.gizmo = .move;
+        self.tool = .select;
+    }
+
+    pub fn isDirty(self: *const EditorState) bool {
+        return self.dirty;
+    }
+
+    pub fn markSaved(self: *EditorState) void {
+        self.dirty = false;
+    }
+
+    pub fn encode(self: *const EditorState, definitions: []const model.Definition) ![]u8 {
+        return scene_document.encode(self.allocator, &self.document, definitions);
+    }
+
+    pub fn loadBytes(self: *EditorState, bytes: []const u8, definitions: []const model.Definition) !void {
+        var decoded = try scene_document.decode(self.allocator, bytes, definitions);
+        errdefer decoded.deinit();
+        self.loadDocument(decoded);
+    }
+
+    // ---- UI/layout state (retained, viewport-first mobile drawer) ----
+
+    pub fn setViewportSize(self: *EditorState, width: i32, height: i32) void {
+        self.viewport_width = @max(width, 1);
+        self.viewport_height = @max(height, 1);
+        self.updateLayoutMode();
+    }
+
+    pub fn setCoarsePointer(self: *EditorState, coarse: bool) void {
+        self.coarse_pointer = coarse;
+        self.updateLayoutMode();
+    }
+
+    fn updateLayoutMode(self: *EditorState) void {
+        const mobile = self.viewport_width < mobile_width_threshold or self.coarse_pointer;
+        const next: LayoutMode = if (mobile) .mobile else .desktop;
+        if (next != self.layout) {
+            self.layout = next;
+            if (next == .desktop) self.drawer_open = false;
+        }
+    }
+
+    pub fn setPanel(self: *EditorState, panel: Panel) void {
+        self.active_panel = panel;
+        if (self.layout == .mobile) self.mobile_panel = panel;
+    }
+
+    pub fn setMobilePanel(self: *EditorState, panel: Panel) void {
+        self.mobile_panel = panel;
+        if (panel != .scene) self.active_panel = panel;
+    }
+
+    pub fn setDrawerOpen(self: *EditorState, open: bool) bool {
+        if (self.layout != .mobile) {
+            self.drawer_open = false;
+            return false;
+        }
+        self.drawer_open = open;
+        return self.drawer_open;
+    }
+
+    pub fn toggleDrawer(self: *EditorState) bool {
+        return self.setDrawerOpen(!self.drawer_open);
+    }
+
+    pub fn setGizmo(self: *EditorState, mode: GizmoMode) void {
+        self.gizmo = mode;
+    }
+
+    pub fn setTool(self: *EditorState, tool: Tool) void {
+        self.tool = tool;
+    }
+
+    pub fn setPlaying(self: *EditorState, playing: bool) void {
+        self.playing = playing;
+        if (playing and self.layout == .mobile) self.drawer_open = false;
+    }
+
+    // ---- Selection ----
+
+    pub fn selectNode(self: *EditorState, id: Id) bool {
+        if (self.document.findNodeConst(id) == null) return false;
+        self.selection = id;
+        return true;
+    }
+
+    pub fn clearSelection(self: *EditorState) void {
+        self.selection = null;
+    }
+
+    pub fn selectedNode(self: *const EditorState) ?*const SceneNode {
+        const id = self.selection orelse return null;
+        return self.document.findNodeConst(id);
+    }
+
+    pub fn selectedNodeMut(self: *EditorState) ?*SceneNode {
+        const id = self.selection orelse return null;
+        return self.document.findNode(id);
+    }
+
+    fn reconcileSelection(self: *EditorState) void {
+        if (self.selection) |id| {
+            if (self.document.findNodeConst(id) == null) self.selection = null;
+        }
+    }
+
+    // ---- Document edits (all command-producing, undoable, and dirty-marking) ----
+
+    pub fn setNodeName(self: *EditorState, id: Id, name: []const u8) HistoryError!bool {
+        const changed = try self.history.setNodeName(&self.document, id, name);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn setNodeVisible(self: *EditorState, id: Id, visible: bool) HistoryError!bool {
+        const changed = try self.history.setNodeVisible(&self.document, id, visible);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn setNodeParent(self: *EditorState, id: Id, parent: ?Id) HistoryError!bool {
+        const changed = try self.history.setNodeParent(&self.document, id, parent);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn setNodeTransform(self: *EditorState, id: Id, transform: model.Transform) HistoryError!bool {
+        const changed = try self.history.setNodeTransform(&self.document, id, transform);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn setNodeScript(self: *EditorState, id: Id, script_name: ?[]const u8) HistoryError!bool {
+        const changed = try self.history.setNodeScript(&self.document, id, script_name);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn setNodeField(self: *EditorState, id: Id, component_name: []const u8, field_name: []const u8, value: Value) HistoryError!bool {
+        const changed = try self.history.setNodeField(&self.document, id, component_name, field_name, value);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn clearNodeField(self: *EditorState, id: Id, component_name: []const u8, field_name: []const u8) HistoryError!bool {
+        const changed = try self.history.clearNodeField(&self.document, id, component_name, field_name);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn setReference(self: *EditorState, reference: ?ReferenceImage) HistoryError!bool {
+        const changed = try self.history.setReference(&self.document, reference);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn setReferenceVisible(self: *EditorState, visible: bool) HistoryError!bool {
+        const image = self.document.reference orelse return false;
+        var next = image;
+        next.visible = visible;
+        return self.setReference(next);
+    }
+
+    pub fn setReferenceOpacity(self: *EditorState, opacity: f32) HistoryError!bool {
+        const image = self.document.reference orelse return false;
+        var next = image;
+        next.opacity = std.math.clamp(opacity, 0.0, 1.0);
+        return self.setReference(next);
+    }
+
+    pub fn addNode(self: *EditorState, index: usize, node: SceneNode) HistoryError!void {
+        try self.history.addNode(&self.document, index, node);
+        self.selection = node.id;
+        self.dirty = true;
+    }
+
+    pub fn removeNode(self: *EditorState, id: Id) HistoryError!usize {
+        const removed_count = try self.history.removeNode(&self.document, id);
+        if (removed_count > 0) {
+            self.dirty = true;
+            self.reconcileSelection();
+        }
+        return removed_count;
+    }
+
+    // ---- Selection-based convenience commands for inspector-facing code ----
+
+    pub fn renameSelected(self: *EditorState, name: []const u8) HistoryError!bool {
+        const id = self.selection orelse return false;
+        return self.setNodeName(id, name);
+    }
+
+    pub fn setSelectedTransform(self: *EditorState, transform: model.Transform) HistoryError!bool {
+        const id = self.selection orelse return false;
+        return self.setNodeTransform(id, transform);
+    }
+
+    pub fn setSelectedVisible(self: *EditorState, visible: bool) HistoryError!bool {
+        const id = self.selection orelse return false;
+        return self.setNodeVisible(id, visible);
+    }
+
+    pub fn setSelectedField(self: *EditorState, component_name: []const u8, field_name: []const u8, value: Value) HistoryError!bool {
+        const id = self.selection orelse return false;
+        return self.setNodeField(id, component_name, field_name, value);
+    }
+
+    pub fn undo(self: *EditorState) HistoryError!void {
+        try self.history.undo(&self.document);
+        self.reconcileSelection();
+        self.dirty = true;
+    }
+
+    pub fn redo(self: *EditorState) HistoryError!void {
+        try self.history.redo(&self.document);
+        self.reconcileSelection();
+        self.dirty = true;
+    }
+
+    pub fn canUndo(self: *const EditorState) bool {
+        return self.history.canUndo();
+    }
+
+    pub fn canRedo(self: *const EditorState) bool {
+        return self.history.canRedo();
+    }
+
+    pub fn undoLabel(self: *const EditorState) ?[]const u8 {
+        return self.history.undoLabel();
+    }
+
+    pub fn redoLabel(self: *const EditorState) ?[]const u8 {
+        return self.history.redoLabel();
+    }
+};
+
+const testing = std.testing;
+
+const state_specs = [_]model.ParamSpec{
+    .{ .name = "width", .kind = .float, .default = .{ .float = 3.0 } },
+};
+fn stateModelGenerator(allocator: Allocator, params: model.Params) anyerror!model.GeneratedNode {
+    _ = params;
+    const children = try allocator.dupe(model.GeneratedNode, &.{.{ .key = "body", .material = "wood" }});
+    return .{ .key = "", .children = children };
+}
+const state_definition = model.Definition{ .name = "state-box", .specs = &state_specs, .generate = stateModelGenerator };
+const state_definitions = [_]model.Definition{state_definition};
+
+test "editor state manages document edits, selection, dirty tracking, and undo/redo" {
+    var state = EditorState.init(testing.allocator);
+    defer state.deinit();
+
+    const root = Id.fromWords(100, 1);
+    const counter = Id.fromWords(100, 2);
+    try state.addNode(0, .{ .id = root, .name = "Level", .kind = .group });
+    try state.addNode(1, .{ .id = counter, .parent = root, .name = "Counter", .kind = .mesh });
+    try testing.expect(state.selection.?.eql(counter));
+    try testing.expect(state.isDirty());
+    state.markSaved();
+    try testing.expect(!state.isDirty());
+
+    try testing.expect(state.selectNode(counter));
+    try testing.expect(!state.selectNode(Id.fromWords(99, 9)));
+    try testing.expectEqualStrings("Counter", state.selectedNode().?.name);
+
+    try testing.expect(try state.renameSelected("Reception Counter"));
+    try testing.expectEqualStrings("Reception Counter", state.selectedNode().?.name);
+    try testing.expect(state.isDirty());
+
+    const transform = model.Transform{ .position = .{ 1, 2, 3 }, .rotation_degrees = .{ 0, 90, 0 }, .scale = .{ 2, 2, 2 } };
+    try testing.expect(try state.setSelectedTransform(transform));
+    try testing.expect(try state.setSelectedField("test.Health", "current", .{ .u64 = 7 }));
+    try testing.expect(try state.setNodeScript(counter, "counter_script"));
+    try testing.expect(try state.setNodeVisible(counter, false));
+
+    try state.undo();
+    try testing.expect(state.selectedNode().?.visible);
+    try state.undo();
+    try testing.expect(state.selectedNode().?.script == null);
+    try state.undo();
+    try testing.expectEqual(@as(usize, 0), state.selectedNode().?.components.len);
+    try state.undo();
+    try testing.expect(state.selectedNode().?.transform.eql(.{}));
+    try state.redo();
+    try testing.expect(state.selectedNode().?.transform.eql(transform));
+    try testing.expect(state.isDirty());
+
+    // Removing a selected subtree clears selection; undoing restores both nodes.
+    _ = state.selectNode(counter);
+    try testing.expectEqual(@as(usize, 1), try state.removeNode(counter));
+    try testing.expect(state.selection == null);
+    try state.undo();
+    try testing.expect(state.selectedNode() == null);
+    try testing.expect(state.document.findNodeConst(counter) != null);
+    _ = state.selectNode(counter);
+    try testing.expectEqualStrings("Reception Counter", state.selectedNode().?.name);
+
+    // Save/load replaces the document and resets history/dirty/selection.
+    const saved = try state.encode(&state_definitions);
+    defer testing.allocator.free(saved);
+    state.markSaved();
+    try state.loadBytes(saved, &state_definitions);
+    try testing.expect(!state.isDirty());
+    try testing.expect(state.selection == null);
+    try testing.expect(!state.canUndo());
+    try testing.expectEqual(@as(usize, 2), state.document.nodes.items.len);
+    try testing.expectEqualStrings("Reception Counter", state.document.findNodeConst(counter).?.name);
+}
+
+test "editor state mobile layout is viewport-first with a toggled drawer" {
+    var state = EditorState.init(testing.allocator);
+    defer state.deinit();
+    state.setViewportSize(1100, 700);
+    try testing.expectEqual(LayoutMode.desktop, state.layout);
+    try testing.expect(state.selectNode(Id.fromWords(1, 1)) == false);
+    state.setPanel(.reference);
+    try testing.expectEqual(Panel.reference, state.active_panel);
+    try testing.expect(!state.toggleDrawer());
+
+    state.setViewportSize(390, 780);
+    try testing.expectEqual(LayoutMode.mobile, state.layout);
+    try testing.expect(!state.drawer_open);
+    try testing.expect(state.toggleDrawer());
+    try testing.expect(state.drawer_open);
+    try testing.expect(!state.isDirty());
+    state.setMobilePanel(.inspector);
+    try testing.expectEqual(Panel.inspector, state.active_panel);
+    state.setGizmo(.rotate);
+    state.setTool(.walls);
+    try testing.expectEqual(GizmoMode.rotate, state.gizmo);
+    try testing.expectEqual(Tool.walls, state.tool);
+    state.setPlaying(true);
+    try testing.expect(state.playing);
+    try testing.expect(!state.drawer_open);
+
+    // A coarse pointer switches to mobile even when the window is wide.
+    state.setViewportSize(1100, 700);
+    try testing.expectEqual(LayoutMode.desktop, state.layout);
+    state.setCoarsePointer(true);
+    try testing.expectEqual(LayoutMode.mobile, state.layout);
+    state.setCoarsePointer(false);
+    try testing.expectEqual(LayoutMode.desktop, state.layout);
+}
+
+test "editor state reference image edits are undoable and editor-only" {
+    var state = EditorState.init(testing.allocator);
+    defer state.deinit();
+    try testing.expect(try state.setReference(.{
+        .asset_path = "assets/plan.png",
+        .position = .{ 1, 0, 2 },
+        .width = 30,
+        .opacity = 0.5,
+        .visible = true,
+    }));
+    try testing.expect(state.document.reference != null);
+    try testing.expect(try state.setReferenceOpacity(0.75));
+    try testing.expectEqual(@as(f32, 0.75), state.document.reference.?.opacity);
+    try testing.expect(try state.setReferenceVisible(false));
+    try testing.expect(!state.document.reference.?.visible);
+    try state.undo();
+    try testing.expect(state.document.reference.?.visible);
+    try state.undo();
+    try testing.expectEqual(@as(f32, 0.5), state.document.reference.?.opacity);
+    try testing.expect(try state.setReference(null));
+    try testing.expect(state.document.reference == null);
+    try state.undo();
+    try testing.expectEqualStrings("assets/plan.png", state.document.reference.?.asset_path);
+}

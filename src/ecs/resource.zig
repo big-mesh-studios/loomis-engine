@@ -36,6 +36,13 @@ const ResourceSlot = struct {
     changed_at: u64 = 0,
 };
 
+pub const ResourceView = struct {
+    id: ResourceId,
+    name: []const u8,
+    changed_at: u64,
+    bytes: []const u8,
+};
+
 pub const Resources = struct {
     allocator: Allocator,
     metas: ArrayList(ResourceMeta) = .empty,
@@ -158,6 +165,56 @@ pub const Resources = struct {
 
     pub fn count(self: *const Resources) usize {
         return self.metas.items.len;
+    }
+
+    pub fn metaAt(self: *const Resources, index: usize) ?*const ResourceMeta {
+        if (index >= self.metas.items.len) return null;
+        return &self.metas.items[index];
+    }
+
+    pub fn idForName(self: *const Resources, name: []const u8) ?ResourceId {
+        for (self.metas.items) |*resource_meta| {
+            if (std.mem.eql(u8, resource_meta.name, name)) return resource_meta.id;
+        }
+        return null;
+    }
+
+    /// A borrowed view of a present resource for snapshots. Bytes remain valid until the
+    /// resource is mutated or removed.
+    pub fn view(self: *const Resources, id: ResourceId) ?ResourceView {
+        const index = @backingInt(id);
+        if (index >= self.metas.items.len or index >= self.slots.items.len) return null;
+        const slot = &self.slots.items[index];
+        if (!slot.present) return null;
+        const resource_meta = &self.metas.items[index];
+        const bytes: [*]const u8 = @ptrCast(slot.data.ptr);
+        return .{
+            .id = id,
+            .name = resource_meta.name,
+            .changed_at = slot.changed_at,
+            .bytes = bytes[0..resource_meta.size],
+        };
+    }
+
+    /// Restore a resource value from trusted snapshot bytes. Size must match the registration.
+    pub fn restoreBytes(self: *Resources, id: ResourceId, bytes: []const u8, changed_at: u64) Error!void {
+        const index = @backingInt(id);
+        if (index >= self.metas.items.len or index >= self.slots.items.len) return error.ResourceNotRegistered;
+        const resource_meta = &self.metas.items[index];
+        if (bytes.len != resource_meta.size) return error.UnsupportedResource;
+        const slot = &self.slots.items[index];
+        const dst: [*]u8 = @ptrCast(slot.data.ptr);
+        @memcpy(dst[0..resource_meta.size], bytes);
+        slot.present = true;
+        slot.changed_at = changed_at;
+    }
+
+    /// Clear every present resource without unregistering resource schemas.
+    pub fn clearPresent(self: *Resources) void {
+        for (self.slots.items) |*slot| {
+            slot.present = false;
+            slot.changed_at = 0;
+        }
     }
 };
 

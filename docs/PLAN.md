@@ -368,9 +368,10 @@ events, hierarchy, serialization/versioning, snapshotting, and undoable document
 
 Progress: IDs, ECS storage, commands, resources, schedules, change ticks, event channels,
 field reflection, hierarchy (including recursive despawn and command support), deterministic
-component/hierarchy snapshots, and semantic model-edit undo/redo are implemented and tested.
-Still open: resource capture in snapshots, a save/load document format, replay equivalence
-tests, and the iteration benchmark baseline.
+component/hierarchy/resource snapshots, semantic model-edit undo/redo, deterministic
+parametric model documents (`model_io.zig`), and authored scene documents
+(`scene_document.zig`) are implemented and tested. Still open: replay equivalence tests and the
+iteration benchmark baseline.
 
 **Gate:** deterministic replay, snapshot round trips, and changed-component queries pass;
 ECS iteration has a benchmark baseline.
@@ -538,6 +539,18 @@ rewrite generic widgets, layout, text editing, or docking from scratch unless th
 libraries fail the retained/input/renderer integration requirements. The editor's retained
 state, command model, undo integration, and redraw scheduling stay Loomis-owned so the UI
 library remains replaceable.
+
+Editor backbone progress (2026-12-19): `src/scene_document.zig` defines the deterministic
+authored scene format (stable node IDs, hierarchy, node kinds, authoring transforms, script
+attachments, reflected component fields, an optional editor-only reference-image annotation,
+and an embedded parametric model document). `src/editor/state.zig` owns selection, panel/
+drawer/mobile layout state, gizmo/tool mode, play state, dirty tracking, and the
+selection-based editing commands; `src/editor/history.zig` provides semantic undo/redo for
+scene node/reference edits including node add/remove. ECS snapshots now capture and restore
+present resources (`format_version = 2`). What remains before a usable editor app: project-
+session wiring (`loomis.project` + scenes + cook/watch), production RmlUi/RHI integration,
+direct scene-document-to-ECS reconciliation/play mode, and the real viewport/gizmo/reference
+UI.
 
 UI direction update (2026-12-19): the RmlUi 6.3 spike (`spikes/rmlui/`) passed its native and
 WebGL2/browser evaluation behind a small C ABI facade, so RmlUi is the first retained-widget
