@@ -7,11 +7,16 @@
 
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/Elements/ElementFormControlInput.h>
+#include <RmlUi/Core/StringUtilities.h>
+#include <RmlUi/Core/TextInputContext.h>
+#include <RmlUi/Core/TextInputHandler.h>
 #include <RmlUi_Renderer_GL3.h>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <emscripten/html5.h>
+#else
+#include <SDL3/SDL.h>
 #endif
 
 #include <algorithm>
@@ -25,6 +30,29 @@
 #include <string>
 #include <vector>
 
+#ifdef __EMSCRIPTEN__
+// Clipboard is platform plumbing owned by the minimal JS host; the host keeps a
+// synchronous cache while mirroring to the browser Clipboard API asynchronously.
+EM_JS(void, loomis_js_clipboard_set, (const char* data, int length), {
+  if (typeof globalThis !== "undefined" && typeof globalThis.__loomisClipboardSet === "function") {
+    const bytes = HEAPU8.subarray(data, data + length);
+    globalThis.__loomisClipboardSet(new TextDecoder().decode(bytes));
+  }
+});
+
+EM_JS(char*, loomis_js_clipboard_get, (), {
+  const text = (typeof globalThis !== "undefined" && typeof globalThis.__loomisClipboardGet === "function")
+    ? (globalThis.__loomisClipboardGet() || "")
+    : "";
+  const bytes = new TextEncoder().encode(text);
+  const pointer = _malloc(bytes.length + 1);
+  if (!pointer) return 0;
+  HEAPU8.set(bytes, pointer);
+  HEAPU8[pointer + bytes.length] = 0;
+  return pointer;
+});
+#endif
+
 namespace {
 
 const char* kDocumentRml = R"RML(<rml>
@@ -37,7 +65,7 @@ body {
   width: 100%;
   height: 100%;
   font-family: LatoLatin;
-  font-size: 14px;
+  font-size: 14dp;
   color: #e6ebf2;
   background-color: rgba(0, 0, 0, 0);
 }
@@ -52,44 +80,44 @@ body {
   display: flex;
   flex-direction: row;
   align-items: center;
-  flex: 0 0 44px;
-  height: 44px;
-  padding-left: 12px;
-  padding-right: 12px;
-  gap: 10px;
+  flex: 0 0 44dp;
+  height: 44dp;
+  padding-left: 12dp;
+  padding-right: 12dp;
+  gap: 10dp;
   background-color: #111827;
-  border-bottom: 1px #263143;
+  border-bottom: 1dp #263143;
   box-sizing: border-box;
   z-index: 20;
 }
 #btn-menu { display: none; }
 #top-title {
-  font-size: 15px;
+  font-size: 15dp;
   font-weight: bold;
   color: #f0f5fb;
   flex: 1;
   white-space: nowrap;
 }
 #top-subtitle {
-  font-size: 12px;
+  font-size: 12dp;
   color: #7f90a8;
   white-space: nowrap;
 }
 #top-actions {
   display: flex;
   flex-direction: row;
-  gap: 6px;
+  gap: 6dp;
   flex: none;
 }
 button {
   display: inline-block;
-  min-height: 30px;
-  padding: 5px 10px;
-  border: 1px #30405a;
-  border-radius: 4px;
+  min-height: 30dp;
+  padding: 5dp 10dp;
+  border: 1dp #30405a;
+  border-radius: 4dp;
   background-color: #182335;
   color: #dbe4f0;
-  font-size: 13px;
+  font-size: 13dp;
   cursor: pointer;
   box-sizing: border-box;
   text-align: center;
@@ -134,14 +162,14 @@ button:disabled, button.disabled {
   box-sizing: border-box;
 }
 #scene-panel {
-  width: 240px;
-  flex: 0 0 240px;
-  border-right: 1px #263143;
+  width: 240dp;
+  flex: 0 0 240dp;
+  border-right: 1dp #263143;
 }
 #side-panel {
-  width: 340px;
-  flex: 0 0 340px;
-  border-left: 1px #263143;
+  width: 340dp;
+  flex: 0 0 340dp;
+  border-left: 1dp #263143;
 }
 #viewport {
   position: relative;
@@ -153,22 +181,22 @@ button:disabled, button.disabled {
 }
 #viewport-hud {
   position: absolute;
-  left: 10px;
-  top: 10px;
+  left: 10dp;
+  top: 10dp;
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 8px;
+  gap: 8dp;
   z-index: 1;
 }
 .pill {
   display: inline-block;
-  padding: 4px 9px;
-  border: 1px #263143;
-  border-radius: 10px;
+  padding: 4dp 9dp;
+  border: 1dp #263143;
+  border-radius: 10dp;
   background-color: #0d1726cc;
   color: #c0cde0;
-  font-size: 12px;
+  font-size: 12dp;
   white-space: nowrap;
 }
 .pill.accent { border-color: #2d6f83; color: #7ed7ec; }
@@ -182,13 +210,13 @@ button:disabled, button.disabled {
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 6px 12px;
+  gap: 10dp;
+  padding: 6dp 12dp;
   background-color: #0d1420cc;
   box-sizing: border-box;
   z-index: 1;
 }
-#viewport-hint { color: #98abc4; font-size: 12px; }
+#viewport-hint { color: #98abc4; font-size: 12dp; }
 #reference-overlay {
   position: absolute;
   left: 0;
@@ -209,46 +237,46 @@ button:disabled, button.disabled {
   justify-content: center;
   width: 46%;
   height: 56%;
-  border: 2px #6fd0e6;
-  border-radius: 4px;
+  border: 2dp #6fd0e6;
+  border-radius: 4dp;
   background-color: #57b9d133;
   box-sizing: border-box;
 }
 #reference-overlay-label {
-  padding: 4px 10px;
-  border-radius: 4px;
+  padding: 4dp 10dp;
+  border-radius: 4dp;
   background-color: #0d1726cc;
   color: #c9f3ff;
-  font-size: 12px;
+  font-size: 12dp;
 }
-#gizmo-legend { color: #b8c7dc; font-size: 12px; white-space: nowrap; }
+#gizmo-legend { color: #b8c7dc; font-size: 12dp; white-space: nowrap; }
 .legend-x { color: #e0584c; }
 .legend-y { color: #6fbf4a; }
 .legend-z { color: #4a86e0; }
 .panel-head {
   flex: none;
-  padding: 10px 12px 8px 12px;
-  font-size: 11px;
+  padding: 10dp 12dp 8dp 12dp;
+  font-size: 11dp;
   font-weight: bold;
   color: #8fa2bd;
-  letter-spacing: 1px;
-  border-bottom: 1px #1d293b;
+  letter-spacing: 1dp;
+  border-bottom: 1dp #1d293b;
   box-sizing: border-box;
 }
 .panel-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px;
+  padding: 10dp;
   box-sizing: border-box;
 }
 .panel-actions {
   display: flex;
   flex-direction: row;
-  gap: 6px;
+  gap: 6dp;
   flex: none;
-  padding: 8px;
-  border-top: 1px #1d293b;
+  padding: 8dp;
+  border-top: 1dp #1d293b;
   box-sizing: border-box;
 }
 .panel-actions button { flex: 1; }
@@ -256,26 +284,26 @@ button:disabled, button.disabled {
   display: flex;
   flex-direction: row;
   align-items: center;
-  height: 30px;
-  gap: 8px;
-  padding-right: 8px;
-  margin-bottom: 2px;
-  border-radius: 4px;
+  height: 30dp;
+  gap: 8dp;
+  padding-right: 8dp;
+  margin-bottom: 2dp;
+  border-radius: 4dp;
   cursor: pointer;
   box-sizing: border-box;
 }
 .tree-row:hover { background-color: #182335; }
 .tree-row.selected { background-color: #1d4f63; }
-.indent-0 { padding-left: 6px; }
-.indent-1 { padding-left: 18px; }
-.indent-2 { padding-left: 30px; }
-.indent-3 { padding-left: 42px; }
-.indent-4 { padding-left: 54px; }
-.indent-5 { padding-left: 66px; }
+.indent-0 { padding-left: 6dp; }
+.indent-1 { padding-left: 18dp; }
+.indent-2 { padding-left: 30dp; }
+.indent-3 { padding-left: 42dp; }
+.indent-4 { padding-left: 54dp; }
+.indent-5 { padding-left: 66dp; }
 .row-icon {
-  width: 14px;
-  height: 14px;
-  border-radius: 3px;
+  width: 14dp;
+  height: 14dp;
+  border-radius: 3dp;
   flex: none;
   background-color: #4b5f7d;
 }
@@ -285,47 +313,47 @@ button:disabled, button.disabled {
 .row-icon.overlay { background-color: #8b7ad6; }
 .row-name {
   flex: 1;
-  font-size: 13px;
+  font-size: 13dp;
   white-space: nowrap;
   overflow: hidden;
 }
 .row-kind {
-  font-size: 10px;
+  font-size: 10dp;
   color: #7586a0;
   white-space: nowrap;
 }
 .hint {
-  margin-top: 10px;
-  padding: 8px;
-  border: 1px #1d293b;
-  border-radius: 4px;
+  margin-top: 10dp;
+  padding: 8dp;
+  border: 1dp #1d293b;
+  border-radius: 4dp;
   background-color: #0d1420;
   color: #8496b0;
-  font-size: 12px;
-  line-height: 17px;
+  font-size: 12dp;
+  line-height: 17dp;
 }
 #side-tabs {
   display: flex;
   flex-direction: row;
-  gap: 4px;
+  gap: 4dp;
   flex: none;
-  padding: 8px;
-  border-bottom: 1px #1d293b;
+  padding: 8dp;
+  border-bottom: 1dp #1d293b;
   box-sizing: border-box;
 }
 #side-tabs .tab {
   flex: 1;
-  min-height: 32px;
-  padding: 4px 5px;
-  font-size: 12px;
+  min-height: 32dp;
+  padding: 4dp 5dp;
+  font-size: 12dp;
 }
 .hidden { display: none; }
 #pane-model.hidden { display: none; }
 .panel-body.compact {
   flex: 0 0 auto;
-  max-height: 150px;
-  padding: 8px 10px;
-  border-top: 1px #1d293b;
+  max-height: 150dp;
+  padding: 8dp 10dp;
+  border-top: 1dp #1d293b;
 }
 .pane { display: none; }
 body.tab-tools #pane-tools { display: block; }
@@ -334,61 +362,61 @@ body.tab-reference #pane-reference { display: block; }
 body.tab-file #pane-file { display: block; }
 body.tab-scripts #pane-scripts { display: block; }
 .source-preview {
-  max-height: 220px;
-  margin-bottom: 12px;
-  padding: 8px;
+  max-height: 220dp;
+  margin-bottom: 12dp;
+  padding: 8dp;
   overflow-y: auto;
-  border: 1px #1d293b;
-  border-radius: 4px;
+  border: 1dp #1d293b;
+  border-radius: 4dp;
   background-color: #0a1019;
   color: #b8c7dc;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: 12dp;
+  line-height: 16dp;
   white-space: pre-wrap;
   box-sizing: border-box;
 }
-.bar { display: block; margin-bottom: 12px; }
+.bar { display: block; margin-bottom: 12dp; }
 .bar-label {
   display: block;
-  margin-bottom: 6px;
-  font-size: 11px;
+  margin-bottom: 6dp;
+  font-size: 11dp;
   font-weight: bold;
   color: #8fa2bd;
-  letter-spacing: 1px;
+  letter-spacing: 1dp;
 }
 .bar-actions {
   display: flex;
   flex-direction: row;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 6dp;
 }
 .field-row {
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: 8dp;
+  margin-bottom: 8dp;
 }
 .field-label {
   display: block;
-  width: 66px;
+  width: 66dp;
   flex: none;
   color: #a9b8ce;
-  font-size: 12px;
+  font-size: 12dp;
 }
 .field-input {
   display: block;
   flex: 1;
   width: 100%;
-  height: 34px;
-  padding: 4px 7px;
+  height: 34dp;
+  padding: 4dp 7dp;
   background-color: #0a1019;
-  border: 1px #2b3a52;
-  border-radius: 4px;
+  border: 1dp #2b3a52;
+  border-radius: 4dp;
   color: #eef2f8;
-  font-size: 14px;
+  font-size: 14dp;
   box-sizing: border-box;
-  line-height: 22px;
+  line-height: 22dp;
 }
 .field-input:focus {
   border-color: #4cc2dc;
@@ -397,7 +425,7 @@ body.tab-scripts #pane-scripts { display: block; }
 .vec-row {
   display: flex;
   flex-direction: row;
-  gap: 6px;
+  gap: 6dp;
   flex: 1;
 }
 .vec-cell {
@@ -405,12 +433,12 @@ body.tab-scripts #pane-scripts { display: block; }
   flex-direction: row;
   align-items: center;
   flex: 1;
-  gap: 4px;
+  gap: 4dp;
 }
 .axis-tag {
-  width: 12px;
+  width: 12dp;
   flex: none;
-  font-size: 11px;
+  font-size: 11dp;
   font-weight: bold;
 }
 .axis-tag.x { color: #e0584c; }
@@ -420,16 +448,16 @@ body.tab-scripts #pane-scripts { display: block; }
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 8px;
-  margin-top: 8px;
+  gap: 8dp;
+  margin-top: 8dp;
   cursor: pointer;
 }
 input.checkbox {
-  width: 22px;
-  height: 22px;
+  width: 22dp;
+  height: 22dp;
   flex: none;
-  border: 2px #6f819c;
-  border-radius: 4px;
+  border: 2dp #6f819c;
+  border-radius: 4dp;
   background-color: #0a1019;
   box-sizing: border-box;
 }
@@ -439,64 +467,64 @@ input.checkbox:checked {
   border-color: #9be7f7;
 }
 input.range {
-  height: 26px;
+  height: 26dp;
   padding: 0;
   background-color: rgba(0, 0, 0, 0);
   border-width: 0;
   flex: 1;
 }
 input.range slidertrack {
-  height: 6px;
+  height: 6dp;
   background-color: #24354d;
-  border-radius: 3px;
+  border-radius: 3dp;
 }
 input.range sliderbar {
-  width: 18px;
+  width: 18dp;
   background-color: #4cc2dc;
-  border-radius: 4px;
+  border-radius: 4dp;
 }
 input.range sliderbar:hover { background-color: #7ed7ec; }
-scrollbarvertical { width: 8px; margin-left: 0; }
+scrollbarvertical { width: 8dp; margin-left: 0; }
 scrollbarvertical slidertrack { background-color: #0a1019; }
 scrollbarvertical sliderbar {
-  width: 8px;
-  min-height: 24px;
+  width: 8dp;
+  min-height: 24dp;
   background-color: #3c506d;
-  border-radius: 4px;
+  border-radius: 4dp;
 }
 scrollbarvertical sliderbar:hover { background-color: #587293; }
 .muted {
   display: block;
   color: #7f90a8;
-  font-size: 12px;
-  line-height: 17px;
+  font-size: 12dp;
+  line-height: 17dp;
 }
 .log-line {
   display: block;
   width: 100%;
-  margin-top: 10px;
-  padding: 8px;
-  min-height: 34px;
-  border: 1px #263143;
-  border-radius: 4px;
+  margin-top: 10dp;
+  padding: 8dp;
+  min-height: 34dp;
+  border: 1dp #263143;
+  border-radius: 4dp;
   background-color: #0a1019;
   color: #93d7a8;
-  font-size: 12px;
+  font-size: 12dp;
   box-sizing: border-box;
 }
 #statusbar {
   display: flex;
   flex-direction: row;
   align-items: center;
-  flex: 0 0 26px;
-  height: 26px;
-  gap: 12px;
-  padding-left: 12px;
-  padding-right: 12px;
-  border-top: 1px #263143;
+  flex: 0 0 26dp;
+  height: 26dp;
+  gap: 12dp;
+  padding-left: 12dp;
+  padding-right: 12dp;
+  border-top: 1dp #263143;
   background-color: #0d1420;
   color: #7f90a8;
-  font-size: 11px;
+  font-size: 11dp;
   box-sizing: border-box;
   white-space: nowrap;
 }
@@ -506,26 +534,26 @@ scrollbarvertical sliderbar:hover { background-color: #587293; }
   position: fixed;
   left: 0;
   right: 0;
-  top: 44px;
-  height: 52px;
+  top: 44dp;
+  height: 52dp;
   flex-direction: row;
-  gap: 4px;
-  padding: 5px 8px;
+  gap: 4dp;
+  padding: 5dp 8dp;
   background-color: #0d1420;
-  border-bottom: 1px #263143;
+  border-bottom: 1dp #263143;
   box-sizing: border-box;
   z-index: 15;
 }
 #mobile-tabs button {
   flex: 1;
-  min-height: 40px;
-  padding: 4px 3px;
-  font-size: 12px;
+  min-height: 40dp;
+  padding: 4dp 3dp;
+  font-size: 12dp;
 }
 body.mobile #btn-menu { display: inline-block; }
 body.mobile .only-desktop { display: none; }
-body.mobile #topbar { padding-left: 8px; padding-right: 8px; gap: 8px; }
-body.mobile #top-title { font-size: 13px; }
+body.mobile #topbar { padding-left: 8dp; padding-right: 8dp; gap: 8dp; }
+body.mobile #top-title { font-size: 13dp; }
 body.mobile #top-subtitle { display: none; }
 body.mobile #btn-undo, body.mobile #btn-redo { display: none; }
 body.mobile #statusbar { display: none; }
@@ -533,7 +561,7 @@ body.mobile #scene-panel, body.mobile #side-panel {
   position: fixed;
   left: 0;
   right: 0;
-  top: 96px;
+  top: 96dp;
   bottom: 0;
   width: auto;
   flex: none;
@@ -550,16 +578,16 @@ body.mobile.drawer-open.mp-inspect #side-panel,
 body.mobile.drawer-open.mp-reference #side-panel,
 body.mobile.drawer-open.mp-file #side-panel,
 body.mobile.drawer-open.mp-scripts #side-panel { display: flex; }
-body.mobile .panel-body { padding: 14px; }
-body.mobile .panel-actions { padding: 10px; }
+body.mobile .panel-body { padding: 14dp; }
+body.mobile .panel-actions { padding: 10dp; }
 body.mobile #workspace { flex-direction: column; }
-body.mobile #viewport-hud { left: 8px; top: 8px; gap: 6px; }
-body.mobile #viewport-footer { padding: 6px 10px; }
-body.mobile .tree-row { height: 42px; }
-body.mobile .field-input { height: 42px; font-size: 14px; }
-body.mobile button { min-height: 40px; }
-body.mobile .field-row { margin-bottom: 10px; }
-body.mobile .bar { margin-bottom: 16px; }
+body.mobile #viewport-hud { left: 8dp; top: 8dp; gap: 6dp; }
+body.mobile #viewport-footer { padding: 6dp 10dp; }
+body.mobile .tree-row { height: 42dp; }
+body.mobile .field-input { height: 42dp; font-size: 14dp; }
+body.mobile button { min-height: 40dp; }
+body.mobile .field-row { margin-bottom: 10dp; }
+body.mobile .bar { margin-bottom: 16dp; }
 </style>
 </head>
 <body id="doc">
@@ -908,14 +936,36 @@ public:
     }
 
     void SetMouseCursor(const Rml::String&) override {}
-    void SetClipboardText(const Rml::String& text) override { clipboard = text; }
-    void GetClipboardText(Rml::String& text) override { text = clipboard; }
-    void ActivateKeyboard(Rml::Vector2f, float) override {}
-    void DeactivateKeyboard() override {}
+    void SetClipboardText(const Rml::String& text) override;
+    void GetClipboardText(Rml::String& text) override;
+    void ActivateKeyboard(Rml::Vector2f caret_position, float line_height) override;
+    void DeactivateKeyboard() override;
 
 private:
     std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
     Rml::String clipboard;
+};
+
+// Bridges RmlUi's text-input context to native SDL IME events and the browser's hidden
+// nonvisual input element (composition events), so preedit text is rendered by RmlUi.
+class LoomisTextInputHandler : public Rml::TextInputHandler {
+public:
+    void OnActivate(Rml::TextInputContext* input_context) override;
+    void OnDeactivate(Rml::TextInputContext* input_context) override;
+    void OnDestroy(Rml::TextInputContext* input_context) override;
+
+    Rml::TextInputContext* activeContext() const { return context; }
+    void beginComposition();
+    void updateComposition(const char* data, int length);
+    void commitComposition(const char* data, int length);
+    void cancelComposition();
+    void handleSdlEdit(const char* data, int length, int cursor_start, int cursor_length);
+
+private:
+    Rml::TextInputContext* context = nullptr;
+    int start = 0;
+    int end = 0;
+    bool composing = false;
 };
 
 struct UiState {
@@ -971,10 +1021,13 @@ struct UiState {
     std::vector<Command> commands;
     Command active_command;
 
+    float dp_ratio = 1.0f;
+    void* native_window = nullptr;
     Rml::Context* context = nullptr;
     Rml::ElementDocument* document = nullptr;
     std::unique_ptr<LoomisSystemInterface> system_interface;
     std::unique_ptr<RenderInterface_GL3> render_interface;
+    std::unique_ptr<LoomisTextInputHandler> text_input_handler;
     std::vector<std::unique_ptr<Listener>> listeners;
     int frame_count = 0;
 #ifdef __EMSCRIPTEN__
@@ -983,6 +1036,163 @@ struct UiState {
 };
 
 UiState g_ui;
+
+void LoomisSystemInterface::SetClipboardText(const Rml::String& text) {
+    clipboard = text;
+#ifdef __EMSCRIPTEN__
+    loomis_js_clipboard_set(text.data(), static_cast<int>(text.size()));
+#else
+    SDL_SetClipboardText(text.c_str());
+#endif
+}
+
+void LoomisSystemInterface::GetClipboardText(Rml::String& text) {
+#ifdef __EMSCRIPTEN__
+    if (char* raw = loomis_js_clipboard_get()) {
+        text = raw;
+        std::free(raw);
+        clipboard = text;
+        return;
+    }
+#else
+    if (char* raw = SDL_GetClipboardText()) {
+        text = raw;
+        SDL_free(raw);
+        clipboard = text;
+        return;
+    }
+#endif
+    text = clipboard;
+}
+
+void LoomisSystemInterface::ActivateKeyboard(Rml::Vector2f caret_position, float line_height) {
+#ifdef __EMSCRIPTEN__
+    (void)caret_position;
+    (void)line_height;
+#else
+    if (!g_ui.native_window) return;
+    SDL_Window* window = static_cast<SDL_Window*>(g_ui.native_window);
+    SDL_Rect rect{
+        static_cast<int>(std::lround(caret_position.x)),
+        static_cast<int>(std::lround(caret_position.y)),
+        1,
+        std::max(1, static_cast<int>(std::lround(line_height))),
+    };
+    SDL_SetTextInputArea(window, &rect, 0);
+    SDL_StartTextInput(window);
+#endif
+}
+
+void LoomisSystemInterface::DeactivateKeyboard() {
+#ifndef __EMSCRIPTEN__
+    if (g_ui.native_window) SDL_StopTextInput(static_cast<SDL_Window*>(g_ui.native_window));
+#endif
+}
+
+static int utf8CodepointCount(const char* data, int length) {
+    if (!data || length <= 0) return 0;
+    const char* begin = data;
+    const char* finish = data + length;
+    return static_cast<int>(Rml::StringUtilities::LengthUTF8(Rml::StringView(begin, finish)));
+}
+
+static Rml::StringView stringViewOf(const Rml::String& text) {
+    return Rml::StringView(text.data(), text.data() + text.size());
+}
+
+void LoomisTextInputHandler::OnActivate(Rml::TextInputContext* input_context) {
+    context = input_context;
+    start = 0;
+    end = 0;
+    composing = false;
+    g_ui.dirty = true;
+}
+
+void LoomisTextInputHandler::OnDeactivate(Rml::TextInputContext* input_context) {
+    if (context == input_context) {
+        context = nullptr;
+        composing = false;
+    }
+    g_ui.dirty = true;
+}
+
+void LoomisTextInputHandler::OnDestroy(Rml::TextInputContext* input_context) {
+    if (context == input_context) {
+        context = nullptr;
+        composing = false;
+    }
+}
+
+void LoomisTextInputHandler::beginComposition() {
+    if (!context) return;
+    context->GetSelectionRange(start, end);
+    composing = true;
+}
+
+void LoomisTextInputHandler::updateComposition(const char* data, int length) {
+    if (!context) return;
+    if (!composing) beginComposition();
+    const Rml::String text(data && length > 0 ? data : "", data && length > 0 ? static_cast<size_t>(length) : 0);
+    const int count = utf8CodepointCount(text.data(), static_cast<int>(text.size()));
+    context->SetText(stringViewOf(text), start, end);
+    end = start + count;
+    context->SetCompositionRange(start, end);
+    context->SetCursorPosition(end);
+    composing = true;
+    g_ui.dirty = true;
+}
+
+void LoomisTextInputHandler::commitComposition(const char* data, int length) {
+    if (!context) return;
+    if (!composing) beginComposition();
+    // Remove the preview text (or selected text) then insert the committed string through the
+    // normal textinput path so length limits and change handling stay consistent.
+    const Rml::String empty;
+    context->SetText(stringViewOf(empty), start, end);
+    context->SetCompositionRange(start, start);
+    context->SetCursorPosition(start);
+    composing = false;
+    if (data && length > 0 && g_ui.context) {
+        g_ui.context->ProcessTextInput(Rml::String(data, static_cast<size_t>(length)));
+    }
+    g_ui.dirty = true;
+}
+
+void LoomisTextInputHandler::cancelComposition() {
+    if (!context) return;
+    if (composing) {
+        const Rml::String empty;
+        context->SetText(stringViewOf(empty), start, end);
+        context->SetCompositionRange(start, start);
+        context->SetCursorPosition(start);
+        composing = false;
+    }
+    g_ui.dirty = true;
+}
+
+void LoomisTextInputHandler::handleSdlEdit(const char* data, int length, int cursor_start, int cursor_length) {
+    if (!context) return;
+    const Rml::String text(data && length > 0 ? data : "", data && length > 0 ? static_cast<size_t>(length) : 0);
+    const int count = utf8CodepointCount(text.data(), static_cast<int>(text.size()));
+    const bool was_composing = start != end;
+    if (!was_composing) context->GetSelectionRange(start, end);
+    if (was_composing || count > 0) context->SetText(stringViewOf(text), start, end);
+    end = start + count;
+    context->SetCompositionRange(start, end);
+    if (count > 0 && cursor_start >= 0 && cursor_length >= 0) {
+        context->SetSelectionRange(start + cursor_start, start + cursor_start + cursor_length);
+    } else if (was_composing) {
+        context->SetCursorPosition(end);
+    }
+    if (was_composing && count == 0) {
+        // Commit/cancel: RmlUi's SDL flow clears the preedit here and inserts final text from
+        // the following SDL_EVENT_TEXT_INPUT event.
+        composing = false;
+        start = 0;
+        end = 0;
+    }
+    g_ui.dirty = true;
+}
 
 Rml::Element* byId(const char* id) {
     if (!g_ui.document) return nullptr;
@@ -1518,8 +1728,11 @@ bool initializeGui(int width, int height, const char* font_path, const unsigned 
         std::fprintf(stderr, "[editor-ui] failed to load font\n");
         return false;
     }
+    g_ui.text_input_handler = std::make_unique<LoomisTextInputHandler>();
+    Rml::SetTextInputHandler(g_ui.text_input_handler.get());
     g_ui.context = Rml::CreateContext("main", Rml::Vector2i(g_ui.width, g_ui.height));
     if (!g_ui.context) return false;
+    g_ui.context->SetDensityIndependentPixelRatio(g_ui.dp_ratio);
     g_ui.document = g_ui.context->LoadDocumentFromMemory(kDocumentRml, "loomis-editor.rml");
     if (!g_ui.document) return false;
     g_ui.document->Show();
@@ -1549,6 +1762,7 @@ void loomis_ui_shutdown() {
     g_ui.context = nullptr;
     Rml::Shutdown();
     g_ui.listeners.clear();
+    g_ui.text_input_handler.reset();
     g_ui.render_interface.reset();
     g_ui.system_interface.reset();
     RmlGL3::Shutdown();
@@ -1560,6 +1774,19 @@ void loomis_ui_shutdown() {
 #endif
     g_ui.initialized = false;
     g_ui.dirty = false;
+}
+
+void loomis_ui_set_dp_ratio(float ratio) {
+    if (!(ratio > 0.0f)) ratio = 1.0f;
+    g_ui.dp_ratio = std::clamp(ratio, 0.5f, 4.0f);
+    if (g_ui.initialized && g_ui.context) {
+        g_ui.context->SetDensityIndependentPixelRatio(g_ui.dp_ratio);
+        g_ui.dirty = true;
+    }
+}
+
+void loomis_ui_set_native_window(void* window) {
+    g_ui.native_window = window;
 }
 
 void loomis_ui_resize(int width, int height) {
@@ -1672,6 +1899,68 @@ void loomis_ui_text_input_codepoint(unsigned int codepoint) {
 }
 
 void loomis_ui_set_coarse_pointer(int) {}
+
+int loomis_ui_text_input_active() {
+    return g_ui.text_input_handler && g_ui.text_input_handler->activeContext() ? 1 : 0;
+}
+
+int loomis_ui_text_input_value_copy(char* out, int capacity) {
+    if (!out || capacity <= 0 || !g_ui.context) return 0;
+    Rml::Element* focus = g_ui.context->GetFocusElement();
+    auto* input = dynamic_cast<Rml::ElementFormControlInput*>(focus);
+    if (!input) return 0;
+    const Rml::String value = input->GetValue();
+    const int length = std::min(static_cast<int>(value.size()), capacity);
+    if (length > 0) std::memcpy(out, value.data(), static_cast<size_t>(length));
+    return length;
+}
+
+int loomis_ui_text_input_rect(int* out_x, int* out_y, int* out_width, int* out_height) {
+    if (out_x) *out_x = 0;
+    if (out_y) *out_y = 0;
+    if (out_width) *out_width = 0;
+    if (out_height) *out_height = 0;
+    if (!g_ui.text_input_handler) return 0;
+    Rml::TextInputContext* input = g_ui.text_input_handler->activeContext();
+    if (!input) return 0;
+    Rml::Rectanglef rect;
+    if (!input->GetBoundingBox(rect)) return 0;
+    const int x = static_cast<int>(std::lround(rect.Left()));
+    const int y = static_cast<int>(std::lround(rect.Top()));
+    const int w = static_cast<int>(std::lround(rect.Width()));
+    const int h = static_cast<int>(std::lround(rect.Height()));
+    if (w <= 0 || h <= 0) return 0;
+    if (out_x) *out_x = x;
+    if (out_y) *out_y = y;
+    if (out_width) *out_width = w;
+    if (out_height) *out_height = h;
+    return 1;
+}
+
+void loomis_ui_ime_begin() {
+    if (g_ui.text_input_handler) g_ui.text_input_handler->beginComposition();
+    g_ui.dirty = true;
+}
+
+void loomis_ui_ime_update(const char* data, int length) {
+    if (g_ui.text_input_handler) g_ui.text_input_handler->updateComposition(data, length);
+    g_ui.dirty = true;
+}
+
+void loomis_ui_ime_commit(const char* data, int length) {
+    if (g_ui.text_input_handler) g_ui.text_input_handler->commitComposition(data, length);
+    g_ui.dirty = true;
+}
+
+void loomis_ui_ime_cancel() {
+    if (g_ui.text_input_handler) g_ui.text_input_handler->cancelComposition();
+    g_ui.dirty = true;
+}
+
+void loomis_ui_text_editing_utf8(const char* data, int length, int cursor_start, int cursor_length) {
+    if (g_ui.text_input_handler) g_ui.text_input_handler->handleSdlEdit(data, length, cursor_start, cursor_length);
+    g_ui.dirty = true;
+}
 
 void loomis_ui_set_header(
     const char* project, int project_length,

@@ -57,11 +57,19 @@ facade on both native and browser targets.
   editing, while invalid changes report diagnostics/status and keep the previous working data.
 - **Native host** (`src/main_native.zig`): SDL3 window + one OpenGL 3.3 context shared by the
   Loomis RHI wrappers and RmlUi's GL3 renderer. Edits redraw on input/resize; only play mode
-  schedules continuous frames.
+  schedules continuous frames. SDL clipboard and IME text-editing events drive the RmlUi system
+  interface/input handler, and the window's pixel/logical scale is applied as RmlUi's dp ratio.
 - **Browser host** (`web/host.js`, `web/index.html`): a minimal nonvisual JS host owns the single
   canvas WebGL2 context, supplies engine GL imports, forwards the RmlUi facade ABI to the
   co-loaded Emscripten UI module, bridges the Emscripten Luau module's typed callbacks, preloads
-  manifest scenes/scripts/textures, and schedules rAF only when work is pending. No DOM UI.
+  manifest scenes/scripts/textures, and schedules rAF only when work is pending. No DOM UI; a
+  lazily created, invisible textarea is used only as the browser IME/soft-keyboard sink.
+- **DPR/IME/clipboard polish**: the canvas backing store renders at physical `devicePixelRatio`
+  pixels while RmlUi layout uses `dp` units scaled by the same ratio (logical viewport sizes
+  still drive the mobile layout); copy/cut/paste use the browser Clipboard API with a
+  synchronous in-host cache for `Ctrl/Cmd+V` and native SDL clipboard support; IME preedit and
+  commit text render through RmlUi on both targets, including browser composition events and
+  soft-keyboard `beforeinput`/`input` routing.
 - **Folder-backed browser projects**: `Connect Folder` in the File panel uses the browser File
   System Access API (`showDirectoryPicker`) to read a real project folder, reopens the live
   editor on that project, writes Save/Save All/typings changes back through directory handles,
@@ -109,8 +117,10 @@ picking, selection, rename/transform edits, undo/redo, move/scale/rotate gizmo d
 orbit/zoom/reset/add/use, definition tree (built-in + project `.lmdef`) + model
 parameters/overrides with snapshot undo, add/delete, save, multi-scene switching including a
 manifest OBJ mesh, scripts panel, typings, invalid/valid script hot reload, texture/model/mesh
-hot reload, Luau play-mode updates and fork discard, and the mobile drawer/inspector flow.
-Screenshots are written to `LOOMIS_SHOT_DIR`.
+hot reload, Luau play-mode updates and fork discard, the mobile drawer/inspector flow, folder
+projects, high-DPI canvas/layout/pointer scaling, system clipboard copy/paste, IME
+preedit/commit, and soft-keyboard `beforeinput` editing. Screenshots are written to
+`LOOMIS_SHOT_DIR`.
 
 ## Publishing to GitHub Pages
 
@@ -129,9 +139,9 @@ editor-only reference bitmap overlay, project/scene save + switching, play-in-ed
 module loading and state-preserving hot reload, script diagnostics/typings/external-IDE launch,
 and script + texture hot reload on both targets.
 
-Remaining polish deferred to a later phase: DPR/IME/clipboard handling, virtualized/drop-target
-docking beyond the current fixed desktop panels + mobile drawer, native `xdg-open` integration
-tests with an actual IDE, nested/advanced `.lmdef` generator features, and non-Chromium browser
-fallback persistence (download/upload/OPFS-backed project workflow). The browser editor is published to GitHub Pages by
-`.github/workflows/pages.yml` on pushes to main. A native Android editor target (GLES3 RHI +
+Remaining polish deferred to a later phase: virtualized/drop-target docking beyond the current
+fixed desktop panels + mobile drawer, native `xdg-open` integration tests with an actual IDE,
+nested/advanced `.lmdef` generator features, and non-Chromium browser fallback persistence
+(download/upload/OPFS-backed project workflow). The browser editor is published to GitHub Pages
+by `.github/workflows/pages.yml` on pushes to main. A native Android editor target (GLES3 RHI +
 SDL3 Android packaging + touch/DPR/IME) is parked behind the world-geometry work.

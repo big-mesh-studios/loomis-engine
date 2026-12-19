@@ -261,7 +261,9 @@ pub const Document = struct {
 
         try self.instances.append(allocator, .{
             .id = id,
-            .definition_name = definition.name,
+            // Own the definition name so project-definition hot reload can replace the
+            // parsed definition arena without invalidating existing scene documents.
+            .definition_name = try allocator.dupe(u8, definition.name),
             .values = values,
         });
     }

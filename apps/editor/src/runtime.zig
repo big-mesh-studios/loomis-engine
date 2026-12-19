@@ -76,6 +76,7 @@ fn stubDetach(_: ?*anyopaque, _: *ecs.World, _: ecs.Entity) anyerror!void {}
 extern fn loomis_ui_init_memory(width: i32, height: i32, font_data: ?[*]const u8, font_length: c_int) c_int;
 extern fn loomis_ui_shutdown() void;
 extern fn loomis_ui_resize(width: i32, height: i32) void;
+extern fn loomis_ui_set_dp_ratio(ratio: f32) void;
 extern fn loomis_ui_is_dirty() c_int;
 extern fn loomis_ui_invalidate() void;
 extern fn loomis_ui_frame() c_int;
@@ -87,6 +88,12 @@ extern fn loomis_ui_wheel(dx: f64, dy: f64) void;
 extern fn loomis_ui_key_down(key: c_int, modifiers: c_int) void;
 extern fn loomis_ui_key_up(key: c_int, modifiers: c_int) void;
 extern fn loomis_ui_text_input_codepoint(codepoint: u32) void;
+extern fn loomis_ui_text_input_active() c_int;
+extern fn loomis_ui_ime_begin() void;
+extern fn loomis_ui_ime_update(data: [*]const u8, length: c_int) void;
+extern fn loomis_ui_ime_commit(data: [*]const u8, length: c_int) void;
+extern fn loomis_ui_ime_cancel() void;
+extern fn loomis_ui_text_editing_utf8(data: [*]const u8, length: c_int, cursor_start: c_int, cursor_length: c_int) void;
 extern fn loomis_ui_set_header(
     project_name: [*]const u8,
     project_len: c_int,
@@ -447,6 +454,7 @@ pub const Runtime = struct {
     play_camera: ?ecs.Entity = null,
     width: i32 = 1100,
     height: i32 = 700,
+    dp_ratio: f32 = 1.0,
     initialized: bool = false,
     redraw_requested: bool = true,
     ui_model_dirty: bool = true,
@@ -481,6 +489,24 @@ pub const Runtime = struct {
     scene_counter: u64 = 2,
     typing_status: [160]u8 = @splat(0),
     typing_status_len: usize = 0,
+
+    fn clampDpRatio(ratio: f32) f32 {
+        if (!(ratio > 0.0) or !std.math.isFinite(ratio)) return 1.0;
+        return std.math.clamp(ratio, 0.5, 4.0);
+    }
+
+    fn logicalViewportSize(self: *const Runtime) [2]i32 {
+        const scale = @max(self.dp_ratio, 0.5);
+        return .{
+            @max(1, @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(self.width)) / scale)))),
+            @max(1, @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(self.height)) / scale)))),
+        };
+    }
+
+    fn updateStateViewport(self: *Runtime) void {
+        const size = self.logicalViewportSize();
+        self.state.setViewportSize(size[0], size[1]);
+    }
 
     fn loadProjectData(
         self: *Runtime,
@@ -541,7 +567,7 @@ pub const Runtime = struct {
         const initial_bytes = try self.project.encodeScene(0);
         defer allocator.free(initial_bytes);
         try self.state.loadBytes(initial_bytes, self.definitions);
-        self.state.setViewportSize(self.width, self.height);
+        self.updateStateViewport();
         self.selectInitialCamera();
 
         self.assets.meshes.clearRetainingCapacity();
@@ -620,6 +646,7 @@ pub const Runtime = struct {
         self: *Runtime,
         width: i32,
         height: i32,
+        dp_ratio: f32,
         io: ?std.Io,
         project_dir: ?[]const u8,
         manifest_bytes: []const u8,
@@ -646,6 +673,7 @@ pub const Runtime = struct {
             .assets = scene_renderer.RenderAssets.init(allocator),
             .width = @max(width, 1),
             .height = @max(height, 1),
+            .dp_ratio = clampDpRatio(dp_ratio),
         };
 
         try self.renderer.init();
@@ -661,6 +689,7 @@ pub const Runtime = struct {
         );
 
         const font_ptr: ?[*]const u8 = if (font_data.len > 0) font_data.ptr else null;
+        loomis_ui_set_dp_ratio(self.dp_ratio);
         if (loomis_ui_init_memory(self.width, self.height, font_ptr, @intCast(font_data.len)) == 0) {
             return error.UiInitFailed;
         }
@@ -714,8 +743,18 @@ pub const Runtime = struct {
         self.width = @max(width, 1);
         self.height = @max(height, 1);
         if (!self.initialized) return;
-        self.state.setViewportSize(self.width, self.height);
+        self.updateStateViewport();
         loomis_ui_resize(self.width, self.height);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    pub fn setDpRatio(self: *Runtime, ratio: f32) void {
+        const clamped = clampDpRatio(ratio);
+        self.dp_ratio = clamped;
+        if (!self.initialized) return;
+        loomis_ui_set_dp_ratio(clamped);
+        self.updateStateViewport();
         self.ui_model_dirty = true;
         self.redraw_requested = true;
     }
@@ -878,8 +917,8 @@ pub const Runtime = struct {
 
     fn applyCameraDrag(self: *Runtime, x: f32, y: f32) void {
         const drag = self.camera_drag orelse return;
-        const dx = x - drag.start_x;
-        const dy = y - drag.start_y;
+        const dx = (x - drag.start_x) / @max(self.dp_ratio, 0.001);
+        const dy = (y - drag.start_y) / @max(self.dp_ratio, 0.001);
         const offset = vsub(drag.start_eye, drag.start_target);
         const distance = vlength(offset);
         if (distance < 0.001) return;
@@ -943,8 +982,8 @@ pub const Runtime = struct {
                     if (self.state.gizmo != .none) {
                         if (self.currentGizmoFrame()) |gizmo_frame| {
                             const axis: ?gizmo.Axis = switch (self.state.gizmo) {
-                                .move, .scale => gizmo.armUnderPointer(local, &gizmo_frame),
-                                .rotate => gizmo.ringUnderPointer(local, &gizmo_frame),
+                                .move, .scale => gizmo.armUnderPointerScaled(local, &gizmo_frame, self.dp_ratio),
+                                .rotate => gizmo.ringUnderPointerScaled(local, &gizmo_frame, self.dp_ratio),
                                 .none => null,
                             };
                             if (axis) |hit_axis| {
@@ -1057,6 +1096,48 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         self.markInput();
         loomis_ui_text_input_codepoint(codepoint);
+    }
+
+    fn inputBytes(text: []const u8) struct { pointer: [*]const u8, length: c_int } {
+        const empty: [1]u8 = .{0};
+        const length: usize = @min(text.len, @as(usize, std.math.maxInt(c_int)));
+        return .{
+            .pointer = if (length == 0) @ptrCast(&empty) else text.ptr,
+            .length = @intCast(length),
+        };
+    }
+
+    pub fn imeBegin(self: *Runtime) void {
+        if (!self.initialized) return;
+        self.markInput();
+        loomis_ui_ime_begin();
+    }
+
+    pub fn imeUpdateUtf8(self: *Runtime, text: []const u8) void {
+        if (!self.initialized) return;
+        self.markInput();
+        const input = inputBytes(text);
+        loomis_ui_ime_update(input.pointer, input.length);
+    }
+
+    pub fn imeCommitUtf8(self: *Runtime, text: []const u8) void {
+        if (!self.initialized) return;
+        self.markInput();
+        const input = inputBytes(text);
+        loomis_ui_ime_commit(input.pointer, input.length);
+    }
+
+    pub fn imeCancel(self: *Runtime) void {
+        if (!self.initialized) return;
+        self.markInput();
+        loomis_ui_ime_cancel();
+    }
+
+    pub fn textEditingUtf8(self: *Runtime, text: []const u8, cursor_start: i32, cursor_length: i32) void {
+        if (!self.initialized) return;
+        self.markInput();
+        const input = inputBytes(text);
+        loomis_ui_text_editing_utf8(input.pointer, input.length, cursor_start, cursor_length);
     }
 
     pub fn textInputUtf8(self: *Runtime, text: []const u8) void {
@@ -1525,9 +1606,9 @@ pub const Runtime = struct {
         self.state.mobile_panel = previous_mobile_panel;
         self.state.tool = previous_tool;
         self.state.gizmo = previous_gizmo_mode;
-        self.state.setViewportSize(self.width, self.height);
+        self.updateStateViewport();
         _ = self.state.setDrawerOpen(previous_drawer);
-        self.state.setViewportSize(self.width, self.height);
+        self.updateStateViewport();
         self.camera_manual_override = false;
         self.authored_camera_valid = false;
         self.last_preview_camera = null;
@@ -1601,7 +1682,7 @@ pub const Runtime = struct {
         self.state.mobile_panel = previous_mobile_panel;
         self.state.tool = previous_tool;
         self.state.gizmo = previous_gizmo_mode;
-        self.state.setViewportSize(self.width, self.height);
+        self.updateStateViewport();
         _ = self.state.setDrawerOpen(previous_drawer);
         self.camera_manual_override = false;
         self.authored_camera_valid = false;
@@ -2438,6 +2519,7 @@ pub const Runtime = struct {
         const origin = gizmo.ScreenPoint{ .x = gizmo_frame.origin.x + offset_x, .y = gizmo_frame.origin.y + offset_y };
         const held = self.active_gizmo_axis;
         const hub_color = types.Color{ .r = 0.9, .g = 0.94, .b = 1.0, .a = 0.9 };
+        const ui_scale = @max(self.dp_ratio, 0.001);
 
         switch (self.state.gizmo) {
             .move => {
@@ -2447,16 +2529,16 @@ pub const Runtime = struct {
                     const color = overlayAxisColor(arm.axis, is_held);
                     const from = gizmo.ScreenPoint{ .x = arm.from.x + offset_x, .y = arm.from.y + offset_y };
                     const to = gizmo.ScreenPoint{ .x = arm.to.x + offset_x, .y = arm.to.y + offset_y };
-                    appendOverlayLine(&self.overlay_vertices, self.allocator, from, to, if (is_held) 5.0 else 3.0, color);
+                    appendOverlayLine(&self.overlay_vertices, self.allocator, from, to, if (is_held) 5.0 * ui_scale else 3.0 * ui_scale, color);
                     const dx = to.x - from.x;
                     const dy = to.y - from.y;
                     const length = @sqrt(dx * dx + dy * dy);
-                    if (length > 9.0) {
+                    if (length > 9.0 * ui_scale) {
                         const dir_x = dx / length;
                         const dir_y = dy / length;
-                        const base_x = to.x - dir_x * 10.0;
-                        const base_y = to.y - dir_y * 10.0;
-                        const half: f32 = if (is_held) 6.5 else 5.5;
+                        const base_x = to.x - dir_x * 10.0 * ui_scale;
+                        const base_y = to.y - dir_y * 10.0 * ui_scale;
+                        const half: f32 = if (is_held) 6.5 * ui_scale else 5.5 * ui_scale;
                         appendOverlayTri(
                             &self.overlay_vertices,
                             self.allocator,
@@ -2467,7 +2549,7 @@ pub const Runtime = struct {
                         );
                     }
                 }
-                appendOverlayDisc(&self.overlay_vertices, self.allocator, origin, 4.5, hub_color, 12);
+                appendOverlayDisc(&self.overlay_vertices, self.allocator, origin, 4.5 * ui_scale, hub_color, 12);
             },
             .scale => {
                 for (gizmo_frame.arms) |maybe_arm| {
@@ -2476,10 +2558,10 @@ pub const Runtime = struct {
                     const color = overlayAxisColor(arm.axis, is_held);
                     const from = gizmo.ScreenPoint{ .x = arm.from.x + offset_x, .y = arm.from.y + offset_y };
                     const to = gizmo.ScreenPoint{ .x = arm.to.x + offset_x, .y = arm.to.y + offset_y };
-                    appendOverlayLine(&self.overlay_vertices, self.allocator, from, to, if (is_held) 5.0 else 3.0, color);
-                    appendOverlaySquare(&self.overlay_vertices, self.allocator, to, if (is_held) 6.5 else 5.0, color);
+                    appendOverlayLine(&self.overlay_vertices, self.allocator, from, to, if (is_held) 5.0 * ui_scale else 3.0 * ui_scale, color);
+                    appendOverlaySquare(&self.overlay_vertices, self.allocator, to, (if (is_held) @as(f32, 6.5) else @as(f32, 5.0)) * ui_scale, color);
                 }
-                appendOverlaySquare(&self.overlay_vertices, self.allocator, origin, 4.0, hub_color);
+                appendOverlaySquare(&self.overlay_vertices, self.allocator, origin, 4.0 * ui_scale, hub_color);
             },
             .rotate => {
                 for (gizmo_frame.rings) |maybe_ring| {
@@ -2494,12 +2576,12 @@ pub const Runtime = struct {
                             self.allocator,
                             .{ .x = a.x + offset_x, .y = a.y + offset_y },
                             .{ .x = b.x + offset_x, .y = b.y + offset_y },
-                            if (is_held) 4.5 else 2.5,
+                            if (is_held) 4.5 * ui_scale else 2.5 * ui_scale,
                             color,
                         );
                     }
                 }
-                appendOverlayDisc(&self.overlay_vertices, self.allocator, origin, 3.0, hub_color, 10);
+                appendOverlayDisc(&self.overlay_vertices, self.allocator, origin, 3.0 * ui_scale, hub_color, 10);
             },
             .none => {},
         }
@@ -2751,6 +2833,11 @@ pub const Runtime = struct {
 
     pub fn playing(self: *const Runtime) bool {
         return self.state.playing;
+    }
+
+    pub fn debugTextInputActive(self: *const Runtime) bool {
+        if (!self.initialized) return false;
+        return loomis_ui_text_input_active() != 0;
     }
 
     pub fn debugUiRect(self: *const Runtime, id: []const u8) ?[4]i32 {

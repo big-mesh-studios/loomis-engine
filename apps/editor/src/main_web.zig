@@ -12,6 +12,7 @@ const allocator = std.heap.page_allocator;
 
 var runtime: runtime_mod.Runtime = undefined;
 var initialized = false;
+var pending_dp_ratio: f32 = 1.0;
 var error_buffer: [128]u8 = @splat(0);
 var error_length: usize = 0;
 
@@ -280,6 +281,7 @@ export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8,
     runtime.init(
         width,
         height,
+        pending_dp_ratio,
         null,
         null,
         preload_manifest,
@@ -369,6 +371,14 @@ export fn loomis_editor_resize(width: i32, height: i32) void {
     if (initialized) runtime.resize(width, height);
 }
 
+export fn loomis_editor_set_dp_ratio(ratio: f32) void {
+    if (initialized) {
+        runtime.setDpRatio(ratio);
+    } else {
+        pending_dp_ratio = ratio;
+    }
+}
+
 export fn loomis_editor_set_coarse_pointer(coarse: i32) void {
     if (initialized) runtime.setCoarsePointer(coarse != 0);
 }
@@ -407,6 +417,27 @@ export fn loomis_editor_text_input_codepoint(codepoint: u32) void {
 
 export fn loomis_editor_text_input(pointer: [*]const u8, length: usize) void {
     if (initialized) runtime.textInputUtf8(pointer[0..length]);
+}
+
+export fn loomis_editor_ime_begin() void {
+    if (initialized) runtime.imeBegin();
+}
+
+export fn loomis_editor_ime_update(pointer: [*]const u8, length: usize) void {
+    if (initialized) runtime.imeUpdateUtf8(pointer[0..length]);
+}
+
+export fn loomis_editor_ime_commit(pointer: [*]const u8, length: usize) void {
+    if (initialized) runtime.imeCommitUtf8(pointer[0..length]);
+}
+
+export fn loomis_editor_ime_cancel() void {
+    if (initialized) runtime.imeCancel();
+}
+
+export fn loomis_editor_debug_text_input_active() i32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.debugTextInputActive());
 }
 
 export fn loomis_editor_needs_redraw() i32 {

@@ -147,6 +147,14 @@ async function connectPage(wsUrl) {
     cdp = await connectPage(page.webSocketDebuggerUrl);
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
+    try {
+      await cdp.send("Browser.grantPermissions", {
+        origin: new URL(url).origin,
+        permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
+      });
+    } catch (error) {
+      errors.push(`clipboard permissions grant failed: ${error.message}`);
+    }
     await cdp.send("Emulation.setDeviceMetricsOverride", {
       width: 1280,
       height: 800,
@@ -838,6 +846,152 @@ async function connectPage(wsUrl) {
     }
     check(folderScriptRestored, "folder watcher hot reload restores valid script");
     await screenshot("editor-desktop-folder-saved.png");
+
+    // High-DPI: physical canvas backing store, dp-scaled RmlUi layout, and pointer mapping.
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1000,
+      height: 700,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    await sleep(350);
+    const hiDpi = await cdp.evaluate(`(() => {
+      const c = document.getElementById("canvas");
+      const top = window.__loomisEditor.rect("topbar");
+      const row = window.__loomisEditor.rect("node-row-3");
+      const s = window.__loomisEditor.state();
+      return { cw: c.width, ch: c.height, cssw: c.clientWidth, cssh: c.clientHeight, top, row, mobile: s ? s.mobile : null, dpr: s ? s.dpr : 0 };
+    })()`);
+    check(hiDpi.cw === 2000 && hiDpi.ch === 1400, `high-DPI canvas backing store uses physical pixels (${hiDpi.cw}x${hiDpi.ch})`);
+    check(hiDpi.dpr === 2 && hiDpi.mobile === false, "high-DPI logical viewport keeps desktop layout");
+    check(
+      hiDpi.top &&
+        Math.abs(hiDpi.top.x - 24) <= 1 &&
+        Math.abs(hiDpi.top.height - 86) <= 2 &&
+        Math.abs(hiDpi.top.width - 2000) <= 2,
+      `high-DPI RmlUi layout scales dp units to physical pixels (${JSON.stringify(hiDpi.top)})`,
+    );
+    if (hiDpi.row) await click(hiDpi.row.cx / 2, hiDpi.row.cy / 2);
+    current = await state();
+    check(current.selected === 3, `high-DPI pointer mapping picks scene row (${current.selected})`);
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 360,
+      height: 640,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    await sleep(350);
+    const hiDpiNarrow = await cdp.evaluate(`(() => {
+      const c = document.getElementById("canvas");
+      const s = window.__loomisEditor.state();
+      return { cw: c.width, ch: c.height, mobile: s ? s.mobile : null, drawer: s ? s.drawer : null };
+    })()`);
+    check(hiDpiNarrow.cw === 720 && hiDpiNarrow.ch === 1280, `high-DPI narrow canvas backing store (${hiDpiNarrow.cw}x${hiDpiNarrow.ch})`);
+    check(hiDpiNarrow.mobile === true && hiDpiNarrow.drawer === false, "high-DPI narrow logical viewport uses mobile layout");
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await sleep(350);
+    current = await state();
+    check(current.dpr === 1 && !current.mobile, "DPR reset restores logical 1280x800 desktop");
+
+    // System clipboard copy/paste through RmlUi and the minimal browser host.
+    await clickId("tab-inspector");
+    await clickId("node-row-3");
+    await clickId("inp-name");
+    await selectAllAndType("Clipboard Source");
+    await pressEnter();
+    current = await state();
+    check(current.name === "Clipboard Source", `clipboard setup renames node (${current.name})`);
+    await clickId("inp-name");
+    await shortcut("a", "KeyA", 2);
+    await shortcut("c", "KeyC", 2);
+    await sleep(220);
+    const systemClipboard = await cdp.evaluate(
+      `navigator.clipboard.readText().catch((error) => "ERR:" + error.message)`,
+    );
+    check(systemClipboard === "Clipboard Source", `Ctrl+C writes field selection to browser clipboard (${systemClipboard})`);
+    await selectAllAndType("Clipboard Target");
+    await pressEnter();
+    await clickId("inp-name");
+    await shortcut("a", "KeyA", 2);
+    await shortcut("v", "KeyV", 2);
+    await sleep(260);
+    await pressEnter();
+    current = await state();
+    check(current.name === "Clipboard Source", `Ctrl+V pastes browser clipboard text (${current.name})`);
+    await cdp.evaluate(`navigator.clipboard.writeText("External Clip")`);
+    await clickId("inp-name");
+    await shortcut("a", "KeyA", 2);
+    await shortcut("v", "KeyV", 2);
+    await sleep(260);
+    await pressEnter();
+    current = await state();
+    check(current.name === "External Clip", `Ctrl+V reads externally copied clipboard text (${current.name})`);
+
+    // IME composition and soft-keyboard input through the hidden nonvisual textarea.
+    await clickId("inp-name");
+    await shortcut("a", "KeyA", 2);
+    const imeStart = await cdp.evaluate(`(() => {
+      const input = document.querySelector("textarea");
+      if (!input) return { error: "missing hidden input" };
+      const style = getComputedStyle(input);
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+      input.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data: "にほ" }));
+      return {
+        active: window.__loomisEditor.textInputActive(),
+        opacity: style.opacity,
+        pointerEvents: style.pointerEvents,
+        textareaCount: document.querySelectorAll("textarea").length,
+        controlCount: document.querySelectorAll("input,select,button").length,
+        preedit: window.__loomisEditor.textInputValue(),
+      };
+    })()`);
+    check(imeStart.active === true, "focused field activates the RmlUi text input context");
+    check(
+      imeStart.opacity === "0" && imeStart.pointerEvents === "none" && imeStart.textareaCount === 1 && imeStart.controlCount === 0,
+      `browser IME sink is one nonvisual textarea with no visible DOM controls (${JSON.stringify(imeStart)})`,
+    );
+    check(imeStart.preedit === "にほ", `IME compositionupdate renders preedit in RmlUi (${imeStart.preedit})`);
+    const imeCommit = await cdp.evaluate(`(() => {
+      const input = document.querySelector("textarea");
+      input.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data: "日本" }));
+      const during = window.__loomisEditor.textInputValue();
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "日本" }));
+      return { during, after: window.__loomisEditor.textInputValue() };
+    })()`);
+    check(
+      imeCommit.during === "日本" && imeCommit.after === "日本",
+      `IME preedit updates and commits UTF-8 text (${JSON.stringify(imeCommit)})`,
+    );
+    await pressEnter();
+    current = await state();
+    check(current.name === "日本", `IME commit edits the inspector field (${current.name})`);
+
+    await clickId("inp-name");
+    await shortcut("a", "KeyA", 2);
+    const softInput = await cdp.evaluate(`(() => {
+      const input = document.querySelector("textarea");
+      if (!input) return { ok: false };
+      const event = new InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "Soft Keys",
+      });
+      const notCancelled = input.dispatchEvent(event);
+      return { ok: true, prevented: !notCancelled, value: window.__loomisEditor.textInputValue() };
+    })()`);
+    check(
+      softInput.ok && softInput.prevented && softInput.value === "Soft Keys",
+      `soft-keyboard beforeinput edits the RmlUi field (${JSON.stringify(softInput)})`,
+    );
+    await pressEnter();
+    current = await state();
+    check(current.name === "Soft Keys", `soft-keyboard edit commits (${current.name})`);
 
     const exceptionEvents = cdp.events.filter(
       (event) =>

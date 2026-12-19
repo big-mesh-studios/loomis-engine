@@ -204,15 +204,21 @@ pub fn distanceToSegment(point: ScreenPoint, from: ScreenPoint, to: ScreenPoint)
 
 /// Return the nearest arm under the pointer, or null at the hub / outside the grab radius.
 pub fn armUnderPointer(pointer: ScreenPoint, frame: *const Frame) ?Axis {
+    return armUnderPointerScaled(pointer, frame, 1.0);
+}
+
+/// Same hit test with a device-pixel scale for the finger-sized constants.
+pub fn armUnderPointerScaled(pointer: ScreenPoint, frame: *const Frame, pixel_scale_in: f32) ?Axis {
+    const pixel_scale = if (pixel_scale_in > 0.0) pixel_scale_in else 1.0;
     const hub_dx = pointer.x - frame.origin.x;
     const hub_dy = pointer.y - frame.origin.y;
-    if (@sqrt(hub_dx * hub_dx + hub_dy * hub_dy) < hub_radius) return null;
+    if (@sqrt(hub_dx * hub_dx + hub_dy * hub_dy) < hub_radius * pixel_scale) return null;
     var closest: ?Axis = null;
     var closest_distance: f32 = std.math.inf(f32);
     for (frame.arms) |maybe_arm| {
         const arm = maybe_arm orelse continue;
         const distance = distanceToSegment(pointer, arm.from, arm.to);
-        if (distance <= grab_radius and distance < closest_distance) {
+        if (distance <= grab_radius * pixel_scale and distance < closest_distance) {
             closest = arm.axis;
             closest_distance = distance;
         }
@@ -221,6 +227,11 @@ pub fn armUnderPointer(pointer: ScreenPoint, frame: *const Frame) ?Axis {
 }
 
 pub fn ringUnderPointer(pointer: ScreenPoint, frame: *const Frame) ?Axis {
+    return ringUnderPointerScaled(pointer, frame, 1.0);
+}
+
+pub fn ringUnderPointerScaled(pointer: ScreenPoint, frame: *const Frame, pixel_scale_in: f32) ?Axis {
+    const pixel_scale = if (pixel_scale_in > 0.0) pixel_scale_in else 1.0;
     var closest: ?Axis = null;
     var closest_distance: f32 = std.math.inf(f32);
     for (frame.rings) |maybe_ring| {
@@ -229,7 +240,7 @@ pub fn ringUnderPointer(pointer: ScreenPoint, frame: *const Frame) ?Axis {
             const from = ring.around[step];
             const to = ring.around[(step + 1) % around_count];
             const distance = distanceToSegment(pointer, from, to);
-            if (distance <= grab_radius and distance < closest_distance) {
+            if (distance <= grab_radius * pixel_scale and distance < closest_distance) {
                 closest = ring.axis;
                 closest_distance = distance;
             }

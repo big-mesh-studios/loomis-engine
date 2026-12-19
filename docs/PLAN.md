@@ -642,9 +642,25 @@ in-memory fallback. The browser editor now also has a GitHub Actions workflow
 (`.github/workflows/pages.yml`) that builds/caches the pinned web dependencies, runs the browser
 smoke, and publishes `zig-out/editor-web` to the `gh-pages` branch for GitHub Pages on pushes to
 main via `peaceiris/actions-gh-pages` (with `tools/build_web_deps.sh` for reproducible
-Luau/RmlUi prefixes). Remaining web/platform items
-are the Phase 5.1 polish items (virtualized docking, DPR/IME/clipboard; DPR/IME also required
-later for Android) and the parked Android target.
+Luau/RmlUi prefixes).
+
+Phase 5.1 input/display polish (2026-12-19): the browser host now sizes the canvas backing store
+by `devicePixelRatio`, passes physical dimensions to the engine/RmlUi, and scales RmlUi `dp`
+units via the context density-independent pixel ratio; logical viewport dimensions still drive
+the mobile layout, pointer/picking/gizmo/camera math stays in physical pixels, and overlay
+thickness/grab radii scale with the ratio. Native windows apply SDL pixel/logical scale the
+same way. Clipboard copy/cut/paste uses the browser Clipboard API with a synchronous host cache
+(async `readText` for paste) behind RmlUi's `SystemInterface`, and SDL clipboard on native. IME
+preedit/commit text is handled through a custom `RmlUi::TextInputHandler`: SDL text-editing
+events on native and a lazily created invisible textarea with composition/`beforeinput`/`input`
+events on the browser (no visible DOM UI); RmlUi renders preedit text in its own input widgets.
+Both smoke suites cover high-DPI backing/layout/pointer scaling, system clipboard round-trips,
+IME preedit/commit, and browser soft-keyboard input. Also fixed `model.Document` instances to
+own their copied `definition_name` strings so project definition hot reload can replace the
+parsed definition arena without invalidating scene documents. Remaining web/platform items are
+the Phase 5.1 polish items (virtualized/drop-target docking, nested `.lmdef`, non-Chromium
+fallback persistence, native IDE integration tests; DPR/IME also required later for Android) and
+the parked Android target.
 
 **Gate:** a user can build, customize, save, and run the shed and tile scenes in Loomis,
 edit the associated Luau scripts in an external IDE with generated typings, and see script

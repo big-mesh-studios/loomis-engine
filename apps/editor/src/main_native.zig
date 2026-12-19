@@ -77,6 +77,21 @@ fn mapButton(button: u8) c_int {
     return -1;
 }
 
+fn windowDpr(window: *sdl.SDL_Window, pixel_width: i32, pixel_height: i32) f32 {
+    var logical_width: c_int = 0;
+    var logical_height: c_int = 0;
+    if (!sdl.SDL_GetWindowSize(window, &logical_width, &logical_height) or logical_width <= 0 or logical_height <= 0) {
+        return 1.0;
+    }
+    const scale_x = @as(f32, @floatFromInt(@max(pixel_width, 1))) / @as(f32, @floatFromInt(logical_width));
+    const scale_y = @as(f32, @floatFromInt(@max(pixel_height, 1))) / @as(f32, @floatFromInt(logical_height));
+    const dpr = @max(scale_x, scale_y);
+    if (!(dpr > 0.0)) return 1.0;
+    return std.math.clamp(dpr, 0.5, 4.0);
+}
+
+extern fn loomis_ui_set_native_window(window: ?*anyopaque) void;
+
 fn scaledPointer(window: *sdl.SDL_Window, runtime: *runtime_mod.Runtime, x: f32, y: f32, pixel_width: i32, pixel_height: i32) struct { x: f32, y: f32 } {
     var logical_width: c_int = 0;
     var logical_height: c_int = 0;
@@ -99,8 +114,9 @@ fn dispatchEvent(
 ) void {
     switch (event.type) {
         sdl.SDL_EVENT_QUIT => running.* = false,
-        sdl.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED, sdl.SDL_EVENT_WINDOW_RESIZED => {
+        sdl.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED, sdl.SDL_EVENT_WINDOW_RESIZED, sdl.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED => {
             if (sdl.SDL_GetWindowSizeInPixels(window, pixel_width, pixel_height)) {
+                runtime.setDpRatio(windowDpr(window, pixel_width.*, pixel_height.*));
                 runtime.resize(pixel_width.*, pixel_height.*);
             }
         },
@@ -127,6 +143,18 @@ fn dispatchEvent(
         },
         sdl.SDL_EVENT_WINDOW_MOUSE_LEAVE => {
             runtime.pointerLeave();
+        },
+        sdl.SDL_EVENT_TEXT_EDITING => {
+            if (event.edit.text) |text| {
+                const len = std.mem.len(@as([*:0]const u8, @ptrCast(text)));
+                runtime.textEditingUtf8(
+                    if (len > 0) text[0..len] else "",
+                    @intCast(event.edit.start),
+                    @intCast(event.edit.length),
+                );
+            } else {
+                runtime.textEditingUtf8("", @intCast(event.edit.start), @intCast(event.edit.length));
+            }
         },
         sdl.SDL_EVENT_TEXT_INPUT => {
             if (event.text.text) |text| {
@@ -240,6 +268,45 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
     smokeSelectAllAndType(runtime, "Native Crate");
     try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Native Crate"), "smoke: inspector rename commits");
     try smokeExpect(runtime.debugDirty() and runtime.debugCanUndo(), "smoke: edit marks dirty and builds history");
+
+    // System clipboard copy/paste through SDL and the RmlUi system interface.
+    try smokeClickId(runtime, "inp-name");
+    runtime.keyDown(32, 1); // Ctrl+A
+    runtime.keyUp(32, 1);
+    runtime.keyDown(32 + 2, 1); // Ctrl+C
+    runtime.keyUp(32 + 2, 1);
+    _ = runtime.frame(0);
+    smokeSelectAllAndType(runtime, "Clipboard Temp");
+    try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Clipboard Temp"), "smoke: clipboard setup renames node");
+    try smokeClickId(runtime, "inp-name");
+    runtime.keyDown(32, 1); // Ctrl+A
+    runtime.keyUp(32, 1);
+    runtime.keyDown(32 + 21, 1); // Ctrl+V
+    runtime.keyUp(32 + 21, 1);
+    _ = runtime.frame(0);
+    runtime.keyDown(key_enter, 0);
+    runtime.keyUp(key_enter, 0);
+    _ = runtime.frame(0);
+    try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Native Crate"), "smoke: system clipboard paste restores copied field");
+
+    // IME preedit -> commit path.
+    try smokeClickId(runtime, "inp-name");
+    try smokeExpect(runtime.debugTextInputActive(), "smoke: focused text field activates text input");
+    runtime.keyDown(32, 1); // Ctrl+A
+    runtime.keyUp(32, 1);
+    _ = runtime.frame(0);
+    runtime.textEditingUtf8("にほ", -1, -1);
+    _ = runtime.frame(0);
+    runtime.textEditingUtf8("日本", -1, -1);
+    _ = runtime.frame(0);
+    runtime.textEditingUtf8("", -1, -1);
+    _ = runtime.frame(0);
+    runtime.textInputUtf8("日本");
+    _ = runtime.frame(0);
+    runtime.keyDown(key_enter, 0);
+    runtime.keyUp(key_enter, 0);
+    _ = runtime.frame(0);
+    try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "日本"), "smoke: IME preedit/commit edits inspector field");
 
     try smokeClickId(runtime, "inp-x");
     smokeSelectAllAndType(runtime, "2.5");
@@ -495,10 +562,12 @@ pub fn main(init: std.process.Init) !void {
         "SDL_GetWindowSizeInPixels",
     );
 
+    const dpr = windowDpr(window, pixel_width, pixel_height);
     var runtime: runtime_mod.Runtime = undefined;
     try runtime.init(
         pixel_width,
         pixel_height,
+        dpr,
         if (smoke) null else init.io,
         project_dir,
         manifest_bytes,
@@ -510,6 +579,7 @@ pub fn main(init: std.process.Init) !void {
         font_bytes,
     );
     defer runtime.deinit();
+    loomis_ui_set_native_window(@ptrCast(window));
 
     if (smoke) {
         runSmoke(&runtime, script_files, model_files, mesh_files) catch |err| {
@@ -617,7 +687,6 @@ pub fn main(init: std.process.Init) !void {
         };
     }
 
-    _ = sdl.SDL_StartTextInput(window);
     defer _ = sdl.SDL_StopTextInput(window);
 
     var running = true;

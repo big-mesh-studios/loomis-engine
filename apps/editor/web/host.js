@@ -29,6 +29,12 @@
   let storedDirectoryHandle = null;
   let httpProjectBase = null;
   let projectSnapshots = new Map();
+  let clipboardCache = "";
+  let imeInput = null;
+  let imeComposing = false;
+  let imeJustEnded = false;
+  let pasteInFlight = false;
+  let dprMediaQuery = null;
 
   const KEY_BACKSPACE = 1;
   const KEY_TAB = 2;
@@ -97,6 +103,22 @@
       freeRml(buffer);
     }
   }
+
+  function installClipboardBridge() {
+    globalThis.__loomisClipboardGet = () => clipboardCache;
+    globalThis.__loomisClipboardSet = (text) => {
+      const value = String(text ?? "");
+      clipboardCache = value;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(value).catch(() => {});
+        }
+      } catch {
+        // Clipboard API may be unavailable in non-secure contexts; the in-host cache still works.
+      }
+    };
+  }
+  installClipboardBridge();
 
   function shaderLog(shader) {
     return gl.getShaderInfoLog(shader) || "(no shader info log)";
@@ -327,6 +349,10 @@
       rml._loomis_ui_resize(width, height);
     },
 
+    loomis_ui_set_dp_ratio(ratio) {
+      rml._loomis_ui_set_dp_ratio(ratio);
+    },
+
     loomis_ui_is_dirty() {
       return rml._loomis_ui_is_dirty();
     },
@@ -369,6 +395,32 @@
 
     loomis_ui_text_input_codepoint(codepoint) {
       rml._loomis_ui_text_input_codepoint(codepoint);
+    },
+
+    loomis_ui_text_input_active() {
+      return rml._loomis_ui_text_input_active();
+    },
+
+    loomis_ui_ime_begin() {
+      rml._loomis_ui_ime_begin();
+    },
+
+    loomis_ui_ime_update(pointer, length) {
+      withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_ime_update(buffer, len));
+    },
+
+    loomis_ui_ime_commit(pointer, length) {
+      withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_ime_commit(buffer, len));
+    },
+
+    loomis_ui_ime_cancel() {
+      rml._loomis_ui_ime_cancel();
+    },
+
+    loomis_ui_text_editing_utf8(pointer, length, cursorStart, cursorLength) {
+      withRmlString(pointer, length, (buffer, len) =>
+        rml._loomis_ui_text_editing_utf8(buffer, len, cursorStart, cursorLength),
+      );
     },
 
     loomis_ui_set_header(projectPointer, projectLength, scenePointer, sceneLength, playing, dirty, canUndo, canRedo) {
@@ -1146,6 +1198,21 @@
     };
   }
 
+  function currentDpr() {
+    const value = Number(window.devicePixelRatio) || 1;
+    return Math.min(Math.max(value, 0.5), 4);
+  }
+
+  function backingSize() {
+    const css = cssSize();
+    const dpr = currentDpr();
+    return {
+      width: Math.max(1, Math.round(css.width * dpr)),
+      height: Math.max(1, Math.round(css.height * dpr)),
+      dpr,
+    };
+  }
+
   function requestFrame() {
     if (!ready || scheduled) return;
     scheduled = true;
@@ -1159,19 +1226,33 @@
     const deltaSeconds = Math.min(Math.max((now - lastFrameTime) / 1000, 0), 0.05);
     lastFrameTime = now;
     const playing = wasm.loomis_editor_frame(deltaSeconds) !== 0;
+    syncImeInput();
     frames += 1;
     if (playing || wasm.loomis_editor_needs_redraw() !== 0) requestFrame();
   }
 
   function resize() {
     if (!ready) return;
-    const { width, height } = cssSize();
+    const { width, height, dpr } = backingSize();
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
+    wasm.loomis_editor_set_dp_ratio(dpr);
     wasm.loomis_editor_resize(width, height);
     const coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
     wasm.loomis_editor_set_coarse_pointer(coarse ? 1 : 0);
     requestFrame();
+  }
+
+  function watchDpr() {
+    if (!window.matchMedia) return;
+    if (dprMediaQuery) dprMediaQuery.removeEventListener("change", onDprChange);
+    dprMediaQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    dprMediaQuery.addEventListener("change", onDprChange, { once: true });
+  }
+
+  function onDprChange() {
+    resize();
+    watchDpr();
   }
 
   function canvasPoint(event) {
@@ -1180,6 +1261,190 @@
       x: ((event.clientX - rect.left) / Math.max(rect.width, 1)) * canvas.width,
       y: ((event.clientY - rect.top) / Math.max(rect.height, 1)) * canvas.height,
     };
+  }
+
+  function withEngineBytes(text, call) {
+    if (!wasm) return;
+    const encoded = encoder.encode(text);
+    const size = Math.max(encoded.length, 1);
+    const pointer = wasm.loomis_alloc(size);
+    if (!pointer) return;
+    try {
+      if (encoded.length > 0) new Uint8Array(memory.buffer, pointer, encoded.length).set(encoded);
+      call(pointer, encoded.length);
+    } finally {
+      wasm.loomis_free(pointer, size);
+    }
+  }
+
+  function sendEngineText(text) {
+    if (!ready || !wasm || !text) return;
+    withEngineBytes(text, (pointer, length) => wasm.loomis_editor_text_input(pointer, length));
+    requestFrame();
+  }
+
+  function sendEngineKey(key) {
+    if (!ready || !wasm) return;
+    wasm.loomis_editor_key_down(key, 0);
+    wasm.loomis_editor_key_up(key, 0);
+    requestFrame();
+  }
+
+  function sendEngineIme(text, kind) {
+    if (!ready || !wasm) return;
+    withEngineBytes(text, (pointer, length) => {
+      if (kind === "update") wasm.loomis_editor_ime_update(pointer, length);
+      else wasm.loomis_editor_ime_commit(pointer, length);
+    });
+    requestFrame();
+  }
+
+  function ensureImeInput() {
+    if (imeInput) return imeInput;
+    const input = document.createElement("textarea");
+    input.setAttribute("aria-hidden", "true");
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("autocapitalize", "off");
+    input.setAttribute("autocorrect", "off");
+    input.setAttribute("spellcheck", "false");
+    input.setAttribute("enterkeyhint", "done");
+    input.setAttribute("tabindex", "-1");
+    input.rows = 1;
+    input.cols = 1;
+    input.style.cssText = [
+      "position:fixed",
+      "left:0",
+      "top:0",
+      "width:1px",
+      "height:1px",
+      "padding:0",
+      "margin:0",
+      "border:0",
+      "outline:none",
+      "resize:none",
+      "overflow:hidden",
+      "opacity:0",
+      "color:transparent",
+      "background:transparent",
+      "caret-color:transparent",
+      "pointer-events:none",
+      "font-size:16px",
+      "line-height:1.2",
+      "white-space:pre",
+      "z-index:-1",
+    ].join(";");
+    input.addEventListener("compositionstart", () => {
+      imeComposing = true;
+      if (ready) {
+        wasm.loomis_editor_ime_begin();
+        requestFrame();
+      }
+    });
+    input.addEventListener("compositionupdate", (event) => {
+      if (ready) sendEngineIme(event.data || "", "update");
+    });
+    input.addEventListener("compositionend", (event) => {
+      const data = event.data || "";
+      imeComposing = false;
+      imeJustEnded = true;
+      input.value = "";
+      window.setTimeout(() => {
+        imeJustEnded = false;
+      }, 0);
+      if (ready) sendEngineIme(data, "commit");
+      syncImeInput();
+    });
+    input.addEventListener("beforeinput", (event) => {
+      const type = event.inputType || "";
+      if (event.isComposing || imeComposing || type.startsWith("insertComposition")) return;
+      if (type === "insertText" && event.data) {
+        event.preventDefault();
+        sendEngineText(event.data);
+      } else if (type === "insertLineBreak" || type === "insertParagraph") {
+        event.preventDefault();
+        sendEngineKey(KEY_ENTER);
+      } else if (type.startsWith("delete")) {
+        event.preventDefault();
+        sendEngineKey(type.includes("Forward") ? KEY_DELETE : KEY_BACKSPACE);
+      } else if (type === "insertFromPaste") {
+        event.preventDefault();
+        const text = event.data || (event.dataTransfer && event.dataTransfer.getData("text/plain")) || clipboardCache;
+        if (text) sendEngineText(text);
+      }
+    });
+    input.addEventListener("input", (event) => {
+      if (event.isComposing || imeComposing || imeJustEnded) {
+        if (imeJustEnded) input.value = "";
+        return;
+      }
+      const value = input.value;
+      if (!value) return;
+      input.value = "";
+      sendEngineText(value);
+    });
+    document.body.appendChild(input);
+    imeInput = input;
+    return input;
+  }
+
+  function syncImeInput() {
+    if (!ready || !rml) return;
+    const active = rml._loomis_ui_text_input_active() !== 0;
+    if (!active) {
+      imeComposing = false;
+      if (imeInput && document.activeElement === imeInput) {
+        imeInput.blur();
+        canvas.focus();
+      }
+      return;
+    }
+    const input = ensureImeInput();
+    const buffer = rml._malloc(16);
+    if (buffer) {
+      try {
+        if (rml._loomis_ui_text_input_rect(buffer, buffer + 4, buffer + 8, buffer + 12)) {
+          const values = new Int32Array(rml.HEAP32.buffer, buffer, 4);
+          const rect = canvas.getBoundingClientRect();
+          const scaleX = rect.width / Math.max(canvas.width, 1);
+          const scaleY = rect.height / Math.max(canvas.height, 1);
+          input.style.left = `${rect.left + values[0] * scaleX}px`;
+          input.style.top = `${rect.top + values[1] * scaleY}px`;
+          input.style.width = `${Math.max(values[2] * scaleX, 24)}px`;
+          input.style.height = `${Math.max(values[3] * scaleY, 24)}px`;
+        }
+      } finally {
+        rml._free(buffer);
+      }
+    }
+    if (document.activeElement !== input) {
+      try {
+        input.focus({ preventScroll: true });
+      } catch {
+        input.focus();
+      }
+    }
+  }
+
+  async function pasteFromClipboard(modifiers) {
+    if (pasteInFlight) return;
+    pasteInFlight = true;
+    let text = clipboardCache;
+    try {
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        text = await navigator.clipboard.readText();
+      }
+    } catch {
+      // Permission denied or insecure context: fall back to the in-host cache.
+    }
+    pasteInFlight = false;
+    clipboardCache = text || "";
+    if (!ready || !wasm) return;
+    const key = KEY_LETTER_BASE + 21; // V
+    const pasteModifiers = modifiers | 1;
+    wasm.loomis_editor_key_down(key, pasteModifiers);
+    wasm.loomis_editor_key_up(key, pasteModifiers);
+    requestFrame();
+    syncImeInput();
   }
 
   function mapButton(button) {
@@ -1191,7 +1456,7 @@
 
   function mapModifiers(event) {
     return (
-      (event.ctrlKey ? 1 : 0) |
+      (event.ctrlKey || event.metaKey ? 1 : 0) |
       (event.shiftKey ? 2 : 0) |
       (event.altKey ? 4 : 0) |
       (event.metaKey ? 8 : 0)
@@ -1234,6 +1499,7 @@
     const p = canvasPoint(event);
     const button = mapButton(event.button);
     if (button >= 0) wasm.loomis_editor_pointer_down(p.x, p.y, button);
+    syncImeInput();
     requestFrame();
   });
 
@@ -1269,17 +1535,25 @@
     if (event.isComposing) return;
     const key = mapKey(event);
     const modifiers = mapModifiers(event);
+    const pressed = (event.key || "").toLowerCase();
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && pressed === "v") {
+      event.preventDefault();
+      void pasteFromClipboard(modifiers);
+      return;
+    }
     const printable =
       event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
 
     if (key !== 0 && !printable) {
       event.preventDefault();
       wasm.loomis_editor_key_down(key, modifiers);
+      syncImeInput();
       requestFrame();
     } else if (printable) {
       event.preventDefault();
       const codepoint = event.key.codePointAt(0);
       if (codepoint !== undefined) wasm.loomis_editor_text_input_codepoint(codepoint);
+      syncImeInput();
       requestFrame();
     }
   });
@@ -1291,6 +1565,16 @@
       wasm.loomis_editor_key_up(key, mapModifiers(event));
       requestFrame();
     }
+  });
+
+  window.addEventListener("paste", (event) => {
+    if (!ready || event.isComposing) return;
+    const text = event.clipboardData ? event.clipboardData.getData("text/plain") : "";
+    event.preventDefault();
+    clipboardCache = text || "";
+    if (text) sendEngineText(text);
+    syncImeInput();
+    requestFrame();
   });
 
   window.addEventListener("resize", resize);
@@ -1867,7 +2151,7 @@
   }
 
   async function start() {
-    const { width, height } = cssSize();
+    const { width, height, dpr } = backingSize();
     canvas.width = width;
     canvas.height = height;
 
@@ -2054,6 +2338,7 @@
         wasm.loomis_free(bytes.pointer, bytes.size);
         if (!ok) throw new Error(`could not preload mesh ${entry.name}`);
       }
+      wasm.loomis_editor_set_dp_ratio(dpr);
       const font = allocAndSet(fontBytes);
       let ok = 0;
       try {
@@ -2072,6 +2357,7 @@
       ready = true;
       const coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
       wasm.loomis_editor_set_coarse_pointer(coarse ? 1 : 0);
+      watchDpr();
       canvas.focus();
       startProjectWatchers();
       void tryReconnectStoredFolder();
@@ -2176,8 +2462,28 @@
         selectedModelWidth: wasm.loomis_editor_debug_selected_model_width(),
         selectedModelOverrides: wasm.loomis_editor_debug_selected_model_override_count(),
         selectedModelRemoved: wasm.loomis_editor_debug_selected_model_removed() !== 0,
+        textInputActive: wasm.loomis_editor_debug_text_input_active() !== 0,
+        dpr: currentDpr(),
         folder: projectDirectoryName,
       };
+    },
+    textInputActive() {
+      if (!ready || !rml) return false;
+      return rml._loomis_ui_text_input_active() !== 0;
+    },
+    textInputValue() {
+      if (!ready || !rml) return "";
+      const capacity = 1024;
+      const pointer = rml._malloc(capacity);
+      if (!pointer) return "";
+      try {
+        const length = rml._loomis_ui_text_input_value_copy(pointer, capacity);
+        if (!length) return "";
+        const bytesCopy = new Uint8Array(rml.HEAPU8.slice(pointer, pointer + length));
+        return new TextDecoder().decode(bytesCopy);
+      } finally {
+        rml._free(pointer);
+      }
     },
     gizmoArm(axis) {
       if (!ready) return null;
