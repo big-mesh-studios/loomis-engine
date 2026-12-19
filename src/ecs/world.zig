@@ -564,6 +564,12 @@ pub const World = struct {
         return @ptrCast(@alignCast(ptr));
     }
 
+    /// Find a registered field descriptor for a component.
+    pub fn findFieldMeta(self: *const World, id: ComponentId, field_name: []const u8) Error!?*const FieldMeta {
+        if (@backingInt(id) >= self.components.items.len) return error.ComponentNotRegistered;
+        return component.findField(self.components.items[@backingInt(id)].fields, field_name);
+    }
+
     /// Read a reflected component field. Scalar fields are returned by value; composite
     /// fields borrow component storage and remain valid until that component is mutated.
     pub fn getField(

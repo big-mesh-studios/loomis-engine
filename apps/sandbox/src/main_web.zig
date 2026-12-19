@@ -100,6 +100,38 @@ export fn loomis_script_play_sound(sound: i32, volume: f64, loop: u32) void {
     runtime.scriptPlaySound(sound, volume, loop != 0);
 }
 
+export fn loomis_script_get_field(
+    entity: f64,
+    component: [*]const u8,
+    component_length: usize,
+    field: [*]const u8,
+    field_length: usize,
+    output: [*]f64,
+) u32 {
+    var number: f64 = 0;
+    var boolean: c_int = 0;
+    const kind = runtime.scriptGetField(entity, component[0..component_length], field[0..field_length], &number, &boolean);
+    if (kind == 1) {
+        output[0] = number;
+    } else if (kind == 2) {
+        output[0] = @floatFromInt(boolean);
+    }
+    return @intCast(kind);
+}
+
+export fn loomis_script_set_field(
+    entity: f64,
+    component: [*]const u8,
+    component_length: usize,
+    field: [*]const u8,
+    field_length: usize,
+    is_boolean: u32,
+    number: f64,
+    boolean: u32,
+) u32 {
+    return @intFromBool(runtime.scriptSetField(entity, component[0..component_length], field[0..field_length], @intCast(is_boolean), number, @intCast(boolean)));
+}
+
 export fn loomis_frame(delta_seconds: f32) void {
     runtime.frame(delta_seconds);
 }

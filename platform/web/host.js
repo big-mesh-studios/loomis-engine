@@ -378,9 +378,46 @@
       if (wasm) wasm.loomis_script_play_sound(sound, volume, loop);
     }, "viidi");
 
+    const getFieldFunction = luau.addFunction((_userdata, entity, componentPointer, fieldPointer, outNumber, outBoolean) => {
+      if (!wasm) return 0;
+      const component = encoder.encode(readLuauCString(componentPointer));
+      const field = encoder.encode(readLuauCString(fieldPointer));
+      const componentInEngine = wasm.loomis_alloc(component.length);
+      const fieldInEngine = wasm.loomis_alloc(field.length);
+      const outputInEngine = wasm.loomis_alloc(16);
+      if (!componentInEngine || !fieldInEngine || !outputInEngine) return 0;
+      new Uint8Array(memory.buffer, componentInEngine, component.length).set(component);
+      new Uint8Array(memory.buffer, fieldInEngine, field.length).set(field);
+      const kind = wasm.loomis_script_get_field(entity, componentInEngine, component.length, fieldInEngine, field.length, outputInEngine);
+      if (kind !== 0) {
+        const output = new Float64Array(memory.buffer, outputInEngine, 2);
+        if (kind === 1) luau.HEAPF64[outNumber >> 3] = output[0];
+        if (kind === 2) luau.HEAP32[outBoolean >> 2] = output[0] !== 0 ? 1 : 0;
+      }
+      wasm.loomis_free(componentInEngine, component.length);
+      wasm.loomis_free(fieldInEngine, field.length);
+      wasm.loomis_free(outputInEngine, 16);
+      return kind;
+    }, "iidiiii");
+    const setFieldFunction = luau.addFunction((_userdata, entity, componentPointer, fieldPointer, isBoolean, number, boolean) => {
+      if (!wasm) return 0;
+      const component = encoder.encode(readLuauCString(componentPointer));
+      const field = encoder.encode(readLuauCString(fieldPointer));
+      const componentInEngine = wasm.loomis_alloc(component.length);
+      const fieldInEngine = wasm.loomis_alloc(field.length);
+      if (!componentInEngine || !fieldInEngine) return 0;
+      new Uint8Array(memory.buffer, componentInEngine, component.length).set(component);
+      new Uint8Array(memory.buffer, fieldInEngine, field.length).set(field);
+      const ok = wasm.loomis_script_set_field(entity, componentInEngine, component.length, fieldInEngine, field.length, isBoolean, number, boolean);
+      wasm.loomis_free(componentInEngine, component.length);
+      wasm.loomis_free(fieldInEngine, field.length);
+      return ok;
+    }, "iidiiidi");
+
     // LoomisScriptHost layout: userdata, log, input_axis, move_player, orbit_camera,
-    // find_entity, get/set_position2d, get/set_position3d, play_sound (11 fields).
-    luauHostPointer = luau._malloc(44);
+    // find_entity, get/set_position2d, get/set_position3d, play_sound, get_field, set_field
+    // (13 fields).
+    luauHostPointer = luau._malloc(52);
     const words = luauHostPointer >> 2;
     luau.HEAP32[words] = 0;
     luau.HEAP32[words + 1] = logFunction;
@@ -393,6 +430,8 @@
     luau.HEAP32[words + 8] = get3dFunction;
     luau.HEAP32[words + 9] = set3dFunction;
     luau.HEAP32[words + 10] = playSoundFunction;
+    luau.HEAP32[words + 11] = getFieldFunction;
+    luau.HEAP32[words + 12] = setFieldFunction;
   }
 
   function resize() {

@@ -603,6 +603,57 @@ pub const Runtime = struct {
         return true;
     }
 
+    pub fn scriptGetField(self: *Runtime, bits: f64, component_name: []const u8, field_name: []const u8, out_number: *f64, out_boolean: *c_int) i32 {
+        const entity = self.entityFromScript(bits) orelse return 0;
+        const component_id = self.world.componentIdByName(component_name) orelse return 0;
+        const value = (self.world.getField(entity, component_id, field_name) catch return 0) orelse return 0;
+        return switch (value) {
+            .f32 => |number| blk: {
+                out_number.* = number;
+                break :blk 1;
+            },
+            .f64 => |number| blk: {
+                out_number.* = number;
+                break :blk 1;
+            },
+            .i64 => |number| blk: {
+                out_number.* = @floatFromInt(number);
+                break :blk 1;
+            },
+            .u64 => |number| blk: {
+                out_number.* = @floatFromInt(number);
+                break :blk 1;
+            },
+            .boolean => |flag| blk: {
+                out_boolean.* = @intFromBool(flag);
+                break :blk 2;
+            },
+            .bytes => 0,
+        };
+    }
+
+    pub fn scriptSetField(self: *Runtime, bits: f64, component_name: []const u8, field_name: []const u8, is_boolean: c_int, number: f64, boolean: c_int) bool {
+        const entity = self.entityFromScript(bits) orelse return false;
+        const component_id = self.world.componentIdByName(component_name) orelse return false;
+        const field_meta = (self.world.findFieldMeta(component_id, field_name) catch return false) orelse return false;
+        const value: ecs.Value = switch (field_meta.kind) {
+            .f32 => .{ .f32 = @floatCast(number) },
+            .f64 => .{ .f64 = number },
+            .i64 => blk: {
+                if (!std.math.isFinite(number) or number < -9.2e18 or number > 9.2e18) return false;
+                break :blk .{ .i64 = @intFromFloat(number) };
+            },
+            .u64 => blk: {
+                if (!std.math.isFinite(number) or number < 0 or number > 1.8e19) return false;
+                break :blk .{ .u64 = @intFromFloat(number) };
+            },
+            .boolean => .{ .boolean = if (is_boolean != 0) boolean != 0 else number != 0 },
+            .bytes => return false,
+        };
+        self.world.setField(entity, component_id, field_name, value) catch return false;
+        return true;
+    }
+
     pub fn scriptPlaySound(self: *Runtime, sound: i32, volume: f64, loop: bool) void {
         if (sound != 0) return;
         loomis.audio.play(self.blip_sound, @floatCast(volume), loop);
@@ -788,6 +839,8 @@ fn scriptHost(self: *Runtime) luau.Host {
         .get_position3d = cbGetPosition3D,
         .set_position3d = cbSetPosition3D,
         .play_sound = cbPlaySound,
+        .get_field = cbGetField,
+        .set_field = cbSetField,
     };
 }
 
@@ -819,4 +872,14 @@ fn cbSetPosition3D(userdata: ?*anyopaque, entity: f64, x: f64, y: f64, z: f64) c
 fn cbPlaySound(userdata: ?*anyopaque, sound: c_int, volume: f64, loop: c_int) callconv(.c) void {
     const self: *Runtime = @ptrCast(@alignCast(userdata orelse return));
     self.scriptPlaySound(sound, volume, loop != 0);
+}
+
+fn cbGetField(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8, field: [*:0]const u8, number: *f64, boolean: *c_int) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return self.scriptGetField(entity, std.mem.sliceTo(component, 0), std.mem.sliceTo(field, 0), number, boolean);
+}
+
+fn cbSetField(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8, field: [*:0]const u8, is_boolean: c_int, number: f64, boolean: c_int) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return @intFromBool(self.scriptSetField(entity, std.mem.sliceTo(component, 0), std.mem.sliceTo(field, 0), is_boolean, number, boolean));
 }

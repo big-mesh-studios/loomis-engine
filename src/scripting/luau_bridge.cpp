@@ -25,6 +25,8 @@ typedef struct LoomisScriptHost {
     int (*get_position3d)(void* userdata, double entity, double* out_x, double* out_y, double* out_z);
     int (*set_position3d)(void* userdata, double entity, double x, double y, double z);
     void (*play_sound)(void* userdata, int sound, double volume, int loop);
+    int (*get_field)(void* userdata, double entity, const char* component, const char* field, double* out_number, int* out_boolean);
+    int (*set_field)(void* userdata, double entity, const char* component, const char* field, int is_boolean, double number, int boolean);
 } LoomisScriptHost;
 
 typedef struct LoomisLuauContext {
@@ -137,6 +139,39 @@ static int script_play_sound(lua_State* state) {
     return 0;
 }
 
+static int script_get_field(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    double number = 0.0;
+    int boolean = 0;
+    const char* component = lua_tostring(state, 2);
+    const char* field = lua_tostring(state, 3);
+    int kind = (context && context->host.get_field && component && field)
+        ? context->host.get_field(context->host.userdata, lua_tonumber(state, 1), component, field, &number, &boolean)
+        : 0;
+    if (kind == 1) {
+        lua_pushnumber(state, number);
+    } else if (kind == 2) {
+        lua_pushboolean(state, boolean);
+    } else {
+        lua_pushnil(state);
+    }
+    return 1;
+}
+
+static int script_set_field(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* component = lua_tostring(state, 2);
+    const char* field = lua_tostring(state, 3);
+    int is_boolean = lua_isboolean(state, 4) ? 1 : 0;
+    double number = is_boolean ? 0.0 : lua_tonumber(state, 4);
+    int boolean = is_boolean ? (lua_toboolean(state, 4) ? 1 : 0) : 0;
+    int ok = (context && context->host.set_field && component && field)
+        ? context->host.set_field(context->host.userdata, lua_tonumber(state, 1), component, field, is_boolean, number, boolean)
+        : 0;
+    lua_pushboolean(state, ok);
+    return 1;
+}
+
 static void set_error(char* buffer, size_t capacity, const char* message) {
     if (!buffer || capacity == 0) return;
     const char* text = message ? message : "unknown Luau error";
@@ -182,6 +217,8 @@ void* loomis_luau_context_create(const LoomisScriptHost* host, const char* sourc
     register_function(state, context, "get_position3d", script_get_position3d);
     register_function(state, context, "set_position3d", script_set_position3d);
     register_function(state, context, "play_sound", script_play_sound);
+    register_function(state, context, "get_field", script_get_field);
+    register_function(state, context, "set_field", script_set_field);
     lua_setglobal(state, "loomis");
 
     size_t bytecode_size = 0;

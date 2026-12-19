@@ -96,6 +96,21 @@ pub fn generate(allocator: Allocator) ![]u8 {
         \\---@param loop boolean
         \\function loomis.play_sound(sound, volume, loop) end
         \\
+        \\---Read a reflected scalar component field (number, boolean, or nil when missing).
+        \\---@param entity LoomisEntity
+        \\---@param component string Stable component name, e.g. "sandbox.Player2D"
+        \\---@param field string
+        \\---@return number|boolean|nil
+        \\function loomis.get_field(entity, component, field) end
+        \\
+        \\---Write a reflected scalar component field. Returns false for missing/unsupported fields.
+        \\---@param entity LoomisEntity
+        \\---@param component string
+        \\---@param field string
+        \\---@param value number|boolean
+        \\---@return boolean
+        \\function loomis.set_field(entity, component, field, value) end
+        \\
     );
     return output.toOwnedSlice(allocator);
 }
@@ -115,4 +130,6 @@ test "typing generator emits LuaLS metadata and direct API signatures" {
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.find(name) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_position3d(entity, x, y, z) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.play_sound(sound, volume, loop) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.get_field(entity, component, field) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_field(entity, component, field, value) end") != null);
 }

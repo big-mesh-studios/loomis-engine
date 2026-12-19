@@ -16,6 +16,8 @@ pub const Host = extern struct {
     get_position3d: ?*const fn (?*anyopaque, f64, *f64, *f64, *f64) callconv(.c) c_int = null,
     set_position3d: ?*const fn (?*anyopaque, f64, f64, f64, f64) callconv(.c) c_int = null,
     play_sound: ?*const fn (?*anyopaque, c_int, f64, c_int) callconv(.c) void = null,
+    get_field: ?*const fn (?*anyopaque, f64, [*:0]const u8, [*:0]const u8, *f64, *c_int) callconv(.c) c_int = null,
+    set_field: ?*const fn (?*anyopaque, f64, [*:0]const u8, [*:0]const u8, c_int, f64, c_int) callconv(.c) c_int = null,
 };
 
 pub const Context = opaque {};
