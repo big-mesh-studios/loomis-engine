@@ -400,21 +400,27 @@ RHI and initial GL/WebGL2 backend, 2D sprite/tile renderer, basic 3D mesh render
 and layers, input, minimal audio, asset loading, cooked runtime packs, and Luau-free sample
 logic.
 
-Progress: the first vertical slice exists in `apps/sandbox/` and `src/render/`. It has engine
-math (matrices, quaternions), a shared RHI, ECS render components, a `Camera2D`/`Camera3D`
-domain split with layer masks, orthographic 2D tilemap/sprite rendering, an unlit 3D cube mesh
-path with depth testing, general indexed mesh upload/draw (`MeshData`, built-in cube/plane/
-pyramid), material tint/texture, directional lighting with ambient fill, a deterministic mesh/
-texture asset-pack format, ECS animation systems, held-key input resources, a 2D player with
-tile collision, an orbit/zoom 3D camera, frustum culling for 3D meshes, camera-bounds culling
-for 2D tiles/sprites, per-frame render statistics, and OGG Vorbis sound sources cooked to PCM
-and played through SDL3 audio / WebAudio. It runs in WebGL2 (headless Chromium) and
-natively through SDL3 + OpenGL 3.3. Source OBJ/PPM importers and a native `loomis-assetc`
-pack-file cooker and a basic font/rect screen overlay are in place. A checked-in `loomis.project`
-plus cook step now delivers a cooked pack file to both native (disk) and web (fetch) sandbox
-starts. OGG cook-time decode and one-shot/loop audio playback are in place. Remaining:
-streamed/chunked pack delivery and file watching, host-wrapper consolidation, richer game UI,
-sprite/tile batching, voxel/SDF chunk renderers, and later direct native modeller formats.
+Progress: **the sandbox gate is met** in `apps/sandbox/` and `src/render/`. The same ECS-driven
+project runs in WebGL2 (headless Chromium) and natively through SDL3 + OpenGL 3.3:
+
+- Engine math (column-major matrices, quaternions; separate optional `Scale3D`), shared RHI,
+  ECS render components, selectable `Camera2D`/`Camera3D` domains with layer masks.
+- 2D: tilemap/sprite rendering, three collectible gems, score/won state, reset, animated ambient
+  sprites, player tile collision, camera-bounds culling.
+- 3D: general indexed meshes (OBJ/STL/3MF cooked, cube/plane/pyramid built-ins), material
+  tint/texture, directional lighting + ambient, depth-tested draw, orbit/zoom camera, frustum
+  culling, render statistics.
+- Project pipeline: checked-in `loomis.project`, OBJ/STL/3MF/PGM/PPM/OGG sources, native
+  `loomis-assetc` cooker, cooked pack delivery (disk native, fetch web), OGG Vorbis decoded at
+  cook time to PCM with SDL3/WebAudio playback.
+- Runtime: held-key input on both hosts, deterministic schedule, ECS animation/player/camera/
+  collection systems, basic font/rect overlay with mode/score hints. Shared engine host bindings
+  live under `platform/`.
+
+Deliberately deferred to later phases (not blocking this gate): streamed/chunked pack delivery
+and file watching (Phase 4), voxel/SDF chunk renderers and dual-grid tilemaps (Phase 6), mesh
+auto-slicing (Phase 7), native multi-voice mixing/long music control, and direct `.sdfmod`/
+sprite-stack loaders (Phase 6+).
 
 **Gate:** a small tile game and walkable 3D scene run on desktop and in the browser, with 2D
 and 3D cameras coexisting and selectable.
