@@ -444,17 +444,20 @@ drives player/camera behavior in WebGL2 without JSON. Project scripts are cooked
 by name, loaded into separate contexts, and attached to entities with `ScriptComponent`.
 Lifecycle callbacks `on_start(entity)`, `update(entity, dt)`, and `on_destroy(entity)` are wired;
 multiple script instances (`player` and `bobber` in the sandbox) run in one frame with their
-mutations still going through the shared deferred command buffer. Still open: composite/vector
-field accessors, script-specific events/timers/coroutines, guard instrumentation, browser
-file-watch hot reload, and richer script-component state per entity.
+mutations still going through the shared deferred command buffer. Composite float fields are
+exposed as tables through reflected `get_vector`/`set_vector` (deferred writes), covering
+positions, scales, colours, rotations/quaternions, UVs, and other small POD fields. Still open:
+script-specific events/timers/coroutines, guard instrumentation, browser file-watch hot reload,
+and richer script-component state per entity.
 
 Scripting API direction: the general Luau ECS API is the foundation; sandbox-oriented helpers
 such as `move_player`/`orbit_camera` are thin conveniences over it. Named entity lookup, transform
 access, sound playback, generic scalar component-field reads/writes through ECS reflection
-(`get_field`/`set_field`), multi-component queries, and a frame-scoped deferred command buffer
-(`spawn` with reserved handles, zero-initialised `insert`, `remove`, `despawn`, field/position
-writes; `is_alive`) are the first general pieces. All script mutations flush in order at one safe
-point before rendering. A concrete target for this phase and the
+(`get_field`/`set_field`), composite float fields via reflected `get_vector`/`set_vector`,
+multi-component queries, and a frame-scoped deferred command buffer (`spawn` with reserved
+handles, zero-initialised `insert`, `remove`, `despawn`, field/vector/position writes;
+`is_alive`) are the first general pieces. All script mutations flush in order at one safe point
+before rendering. A concrete target for this phase and the
 editor ramp-up is recreating the `spacescape` `animal-hospital` game using Loomis's own API (API
 compatibility with the SpaceScape guest library is not required). That target will drive the
 needed ECS query/command surface, script components, timers/coroutines, audio, UI, and interaction

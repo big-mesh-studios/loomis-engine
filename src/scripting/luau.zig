@@ -25,6 +25,8 @@ pub const Host = extern struct {
     spawn: ?*const fn (?*anyopaque) callconv(.c) f64 = null,
     insert: ?*const fn (?*anyopaque, f64, [*:0]const u8) callconv(.c) c_int = null,
     remove: ?*const fn (?*anyopaque, f64, [*:0]const u8) callconv(.c) c_int = null,
+    get_vector: ?*const fn (?*anyopaque, f64, [*:0]const u8, [*:0]const u8, [*]f64, c_int) callconv(.c) c_int = null,
+    set_vector: ?*const fn (?*anyopaque, f64, [*:0]const u8, [*:0]const u8, [*]const f64, c_int) callconv(.c) c_int = null,
 };
 
 pub const Context = opaque {};

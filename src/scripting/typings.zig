@@ -147,6 +147,23 @@ pub fn generate(allocator: Allocator) ![]u8 {
         \\---@return boolean
         \\function loomis.remove(entity, component) end
         \\
+        \\---Read a composite float field as an array (position, scale, colour, quaternion, uv, ...).
+        \\---Returns nil for non-composite fields or entities missing the component.
+        \\---@param entity LoomisEntity
+        \\---@param component string
+        \\---@param field string
+        \\---@return number[]?
+        \\function loomis.get_vector(entity, component, field) end
+        \\
+        \\---Queue writing a composite float field. Values are f32 on the engine side. Length must
+        \\---match the field (for example position is 2 for Transform2D and 3 for Transform3D).
+        \\---@param entity LoomisEntity
+        \\---@param component string
+        \\---@param field string
+        \\---@param values number[]
+        \\---@return boolean
+        \\function loomis.set_vector(entity, component, field, values) end
+        \\
     );
     return output.toOwnedSlice(allocator);
 }
@@ -174,4 +191,6 @@ test "typing generator emits LuaLS metadata and direct API signatures" {
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.spawn() end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.insert(entity, component) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.remove(entity, component) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.get_vector(entity, component, field) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_vector(entity, component, field, values) end") != null);
 }

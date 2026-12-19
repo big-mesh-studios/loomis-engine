@@ -149,6 +149,30 @@ export fn loomis_script_despawn(entity: f64) u32 {
     return @intFromBool(runtime.scriptDespawn(entity));
 }
 
+export fn loomis_script_get_vector(
+    entity: f64,
+    component: [*]const u8,
+    component_length: usize,
+    field: [*]const u8,
+    field_length: usize,
+    output: [*]f64,
+    max_values: i32,
+) u32 {
+    return @intCast(runtime.scriptGetVector(entity, component[0..component_length], field[0..field_length], output, max_values));
+}
+
+export fn loomis_script_set_vector(
+    entity: f64,
+    component: [*]const u8,
+    component_length: usize,
+    field: [*]const u8,
+    field_length: usize,
+    values: [*]const f64,
+    count: i32,
+) u32 {
+    return @intFromBool(runtime.scriptSetVector(entity, component[0..component_length], field[0..field_length], values, count));
+}
+
 export fn loomis_script_spawn() f64 {
     return runtime.scriptSpawn();
 }

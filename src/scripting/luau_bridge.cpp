@@ -34,6 +34,8 @@ typedef struct LoomisScriptHost {
     double (*spawn)(void* userdata);
     int (*insert)(void* userdata, double entity, const char* component);
     int (*remove)(void* userdata, double entity, const char* component);
+    int (*get_vector)(void* userdata, double entity, const char* component, const char* field, double* out_values, int max_values);
+    int (*set_vector)(void* userdata, double entity, const char* component, const char* field, const double* values, int count);
 } LoomisScriptHost;
 
 typedef struct LoomisLuauContext {
@@ -240,6 +242,48 @@ static int script_remove(lua_State* state) {
     return 1;
 }
 
+static int script_get_vector(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* component = lua_tostring(state, 2);
+    const char* field = lua_tostring(state, 3);
+    double values[16];
+    int count = (context && context->host.get_vector && component && field)
+        ? context->host.get_vector(context->host.userdata, lua_tonumber(state, 1), component, field, values, 16)
+        : 0;
+    if (count <= 0) {
+        lua_pushnil(state);
+        return 1;
+    }
+    lua_createtable(state, count, 0);
+    for (int i = 0; i < count; ++i) {
+        lua_pushnumber(state, values[i]);
+        lua_rawseti(state, -2, i + 1);
+    }
+    return 1;
+}
+
+static int script_set_vector(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* component = lua_tostring(state, 2);
+    const char* field = lua_tostring(state, 3);
+    int count = lua_objlen(state, 4);
+    if (count <= 0 || count > 16) {
+        lua_pushboolean(state, 0);
+        return 1;
+    }
+    double values[16];
+    for (int i = 0; i < count; ++i) {
+        lua_rawgeti(state, 4, i + 1);
+        values[i] = lua_tonumber(state, -1);
+        lua_pop(state, 1);
+    }
+    int ok = (context && context->host.set_vector && component && field)
+        ? context->host.set_vector(context->host.userdata, lua_tonumber(state, 1), component, field, values, count)
+        : 0;
+    lua_pushboolean(state, ok);
+    return 1;
+}
+
 static void set_error(char* buffer, size_t capacity, const char* message) {
     if (!buffer || capacity == 0) return;
     const char* text = message ? message : "unknown Luau error";
@@ -295,6 +339,8 @@ void* loomis_luau_context_create(const LoomisScriptHost* host, const char* sourc
     register_function(state, context, "spawn", script_spawn);
     register_function(state, context, "insert", script_insert);
     register_function(state, context, "remove", script_remove);
+    register_function(state, context, "get_vector", script_get_vector);
+    register_function(state, context, "set_vector", script_set_vector);
     lua_setglobal(state, "loomis");
 
     size_t bytecode_size = 0;

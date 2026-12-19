@@ -79,6 +79,7 @@ const ScriptCommand = union(enum) {
     insert: struct { entity: u64, component: ComponentId },
     remove: struct { entity: u64, component: ComponentId },
     set_field: struct { entity: u64, component: ComponentId, field: []const u8, value: ecs.Value },
+    set_vector: struct { entity: u64, component: ComponentId, field: []const u8, values: [16]f32, count: u8 },
     set_position2d: struct { entity: u64, x: f32, y: f32 },
     set_position3d: struct { entity: u64, x: f32, y: f32, z: f32 },
 };
@@ -784,6 +785,12 @@ pub const Runtime = struct {
                     if (!self.world.isAlive(entity)) continue;
                     self.world.setField(entity, op.component, op.field, op.value) catch {};
                 },
+                .set_vector => |op| {
+                    const entity = Entity.fromBits(op.entity);
+                    if (!self.world.isAlive(entity)) continue;
+                    const bytes = std.mem.sliceAsBytes(op.values[0..op.count]);
+                    self.world.setField(entity, op.component, op.field, .{ .bytes = bytes }) catch {};
+                },
                 .set_position2d => |op| {
                     const entity = Entity.fromBits(op.entity);
                     if (!self.world.isAlive(entity)) continue;
@@ -799,6 +806,44 @@ pub const Runtime = struct {
             }
         }
         self.script_command_count = 0;
+    }
+
+    pub fn scriptGetVector(self: *Runtime, bits: f64, component_name: []const u8, field_name: []const u8, out_values: [*]f64, max_values: i32) i32 {
+        const entity = self.entityFromScript(bits) orelse return 0;
+        const component_id = self.world.componentIdByName(component_name) orelse return 0;
+        const field_meta = (self.world.findFieldMeta(component_id, field_name) catch return 0) orelse return 0;
+        if (field_meta.kind != .bytes or field_meta.size == 0 or field_meta.size % 4 != 0) return 0;
+        const count: usize = field_meta.size / 4;
+        if (count > 16 or count > @as(usize, @intCast(@max(max_values, 0)))) return 0;
+        const value = (self.world.getField(entity, component_id, field_name) catch return 0) orelse return 0;
+        const bytes = switch (value) {
+            .bytes => |data| data,
+            else => return 0,
+        };
+        for (0..count) |index| {
+            const scalar: *align(1) const f32 = @ptrCast(bytes.ptr + index * 4);
+            out_values[index] = scalar.*;
+        }
+        return @intCast(count);
+    }
+
+    pub fn scriptSetVector(self: *Runtime, bits: f64, component_name: []const u8, field_name: []const u8, values: [*]const f64, count: i32) bool {
+        const entity = self.entityForCommand(bits) orelse return false;
+        const component_id = self.world.componentIdByName(component_name) orelse return false;
+        if (self.world.isAlive(entity) and !self.world.hasId(entity, component_id)) return false;
+        const field_meta = (self.world.findFieldMeta(component_id, field_name) catch return false) orelse return false;
+        if (field_meta.kind != .bytes or field_meta.size == 0 or field_meta.size % 4 != 0) return false;
+        const expected: i32 = @intCast(field_meta.size / 4);
+        if (count != expected or count <= 0 or count > 16) return false;
+        var stored: [16]f32 = undefined;
+        for (0..@intCast(count)) |index| stored[index] = @floatCast(values[index]);
+        return self.queueCommand(.{ .set_vector = .{
+            .entity = entity.toBits(),
+            .component = component_id,
+            .field = field_meta.name,
+            .values = stored,
+            .count = @intCast(count),
+        } });
     }
 
     pub fn scriptGetField(self: *Runtime, bits: f64, component_name: []const u8, field_name: []const u8, out_number: *f64, out_boolean: *c_int) i32 {
@@ -1085,6 +1130,8 @@ fn scriptHost(self: *Runtime) luau.Host {
         .spawn = cbSpawn,
         .insert = cbInsert,
         .remove = cbRemove,
+        .get_vector = cbGetVector,
+        .set_vector = cbSetVector,
     };
 }
 
@@ -1166,4 +1213,14 @@ fn cbInsert(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8) callco
 fn cbRemove(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8) callconv(.c) c_int {
     const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
     return @intFromBool(self.scriptRemove(entity, std.mem.sliceTo(component, 0)));
+}
+
+fn cbGetVector(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8, field: [*:0]const u8, values: [*]f64, max_values: c_int) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return self.scriptGetVector(entity, std.mem.sliceTo(component, 0), std.mem.sliceTo(field, 0), values, max_values);
+}
+
+fn cbSetVector(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8, field: [*:0]const u8, values: [*]const f64, count: c_int) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return @intFromBool(self.scriptSetVector(entity, std.mem.sliceTo(component, 0), std.mem.sliceTo(field, 0), values, count));
 }
