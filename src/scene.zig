@@ -8,7 +8,8 @@
 const std = @import("std");
 const Id = @import("core/id.zig").Id;
 const Entity = @import("ecs/entity.zig").Entity;
-const ComponentId = @import("ecs/component.zig").ComponentId;
+const component_mod = @import("ecs/component.zig");
+const ComponentId = component_mod.ComponentId;
 const world_mod = @import("ecs/world.zig");
 const World = world_mod.World;
 const model = @import("model.zig");
@@ -149,6 +150,8 @@ pub const Reconciler = struct {
                 created,
             )) or changed;
 
+            changed = (try self.writeModelComponents(entity, node, created)) or changed;
+
             if (parent_entity) |parent| {
                 changed = (try self.writeComponent(
                     entity,
@@ -200,6 +203,44 @@ pub const Reconciler = struct {
         }
         stats.despawned += 1;
         return true;
+    }
+
+    fn writeModelComponents(
+        self: *Reconciler,
+        entity: Entity,
+        node: *const model.ResolvedNode,
+        force_write: bool,
+    ) !bool {
+        var changed = false;
+        for (node.components) |resolved_component| {
+            const component_id = self.world.componentIdByName(resolved_component.name) orelse return error.UnknownModelComponent;
+            const meta = self.world.componentMeta(component_id);
+            const words = std.math.divCeil(usize, meta.size, @sizeOf(u128)) catch return error.InvalidModelComponent;
+            const scratch = try self.allocator.alloc(u128, words);
+            defer self.allocator.free(scratch);
+            @memset(std.mem.sliceAsBytes(scratch), 0);
+            const component_bytes: [*]u8 = @ptrCast(scratch.ptr);
+
+            for (resolved_component.fields) |field| {
+                const field_meta = component_mod.findField(meta.fields, field.name) orelse return error.UnknownModelField;
+                component_mod.writeField(component_bytes, field_meta, field.value) catch return error.ModelFieldTypeMismatch;
+            }
+
+            var needs_write = force_write;
+            if (!needs_write) {
+                if (self.world.getWithId(entity, component_id)) |existing| {
+                    const existing_bytes: [*]const u8 = @ptrCast(existing);
+                    if (!std.mem.eql(u8, existing_bytes[0..meta.size], component_bytes[0..meta.size])) needs_write = true;
+                } else {
+                    needs_write = true;
+                }
+            }
+            if (needs_write) {
+                try self.world.setWithId(entity, component_id, component_bytes);
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     fn writeComponent(
@@ -374,4 +415,90 @@ test "cold reconciliation produces the same component data as incremental" {
             cold_world.get(cold_entity, MaterialName).?.*,
         ));
     }
+}
+
+const SwitchState = struct {
+    on: bool,
+    level: u32,
+};
+
+const field_specs = [_]model.ParamSpec{
+    .{ .name = "name", .kind = .int, .default = .{ .int = 1 } },
+};
+
+fn switchGenerator(allocator: Allocator, params: model.Params) anyerror!model.GeneratedNode {
+    const name: u32 = @intCast(params.int("name"));
+    const fields = try allocator.dupe(model.FieldValue, &.{
+        .{ .name = "on", .value = .{ .boolean = true } },
+        .{ .name = "level", .value = .{ .u64 = name } },
+    });
+    const components = try allocator.dupe(model.GeneratedComponent, &.{
+        .{ .name = "test.SwitchState", .fields = fields },
+    });
+    const child = model.GeneratedNode{
+        .key = "switch",
+        .components = components,
+    };
+    const children = try allocator.dupe(model.GeneratedNode, &.{child});
+    return .{ .key = "", .children = children };
+}
+
+const switch_definition = model.Definition{
+    .name = "switch",
+    .specs = &field_specs,
+    .generate = switchGenerator,
+};
+const switch_definitions = [_]model.Definition{switch_definition};
+
+test "reflected component fields are reconciled and partially overridden" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    _ = try world.registerComponent(SwitchState, "test.SwitchState");
+    var reconciler = try Reconciler.init(testing.allocator, &world);
+    defer reconciler.deinit();
+
+    const switch_id = Id.fromWords(11, 22);
+    var document = model.Document.init(testing.allocator);
+    defer document.deinit();
+    try document.addInstance(switch_id, &switch_definition, &.{});
+    try document.setFieldOverride(switch_id, "switch", "test.SwitchState", "level", .{ .u64 = 9 });
+
+    var scene = try model.expand(testing.allocator, &document, &switch_definitions);
+    defer scene.deinit();
+    const switch_node = scene.find(switch_id, "switch").?;
+    try testing.expect(switch_node.overridden.component_fields);
+    try testing.expectEqual(@as(usize, 1), switch_node.components.len);
+    try testing.expectEqual(@as(usize, 2), switch_node.components[0].fields.len);
+
+    _ = try reconciler.reconcile(&scene);
+    const entity = reconciler.entityFor(switch_node.id).?;
+    try testing.expect(world.get(entity, SwitchState).?.on);
+    try testing.expectEqual(@as(u32, 9), world.get(entity, SwitchState).?.level);
+
+    // Changing only the override updates only the switch entity.
+    try document.setFieldOverride(switch_id, "switch", "test.SwitchState", "level", .{ .u64 = 12 });
+    var second = try model.expand(testing.allocator, &document, &switch_definitions);
+    defer second.deinit();
+    const stats = try reconciler.reconcile(&second);
+    try testing.expectEqual(@as(usize, 1), stats.updated);
+    try testing.expectEqual(@as(usize, 1), stats.unchanged);
+    try testing.expectEqual(@as(u32, 12), world.get(entity, SwitchState).?.level);
+
+    // A generator parameter change that does not affect the overridden field leaves the
+    // entity's component equal; the generator's other field (on) stays true.
+    try document.setParam(switch_id, &switch_definition, "name", .{ .int = 2 });
+    var third = try model.expand(testing.allocator, &document, &switch_definitions);
+    defer third.deinit();
+    const third_stats = try reconciler.reconcile(&third);
+    try testing.expectEqual(@as(usize, 0), third_stats.updated);
+    try testing.expectEqual(@as(usize, 2), third_stats.unchanged);
+    try testing.expect(world.get(entity, SwitchState).?.on);
+    try testing.expectEqual(@as(u32, 12), world.get(entity, SwitchState).?.level);
+
+    // Without the override the generated field value is used.
+    try document.setOverride(switch_id, "switch", .{ .fields = &.{} });
+    var fourth = try model.expand(testing.allocator, &document, &switch_definitions);
+    defer fourth.deinit();
+    _ = try reconciler.reconcile(&fourth);
+    try testing.expectEqual(@as(u32, 2), world.get(entity, SwitchState).?.level);
 }

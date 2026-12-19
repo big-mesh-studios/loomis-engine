@@ -11,6 +11,8 @@
 
 const std = @import("std");
 const Id = @import("core/id.zig").Id;
+const component = @import("ecs/component.zig");
+pub const Value = component.Value;
 
 const Allocator = std.mem.Allocator;
 
@@ -102,6 +104,18 @@ pub const Transform = struct {
 /// A node returned by a generator. `key` is a semantic segment ("door", "walls/front" is
 /// represented as nested keys "walls" then "front"), never an array position. The root node
 /// uses an empty key.
+/// One named field value supplied by a generator or override. The component schema supplies
+/// offsets, types, and defaults at reconciliation time.
+pub const FieldValue = struct {
+    name: []const u8,
+    value: Value,
+};
+
+pub const GeneratedComponent = struct {
+    name: []const u8,
+    fields: []const FieldValue = &.{},
+};
+
 pub const NestedInstance = struct {
     definition_name: []const u8,
     assignments: []const ParamAssignment = &.{},
@@ -113,6 +127,9 @@ pub const GeneratedNode = struct {
     material: []const u8 = "default",
     visible: bool = true,
     children: []const GeneratedNode = &.{},
+    /// Reflected components emitted by the generator. Fields not present are zero-initialised
+    /// in ECS component storage; generators normally provide the base fields they care about.
+    components: []const GeneratedComponent = &.{},
     /// When present, this node is also an instance of another definition. The nested
     /// generator's root is treated as the instance node itself (its children and transforms
     /// are generated under this path); its children are expanded under this node's path.
@@ -136,11 +153,19 @@ pub fn findDefinition(definitions: []const Definition, name: []const u8) ?*const
 
 /// Absolute overrides for one stable node path. Missing fields keep their generated values.
 /// `removed` suppresses the node and its descendants; the override stays stored.
+pub const ComponentFieldOverride = struct {
+    component: []const u8,
+    field: []const u8,
+    value: Value,
+};
+
 pub const NodeOverride = struct {
     local: ?Transform = null,
     material: ?[]const u8 = null,
     visible: ?bool = null,
     removed: bool = false,
+    /// Partial component-field overrides applied after generator components are built.
+    fields: []const ComponentFieldOverride = &.{},
 };
 
 pub const AddedChild = struct {
@@ -150,6 +175,7 @@ pub const AddedChild = struct {
     local: Transform = .{},
     material: []const u8 = "default",
     visible: bool = true,
+    components: []const GeneratedComponent = &.{},
 };
 
 const Instance = struct {
@@ -238,6 +264,18 @@ pub const Document = struct {
 
         var copied = override;
         if (override.material) |material| copied.material = try allocator.dupe(u8, material);
+        if (override.fields.len != 0) {
+            const fields = try allocator.alloc(ComponentFieldOverride, override.fields.len);
+            for (override.fields, 0..) |field, index| {
+                if (field.component.len == 0 or field.field.len == 0) return error.InvalidOverride;
+                fields[index] = .{
+                    .component = try allocator.dupe(u8, field.component),
+                    .field = try allocator.dupe(u8, field.field),
+                    .value = try copyValue(allocator, field.value),
+                };
+            }
+            copied.fields = fields;
+        }
 
         if (instance.overrides.getPtr(path)) |existing| {
             existing.* = copied;
@@ -275,6 +313,7 @@ pub const Document = struct {
         copied.parent_path = try allocator.dupe(u8, parent_path);
         copied.key = try allocator.dupe(u8, child.key);
         copied.material = try allocator.dupe(u8, child.material);
+        copied.components = try copyGeneratedComponents(allocator, child.components);
         try instance.additions.append(allocator, copied);
     }
 
@@ -292,6 +331,42 @@ pub const Document = struct {
     pub fn addedChildCount(self: *const Document, instance_id: Id) usize {
         const instance = self.findInstanceConst(instance_id) orelse return 0;
         return instance.additions.items.len;
+    }
+
+    /// Overlay one reflected field while preserving other fields and built-in override values.
+    pub fn setFieldOverride(
+        self: *Document,
+        instance_id: Id,
+        path: []const u8,
+        component_name: []const u8,
+        field_name: []const u8,
+        value: Value,
+    ) DocumentError!void {
+        const allocator = self.arena.allocator();
+        const existing = self.getOverride(instance_id, path) orelse NodeOverride{};
+        var replaced = false;
+        for (existing.fields) |field| {
+            if (std.mem.eql(u8, field.component, component_name) and std.mem.eql(u8, field.field, field_name)) {
+                replaced = true;
+                break;
+            }
+        }
+        const new_len = existing.fields.len + @intFromBool(!replaced);
+        const fields = try allocator.alloc(ComponentFieldOverride, new_len);
+        var write_index: usize = 0;
+        for (existing.fields) |field| {
+            fields[write_index] = field;
+            if (std.mem.eql(u8, field.component, component_name) and std.mem.eql(u8, field.field, field_name)) {
+                fields[write_index] = .{ .component = component_name, .field = field_name, .value = value };
+            }
+            write_index += 1;
+        }
+        if (!replaced) {
+            fields[write_index] = .{ .component = component_name, .field = field_name, .value = value };
+        }
+        var updated = existing;
+        updated.fields = fields;
+        try self.setOverride(instance_id, path, updated);
     }
 
     pub fn getOverride(self: *const Document, instance_id: Id, path: []const u8) ?NodeOverride {
@@ -327,6 +402,32 @@ fn findSpec(specs: []const ParamSpec, name: []const u8) ?usize {
     return null;
 }
 
+fn copyValue(allocator: Allocator, value: Value) !Value {
+    return switch (value) {
+        .f32, .f64, .i64, .u64, .boolean => value,
+        .bytes => |bytes| .{ .bytes = try allocator.dupe(u8, bytes) },
+    };
+}
+
+fn copyGeneratedComponents(allocator: Allocator, source: []const GeneratedComponent) ![]GeneratedComponent {
+    if (source.len == 0) return &.{};
+    const result = try allocator.alloc(GeneratedComponent, source.len);
+    for (source, 0..) |entry, index| {
+        const fields = try allocator.alloc(FieldValue, entry.fields.len);
+        for (entry.fields, 0..) |field, field_index| {
+            fields[field_index] = .{
+                .name = try allocator.dupe(u8, field.name),
+                .value = try copyValue(allocator, field.value),
+            };
+        }
+        result[index] = .{
+            .name = try allocator.dupe(u8, entry.name),
+            .fields = fields,
+        };
+    }
+    return result;
+}
+
 fn valueMatchesKind(kind: ParamKind, value: ParamValue) bool {
     return switch (kind) {
         .float => value == .float,
@@ -339,6 +440,17 @@ pub const OverriddenMask = packed struct {
     transform: bool = false,
     material: bool = false,
     visible: bool = false,
+    component_fields: bool = false,
+};
+
+pub const ResolvedField = struct {
+    name: []const u8,
+    value: Value,
+};
+
+pub const ResolvedComponent = struct {
+    name: []const u8,
+    fields: []const ResolvedField = &.{},
 };
 
 pub const ResolvedNode = struct {
@@ -353,6 +465,8 @@ pub const ResolvedNode = struct {
     /// True when this node or an ancestor was suppressed by an override.
     removed: bool,
     overridden: OverriddenMask,
+    /// Generator components with field overrides already applied.
+    components: []const ResolvedComponent = &.{},
 };
 
 pub const DiagnosticKind = enum {
@@ -490,6 +604,7 @@ fn emitGenerated(
     var visible = generated.visible;
     var removed = removed_by_ancestor;
     var overridden: OverriddenMask = .{};
+    var override_fields: []const ComponentFieldOverride = &.{};
 
     if (context.instance.overrides.getPtr(path)) |override| {
         try context.override_consumed.put(allocator, overrideKeyFor(context.instance, path) orelse path, {});
@@ -505,9 +620,12 @@ fn emitGenerated(
             visible = value;
             overridden.visible = true;
         }
+        if (override.fields.len != 0) override_fields = override.fields;
         removed = removed or override.removed;
     }
     if (removed) visible = false;
+
+    const resolved_components = try resolveComponents(allocator, generated.components, override_fields, &overridden);
 
     try context.nodes.append(allocator, .{
         .id = node_id,
@@ -519,6 +637,7 @@ fn emitGenerated(
         .visible = visible,
         .removed = removed,
         .overridden = overridden,
+        .components = resolved_components,
     });
 
     if (generated.instance) |nested| {
@@ -542,6 +661,76 @@ fn emitGenerated(
     for (generated.children) |*child| {
         try emitGenerated(context, child, path, node_id, removed, false, depth + 1);
     }
+}
+
+fn resolveComponents(
+    allocator: Allocator,
+    generated: []const GeneratedComponent,
+    override_fields: []const ComponentFieldOverride,
+    overridden: *OverriddenMask,
+) ![]const ResolvedComponent {
+    var components: std.ArrayListUnmanaged(ResolvedComponent) = .empty;
+    for (generated) |source_component| {
+        var fields: std.ArrayListUnmanaged(ResolvedField) = .empty;
+        for (source_component.fields) |field| {
+            try fields.append(allocator, .{
+                .name = try allocator.dupe(u8, field.name),
+                .value = try copyValue(allocator, field.value),
+            });
+        }
+        try components.append(allocator, .{
+            .name = try allocator.dupe(u8, source_component.name),
+            .fields = try fields.toOwnedSlice(allocator),
+        });
+    }
+
+    for (override_fields) |override_field| {
+        overridden.component_fields = true;
+        var component_index: ?usize = null;
+        for (components.items, 0..) |resolved, index| {
+            if (std.mem.eql(u8, resolved.name, override_field.component)) {
+                component_index = index;
+                break;
+            }
+        }
+        if (component_index == null) {
+            try components.append(allocator, .{
+                .name = try allocator.dupe(u8, override_field.component),
+                .fields = &.{},
+            });
+            component_index = components.items.len - 1;
+        }
+        const target = &components.items[component_index.?];
+        var replaced = false;
+        for (target.fields) |field| {
+            if (std.mem.eql(u8, field.name, override_field.field)) {
+                replaced = true;
+                break;
+            }
+        }
+        const new_len = target.fields.len + @intFromBool(!replaced);
+        const new_fields = try allocator.alloc(ResolvedField, new_len);
+        var write_index: usize = 0;
+        for (target.fields) |field| {
+            new_fields[write_index] = field;
+            if (std.mem.eql(u8, field.name, override_field.field)) {
+                new_fields[write_index] = .{
+                    .name = field.name,
+                    .value = try copyValue(allocator, override_field.value),
+                };
+            }
+            write_index += 1;
+        }
+        if (!replaced) {
+            new_fields[write_index] = .{
+                .name = try allocator.dupe(u8, override_field.field),
+                .value = try copyValue(allocator, override_field.value),
+            };
+        }
+        target.fields = new_fields;
+    }
+
+    return components.toOwnedSlice(allocator);
 }
 
 fn findNodeByPath(context: *const BuildContext, path: []const u8) ?ResolvedNode {
@@ -588,6 +777,7 @@ fn emitAddedChild(context: *BuildContext, added: *const AddedChild) !void {
     var visible = added.visible;
     var removed = parent_node.removed;
     var overridden: OverriddenMask = .{};
+    var override_fields: []const ComponentFieldOverride = &.{};
     if (context.instance.overrides.getPtr(path)) |override| {
         try context.override_consumed.put(allocator, overrideKeyFor(context.instance, path) orelse path, {});
         if (override.local) |value| {
@@ -602,10 +792,12 @@ fn emitAddedChild(context: *BuildContext, added: *const AddedChild) !void {
             visible = value;
             overridden.visible = true;
         }
+        if (override.fields.len != 0) override_fields = override.fields;
         removed = removed or override.removed;
     }
     if (removed) visible = false;
 
+    const resolved_components = try resolveComponents(allocator, added.components, override_fields, &overridden);
     try context.nodes.append(allocator, .{
         .id = Id.derive(context.instance.id, path),
         .instance_id = context.instance.id,
@@ -616,6 +808,7 @@ fn emitAddedChild(context: *BuildContext, added: *const AddedChild) !void {
         .visible = visible,
         .removed = removed,
         .overridden = overridden,
+        .components = resolved_components,
     });
 }
 

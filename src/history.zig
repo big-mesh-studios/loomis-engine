@@ -22,18 +22,41 @@ const OwnedOverride = struct {
     material: ?[]u8 = null,
     visible: ?bool = null,
     removed: bool = false,
+    fields: []model.ComponentFieldOverride = &.{},
 
     fn init(allocator: Allocator, override: model.NodeOverride) !OwnedOverride {
-        return .{
+        var result: OwnedOverride = .{
             .local = override.local,
             .material = if (override.material) |material| try allocator.dupe(u8, material) else null,
             .visible = override.visible,
             .removed = override.removed,
         };
+        errdefer result.deinit(allocator);
+        if (override.fields.len != 0) {
+            const fields = try allocator.alloc(model.ComponentFieldOverride, override.fields.len);
+            for (override.fields, 0..) |field, index| {
+                fields[index] = .{
+                    .component = try allocator.dupe(u8, field.component),
+                    .field = try allocator.dupe(u8, field.field),
+                    .value = switch (field.value) {
+                        .bytes => |bytes| .{ .bytes = try allocator.dupe(u8, bytes) },
+                        else => field.value,
+                    },
+                };
+            }
+            result.fields = fields;
+        }
+        return result;
     }
 
     fn deinit(self: *OwnedOverride, allocator: Allocator) void {
         if (self.material) |material| allocator.free(material);
+        for (self.fields) |field| {
+            allocator.free(field.component);
+            allocator.free(field.field);
+            if (field.value == .bytes) allocator.free(field.value.bytes);
+        }
+        if (self.fields.len != 0) allocator.free(self.fields);
         self.* = undefined;
     }
 
@@ -43,18 +66,13 @@ const OwnedOverride = struct {
             .material = self.material,
             .visible = self.visible,
             .removed = self.removed,
+            .fields = self.fields,
         };
     }
 
     fn eql(a: ?*const OwnedOverride, b: ?*const OwnedOverride) bool {
         if (a == null or b == null) return a == null and b == null;
-        const first = a.?;
-        const second = b.?;
-        if (!std.meta.eql(first.local, second.local)) return false;
-        if (!std.meta.eql(first.visible, second.visible)) return false;
-        if (first.removed != second.removed) return false;
-        if (first.material == null or second.material == null) return first.material == null and second.material == null;
-        return std.mem.eql(u8, first.material.?, second.material.?);
+        return overrideEql(a.?.view(), b.?.view());
     }
 };
 
@@ -136,6 +154,41 @@ pub const History = struct {
         };
         self.cursor += 1;
         return true;
+    }
+
+    /// Set one reflected component field and record a history entry preserving all other
+    /// override values on the node.
+    pub fn setFieldOverride(
+        self: *History,
+        document: *model.Document,
+        instance_id: Id,
+        path: []const u8,
+        component_name: []const u8,
+        field_name: []const u8,
+        value: model.Value,
+    ) HistoryError!bool {
+        const existing = document.getOverride(instance_id, path) orelse model.NodeOverride{};
+        var replaced = false;
+        for (existing.fields) |field| {
+            if (std.mem.eql(u8, field.component, component_name) and std.mem.eql(u8, field.field, field_name)) {
+                replaced = true;
+                break;
+            }
+        }
+        const fields = try self.allocator.alloc(model.ComponentFieldOverride, existing.fields.len + @intFromBool(!replaced));
+        defer self.allocator.free(fields);
+        var write_index: usize = 0;
+        for (existing.fields) |field| {
+            fields[write_index] = field;
+            if (std.mem.eql(u8, field.component, component_name) and std.mem.eql(u8, field.field, field_name)) {
+                fields[write_index] = .{ .component = component_name, .field = field_name, .value = value };
+            }
+            write_index += 1;
+        }
+        if (!replaced) fields[write_index] = .{ .component = component_name, .field = field_name, .value = value };
+        var updated = existing;
+        updated.fields = fields;
+        return self.setOverride(document, instance_id, path, updated);
     }
 
     pub fn setOverride(
@@ -245,8 +298,24 @@ fn overrideEql(a: model.NodeOverride, b: model.NodeOverride) bool {
     if (!std.meta.eql(a.local, b.local)) return false;
     if (!std.meta.eql(a.visible, b.visible)) return false;
     if (a.removed != b.removed) return false;
-    if (a.material == null or b.material == null) return a.material == null and b.material == null;
-    return std.mem.eql(u8, a.material.?, b.material.?);
+    if (a.material == null or b.material == null) {
+        if (a.material != null or b.material != null) return false;
+    } else if (!std.mem.eql(u8, a.material.?, b.material.?)) return false;
+    if (a.fields.len != b.fields.len) return false;
+    for (a.fields, b.fields) |first, second| {
+        if (!std.mem.eql(u8, first.component, second.component)) return false;
+        if (!std.mem.eql(u8, first.field, second.field)) return false;
+        if (first.value.kind() != second.value.kind()) return false;
+        switch (first.value) {
+            .f32 => |value| if (second.value.f32 != value) return false,
+            .f64 => |value| if (second.value.f64 != value) return false,
+            .i64 => |value| if (second.value.i64 != value) return false,
+            .u64 => |value| if (second.value.u64 != value) return false,
+            .boolean => |value| if (second.value.boolean != value) return false,
+            .bytes => |value| if (!std.mem.eql(u8, value, second.value.bytes)) return false,
+        }
+    }
+    return true;
 }
 
 const testing = std.testing;
@@ -331,4 +400,24 @@ test "clearing an override is undoable" {
     try testing.expect(!document.getOverride(thing_id, "door").?.visible.?);
     try history.redo(&document);
     try testing.expect(document.getOverride(thing_id, "door") == null);
+}
+
+test "field overrides undo and redo without losing component or field data" {
+    const thing_id = Id.fromWords(4, 4);
+    var document = model.Document.init(testing.allocator);
+    defer document.deinit();
+    try document.addInstance(thing_id, &thing_definition, &.{});
+    var history = History.init(testing.allocator);
+    defer history.deinit();
+
+    try document.setFieldOverride(thing_id, "body", "test.Health", "current", .{ .u64 = 5 });
+    try testing.expect(try history.setFieldOverride(&document, thing_id, "body", "test.Health", "current", .{ .u64 = 9 }));
+    try testing.expectEqual(@as(u64, 9), document.getOverride(thing_id, "body").?.fields[0].value.u64);
+    try history.undo(&document);
+    const restored = document.getOverride(thing_id, "body").?;
+    try testing.expectEqualStrings("test.Health", restored.fields[0].component);
+    try testing.expectEqualStrings("current", restored.fields[0].field);
+    try testing.expectEqual(@as(u64, 5), restored.fields[0].value.u64);
+    try history.redo(&document);
+    try testing.expectEqual(@as(u64, 9), document.getOverride(thing_id, "body").?.fields[0].value.u64);
 }
