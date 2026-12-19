@@ -12,6 +12,9 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
+min_sdk=${LOOMIS_ANDROID_MIN_SDK:-24}
+target_sdk=${LOOMIS_ANDROID_TARGET_SDK:-35}
+
 sdk_root=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}
 if [ -z "$sdk_root" ] && [ -d /usr/local/lib/android/sdk ]; then
   sdk_root=/usr/local/lib/android/sdk
@@ -46,7 +49,7 @@ if [ -z "$platform_jar" ]; then
 fi
 
 toolchain="$ndk_dir/toolchains/llvm/prebuilt/linux-x86_64"
-cc="$toolchain/bin/aarch64-linux-android24-clang"
+cc="$toolchain/bin/aarch64-linux-android${min_sdk}-clang"
 glue_dir="$ndk_dir/sources/android/native_app_glue"
 if [ ! -x "$cc" ]; then
   echo "NDK clang not found at $cc" >&2
@@ -56,6 +59,11 @@ if [ ! -f "$glue_dir/android_native_app_glue.c" ]; then
   echo "NDK native_app_glue source not found at $glue_dir" >&2
   exit 2
 fi
+
+echo "Using NDK: $ndk_dir"
+echo "Using build-tools: $build_tools"
+echo "Using platform jar: $platform_jar"
+echo "API levels: min=$min_sdk target=$target_sdk"
 
 echo "Building Zig Android engine library..."
 zig build android-engine -Doptimize=ReleaseSmall
@@ -80,19 +88,21 @@ echo "Packaging APK..."
   -o "$out/app-unsigned.apk" \
   -I "$platform_jar" \
   --manifest "$root/platform/android/AndroidManifest.xml" \
-  -R "$out/res.zip" \
-  --auto-add-overlay \
-  --min-sdk-version 24 \
-  --target-sdk-version 34 \
+  --min-sdk-version "$min_sdk" \
+  --target-sdk-version "$target_sdk" \
   --version-code 1 \
-  --version-name 0.1
-(cd "$out" && zip -q -r app-unsigned.apk lib)
-"$build_tools/zipalign" -f 4 "$out/app-unsigned.apk" "$out/app-aligned.apk"
+  --version-name 0.1 \
+  "$out/res.zip"
+# Native libraries are stored uncompressed and page-aligned so they can be
+# mapped directly on modern Android (extractNativeLibs=false semantics).
+(cd "$out" && zip -q -0 -r app-unsigned.apk lib)
+"$build_tools/zipalign" -f -p 4 "$out/app-unsigned.apk" "$out/app-aligned.apk"
 keytool -genkeypair -keystore "$out/debug.keystore" \
   -storepass android -keypass android -alias androiddebugkey \
   -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000 >/dev/null 2>&1
 "$build_tools/apksigner" sign \
-  --ks "$out/debug.keystore" --ks-pass pass:android --key-pass pass:android \
+  --ks "$out/debug.keystore" --ks-key-alias androiddebugkey \
+  --ks-pass pass:android --key-pass pass:android --min-sdk-version "$min_sdk" \
   --out "$root/zig-out/android/loomis-android-debug.apk" "$out/app-aligned.apk"
 "$build_tools/apksigner" verify --verbose "$root/zig-out/android/loomis-android-debug.apk"
 unzip -l "$root/zig-out/android/loomis-android-debug.apk"
