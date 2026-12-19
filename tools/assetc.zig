@@ -1,7 +1,7 @@
 //! Source asset cooker for the first runtime pack format.
 //!
 //! Usage:
-//!   assetc <output.pack> [texture:<name>=<path.ppm|pgm>] [mesh:<name>=<path.obj>] ...
+//!   assetc <output.pack> [texture:<name>=<path.ppm|pgm>] [mesh:<name>=<path.obj|stl>] ...
 //!   assetc cook <project-dir> <output.pack>
 //!
 //! The second form reads `<project-dir>/loomis.project` and cooks every declared texture and
@@ -15,7 +15,7 @@ const max_source_bytes = 64 * 1024 * 1024;
 
 fn usage() void {
     std.debug.print(
-        "usage: assetc <output.pack> [texture:<name>=<path.ppm|pgm>] [mesh:<name>=<path.obj>] ...\n" ++
+        "usage: assetc <output.pack> [texture:<name>=<path.ppm|pgm>] [mesh:<name>=<path.obj|stl>] ...\n" ++
             "       assetc cook <project-dir> <output.pack>\n",
         .{},
     );
@@ -24,6 +24,18 @@ fn usage() void {
 fn loadImage(arena: std.mem.Allocator, bytes: []const u8) !loomis.assets.ppm.Image {
     if (std.mem.startsWith(u8, bytes, "P5")) return loomis.assets.ppm.parsePgm(arena, bytes);
     return loomis.assets.ppm.parse(arena, bytes);
+}
+
+fn addMeshSource(pack: *loomis.assets.AssetPack, arena: std.mem.Allocator, name: []const u8, source: []const u8, path: []const u8) !void {
+    if (std.mem.endsWith(u8, path, ".stl") or std.mem.endsWith(u8, path, ".STL")) {
+        var mesh = try loomis.assets.stl.parse(arena, source);
+        defer mesh.deinit(arena);
+        try pack.addMesh(name, mesh.data());
+    } else {
+        var mesh = try loomis.assets.obj.parse(arena, source);
+        defer mesh.deinit(arena);
+        try pack.addMesh(name, mesh.data());
+    }
 }
 
 fn cookProject(init: std.process.Init, arena: std.mem.Allocator, pack: *loomis.assets.AssetPack, project_dir: []const u8) !void {
@@ -42,9 +54,7 @@ fn cookProject(init: std.process.Init, arena: std.mem.Allocator, pack: *loomis.a
     for (project.meshes.items) |asset| {
         const path = try std.fs.path.join(arena, &.{ project_dir, asset.path });
         const source = try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(max_source_bytes));
-        var mesh = try loomis.assets.obj.parse(arena, source);
-        defer mesh.deinit(arena);
-        try pack.addMesh(asset.name, mesh.data());
+        try addMeshSource(pack, arena, asset.name, source, asset.path);
     }
 }
 
@@ -87,9 +97,7 @@ pub fn main(init: std.process.Init) !void {
             defer image.deinit(arena);
             try pack.addTexture(name, image.width, image.height, image.rgba);
         } else if (std.mem.eql(u8, kind, "mesh")) {
-            var mesh = try loomis.assets.obj.parse(arena, source);
-            defer mesh.deinit(arena);
-            try pack.addMesh(name, mesh.data());
+            try addMeshSource(&pack, arena, name, source, path);
         } else {
             return error.UnknownAssetKind;
         }

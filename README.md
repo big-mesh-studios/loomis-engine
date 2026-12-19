@@ -55,7 +55,7 @@ On this machine the pinned toolchain was installed outside the repository at
 - `src/scene.zig` — reconciliation of resolved nodes and reflected components into ECS with change-aware writes.
 - `src/history.zig` — undo/redo over semantic parameter, override, and field edits.
 - `src/render/` — math (column-major matrices, quaternions), RHI, mesh data, font atlas, overlay UI, render components, and ECS scene renderer.
-- `src/assets/` — runtime asset packs, Wavefront OBJ mesh import, and binary PPM texture import.
+- `src/assets/` — runtime asset packs, OBJ and STL mesh import, and PGM/PPM texture import.
 - `src/project/manifest.zig` — `loomis.project` manifest parsing/serialization.
 - `tools/assetc.zig` — native source-asset cooker (`cook <project-dir> <out.pack>` or raw asset specs).
 - `apps/sandbox/project/` — checked-in sample project with manifest, scripts directory, and PPM/PGM/OBJ sources.

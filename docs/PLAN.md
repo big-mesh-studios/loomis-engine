@@ -291,6 +291,30 @@ pipeline that produces runtime packs. The current asset pack is an output format
 project format. Phase 4 maps script components and generated bindings onto project scripts;
 Phase 5 removes the integrated code editor from scope and focuses on level/node authoring.
 
+## Reusing external modelling tools
+
+Existing Big Mesh Studios modelling tools should be reusable without coupling Loomis to their
+runtime internals:
+
+- `rm-stacker` authors sprite stacks (zip of six face PNGs, palette, parts/motions/cuts) and
+  exports a baked solid as 3MF (millimetres, Z-up on the print bed, colorgroup colours, one
+  object per part) or STL (uncoloured triangle soup).
+- `sdf-modeller` authors `.sdfmod` projects (zip of `manifest.json` + `model.bin`, CSG/SDF
+  parts) and exports baked solids as 3MF (same core layout, per-corner colours `p1/p2/p3`) or
+  STL.
+
+Two import tiers:
+
+1. **Baked exchange first.** 3MF and STL from either tool become static mesh assets in Loomis
+   packs. Importers convert millimetres/Z-up print coordinates into metres/Y-up engine space
+   by a proper rotation, and 3MF preserves parts and colours. STL import is implemented in
+   `src/assets/stl.zig`; 3MF (ZIP/deflate + XML model part) is the next importer.
+2. **Native source formats later.** Direct `.sdfmod` loading into SDF/model nodes (parametric
+   CSG re-evaluation in engine) and direct sprite-stack loading into voxel/model nodes (PNG
+   decode, face solver, edits/cuts/motions) are separate project-format integrations. They
+   give live re-meshing and parameter editing, while tier 1 already makes models usable as
+   authored static assets.
+
 ## Build, assets, and disk usage
 
 Pin **Zig 0.17.1** and upgrade deliberately. Zig is pre-1.0 and its build API changes
