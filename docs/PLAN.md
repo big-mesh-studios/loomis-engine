@@ -308,7 +308,9 @@ Two import tiers:
 1. **Baked exchange first.** 3MF and STL from either tool become static mesh assets in Loomis
    packs. Importers convert millimetres/Z-up print coordinates into metres/Y-up engine space
    by a proper rotation, and 3MF preserves parts and colours. STL import is implemented in
-   `src/assets/stl.zig`; 3MF (ZIP/deflate + XML model part) is the next importer.
+   `src/assets/stl.zig`; 3MF import is implemented in `src/assets/three_mf.zig` (stored/deflated
+   ZIP, model units, shared colorgroup, per-face or per-corner colours, multiple objects,
+   print Z-up -> engine Y-up). Both are selectable by the source cooker from the file extension.
 2. **Native source formats later.** Direct `.sdfmod` loading into SDF/model nodes (parametric
    CSG re-evaluation in engine) and direct sprite-stack loading into voxel/model nodes (PNG
    decode, face solver, edits/cuts/motions) are separate project-format integrations. They

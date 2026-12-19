@@ -1,7 +1,7 @@
 //! Source asset cooker for the first runtime pack format.
 //!
 //! Usage:
-//!   assetc <output.pack> [texture:<name>=<path.ppm|pgm>] [mesh:<name>=<path.obj|stl>] ...
+//!   assetc <output.pack> [texture:<name>=<path.ppm|pgm>] [mesh:<name>=<path.obj|stl|3mf>] ...
 //!   assetc cook <project-dir> <output.pack>
 //!
 //! The second form reads `<project-dir>/loomis.project` and cooks every declared texture and
@@ -15,7 +15,7 @@ const max_source_bytes = 64 * 1024 * 1024;
 
 fn usage() void {
     std.debug.print(
-        "usage: assetc <output.pack> [texture:<name>=<path.ppm|pgm>] [mesh:<name>=<path.obj|stl>] ...\n" ++
+        "usage: assetc <output.pack> [texture:<name>=<path.ppm|pgm>] [mesh:<name>=<path.obj|stl|3mf>] ...\n" ++
             "       assetc cook <project-dir> <output.pack>\n",
         .{},
     );
@@ -27,7 +27,18 @@ fn loadImage(arena: std.mem.Allocator, bytes: []const u8) !loomis.assets.ppm.Ima
 }
 
 fn addMeshSource(pack: *loomis.assets.AssetPack, arena: std.mem.Allocator, name: []const u8, source: []const u8, path: []const u8) !void {
-    if (std.mem.endsWith(u8, path, ".stl") or std.mem.endsWith(u8, path, ".STL")) {
+    if (std.mem.endsWith(u8, path, ".3mf") or std.mem.endsWith(u8, path, ".3MF")) {
+        var model = try loomis.assets.three_mf.parse(arena, source);
+        defer model.deinit(arena);
+        if (model.parts.len == 1) {
+            try pack.addMesh(name, model.parts[0].data());
+        } else {
+            for (model.parts) |part| {
+                const part_name = try std.fmt.allocPrint(arena, "{s}/{s}", .{ name, part.name });
+                try pack.addMesh(part_name, part.data());
+            }
+        }
+    } else if (std.mem.endsWith(u8, path, ".stl") or std.mem.endsWith(u8, path, ".STL")) {
         var mesh = try loomis.assets.stl.parse(arena, source);
         defer mesh.deinit(arena);
         try pack.addMesh(name, mesh.data());

@@ -31,6 +31,7 @@ pub const assets = struct {
     pub const obj = @import("assets/obj.zig");
     pub const ppm = @import("assets/ppm.zig");
     pub const stl = @import("assets/stl.zig");
+    pub const three_mf = @import("assets/three_mf.zig");
 };
 pub const render = struct {
     pub const math = @import("render/math.zig");
@@ -62,6 +63,7 @@ test {
     _ = @import("assets/obj.zig");
     _ = @import("assets/ppm.zig");
     _ = @import("assets/stl.zig");
+    _ = @import("assets/three_mf.zig");
     _ = @import("project/manifest.zig");
     _ = @import("render/math.zig");
     _ = @import("render/rhi.zig");
