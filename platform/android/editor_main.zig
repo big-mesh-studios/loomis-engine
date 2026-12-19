@@ -1,0 +1,299 @@
+//! Android NativeActivity host for the Loomis editor.
+//!
+//! The C glue in `android_main.c` owns the EGL/GLES3 context, copies the bundled editor
+//! project out of the APK into app-private storage, and forwards lifecycle/input events here.
+//! This module owns the shared editor runtime: project session, authored scene, preview/play
+//! worlds, the real RHI viewport, and the retained RmlUi chrome.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const loomis = @import("loomis");
+const runtime_mod = @import("editor_runtime");
+const gl_impl = @import("gl.zig");
+
+comptime {
+    _ = gl_impl;
+}
+
+const Allocator = std.mem.Allocator;
+
+var runtime: runtime_mod.Runtime = undefined;
+var initialized = false;
+var threaded_io: std.Io.Threaded = .init_single_threaded;
+
+const OwnedScene = struct {
+    path: []u8,
+    bytes: []u8,
+};
+const OwnedScript = struct {
+    name: []u8,
+    path: []u8,
+    source: []u8,
+};
+const OwnedTexture = struct {
+    name: []u8,
+    path: []u8,
+    bytes: []u8,
+};
+const OwnedModel = struct {
+    name: []u8,
+    path: []u8,
+    bytes: []u8,
+};
+const OwnedMesh = struct {
+    name: []u8,
+    path: []u8,
+    bytes: []u8,
+    scale: f32,
+    fit: ?f32,
+};
+
+var manifest_bytes: []u8 = &.{};
+var scenes: std.ArrayList(OwnedScene) = .empty;
+var scripts: std.ArrayList(OwnedScript) = .empty;
+var textures: std.ArrayList(OwnedTexture) = .empty;
+var models: std.ArrayList(OwnedModel) = .empty;
+var meshes: std.ArrayList(OwnedMesh) = .empty;
+var font_bytes: []u8 = &.{};
+
+fn dupe(allocator: Allocator, bytes: []const u8) ![]u8 {
+    return allocator.dupe(u8, bytes);
+}
+
+fn readFile(allocator: Allocator, io: std.Io, path: []const u8, max_bytes: usize) ![]u8 {
+    return std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_bytes));
+}
+
+fn clearLoadedProject(allocator: Allocator) void {
+    if (manifest_bytes.len != 0) allocator.free(manifest_bytes);
+    manifest_bytes = &.{};
+    for (scenes.items) |entry| {
+        allocator.free(entry.path);
+        allocator.free(entry.bytes);
+    }
+    scenes.clearRetainingCapacity();
+    for (scripts.items) |entry| {
+        allocator.free(entry.name);
+        allocator.free(entry.path);
+        allocator.free(entry.source);
+    }
+    scripts.clearRetainingCapacity();
+    for (textures.items) |entry| {
+        allocator.free(entry.name);
+        allocator.free(entry.path);
+        allocator.free(entry.bytes);
+    }
+    textures.clearRetainingCapacity();
+    for (models.items) |entry| {
+        allocator.free(entry.name);
+        allocator.free(entry.path);
+        allocator.free(entry.bytes);
+    }
+    models.clearRetainingCapacity();
+    for (meshes.items) |entry| {
+        allocator.free(entry.name);
+        allocator.free(entry.path);
+        allocator.free(entry.bytes);
+    }
+    meshes.clearRetainingCapacity();
+    if (font_bytes.len != 0) allocator.free(font_bytes);
+    font_bytes = &.{};
+}
+
+fn loadProject(allocator: Allocator, io: std.Io, project_dir: []const u8, font_path: []const u8) !void {
+    clearLoadedProject(allocator);
+    const manifest_path = try std.fs.path.join(allocator, &.{ project_dir, "loomis.project" });
+    manifest_bytes = try readFile(allocator, io, manifest_path, 4 * 1024 * 1024);
+    const project = try loomis.project.Project.parse(allocator, manifest_bytes);
+    if (project.scenes.items.len == 0) return error.NoScenesInProject;
+
+    for (project.scenes.items) |scene_path| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, scene_path });
+        const bytes = try readFile(allocator, io, full_path, 32 * 1024 * 1024);
+        try scenes.append(allocator, .{
+            .path = try dupe(allocator, scene_path),
+            .bytes = bytes,
+        });
+    }
+    for (project.scripts.items) |script| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, script.path });
+        const source = readFile(allocator, io, full_path, 4 * 1024 * 1024) catch try dupe(allocator, "");
+        try scripts.append(allocator, .{
+            .name = try dupe(allocator, script.name),
+            .path = try dupe(allocator, script.path),
+            .source = source,
+        });
+    }
+    for (project.textures.items) |texture| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, texture.path });
+        const bytes = readFile(allocator, io, full_path, 16 * 1024 * 1024) catch try dupe(allocator, "");
+        try textures.append(allocator, .{
+            .name = try dupe(allocator, texture.name),
+            .path = try dupe(allocator, texture.path),
+            .bytes = bytes,
+        });
+    }
+    for (project.models.items) |model_file| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, model_file.path });
+        const bytes = readFile(allocator, io, full_path, 4 * 1024 * 1024) catch try dupe(allocator, "");
+        try models.append(allocator, .{
+            .name = try dupe(allocator, model_file.name),
+            .path = try dupe(allocator, model_file.path),
+            .bytes = bytes,
+        });
+    }
+    for (project.meshes.items) |mesh_file| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, mesh_file.path });
+        const bytes = readFile(allocator, io, full_path, 32 * 1024 * 1024) catch try dupe(allocator, "");
+        try meshes.append(allocator, .{
+            .name = try dupe(allocator, mesh_file.name),
+            .path = try dupe(allocator, mesh_file.path),
+            .bytes = bytes,
+            .scale = mesh_file.import.scale,
+            .fit = mesh_file.import.fit,
+        });
+    }
+    font_bytes = try readFile(allocator, io, font_path, 8 * 1024 * 1024);
+}
+
+fn sceneSlices(allocator: Allocator) ![]runtime_mod.SceneFile {
+    const result = try allocator.alloc(runtime_mod.SceneFile, scenes.items.len);
+    for (scenes.items, 0..) |entry, index| result[index] = .{ .path = entry.path, .bytes = entry.bytes };
+    return result;
+}
+
+fn scriptSlices(allocator: Allocator) ![]runtime_mod.ScriptFile {
+    const result = try allocator.alloc(runtime_mod.ScriptFile, scripts.items.len);
+    for (scripts.items, 0..) |entry, index| result[index] = .{ .name = entry.name, .path = entry.path, .source = entry.source };
+    return result;
+}
+
+fn textureSlices(allocator: Allocator) ![]runtime_mod.TextureFile {
+    const result = try allocator.alloc(runtime_mod.TextureFile, textures.items.len);
+    for (textures.items, 0..) |entry, index| result[index] = .{ .name = entry.name, .path = entry.path, .bytes = entry.bytes };
+    return result;
+}
+
+fn modelSlices(allocator: Allocator) ![]runtime_mod.ModelFile {
+    const result = try allocator.alloc(runtime_mod.ModelFile, models.items.len);
+    for (models.items, 0..) |entry, index| result[index] = .{ .name = entry.name, .path = entry.path, .bytes = entry.bytes };
+    return result;
+}
+
+fn meshSlices(allocator: Allocator) ![]runtime_mod.MeshFile {
+    const result = try allocator.alloc(runtime_mod.MeshFile, meshes.items.len);
+    for (meshes.items, 0..) |entry, index| result[index] = .{
+        .name = entry.name,
+        .path = entry.path,
+        .bytes = entry.bytes,
+        .scale = entry.scale,
+        .fit = entry.fit,
+    };
+    return result;
+}
+
+export fn loomis_android_editor_init(
+    project_dir_ptr: [*:0]const u8,
+    font_path_ptr: [*:0]const u8,
+    width: i32,
+    height: i32,
+    dp_ratio: f32,
+) callconv(.c) i32 {
+    if (initialized) return 1;
+    const allocator = std.heap.page_allocator;
+    const io = threaded_io.io();
+    const project_dir = std.mem.span(project_dir_ptr);
+    const font_path = std.mem.span(font_path_ptr);
+    loadProject(allocator, io, project_dir, font_path) catch |err| {
+        std.debug.print("loomis-editor-android: project load failed: {s}\n", .{@errorName(err)});
+        return 0;
+    };
+    const scene_files = sceneSlices(allocator) catch return 0;
+    const script_files = scriptSlices(allocator) catch return 0;
+    const texture_files = textureSlices(allocator) catch return 0;
+    const model_files = modelSlices(allocator) catch return 0;
+    const mesh_files = meshSlices(allocator) catch return 0;
+    runtime.init(
+        @max(width, 1),
+        @max(height, 1),
+        dp_ratio,
+        io,
+        project_dir,
+        manifest_bytes,
+        scene_files,
+        script_files,
+        texture_files,
+        model_files,
+        mesh_files,
+        font_bytes,
+    ) catch |err| {
+        std.debug.print("loomis-editor-android: runtime init failed: {s}\n", .{@errorName(err)});
+        return 0;
+    };
+    runtime.setProcessIo(io);
+    runtime.setCoarsePointer(true);
+    initialized = true;
+    return 1;
+}
+
+export fn loomis_android_editor_shutdown() callconv(.c) void {
+    if (!initialized) return;
+    runtime.deinit();
+    clearLoadedProject(std.heap.page_allocator);
+    initialized = false;
+}
+
+export fn loomis_android_editor_resize(width: i32, height: i32) callconv(.c) void {
+    if (!initialized) return;
+    runtime.resize(width, height);
+}
+
+export fn loomis_android_editor_set_dp_ratio(ratio: f32) callconv(.c) void {
+    if (!initialized) return;
+    runtime.setDpRatio(ratio);
+}
+
+export fn loomis_android_editor_render(dt: f32) callconv(.c) void {
+    if (!initialized) return;
+    _ = runtime.frame(dt);
+}
+
+export fn loomis_android_editor_needs_redraw() callconv(.c) i32 {
+    if (!initialized) return 0;
+    return if (runtime.needsRedraw()) 1 else 0;
+}
+
+export fn loomis_android_editor_pointer_move(x: f32, y: f32) callconv(.c) void {
+    if (!initialized) return;
+    runtime.pointerMove(x, y);
+}
+
+export fn loomis_android_editor_pointer_down(x: f32, y: f32, button: i32) callconv(.c) void {
+    if (!initialized) return;
+    runtime.pointerDown(x, y, button);
+}
+
+export fn loomis_android_editor_pointer_up(x: f32, y: f32, button: i32) callconv(.c) void {
+    if (!initialized) return;
+    runtime.pointerUp(x, y, button);
+}
+
+export fn loomis_android_editor_wheel(dx: f32, dy: f32) callconv(.c) void {
+    if (!initialized) return;
+    runtime.wheel(dx, dy);
+}
+
+export fn loomis_android_editor_key_down(key: i32, modifiers: i32) callconv(.c) void {
+    if (!initialized) return;
+    runtime.keyDown(key, modifiers);
+}
+
+export fn loomis_android_editor_key_up(key: i32, modifiers: i32) callconv(.c) void {
+    if (!initialized) return;
+    runtime.keyUp(key, modifiers);
+}
+
+export fn loomis_android_editor_text_utf8(data: [*]const u8, length: usize) callconv(.c) void {
+    if (!initialized or length == 0) return;
+    runtime.textInputUtf8(data[0..length]);
+}

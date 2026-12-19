@@ -1,22 +1,46 @@
 #define _POSIX_C_SOURCE 200809L
-// Minimal Android NativeActivity host for the Loomis RHI demo.
-// Uses NDK's android_native_app_glue for lifecycle/input plumbing and EGL/GLES3 for rendering.
+// Android NativeActivity host for the Loomis editor.
+//
+// The NDK glue owns lifecycle/input, EGL/GLES3 supplies the single context shared by the
+// Loomis RHI and the RmlUi GL3 renderer, and the bundled editor project/font are copied out
+// of the APK into app-private storage so the normal editor runtime can read and save them.
 
 #include <android_native_app_glue.h>
+#include <android/asset_manager.h>
+#include <android/configuration.h>
+#include <android/input.h>
+#include <android/keycodes.h>
 #include <android/log.h>
+#include <android/native_activity.h>
+#include <android/native_window.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
+#include <jni.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
-#define LOG_TAG "loomis-android"
+#define LOG_TAG "loomis-editor-android"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
-extern int loomis_android_init(void);
-extern void loomis_android_shutdown(void);
-extern void loomis_android_resize(int width, int height);
-extern void loomis_android_render(float time_seconds);
+extern int loomis_android_editor_init(const char *project_dir, const char *font_path, int width, int height, float dp_ratio);
+extern void loomis_android_editor_shutdown(void);
+extern void loomis_android_editor_resize(int width, int height);
+extern void loomis_android_editor_set_dp_ratio(float ratio);
+extern void loomis_android_editor_render(float dt);
+extern int loomis_android_editor_needs_redraw(void);
+extern void loomis_android_editor_pointer_move(float x, float y);
+extern void loomis_android_editor_pointer_down(float x, float y, int button);
+extern void loomis_android_editor_pointer_up(float x, float y, int button);
+extern void loomis_android_editor_wheel(float dx, float dy);
+extern void loomis_android_editor_key_down(int key, int modifiers);
+extern void loomis_android_editor_key_up(int key, int modifiers);
+extern void loomis_android_editor_text_utf8(const unsigned char *data, unsigned long length);
 
 struct engine_state {
     EGLDisplay display;
@@ -27,20 +51,219 @@ struct engine_state {
     int height;
     int animating;
     int engine_initialized;
-    struct timespec start_time;
+    int assets_ready;
+    float dp_ratio;
+    double last_time;
+    float last_pinch_distance;
+    char project_dir[1024];
+    char font_path[1024];
+    JNIEnv *jni_env;
+    pthread_mutex_t input_mutex;
+    char pending_text[1024];
+    size_t pending_text_len;
+    int pending_delete;
 };
 
-static double now_seconds(struct engine_state *state) {
+static struct engine_state *g_state = NULL;
+
+static double now_seconds(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    double seconds = (double)(ts.tv_sec - state->start_time.tv_sec) +
-                     (double)(ts.tv_nsec - state->start_time.tv_nsec) * 1e-9;
-    return seconds < 0.0 ? 0.0 : seconds;
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static void call_activity_void_method(const char *method_name) {
+    if (!g_state || !g_state->jni_env || !g_state->app || !g_state->app->activity) return;
+    jobject activity = g_state->app->activity->clazz;
+    if (!activity) return;
+    JNIEnv *env = g_state->jni_env;
+    jclass cls = (*env)->GetObjectClass(env, activity);
+    if (!cls) {
+        (*env)->ExceptionClear(env);
+        return;
+    }
+    jmethodID method = (*env)->GetMethodID(env, cls, method_name, "()V");
+    if (method) {
+        (*env)->CallVoidMethod(env, activity, method);
+    }
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        LOGE("EditorActivity.%s failed", method_name);
+    }
+    (*env)->DeleteLocalRef(env, cls);
+}
+
+void loomis_android_ime_show(void) {
+    call_activity_void_method("showSoftKeyboard");
+}
+
+void loomis_android_ime_hide(void) {
+    call_activity_void_method("hideSoftKeyboard");
+}
+
+JNIEXPORT void JNICALL Java_dev_loomis_android_EditorActivity_nativeCommitText(JNIEnv *env, jclass clazz, jstring text) {
+    (void)clazz;
+    if (!g_state || !text) return;
+    const char *chars = (*env)->GetStringUTFChars(env, text, NULL);
+    if (!chars) return;
+    const jsize length = (*env)->GetStringUTFLength(env, text);
+    pthread_mutex_lock(&g_state->input_mutex);
+    size_t available = sizeof(g_state->pending_text) - g_state->pending_text_len;
+    size_t copy = (size_t)length < available ? (size_t)length : available;
+    if (copy > 0) {
+        memcpy(g_state->pending_text + g_state->pending_text_len, chars, copy);
+        g_state->pending_text_len += copy;
+    }
+    pthread_mutex_unlock(&g_state->input_mutex);
+    (*env)->ReleaseStringUTFChars(env, text, chars);
+}
+
+JNIEXPORT void JNICALL Java_dev_loomis_android_EditorActivity_nativeDeleteBackward(JNIEnv *env, jclass clazz, jint count) {
+    (void)env;
+    (void)clazz;
+    if (!g_state || count <= 0) return;
+    pthread_mutex_lock(&g_state->input_mutex);
+    g_state->pending_delete += (int)count;
+    pthread_mutex_unlock(&g_state->input_mutex);
+}
+
+static void flush_native_input(struct engine_state *state) {
+    char text[sizeof(state->pending_text)];
+    size_t text_len = 0;
+    int delete_count = 0;
+    pthread_mutex_lock(&state->input_mutex);
+    text_len = state->pending_text_len;
+    if (text_len > 0) memcpy(text, state->pending_text, text_len);
+    state->pending_text_len = 0;
+    delete_count = state->pending_delete;
+    state->pending_delete = 0;
+    pthread_mutex_unlock(&state->input_mutex);
+    if (!state->engine_initialized) return;
+    if (text_len > 0) loomis_android_editor_text_utf8((const unsigned char *)text, (unsigned long)text_len);
+    for (int i = 0; i < delete_count; i++) {
+        loomis_android_editor_key_down(1, 0);
+        loomis_android_editor_key_up(1, 0);
+    }
+}
+
+static int path_exists(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0;
+}
+
+static void copy_asset_file(AAssetManager *manager, const char *asset_path, const char *dest_path, int overwrite) {
+    if (!overwrite && path_exists(dest_path)) return;
+    AAsset *asset = AAssetManager_open(manager, asset_path, AASSET_MODE_STREAMING);
+    if (!asset) return;
+    FILE *out = fopen(dest_path, "wb");
+    if (!out) {
+        AAsset_close(asset);
+        LOGE("could not open %s for writing", dest_path);
+        return;
+    }
+    char buffer[16384];
+    int count;
+    while ((count = AAsset_read(asset, buffer, sizeof(buffer))) > 0) {
+        if (fwrite(buffer, 1, (size_t)count, out) != (size_t)count) break;
+    }
+    fclose(out);
+    AAsset_close(asset);
+}
+
+static void mkdir_parents(char *path) {
+    for (char *p = path + 1; *p != '\0'; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(path, 0755);
+            *p = '/';
+        }
+    }
+}
+
+// AAssetDir_getNextFileName() only yields regular files (subdirectories are filtered out by
+// the NDK), so the build emits a manifest of project-relative paths that we copy here.
+static void copy_asset_manifest(AAssetManager *manager, const char *manifest_asset, const char *asset_prefix, const char *dest_root) {
+    AAsset *manifest = AAssetManager_open(manager, manifest_asset, AASSET_MODE_BUFFER);
+    if (!manifest) {
+        LOGE("could not open asset manifest %s", manifest_asset);
+        return;
+    }
+    const off_t length = AAsset_getLength(manifest);
+    if (length <= 0 || length > 4 * 1024 * 1024) {
+        AAsset_close(manifest);
+        return;
+    }
+    char *buffer = (char *)malloc((size_t)length + 1);
+    if (!buffer) {
+        AAsset_close(manifest);
+        return;
+    }
+    int total = 0;
+    while (total < length) {
+        const int count = AAsset_read(manifest, buffer + total, (size_t)(length - total));
+        if (count <= 0) break;
+        total += count;
+    }
+    AAsset_close(manifest);
+    buffer[total] = '\0';
+
+    char *line = buffer;
+    char *end = buffer + total;
+    while (line < end) {
+        char *newline = (char *)memchr(line, '\n', (size_t)(end - line));
+        size_t line_len = newline ? (size_t)(newline - line) : (size_t)(end - line);
+        if (line_len > 0 && line[line_len - 1] == '\r') line_len--;
+        if (line_len > 0 && line_len < 512) {
+            char relative[512];
+            char asset_path[1024];
+            char dest_path[1024];
+            memcpy(relative, line, line_len);
+            relative[line_len] = '\0';
+            snprintf(asset_path, sizeof(asset_path), "%s/%s", asset_prefix, relative);
+            snprintf(dest_path, sizeof(dest_path), "%s/%s", dest_root, relative);
+            mkdir_parents(dest_path);
+            copy_asset_file(manager, asset_path, dest_path, 0);
+        }
+        if (!newline) break;
+        line = newline + 1;
+    }
+    free(buffer);
+}
+
+static void prepare_assets(struct engine_state *state) {
+    if (state->assets_ready) return;
+    const char *internal = state->app->activity->internalDataPath;
+    if (!internal || !internal[0]) {
+        LOGE("internalDataPath unavailable");
+        return;
+    }
+    mkdir(internal, 0755);
+    snprintf(state->project_dir, sizeof(state->project_dir), "%s/project", internal);
+    snprintf(state->font_path, sizeof(state->font_path), "%s/LatoLatin-Regular.ttf", internal);
+    AAssetManager *manager = state->app->activity->assetManager;
+    if (manager) {
+        copy_asset_manifest(manager, "project.manifest", "project", state->project_dir);
+        copy_asset_file(manager, "LatoLatin-Regular.ttf", state->font_path, 1);
+    } else {
+        LOGE("asset manager unavailable");
+    }
+    state->assets_ready = 1;
+    LOGI("editor project at %s", state->project_dir);
+}
+
+static float current_dp_ratio(struct android_app *app) {
+    if (!app || !app->config) return 1.0f;
+    int32_t density = AConfiguration_getDensity(app->config);
+    if (density <= 0) return 1.0f;
+    float ratio = (float)density / 160.0f;
+    if (ratio < 0.5f) ratio = 0.5f;
+    if (ratio > 4.0f) ratio = 4.0f;
+    return ratio;
 }
 
 static void destroy_egl(struct engine_state *state) {
     if (state->engine_initialized) {
-        loomis_android_shutdown();
+        loomis_android_editor_shutdown();
         state->engine_initialized = 0;
     }
     if (state->display != EGL_NO_DISPLAY) {
@@ -81,6 +304,7 @@ static int create_egl(struct engine_state *state) {
         LOGE("eglChooseConfig failed: 0x%x", eglGetError());
         return 0;
     }
+    // The editor and RmlUi GL3 backend target OpenGL ES 3.0.
     const EGLint context_attribs[] = {
         EGL_CONTEXT_CLIENT_VERSION, 3,
         EGL_NONE,
@@ -104,13 +328,15 @@ static int create_egl(struct engine_state *state) {
     state->height = ANativeWindow_getHeight(state->app->window);
     if (state->width <= 0) state->width = 1280;
     if (state->height <= 0) state->height = 720;
-    loomis_android_resize(state->width, state->height);
-    if (!loomis_android_init()) {
-        LOGE("loomis_android_init failed");
+    state->dp_ratio = current_dp_ratio(state->app);
+    prepare_assets(state);
+    if (!loomis_android_editor_init(state->project_dir, state->font_path, state->width, state->height, state->dp_ratio)) {
+        LOGE("loomis_android_editor_init failed");
         return 0;
     }
     state->engine_initialized = 1;
-    LOGI("EGL/GLES3 context ready (%dx%d), GL=%s", state->width, state->height, (const char *)glGetString(GL_VERSION));
+    state->last_time = now_seconds();
+    LOGI("EGL/GLES3 editor context ready (%dx%d, dpr=%.2f), GL=%s", state->width, state->height, state->dp_ratio, (const char *)glGetString(GL_VERSION));
     return 1;
 }
 
@@ -132,6 +358,14 @@ static void handle_cmd(struct android_app *app, int32_t cmd) {
         case APP_CMD_LOST_FOCUS:
             state->animating = 0;
             break;
+        case APP_CMD_CONFIG_CHANGED: {
+            float ratio = current_dp_ratio(app);
+            if (fabsf(ratio - state->dp_ratio) > 0.001f) {
+                state->dp_ratio = ratio;
+                if (state->engine_initialized) loomis_android_editor_set_dp_ratio(ratio);
+            }
+            break;
+        }
         case APP_CMD_WINDOW_RESIZED:
             if (app->window != NULL) {
                 int width = ANativeWindow_getWidth(app->window);
@@ -139,7 +373,7 @@ static void handle_cmd(struct android_app *app, int32_t cmd) {
                 if (width > 0 && height > 0) {
                     state->width = width;
                     state->height = height;
-                    loomis_android_resize(width, height);
+                    if (state->engine_initialized) loomis_android_editor_resize(width, height);
                 }
             }
             break;
@@ -148,9 +382,149 @@ static void handle_cmd(struct android_app *app, int32_t cmd) {
     }
 }
 
+static int map_keycode(int32_t keycode) {
+    switch (keycode) {
+        case AKEYCODE_DEL: return 1;
+        case AKEYCODE_TAB: return 2;
+        case AKEYCODE_ENTER:
+        case AKEYCODE_NUMPAD_ENTER: return 3;
+        case AKEYCODE_ESCAPE: return 4;
+        case AKEYCODE_DPAD_LEFT: return 5;
+        case AKEYCODE_DPAD_RIGHT: return 6;
+        case AKEYCODE_DPAD_UP: return 7;
+        case AKEYCODE_DPAD_DOWN: return 8;
+        case AKEYCODE_MOVE_HOME: return 9;
+        case AKEYCODE_MOVE_END: return 10;
+        case AKEYCODE_FORWARD_DEL: return 11;
+        default: break;
+    }
+    if (keycode >= AKEYCODE_A && keycode <= AKEYCODE_Z) {
+        return 32 + (keycode - AKEYCODE_A);
+    }
+    return 0;
+}
+
+static int map_modifiers(int32_t meta) {
+    int modifiers = 0;
+    if (meta & AMETA_CTRL_ON) modifiers |= 1;
+    if (meta & AMETA_SHIFT_ON) modifiers |= 2;
+    if (meta & AMETA_ALT_ON) modifiers |= 4;
+    if (meta & AMETA_META_ON) modifiers |= 8;
+    return modifiers;
+}
+
+static int keycode_to_ascii(int32_t keycode, int shift) {
+    if (keycode >= AKEYCODE_A && keycode <= AKEYCODE_Z) {
+        int base = shift ? 'A' : 'a';
+        return base + (keycode - AKEYCODE_A);
+    }
+    if (keycode >= AKEYCODE_0 && keycode <= AKEYCODE_9) {
+        static const char shifted[] = ")!@#$%^&*(";
+        int index = keycode - AKEYCODE_0;
+        return shift ? shifted[index] : ('0' + index);
+    }
+    if (keycode >= AKEYCODE_NUMPAD_0 && keycode <= AKEYCODE_NUMPAD_9) {
+        return '0' + (keycode - AKEYCODE_NUMPAD_0);
+    }
+    switch (keycode) {
+        case AKEYCODE_SPACE: return ' ';
+        case AKEYCODE_MINUS: return shift ? '_' : '-';
+        case AKEYCODE_EQUALS: return shift ? '+' : '=';
+        case AKEYCODE_LEFT_BRACKET: return shift ? '{' : '[';
+        case AKEYCODE_RIGHT_BRACKET: return shift ? '}' : ']';
+        case AKEYCODE_BACKSLASH: return shift ? '|' : '\\';
+        case AKEYCODE_SEMICOLON: return shift ? ':' : ';';
+        case AKEYCODE_APOSTROPHE: return shift ? '"' : '\'';
+        case AKEYCODE_GRAVE: return shift ? '~' : '`';
+        case AKEYCODE_COMMA: return shift ? '<' : ',';
+        case AKEYCODE_PERIOD: return shift ? '>' : '.';
+        case AKEYCODE_SLASH: return shift ? '?' : '/';
+        default: return 0;
+    }
+}
+
 static int32_t handle_input(struct android_app *app, AInputEvent *event) {
-    (void)app;
-    (void)event;
+    struct engine_state *state = (struct engine_state *)app->userData;
+    if (!state->engine_initialized) return 0;
+    const int32_t type = AInputEvent_getType(event);
+    if (type == AINPUT_EVENT_TYPE_MOTION) {
+        const int32_t action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
+        const size_t pointer_count = AMotionEvent_getPointerCount(event);
+        const float x = AMotionEvent_getX(event, 0);
+        const float y = AMotionEvent_getY(event, 0);
+        switch (action) {
+            case AMOTION_EVENT_ACTION_DOWN:
+                state->last_pinch_distance = 0.0f;
+                loomis_android_editor_pointer_move(x, y);
+                loomis_android_editor_pointer_down(x, y, 0);
+                return 1;
+            case AMOTION_EVENT_ACTION_POINTER_DOWN:
+                if (pointer_count >= 2) {
+                    loomis_android_editor_pointer_up(x, y, 0);
+                    float dx = AMotionEvent_getX(event, 0) - AMotionEvent_getX(event, 1);
+                    float dy = AMotionEvent_getY(event, 0) - AMotionEvent_getY(event, 1);
+                    state->last_pinch_distance = sqrtf(dx * dx + dy * dy);
+                }
+                return 1;
+            case AMOTION_EVENT_ACTION_MOVE:
+                if (pointer_count >= 2) {
+                    float dx = AMotionEvent_getX(event, 0) - AMotionEvent_getX(event, 1);
+                    float dy = AMotionEvent_getY(event, 0) - AMotionEvent_getY(event, 1);
+                    float distance = sqrtf(dx * dx + dy * dy);
+                    if (state->last_pinch_distance > 0.0f) {
+                        float delta = distance - state->last_pinch_distance;
+                        if (fabsf(delta) > 0.5f) {
+                            loomis_android_editor_wheel(0.0f, -delta * 0.35f);
+                        }
+                    }
+                    state->last_pinch_distance = distance;
+                    float mid_x = (AMotionEvent_getX(event, 0) + AMotionEvent_getX(event, 1)) * 0.5f;
+                    float mid_y = (AMotionEvent_getY(event, 0) + AMotionEvent_getY(event, 1)) * 0.5f;
+                    loomis_android_editor_pointer_move(mid_x, mid_y);
+                } else {
+                    loomis_android_editor_pointer_move(x, y);
+                }
+                return 1;
+            case AMOTION_EVENT_ACTION_UP:
+                loomis_android_editor_pointer_move(x, y);
+                loomis_android_editor_pointer_up(x, y, 0);
+                state->last_pinch_distance = 0.0f;
+                return 1;
+            case AMOTION_EVENT_ACTION_POINTER_UP: {
+                float mid_x = (AMotionEvent_getX(event, 0) + AMotionEvent_getX(event, 1)) * 0.5f;
+                float mid_y = (AMotionEvent_getY(event, 0) + AMotionEvent_getY(event, 1)) * 0.5f;
+                loomis_android_editor_pointer_up(mid_x, mid_y, 0);
+                state->last_pinch_distance = 0.0f;
+                return 1;
+            }
+            case AMOTION_EVENT_ACTION_CANCEL:
+                loomis_android_editor_pointer_up(x, y, 0);
+                state->last_pinch_distance = 0.0f;
+                return 1;
+            default:
+                return 0;
+        }
+    }
+    if (type == AINPUT_EVENT_TYPE_KEY) {
+        const int32_t keycode = AKeyEvent_getKeyCode(event);
+        const int32_t action = AKeyEvent_getAction(event);
+        const int shift = (AKeyEvent_getMetaState(event) & AMETA_SHIFT_ON) ? 1 : 0;
+        const int modifiers = map_modifiers(AKeyEvent_getMetaState(event));
+        const int mapped = map_keycode(keycode);
+        if (action == AKEY_EVENT_ACTION_DOWN) {
+            const int ascii = keycode_to_ascii(keycode, shift);
+            if (ascii >= 32 && ascii < 127 && (modifiers & (1 | 8)) == 0) {
+                unsigned char byte = (unsigned char)ascii;
+                loomis_android_editor_text_utf8(&byte, 1);
+            }
+            if (mapped != 0) loomis_android_editor_key_down(mapped, modifiers);
+            return 1;
+        }
+        if (action == AKEY_EVENT_ACTION_UP) {
+            if (mapped != 0) loomis_android_editor_key_up(mapped, modifiers);
+            return 1;
+        }
+    }
     return 0;
 }
 
@@ -161,7 +535,16 @@ void android_main(struct android_app *app) {
     state.surface = EGL_NO_SURFACE;
     state.context = EGL_NO_CONTEXT;
     state.app = app;
-    clock_gettime(CLOCK_MONOTONIC, &state.start_time);
+    pthread_mutex_init(&state.input_mutex, NULL);
+    JavaVM *jvm = app->activity ? app->activity->vm : NULL;
+    if (jvm) {
+        if ((*jvm)->GetEnv(jvm, (void **)&state.jni_env, JNI_VERSION_1_6) != JNI_OK) {
+            if ((*jvm)->AttachCurrentThread(jvm, (void **)&state.jni_env, NULL) != JNI_OK) {
+                state.jni_env = NULL;
+            }
+        }
+    }
+    g_state = &state;
     app->userData = &state;
     app->onAppCmd = handle_cmd;
     app->onInputEvent = handle_input;
@@ -175,12 +558,23 @@ void android_main(struct android_app *app) {
             if (source != NULL) source->process(app, source);
             if (app->destroyRequested != 0) break;
         }
+        flush_native_input(&state);
         if (state.animating && state.surface != EGL_NO_SURFACE && state.engine_initialized) {
             if (eglMakeCurrent(state.display, state.surface, state.surface, state.context)) {
-                loomis_android_render((float)now_seconds(&state));
+                const double now = now_seconds();
+                float dt = (float)(now - state.last_time);
+                state.last_time = now;
+                if (dt < 0.0f) dt = 0.0f;
+                if (dt > 0.1f) dt = 0.1f;
+                loomis_android_editor_render(dt);
                 eglSwapBuffers(state.display, state.surface);
             }
         }
     }
     destroy_egl(&state);
+    g_state = NULL;
+    if (state.jni_env && jvm) {
+        (*jvm)->DetachCurrentThread(jvm);
+    }
+    pthread_mutex_destroy(&state.input_mutex);
 }

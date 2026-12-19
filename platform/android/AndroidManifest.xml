@@ -6,14 +6,15 @@
 
     <application
         android:label="@string/app_name"
-        android:hasCode="false"
+        android:hasCode="true"
         android:allowBackup="false"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
         <activity
-            android:name="android.app.NativeActivity"
+            android:name="dev.loomis.android.EditorActivity"
             android:exported="true"
-            android:screenOrientation="landscape"
-            android:configChanges="orientation|keyboardHidden|screenSize">
+            android:screenOrientation="sensorLandscape"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|density|uiMode">
             <meta-data android:name="android.app.lib_name" android:value="loomis_android" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

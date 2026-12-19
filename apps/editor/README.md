@@ -176,5 +176,9 @@ Phase 5.1 polish is complete for the desktop/browser editor flow: DPR, IME, clip
 resizable/dockable panels, virtualized lists, fallback browser persistence, configurable external
 editor launch, nested/expression-capable `.lmdef` generators, and generic definition parameters
 are all implemented and covered by the smoke suites. The browser editor is published to GitHub
-Pages by `.github/workflows/pages.yml` on pushes to main. A native Android editor target (GLES3
-RHI + SDL3 Android packaging + touch/DPR/IME) is parked behind the Phase 6 world-geometry work.
+Pages by `.github/workflows/pages.yml` on pushes to main. The NativeActivity Android editor
+target (`platform/android/`, GLES3 RHI + native RmlUi GL3 chrome + Luau) is built by
+`.github/workflows/android.yml` with `tools/build_android_deps.sh` and `tools/build_android.sh`;
+it bundles `apps/editor/project` and the Lato font as APK assets and supports touch/DPR input,
+basic soft-keyboard text entry/deletion, and an in-memory clipboard. Richer IME composition and
+touch gestures remain future polish.

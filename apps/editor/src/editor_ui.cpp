@@ -15,8 +15,13 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <emscripten/html5.h>
-#else
+#elif !defined(__ANDROID__)
 #include <SDL3/SDL.h>
+#endif
+
+#if defined(__ANDROID__)
+extern "C" void loomis_android_ime_show(void);
+extern "C" void loomis_android_ime_hide(void);
 #endif
 
 #include <algorithm>
@@ -1368,6 +1373,9 @@ void LoomisSystemInterface::SetClipboardText(const Rml::String& text) {
     clipboard = text;
 #ifdef __EMSCRIPTEN__
     loomis_js_clipboard_set(text.data(), static_cast<int>(text.size()));
+#elif defined(__ANDROID__)
+    // Android clipboard bridging is handled by the host when available; keep the in-process
+    // cache so copy/paste inside the editor works without a Java glue layer.
 #else
     SDL_SetClipboardText(text.c_str());
 #endif
@@ -1381,7 +1389,7 @@ void LoomisSystemInterface::GetClipboardText(Rml::String& text) {
         clipboard = text;
         return;
     }
-#else
+#elif !defined(__ANDROID__)
     if (char* raw = SDL_GetClipboardText()) {
         text = raw;
         SDL_free(raw);
@@ -1396,6 +1404,10 @@ void LoomisSystemInterface::ActivateKeyboard(Rml::Vector2f caret_position, float
 #ifdef __EMSCRIPTEN__
     (void)caret_position;
     (void)line_height;
+#elif defined(__ANDROID__)
+    (void)caret_position;
+    (void)line_height;
+    loomis_android_ime_show();
 #else
     if (!g_ui.native_window) return;
     SDL_Window* window = static_cast<SDL_Window*>(g_ui.native_window);
@@ -1411,7 +1423,10 @@ void LoomisSystemInterface::ActivateKeyboard(Rml::Vector2f caret_position, float
 }
 
 void LoomisSystemInterface::DeactivateKeyboard() {
-#ifndef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__)
+#elif defined(__ANDROID__)
+    loomis_android_ime_hide();
+#else
     if (g_ui.native_window) SDL_StopTextInput(static_cast<SDL_Window*>(g_ui.native_window));
 #endif
 }

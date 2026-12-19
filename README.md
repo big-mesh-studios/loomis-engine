@@ -104,10 +104,14 @@ On this machine Zig 0.17.1 is installed under
 - `apps/animal-hospital/` — Phase 4 proof slice: hand-editable Loomis project recreating the `animal-hospital` intake loop (wall lines, props, patient journey, HUD, hot reload).
 - `apps/editor/` — Phase 5 editor shell: shared Zig runtime over `EditorState`/`ProjectSession`/`PlaySession`, real RHI viewport, retained RmlUi 6.3 chrome, native SDL3/OpenGL and browser WebGL2 hosts, folder-backed browser projects via File System Access API, and event-driven browser smoke test.
 - `platform/` — shared web and native host bindings (WebGL2/WebAudio host script, SDL3/OpenGL/audio wrappers), plus the `android/` EGL/GLES3 NativeActivity host.
-- Android: `zig build android-engine` builds the arm64 static engine library;
-  `tools/build_android.sh` links the NDK NativeActivity host and packages a signed debug APK
-  (`zig-out/android/loomis-android-debug.apk`). `.github/workflows/android.yml` builds and
-  uploads the APK + `libloomis_android.so` artifacts with the Android NDK.
+- Android: `platform/android/` hosts the compiled editor (`editor_main.zig` + the shared
+  `apps/editor/src/runtime.zig`) in a NativeActivity with EGL/GLES3, the native RmlUi GL3 chrome,
+  and Luau scripts. `tools/build_android_deps.sh` cross-builds the pinned Android arm64 FreeType,
+  RmlUi 6.3, and Luau 0.751 prefixes; `tools/build_android.sh` builds the Zig editor core, links
+  the NDK host + C++ facade into `libloomis_android.so`, bundles the default editor project and
+  font as APK assets, and packages a signed debug APK
+  (`zig-out/android/loomis-editor-android-debug.apk`). `.github/workflows/android.yml` builds and
+  uploads the editor APK + `.so` artifacts with the Android NDK.
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.
 - `spikes/luau/` — Phase 0 Luau direct-binding coroutine probe, natively and in wasm/browser.

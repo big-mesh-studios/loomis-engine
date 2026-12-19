@@ -631,4 +631,34 @@ pub fn build(b: *std.Build) void {
         .prefix,
         "android/libloomis_android_engine.a",
     ).step);
+
+    // Android editor core: the shared editor runtime + Android GLES3 wrappers as a static
+    // archive. The C++ RmlUi facade, Luau bridge and NativeActivity glue are compiled by the
+    // NDK toolchain in tools/build_android.sh and linked together into libloomis_android.so.
+    const android_editor_runtime = b.createModule(.{
+        .root_source_file = b.path("apps/editor/src/runtime.zig"),
+        .target = android_target,
+        .optimize = optimize,
+        .pic = true,
+    });
+    android_editor_runtime.addImport("loomis", android_engine_loomis);
+    const android_editor_module = b.createModule(.{
+        .root_source_file = b.path("platform/android/editor_main.zig"),
+        .target = android_target,
+        .optimize = optimize,
+        .pic = true,
+    });
+    android_editor_module.addImport("loomis", android_engine_loomis);
+    android_editor_module.addImport("editor_runtime", android_editor_runtime);
+    const android_editor_lib = b.addLibrary(.{
+        .name = "loomis_android_editor_core",
+        .root_module = android_editor_module,
+        .linkage = .static,
+    });
+    const android_editor_step = b.step("android-editor-core", "Build the arm64 Android editor runtime static library");
+    android_editor_step.dependOn(&b.addInstallFileWithDir(
+        android_editor_lib.getEmittedBin(),
+        .prefix,
+        "android/libloomis_android_editor_core.a",
+    ).step);
 }
