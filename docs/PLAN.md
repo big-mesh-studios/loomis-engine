@@ -669,9 +669,15 @@ Browsers without File System Access directory handles now persist saves/typings 
 project snapshot in OPFS, reopen it on startup, import a project folder via a hidden nonvisual
 file input, and download a stored ZIP archive via the host. Both smoke suites cover splitter
 resize, side docking/reset, virtualized scrolling/selection, configurable editor launch/copy
-fallback, OPFS reopen, ZIP contents, and file import. Remaining Phase 5.1 item: nested `.lmdef`
-parents, richer template expressions, and a generic parameter inspector for arbitrary definitions
-(DPR/IME is also required later for Android); Android remains parked behind world geometry.
+fallback, OPFS reopen, ZIP contents, and file import. Phase 5.1 generator/UI finish (2026-12-19): `.lmdef` node templates now support nested
+`parent=<key>` hierarchies (root/cycle/missing-parent validation), parameter and arithmetic
+expressions (`+ - * /`, parentheses, unary signs, `min`/`max`/`clamp`/`abs`/`floor`/`ceil`/
+`round`), expression-capable mesh handles/tint/layer mask, `pitch`/`roll`, and Boolean-aware
+`visible` expressions. The model inspector now generates parameter rows from arbitrary
+definition specs (keeping stable width/height/depth input ids) and commits individual changes via
+`SET_MODEL_PARAM` undoable document snapshots; the demo `crate.lmdef` exercises nested parent and
+expression features. Phase 5.1 polish is complete for the desktop/browser editor; DPR/IME
+foundations will be reused later for Android, which remains parked behind Phase 6 world geometry.
 
 **Gate:** a user can build, customize, save, and run the shed and tile scenes in Loomis,
 edit the associated Luau scripts in an external IDE with generated typings, and see script

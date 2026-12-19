@@ -500,6 +500,22 @@
       rml._loomis_ui_commit_definitions();
     },
 
+    loomis_ui_clear_model_params() {
+      rml._loomis_ui_clear_model_params();
+    },
+
+    loomis_ui_add_model_param(namePointer, nameLength, kind, valuePointer, valueLength) {
+      withRmlString(namePointer, nameLength, (nameBuffer, nameLen) => {
+        withRmlString(valuePointer, valueLength, (valueBuffer, valueLen) => {
+          rml._loomis_ui_add_model_param(nameBuffer, nameLen, kind, valueBuffer, valueLen);
+        });
+      });
+    },
+
+    loomis_ui_commit_model_params() {
+      rml._loomis_ui_commit_model_params();
+    },
+
     loomis_ui_set_model(hasModel, namePointer, nameLength, width, height, depth, infoPointer, infoLength, overridesPointer, overridesLength) {
       const name = copyToRml(namePointer, nameLength);
       const info = copyToRml(infoPointer, infoLength);
@@ -2119,14 +2135,6 @@
   async function resetFallbackDirectory() {
     fallbackInitialized = false;
     fallbackDirPromise = null;
-    if (navigator.storage && navigator.storage.getDirectory) {
-      try {
-        const root = await navigator.storage.getDirectory();
-        await root.removeEntry("loomis-fallback-project", { recursive: true });
-      } catch {
-        // Directory may not exist yet.
-      }
-    }
     return getFallbackDirectory();
   }
 
@@ -2151,6 +2159,7 @@
 
   async function tryLoadFallbackProject() {
     if (!ready || !wasm) return false;
+    await fallbackWriteChain.catch(() => {});
     const dir = await getFallbackDirectory();
     if (!dir) return false;
     let data = null;
@@ -2177,6 +2186,7 @@
 
   async function importProjectFileMap(map) {
     const data = projectDataFromFileMap(map);
+    await fallbackWriteChain.catch(() => {});
     const dir = await resetFallbackDirectory();
     fallbackWriteChain = Promise.resolve();
     applyProjectData(data);
@@ -2878,6 +2888,10 @@
       const added = wasm.loomis_editor_debug_add_nodes(count);
       requestFrame();
       return added;
+    },
+    modelParam(index) {
+      if (!ready || !wasm) return 0;
+      return wasm.loomis_editor_debug_selected_model_param(index);
     },
     childCount(id) {
       if (!ready || !rml) return 0;

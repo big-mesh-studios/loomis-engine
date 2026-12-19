@@ -336,6 +336,15 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
     try smokeClickId(runtime, "btn-model-clear-overrides");
     try smokeExpect(runtime.debugSelectedModelOverrideCount() == 0 and !runtime.debugSelectedModelRemoved(), "smoke: model overrides cleared");
 
+    // Generic parameter inspector for arbitrary .lmdef specs.
+    try smokeExpect(runtime.debugUiRect("inp-mp-3") != null, "smoke: generic .lmdef parameter field shown");
+    try smokeClickId(runtime, "inp-mp-3");
+    smokeSelectAllAndType(runtime, "0.25");
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Updated crate.lid_lift") != null, "smoke: arbitrary .lmdef parameter edit commits");
+    try smokeExpect(@abs(runtime.debugSelectedModelParam(3) - 0.25) < 0.001, "smoke: arbitrary .lmdef parameter updates document");
+    try smokeClickId(runtime, "btn-undo");
+    try smokeExpect(@abs(runtime.debugSelectedModelParam(3)) < 0.001, "smoke: undo restores arbitrary .lmdef parameter");
+
     try smokeClickId(runtime, "tab-tools");
     try smokeClickId(runtime, "gizmo-rotate-btn");
     try smokeExpect(runtime.debugGizmo() == 2, "smoke: rotate gizmo selection");

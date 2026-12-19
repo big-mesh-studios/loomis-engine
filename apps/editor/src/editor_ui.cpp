@@ -738,18 +738,7 @@ body.mobile .bar { margin-bottom: 16dp; }
           <div id="pane-model" class="bar hidden">
             <span class="bar-label">MODEL INSTANCE</span>
             <div id="model-name" class="muted"></div>
-            <div class="field-row">
-              <span class="field-label">Width</span>
-              <input id="inp-mw" type="text" class="field-input" value="1.00"/>
-            </div>
-            <div class="field-row">
-              <span class="field-label">Height</span>
-              <input id="inp-mh" type="text" class="field-input" value="1.00"/>
-            </div>
-            <div class="field-row">
-              <span class="field-label">Depth</span>
-              <input id="inp-md" type="text" class="field-input" value="1.00"/>
-            </div>
+            <div id="model-params"></div>
             <div class="bar-actions">
               <button id="btn-model-apply" class="primary">Apply Params</button>
               <button id="btn-model-override-tint">Override Tint</button>
@@ -920,6 +909,7 @@ enum CommandKind {
     IMPORT_PROJECT = 39,
     DOWNLOAD_PROJECT = 40,
     COPY_SCRIPT_PATH = 41,
+    SET_MODEL_PARAM = 42,
 };
 
 struct NodeRow {
@@ -945,6 +935,13 @@ struct ScriptRow {
 struct DefinitionRow {
     std::string name;
     std::string summary;
+};
+
+struct ModelParamRow {
+    std::string name;
+    std::string input_id;
+    int kind = 0;
+    std::string value;
 };
 
 struct Command {
@@ -1056,7 +1053,8 @@ struct UiState {
     std::string model_name;
     std::string model_info;
     std::string model_overrides;
-    double model_w = 1.0, model_h = 1.0, model_d = 1.0;
+    std::vector<ModelParamRow> model_params;
+    std::vector<std::unique_ptr<Listener>> model_param_listeners;
 
     int tool = 0;
     int gizmo = 1;
@@ -1256,14 +1254,14 @@ Rml::ElementFormControlInput* inputById(const char* id) {
     return static_cast<Rml::ElementFormControlInput*>(element);
 }
 
-void addListenerById(const char* id, Rml::EventId event_id, std::function<void(Rml::Event&)> callback) {
+void addListenerById(const char* id, Rml::EventId event_id, std::function<void(Rml::Event&)> callback, bool capture = false) {
     Rml::Element* element = byId(id);
     if (!element) {
         std::fprintf(stderr, "[editor-ui] missing element '%s'\n", id);
         return;
     }
     auto listener = std::make_unique<Listener>(std::move(callback));
-    element->AddEventListener(event_id, listener.get());
+    element->AddEventListener(event_id, listener.get(), capture);
     g_ui.listeners.push_back(std::move(listener));
 }
 
@@ -1342,6 +1340,48 @@ std::string kindClass(int kind) {
     case 9: return "box";
     default: return "prop";
     }
+}
+
+void commitModelParamById(const std::string& input_id) {
+    if (g_ui.syncing) return;
+    for (size_t index = 0; index < g_ui.model_params.size(); ++index) {
+        if (g_ui.model_params[index].input_id != input_id) continue;
+        auto* input = inputById(input_id.c_str());
+        if (!input) return;
+        pushCommand(SET_MODEL_PARAM, static_cast<int>(index), 0, 0, 0, 0, 0, 0, 0, 0, input->GetValue().c_str());
+        return;
+    }
+}
+
+void syncModelParamsToDocument() {
+    Rml::Element* container = byId("model-params");
+    if (!container) return;
+    std::string rml;
+    for (const ModelParamRow& param : g_ui.model_params) {
+        rml += "<div class=\"field-row\"><span class=\"field-label\">" + escapeRml(param.name) + "</span>";
+        rml += "<input id=\"" + param.input_id + "\" type=\"text\" class=\"field-input\" value=\"" + escapeRml(param.value) + "\"/></div>";
+    }
+    if (rml.empty()) rml = "<div class=\"muted\">No parameters</div>";
+    container->SetInnerRML(rml);
+    g_ui.model_param_listeners.clear();
+    for (const ModelParamRow& param : g_ui.model_params) {
+        Rml::Element* input = byId(param.input_id.c_str());
+        if (!input) continue;
+        const std::string input_id = param.input_id;
+        auto key_listener = std::make_unique<Listener>([input_id](Rml::Event& event) {
+            if (g_ui.syncing) return;
+            const int key = event.GetParameter<int>("key_identifier", 0);
+            if (key == Rml::Input::KI_RETURN || key == Rml::Input::KI_NUMPADENTER) commitModelParamById(input_id);
+        });
+        input->AddEventListener(Rml::EventId::Keydown, key_listener.get());
+        g_ui.model_param_listeners.push_back(std::move(key_listener));
+        auto blur_listener = std::make_unique<Listener>([input_id](Rml::Event&) {
+            commitModelParamById(input_id);
+        });
+        input->AddEventListener(Rml::EventId::Blur, blur_listener.get());
+        g_ui.model_param_listeners.push_back(std::move(blur_listener));
+    }
+    g_ui.dirty = true;
 }
 
 std::string formatNumber(double value, int decimals);
@@ -1555,13 +1595,11 @@ void syncDefinitionsToDocument() {
 double readInputNumber(const char* id, double fallback);
 
 void queueModelParamsFromFields() {
-    pushCommand(
-        SET_MODEL_PARAMS,
-        0,
-        0,
-        readInputNumber("inp-mw", 1.0),
-        readInputNumber("inp-mh", 1.0),
-        readInputNumber("inp-md", 1.0));
+    for (size_t index = 0; index < g_ui.model_params.size(); ++index) {
+        auto* input = inputById(g_ui.model_params[index].input_id.c_str());
+        if (!input) continue;
+        pushCommand(SET_MODEL_PARAM, static_cast<int>(index), 0, 0, 0, 0, 0, 0, 0, 0, input->GetValue().c_str());
+    }
 }
 
 void setInputValue(const char* id, const std::string& value) {
@@ -1727,9 +1765,7 @@ void applyModelToUi() {
     if (Rml::Element* element = byId("model-name")) element->SetInnerRML(escapeRml(g_ui.has_model ? ("Definition: " + g_ui.model_name) : ""));
     if (Rml::Element* element = byId("model-info")) element->SetInnerRML(escapeRml(g_ui.model_info));
     if (Rml::Element* element = byId("model-overrides")) element->SetInnerRML(escapeRml(g_ui.model_overrides));
-    setInputValue("inp-mw", formatNumber(g_ui.model_w));
-    setInputValue("inp-mh", formatNumber(g_ui.model_h));
-    setInputValue("inp-md", formatNumber(g_ui.model_d));
+    syncModelParamsToDocument();
 
     syncDefinitionsToDocument();
     syncNodesToDocument();
@@ -1865,9 +1901,6 @@ void bindListeners() {
     });
     for (const char* id : {"inp-x", "inp-y", "inp-z", "inp-yaw", "inp-sx", "inp-sy", "inp-sz"}) {
         addTextCommitListeners(id, []() { queueTransformFromFields(); });
-    }
-    for (const char* id : {"inp-mw", "inp-mh", "inp-md"}) {
-        addTextCommitListeners(id, []() { queueModelParamsFromFields(); });
     }
     addListenerById("inp-visible", Rml::EventId::Change, [](Rml::Event& event) {
         if (g_ui.syncing) return;
@@ -2260,13 +2293,33 @@ void loomis_ui_set_model(
     double width, double height, double depth,
     const char* info, int info_length,
     const char* overrides, int overrides_length) {
+    (void)width;
+    (void)height;
+    (void)depth;
     g_ui.has_model = has_model != 0;
     g_ui.model_name.assign(name ? name : "", name ? static_cast<size_t>(name_length) : 0);
-    g_ui.model_w = width;
-    g_ui.model_h = height;
-    g_ui.model_d = depth;
     g_ui.model_info.assign(info ? info : "", info ? static_cast<size_t>(info_length) : 0);
     g_ui.model_overrides.assign(overrides ? overrides : "", overrides ? static_cast<size_t>(overrides_length) : 0);
+}
+
+void loomis_ui_clear_model_params() {
+    g_ui.model_params.clear();
+}
+
+void loomis_ui_add_model_param(const char* name, int name_length, int kind, const char* value, int value_length) {
+    ModelParamRow row;
+    row.name.assign(name ? name : "", name ? static_cast<size_t>(name_length) : 0);
+    row.value.assign(value ? value : "", value ? static_cast<size_t>(value_length) : 0);
+    row.kind = kind;
+    if (row.name == "width") row.input_id = "inp-mw";
+    else if (row.name == "height") row.input_id = "inp-mh";
+    else if (row.name == "depth") row.input_id = "inp-md";
+    else row.input_id = "inp-mp-" + std::to_string(g_ui.model_params.size());
+    g_ui.model_params.push_back(std::move(row));
+}
+
+void loomis_ui_commit_model_params() {
+    syncModelParamsToDocument();
 }
 
 void loomis_ui_clear_scenes() {

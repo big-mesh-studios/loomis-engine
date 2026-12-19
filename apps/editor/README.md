@@ -27,8 +27,9 @@ facade on both native and browser targets.
 - **Project asset pipeline**: manifest `mesh` entries (`.obj`, `.stl`, `.3mf`, with `scale`/`fit`
   import options) upload into `RenderAssets` and register script mesh names; manifest `texture`
   entries load P6 PPM/P5 PGM images; manifest `model` entries load project-defined `.lmdef`
-  parametric generators (`param` declarations + generated node templates) alongside the built-in
-  `editor-box` definition.
+  parametric generators (`param` declarations + nested generated node templates with
+  `parent=<key>`, arithmetic expressions/functions for transforms/tint/layer/visibility, plus
+  `pitch`/`roll`) alongside the built-in `editor-box` definition.
 - **Desktop panel layout + virtualized lists**: draggable splitters resize the scene graph and
   side panel, the top-bar `Dock Left`/`Dock Right` button moves the side panel to either side of
   the viewport, and `Tools → Reset Panels` restores defaults. Scene, definition, and script lists
@@ -40,8 +41,10 @@ facade on both native and browser targets.
   - definition tree over code-registered definitions plus project `.lmdef` definitions (the demo
     ships `models/crate.lmdef` with `width`/`height`/`depth` and a generated lid);
   - selecting a `model_instance` node shows its definition, resolved scale/node/component
-    summary, parameter fields, and override state; parameters and tint/removed overrides are
-    edited as undoable model-document snapshots (`model_io` bytes in scene history).
+    summary, a generic parameter editor generated from any definition's `param` specs (width,
+    height, and depth keep their stable `inp-mw`/`inp-mh`/`inp-md` ids), and override state;
+    parameter edits and tint/removed overrides are undoable model-document snapshots (`model_io`
+    bytes in scene history).
 - **Retained RmlUi chrome** (`src/editor_ui.cpp`): scene graph, definition list, inspector,
   tools/gizmo/camera controls, reference panel, multi-scene File panel (open scene, new scene,
   save, save all), Scripts panel, and the viewport-first mobile Menu drawer. Widgets only queue
@@ -152,9 +155,9 @@ editor-only reference bitmap overlay, project/scene save + switching, play-in-ed
 module loading and state-preserving hot reload, script diagnostics/typings/external-IDE launch,
 and script + texture hot reload on both targets.
 
-Remaining polish deferred to a later phase: drag/drop docking polish beyond splitter resizing +
-left/right side docking, nested/advanced `.lmdef` generator features (nested parents, richer
-expressions, generic parameter inspector for arbitrary definitions). The browser editor is
-published to GitHub Pages by `.github/workflows/pages.yml` on pushes to main. A native Android
-editor target (GLES3 RHI + SDL3 Android packaging + touch/DPR/IME) is parked behind the
-world-geometry work.
+Phase 5.1 polish is complete for the desktop/browser editor flow: DPR, IME, clipboard,
+resizable/dockable panels, virtualized lists, fallback browser persistence, configurable external
+editor launch, nested/expression-capable `.lmdef` generators, and generic definition parameters
+are all implemented and covered by the smoke suites. The browser editor is published to GitHub
+Pages by `.github/workflows/pages.yml` on pushes to main. A native Android editor target (GLES3
+RHI + SDL3 Android packaging + touch/DPR/IME) is parked behind the Phase 6 world-geometry work.

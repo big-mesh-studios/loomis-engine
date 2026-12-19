@@ -871,6 +871,11 @@ export fn loomis_editor_debug_selected_yaw() f64 {
     return runtime.debugSelectedYaw();
 }
 
+export fn loomis_editor_debug_selected_model_param(index: i32) f64 {
+    if (!initialized) return 0;
+    return runtime.debugSelectedModelParam(index);
+}
+
 export fn loomis_editor_debug_selected_model_width() f64 {
     if (!initialized) return 0;
     return runtime.debugSelectedModelWidth();

@@ -147,6 +147,9 @@ extern fn loomis_ui_set_model(
     overrides: [*]const u8,
     overrides_len: c_int,
 ) void;
+extern fn loomis_ui_clear_model_params() void;
+extern fn loomis_ui_add_model_param(name: [*]const u8, name_len: c_int, kind: c_int, value: [*]const u8, value_len: c_int) void;
+extern fn loomis_ui_commit_model_params() void;
 extern fn loomis_ui_set_script_details(
     name: [*]const u8,
     name_len: c_int,
@@ -217,6 +220,7 @@ const CommandKind = enum(c_int) {
     import_project = 39,
     download_project = 40,
     copy_script_path = 41,
+    set_model_param = 42,
     _,
 };
 
@@ -1585,6 +1589,7 @@ pub const Runtime = struct {
             .open_script_ide => self.openSelectedScriptInIde(),
             .generate_typings => self.generateTypings(),
             .set_model_params => self.setSelectedModelParams(values),
+            .set_model_param => self.setSelectedModelParam(index, text),
             .override_model_tint => self.overrideSelectedModelTint(),
             .remove_model_generated => self.toggleSelectedModelRemoved(),
             .clear_model_overrides => self.clearSelectedModelOverrides(),
@@ -1691,17 +1696,27 @@ pub const Runtime = struct {
     }
 
     pub fn notifyWriteResult(self: *Runtime, path: []const u8, ok: bool) void {
-        if (std.mem.startsWith(u8, self.statusSlice(), "Prepared project ZIP download")) {
+        const current_status = self.statusSlice();
+        if (std.mem.startsWith(u8, current_status, "Prepared project ZIP download")) {
             self.ui_model_dirty = true;
             self.redraw_requested = true;
             return;
         }
         const mode = hostPersistenceMode();
         if (ok) {
-            if (mode == 2) {
-                self.setStatusFmt("Saved {s} to browser storage", .{path});
-            } else {
-                self.setStatusFmt("Saved {s} to project folder", .{path});
+            // Background writes should only replace a status that is still reporting the save;
+            // a newer user action (IDE launch, copy, download, etc.) keeps its status.
+            const still_saving = std.mem.startsWith(u8, current_status, "Saving ") or std.mem.startsWith(u8, current_status, "Generated typings");
+            if (still_saving) {
+                if (mode == 2) {
+                    if (std.mem.startsWith(u8, path, ".loomis/generated/")) {
+                        self.setStatusFmt("Generated typings saved to browser storage: {s}", .{path});
+                    } else {
+                        self.setStatusFmt("Saved {s} to browser storage", .{path});
+                    }
+                } else {
+                    self.setStatusFmt("Saved {s} to project folder", .{path});
+                }
             }
         } else if (mode == 2) {
             self.setStatusFmt("Browser storage save failed: {s}", .{path});
@@ -1979,6 +1994,52 @@ pub const Runtime = struct {
             self.preview_dirty = true;
             self.ui_model_dirty = true;
             self.setStatusFmt("Updated {s} parameters", .{context.definition.name});
+        }
+    }
+
+    fn setSelectedModelParam(self: *Runtime, index: i32, raw_text: []const u8) void {
+        const context = self.selectedModelContext() orelse {
+            self.setStatus("No model instance selected");
+            return;
+        };
+        if (index < 0 or @as(usize, @intCast(index)) >= context.definition.specs.len) return;
+        const spec = context.definition.specs[@intCast(index)];
+        const text = std.mem.trim(u8, raw_text, " \t\r\n");
+        if (text.len == 0) {
+            self.setStatusFmt("Parameter {s} cannot be empty", .{spec.name});
+            return;
+        }
+        const value: model.ParamValue = switch (spec.kind) {
+            .float => blk: {
+                const parsed = std.fmt.parseFloat(f64, text) catch {
+                    self.setStatusFmt("Invalid float for {s}: {s}", .{ spec.name, text });
+                    return;
+                };
+                if (!std.math.isFinite(parsed)) {
+                    self.setStatusFmt("Invalid float for {s}: {s}", .{ spec.name, text });
+                    return;
+                }
+                break :blk .{ .float = parsed };
+            },
+            .int => .{ .int = std.fmt.parseInt(i64, text, 10) catch {
+                self.setStatusFmt("Invalid int for {s}: {s}", .{ spec.name, text });
+                return;
+            } },
+            .boolean => blk: {
+                if (std.mem.eql(u8, text, "true") or std.mem.eql(u8, text, "1") or std.mem.eql(u8, text, "on")) break :blk .{ .boolean = true };
+                if (std.mem.eql(u8, text, "false") or std.mem.eql(u8, text, "0") or std.mem.eql(u8, text, "off")) break :blk .{ .boolean = false };
+                self.setStatusFmt("Invalid bool for {s}: {s}", .{ spec.name, text });
+                return;
+            },
+        };
+        const assignments = [_]model.ParamAssignment{.{ .name = spec.name, .value = value }};
+        if (self.state.setModelParams(context.instance_id, context.definition, &assignments, self.definitions) catch |err| {
+            self.setStatusFmt("model param edit failed: {s}", .{@errorName(err)});
+            return;
+        }) {
+            self.preview_dirty = true;
+            self.ui_model_dirty = true;
+            self.setStatusFmt("Updated {s}.{s}", .{ context.definition.name, spec.name });
         }
     }
 
@@ -2387,38 +2448,38 @@ pub const Runtime = struct {
         return @min(depth, 5);
     }
 
+    fn clearModelUi(self: *Runtime) void {
+        _ = self;
+        const empty = "";
+        loomis_ui_set_model(0, empty.ptr, 0, 1, 1, 1, empty.ptr, 0, empty.ptr, 0);
+        loomis_ui_clear_model_params();
+        loomis_ui_commit_model_params();
+    }
+
     fn syncModelUi(self: *Runtime) void {
         const node = self.state.selectedNode() orelse {
-            const empty = "";
-            loomis_ui_set_model(0, empty.ptr, 0, 1, 1, 1, empty.ptr, 0, empty.ptr, 0);
+            self.clearModelUi();
             return;
         };
         if (node.kind != .model_instance) {
-            const empty = "";
-            loomis_ui_set_model(0, empty.ptr, 0, 1, 1, 1, empty.ptr, 0, empty.ptr, 0);
+            self.clearModelUi();
             return;
         }
         const instance_id = node.model_instance orelse {
-            const empty = "";
-            loomis_ui_set_model(0, empty.ptr, 0, 1, 1, 1, empty.ptr, 0, empty.ptr, 0);
+            self.clearModelUi();
             return;
         };
         var definition_name: []const u8 = "";
-        var width: f64 = 1;
-        var height: f64 = 1;
-        var depth: f64 = 1;
-        for (self.state.document.models.instances.items) |*instance| {
+        var definition_opt: ?*const model.Definition = null;
+        var instance_index: ?usize = null;
+        for (self.state.document.models.instances.items, 0..) |*instance, index| {
             if (!instance.id.eql(instance_id)) continue;
             definition_name = instance.definition_name;
-            if (model.findDefinition(self.definitions, instance.definition_name)) |definition| {
-                for (definition.specs, 0..) |spec, index| {
-                    if (index >= instance.values.len) break;
-                    const value = instance.values[index].asFloat();
-                    if (std.mem.eql(u8, spec.name, "width")) width = value else if (std.mem.eql(u8, spec.name, "height")) height = value else if (std.mem.eql(u8, spec.name, "depth")) depth = value;
-                }
-            }
+            definition_opt = model.findDefinition(self.definitions, instance.definition_name);
+            instance_index = index;
             break;
         }
+
         var info_buffer: [256]u8 = undefined;
         var info: []const u8 = "Model document instance";
         var arena = std.heap.ArenaAllocator.init(self.allocator);
@@ -2447,14 +2508,42 @@ pub const Runtime = struct {
             1,
             definition_name.ptr,
             @intCast(definition_name.len),
-            width,
-            height,
-            depth,
+            1,
+            1,
+            1,
             info.ptr,
             @intCast(info.len),
             override_text.ptr,
             @intCast(override_text.len),
         );
+        loomis_ui_clear_model_params();
+        if (definition_opt) |definition| {
+            if (instance_index) |model_index| {
+                const instance = self.state.document.models.instances.items[model_index];
+                for (definition.specs, 0..) |spec, spec_index| {
+                    const value = if (spec_index < instance.values.len) instance.values[spec_index] else spec.default;
+                    var value_buffer: [64]u8 = undefined;
+                    const value_text = switch (value) {
+                        .float => |number| std.fmt.bufPrint(&value_buffer, "{d:.3}", .{number}) catch "0",
+                        .int => |number| std.fmt.bufPrint(&value_buffer, "{d}", .{number}) catch "0",
+                        .boolean => |flag| if (flag) "true" else "false",
+                    };
+                    const kind_value: c_int = switch (spec.kind) {
+                        .float => 0,
+                        .int => 1,
+                        .boolean => 2,
+                    };
+                    loomis_ui_add_model_param(
+                        spec.name.ptr,
+                        @intCast(spec.name.len),
+                        kind_value,
+                        value_text.ptr,
+                        @intCast(value_text.len),
+                    );
+                }
+            }
+        }
+        loomis_ui_commit_model_params();
     }
 
     fn syncUi(self: *Runtime) void {
@@ -3089,6 +3178,17 @@ pub const Runtime = struct {
     pub fn debugSelectedScaleX(self: *const Runtime) f64 {
         if (self.state.selectedNode()) |node| return node.transform.scale[0];
         return 1;
+    }
+
+    pub fn debugSelectedModelParam(self: *Runtime, index: i32) f64 {
+        const context = self.selectedModelContext() orelse return 0;
+        if (index < 0 or @as(usize, @intCast(index)) >= context.definition.specs.len) return 0;
+        for (self.state.document.models.instances.items) |instance| {
+            if (!instance.id.eql(context.instance_id)) continue;
+            if (@as(usize, @intCast(index)) < instance.values.len) return instance.values[@intCast(index)].asFloat();
+            return 0;
+        }
+        return 0;
     }
 
     pub fn debugSelectedModelWidth(self: *const Runtime) f64 {

@@ -409,6 +409,22 @@ async function connectPage(wsUrl) {
     current = await state();
     check(current.selectedModelOverrides === 0 && !current.selectedModelRemoved, "model overrides cleared");
 
+    // Generic parameter inspector for arbitrary .lmdef specs.
+    check((await rect("inp-mp-3")) !== null, "generic .lmdef parameter field shown");
+    await clickId("inp-mp-3");
+    await selectAllAndType("0.25");
+    await pressEnter();
+    current = await state();
+    const liftedParam = await cdp.evaluate("window.__loomisEditor.modelParam(3)");
+    check(
+      current.status.includes("Updated crate.lid_lift") && Math.abs(liftedParam - 0.25) < 0.001,
+      `arbitrary .lmdef parameter edit commits (${current.status}, ${liftedParam})`,
+    );
+    await clickId("btn-undo");
+    await sleep(100);
+    const restoredParam = await cdp.evaluate("window.__loomisEditor.modelParam(3)");
+    check(Math.abs(restoredParam) < 0.001, `undo restores arbitrary .lmdef parameter (${restoredParam})`);
+
     // Gizmo drags on Jelly Cube.
     await clickId("tab-tools");
     await clickId("gizmo-rotate-btn");
