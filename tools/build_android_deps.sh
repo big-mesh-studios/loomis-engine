@@ -66,7 +66,9 @@ cmake_common=(
 
 if [ ! -f "$freetype_prefix/lib/libfreetype.a" ]; then
   echo "Building FreeType $LOOMIS_FREETYPE_VERSION for $abi..."
-  git clone --depth 1 --branch "VER-$LOOMIS_FREETYPE_VERSION" https://github.com/freetype/freetype.git "$work/freetype" >/dev/null
+  # FreeType release tags use hyphens (VER-2-13-3), not dots.
+  freetype_tag="VER-${LOOMIS_FREETYPE_VERSION//./-}"
+  git clone --depth 1 --branch "$freetype_tag" https://github.com/freetype/freetype.git "$work/freetype" >/dev/null
   cmake -S "$work/freetype" -B "$work/freetype-build" "${cmake_common[@]}" \
     -DBUILD_SHARED_LIBS=OFF \
     -DFT_DISABLE_ZLIB=TRUE \
