@@ -103,7 +103,7 @@ pub fn build(b: *std.Build) void {
     const sandbox_web_step = b.step("sandbox-web", "Build the Phase 3 sandbox for the browser");
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(sandbox_web_exe.getEmittedBin(), .prefix, "sandbox-web/loomis_sandbox.wasm").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/web/index.html"), .prefix, "sandbox-web/index.html").step);
-    sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/web/host.js"), .prefix, "sandbox-web/host.js").step);
+    sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("platform/web/host.js"), .prefix, "sandbox-web/host.js").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(cooked_pack, .prefix, "sandbox-web/sandbox.pack").step);
 
     // Native host: SDL3 provides the window, GL context, and input events. Point
@@ -128,7 +128,8 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         });
         sdl_translate.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "include" }) });
-        native_module.addImport("sdl3", sdl_translate.createModule());
+        const sdl3_module = sdl_translate.createModule();
+        native_module.addImport("sdl3", sdl3_module);
 
         const native_exe = b.addExecutable(.{
             .name = "loomis_phase0_native",
@@ -145,7 +146,14 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         });
         sandbox_native_module.addImport("loomis", loomis);
-        sandbox_native_module.addImport("sdl3", sdl_translate.createModule());
+        sandbox_native_module.addImport("sdl3", sdl3_module);
+        const native_platform_module = b.createModule(.{
+            .root_source_file = b.path("platform/native.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        native_platform_module.addImport("sdl3", sdl3_module);
+        sandbox_native_module.addImport("native_platform", native_platform_module);
         sandbox_native_module.link_libc = true;
         sandbox_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
         sandbox_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));

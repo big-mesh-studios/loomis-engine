@@ -3,8 +3,9 @@
 const std = @import("std");
 const sdl = @import("sdl3");
 const runtime_mod = @import("runtime.zig");
-const native_gl = @import("native_gl.zig");
-const native_audio = @import("native_audio.zig");
+const native_platform = @import("native_platform");
+const native_gl = native_platform.gl;
+const native_audio = native_platform.audio;
 
 fn printSdlError(context: []const u8) void {
     std.debug.print("loomis: {s}: {s}\n", .{ context, std.mem.span(sdl.SDL_GetError()) });
