@@ -150,7 +150,7 @@ extern fn loomis_ui_set_model(
 extern fn loomis_ui_clear_model_params() void;
 extern fn loomis_ui_add_model_param(name: [*]const u8, name_len: c_int, kind: c_int, value: [*]const u8, value_len: c_int) void;
 extern fn loomis_ui_commit_model_params() void;
-extern fn loomis_ui_set_terrain(visible: c_int, amplitude: f64, frequency: f64, base_height: f64, seed: f64, view_radius: f64, chunk_size: f64) void;
+extern fn loomis_ui_set_terrain(visible: c_int, amplitude: f64, frequency: f64, base_height: f64, seed: f64, view_radius: f64, chunk_size: f64, edit_x: f64, edit_z: f64, edit_delta: f64) void;
 extern fn loomis_ui_set_voxel(
     visible: c_int,
     shape: f64,
@@ -162,6 +162,12 @@ extern fn loomis_ui_set_voxel(
     view_radius: f64,
     chunk_voxels: f64,
     greedy: f64,
+    edit_active: f64,
+    edit_x: f64,
+    edit_y: f64,
+    edit_z: f64,
+    edit_solid: f64,
+    edit_material: f64,
 ) void;
 extern fn loomis_ui_set_sdf(
     visible: c_int,
@@ -182,6 +188,14 @@ extern fn loomis_ui_set_sdf(
     sharp_edges: f64,
     base_secondary: f64,
     operand_secondary: f64,
+    edit_active: f64,
+    edit_op: f64,
+    edit_shape: f64,
+    edit_size: f64,
+    edit_secondary: f64,
+    edit_x: f64,
+    edit_y: f64,
+    edit_z: f64,
 ) void;
 extern fn loomis_ui_set_script_details(
     name: [*]const u8,
@@ -2187,6 +2201,9 @@ pub const Runtime = struct {
             .{ .name = "lod_coarse", .value = .{ .u64 = defaults.lod_coarse } },
             .{ .name = "segments", .value = .{ .u64 = defaults.segments } },
             .{ .name = "upload_budget", .value = .{ .u64 = defaults.upload_budget } },
+            .{ .name = "edit_x", .value = .{ .i64 = defaults.edit_x } },
+            .{ .name = "edit_z", .value = .{ .i64 = defaults.edit_z } },
+            .{ .name = "edit_delta", .value = .{ .f32 = defaults.edit_delta } },
         };
         var components = [_]model.GeneratedComponent{
             .{ .name = "render.Terrain3D", .fields = &fields },
@@ -2233,10 +2250,13 @@ pub const Runtime = struct {
             3 => "seed",
             4 => "view_radius",
             5 => "chunk_size",
+            6 => "edit_x",
+            7 => "edit_z",
+            8 => "edit_delta",
             else => return,
         };
         const value: ecs.Value = switch (field) {
-            0, 1, 2, 5 => blk: {
+            0, 1, 2, 5, 8 => blk: {
                 const parsed = std.fmt.parseFloat(f64, text) catch {
                     self.setStatusFmt("Invalid number for terrain.{s}: {s}", .{ field_name, text });
                     return;
@@ -2250,6 +2270,7 @@ pub const Runtime = struct {
                     1 => @floatCast(std.math.clamp(parsed, 0.0001, 2.0)),
                     2 => @floatCast(std.math.clamp(parsed, -256.0, 256.0)),
                     5 => @floatCast(std.math.clamp(parsed, 4.0, 256.0)),
+                    8 => @floatCast(std.math.clamp(parsed, -64.0, 64.0)),
                     else => 0,
                 };
                 break :blk .{ .f32 = clamped };
@@ -2268,6 +2289,13 @@ pub const Runtime = struct {
                 };
                 break :blk .{ .u64 = std.math.clamp(parsed, 0, 16) };
             },
+            6, 7 => blk: {
+                const parsed = std.fmt.parseInt(i64, text, 10) catch {
+                    self.setStatusFmt("Invalid integer for terrain.{s}: {s}", .{ field_name, text });
+                    return;
+                };
+                break :blk .{ .i64 = std.math.clamp(parsed, -100000, 100000) };
+            },
             else => return,
         };
         _ = self.state.setNodeField(node_id, "render.Terrain3D", field_name, value) catch |err| {
@@ -2282,7 +2310,7 @@ pub const Runtime = struct {
 
     fn syncTerrainUi(self: *Runtime) void {
         const node = self.state.selectedNode() orelse {
-            loomis_ui_set_terrain(0, 7.0, 0.032, 0.0, 1337.0, 4.0, 32.0);
+            loomis_ui_set_terrain(0, 7.0, 0.032, 0.0, 1337.0, 4.0, 32.0, 0.0, 0.0, 0.0);
             return;
         };
         var found = false;
@@ -2296,10 +2324,13 @@ pub const Runtime = struct {
             if (fieldNumber(component.fields, "base_height")) |value| params.base_height = @floatCast(value);
             if (fieldNumber(component.fields, "chunk_size")) |value| params.chunk_size = @floatCast(value);
             if (fieldNumber(component.fields, "view_radius")) |value| params.view_radius = @intFromFloat(@max(value, 0.0));
+            if (fieldNumber(component.fields, "edit_x")) |value| params.edit_x = @intFromFloat(value);
+            if (fieldNumber(component.fields, "edit_z")) |value| params.edit_z = @intFromFloat(value);
+            if (fieldNumber(component.fields, "edit_delta")) |value| params.edit_delta = @floatCast(value);
             break;
         }
         if (!found) {
-            loomis_ui_set_terrain(0, 7.0, 0.032, 0.0, 1337.0, 4.0, 32.0);
+            loomis_ui_set_terrain(0, 7.0, 0.032, 0.0, 1337.0, 4.0, 32.0, 0.0, 0.0, 0.0);
             return;
         }
         loomis_ui_set_terrain(
@@ -2310,6 +2341,9 @@ pub const Runtime = struct {
             @floatFromInt(params.seed),
             @floatFromInt(params.view_radius),
             params.chunk_size,
+            @floatFromInt(params.edit_x),
+            @floatFromInt(params.edit_z),
+            params.edit_delta,
         );
     }
 
@@ -2342,6 +2376,14 @@ pub const Runtime = struct {
             .{ .name = "lod_coarse", .value = .{ .u64 = defaults.lod_coarse } },
             .{ .name = "sharp_edges", .value = .{ .u64 = defaults.sharp_edges } },
             .{ .name = "upload_budget", .value = .{ .u64 = defaults.upload_budget } },
+            .{ .name = "edit_active", .value = .{ .u64 = defaults.edit_active } },
+            .{ .name = "edit_op", .value = .{ .u64 = defaults.edit_op } },
+            .{ .name = "edit_shape", .value = .{ .u64 = defaults.edit_shape } },
+            .{ .name = "edit_size", .value = .{ .f32 = defaults.edit_size } },
+            .{ .name = "edit_secondary", .value = .{ .f32 = defaults.edit_secondary } },
+            .{ .name = "edit_x", .value = .{ .f32 = defaults.edit_x } },
+            .{ .name = "edit_y", .value = .{ .f32 = defaults.edit_y } },
+            .{ .name = "edit_z", .value = .{ .f32 = defaults.edit_z } },
         };
         var components = [_]model.GeneratedComponent{
             .{ .name = "render.Sdf3D", .fields = &fields },
@@ -2399,10 +2441,18 @@ pub const Runtime = struct {
             14 => "sharp_edges",
             15 => "base_secondary",
             16 => "operand_secondary",
+            17 => "edit_active",
+            18 => "edit_op",
+            19 => "edit_shape",
+            20 => "edit_size",
+            21 => "edit_secondary",
+            22 => "edit_x",
+            23 => "edit_y",
+            24 => "edit_z",
             else => return,
         };
         const value: ecs.Value = switch (field) {
-            1, 2, 3, 4, 7, 8, 9, 10, 11, 15, 16 => blk: {
+            1, 2, 3, 4, 7, 8, 9, 10, 11, 15, 16, 20, 21, 22, 23, 24 => blk: {
                 const parsed = std.fmt.parseFloat(f64, text) catch {
                     self.setStatusFmt("Invalid number for sdf.{s}: {s}", .{ field_name, text });
                     return;
@@ -2414,7 +2464,8 @@ pub const Runtime = struct {
                 const clamped: f32 = switch (field) {
                     1, 7 => @floatCast(std.math.clamp(parsed, 0.1, 64.0)),
                     2, 3, 4, 8, 9, 10 => @floatCast(std.math.clamp(parsed, -512.0, 512.0)),
-                    15, 16 => @floatCast(std.math.clamp(parsed, 0.05, 64.0)),
+                    15, 16, 20, 21 => @floatCast(std.math.clamp(parsed, 0.05, 64.0)),
+                    22, 23, 24 => @floatCast(std.math.clamp(parsed, -512.0, 512.0)),
                     11 => @floatCast(std.math.clamp(parsed, 0.05, 4.0)),
                     else => 0,
                 };
@@ -2462,6 +2513,27 @@ pub const Runtime = struct {
                 };
                 break :blk .{ .u64 = if (parsed == 0) 0 else 1 };
             },
+            17 => blk: {
+                const parsed = std.fmt.parseInt(u64, text, 10) catch {
+                    self.setStatusFmt("Invalid integer for sdf.edit_active: {s}", .{text});
+                    return;
+                };
+                break :blk .{ .u64 = if (parsed == 0) 0 else 1 };
+            },
+            18 => blk: {
+                const parsed = std.fmt.parseInt(u64, text, 10) catch {
+                    self.setStatusFmt("Invalid integer for sdf.edit_op: {s}", .{text});
+                    return;
+                };
+                break :blk .{ .u64 = std.math.clamp(parsed, 0, 2) };
+            },
+            19 => blk: {
+                const parsed = std.fmt.parseInt(u64, text, 10) catch {
+                    self.setStatusFmt("Invalid integer for sdf.edit_shape: {s}", .{text});
+                    return;
+                };
+                break :blk .{ .u64 = std.math.clamp(parsed, 0, 4) };
+            },
             else => return,
         };
         _ = self.state.setNodeField(node_id, "render.Sdf3D", field_name, value) catch |err| {
@@ -2477,7 +2549,7 @@ pub const Runtime = struct {
     fn syncSdfUi(self: *Runtime) void {
         const defaults = comp.Sdf3D{};
         const node = self.state.selectedNode() orelse {
-            loomis_ui_set_sdf(0, 1, defaults.base_size, defaults.base_x, defaults.base_y, defaults.base_z, 0, defaults.operand_op, defaults.operand_size, defaults.operand_x, defaults.operand_y, defaults.operand_z, defaults.cell_size, defaults.view_radius, defaults.chunk_cells, defaults.sharp_edges, defaults.base_secondary, defaults.operand_secondary);
+            loomis_ui_set_sdf(0, 1, defaults.base_size, defaults.base_x, defaults.base_y, defaults.base_z, 0, defaults.operand_op, defaults.operand_size, defaults.operand_x, defaults.operand_y, defaults.operand_z, defaults.cell_size, defaults.view_radius, defaults.chunk_cells, defaults.sharp_edges, defaults.base_secondary, defaults.operand_secondary, defaults.edit_active, defaults.edit_op, defaults.edit_shape, defaults.edit_size, defaults.edit_secondary, defaults.edit_x, defaults.edit_y, defaults.edit_z);
             return;
         };
         var found = false;
@@ -2502,10 +2574,18 @@ pub const Runtime = struct {
             if (fieldNumber(component.fields, "view_radius")) |value| params.view_radius = @intFromFloat(@max(value, 0.0));
             if (fieldNumber(component.fields, "chunk_cells")) |value| params.chunk_cells = @intFromFloat(@max(value, 0.0));
             if (fieldNumber(component.fields, "sharp_edges")) |value| params.sharp_edges = if (value == 0.0) 0 else 1;
+            if (fieldNumber(component.fields, "edit_active")) |value| params.edit_active = if (value == 0.0) 0 else 1;
+            if (fieldNumber(component.fields, "edit_op")) |value| params.edit_op = @intFromFloat(@max(value, 0.0));
+            if (fieldNumber(component.fields, "edit_shape")) |value| params.edit_shape = @intFromFloat(@max(value, 0.0));
+            if (fieldNumber(component.fields, "edit_size")) |value| params.edit_size = @floatCast(value);
+            if (fieldNumber(component.fields, "edit_secondary")) |value| params.edit_secondary = @floatCast(value);
+            if (fieldNumber(component.fields, "edit_x")) |value| params.edit_x = @floatCast(value);
+            if (fieldNumber(component.fields, "edit_y")) |value| params.edit_y = @floatCast(value);
+            if (fieldNumber(component.fields, "edit_z")) |value| params.edit_z = @floatCast(value);
             break;
         }
         if (!found) {
-            loomis_ui_set_sdf(0, 1, defaults.base_size, defaults.base_x, defaults.base_y, defaults.base_z, 0, defaults.operand_op, defaults.operand_size, defaults.operand_x, defaults.operand_y, defaults.operand_z, defaults.cell_size, defaults.view_radius, defaults.chunk_cells, defaults.sharp_edges, defaults.base_secondary, defaults.operand_secondary);
+            loomis_ui_set_sdf(0, 1, defaults.base_size, defaults.base_x, defaults.base_y, defaults.base_z, 0, defaults.operand_op, defaults.operand_size, defaults.operand_x, defaults.operand_y, defaults.operand_z, defaults.cell_size, defaults.view_radius, defaults.chunk_cells, defaults.sharp_edges, defaults.base_secondary, defaults.operand_secondary, defaults.edit_active, defaults.edit_op, defaults.edit_shape, defaults.edit_size, defaults.edit_secondary, defaults.edit_x, defaults.edit_y, defaults.edit_z);
             return;
         }
         loomis_ui_set_sdf(
@@ -2527,6 +2607,14 @@ pub const Runtime = struct {
             @floatFromInt(params.sharp_edges),
             params.base_secondary,
             params.operand_secondary,
+            @floatFromInt(params.edit_active),
+            @floatFromInt(params.edit_op),
+            @floatFromInt(params.edit_shape),
+            params.edit_size,
+            params.edit_secondary,
+            params.edit_x,
+            params.edit_y,
+            params.edit_z,
         );
     }
 
@@ -2551,6 +2639,12 @@ pub const Runtime = struct {
             .{ .name = "lod_coarse", .value = .{ .u64 = defaults.lod_coarse } },
             .{ .name = "greedy", .value = .{ .u64 = defaults.greedy } },
             .{ .name = "upload_budget", .value = .{ .u64 = defaults.upload_budget } },
+            .{ .name = "edit_active", .value = .{ .u64 = defaults.edit_active } },
+            .{ .name = "edit_x", .value = .{ .i64 = defaults.edit_x } },
+            .{ .name = "edit_y", .value = .{ .i64 = defaults.edit_y } },
+            .{ .name = "edit_z", .value = .{ .i64 = defaults.edit_z } },
+            .{ .name = "edit_solid", .value = .{ .u64 = defaults.edit_solid } },
+            .{ .name = "edit_material", .value = .{ .u64 = defaults.edit_material } },
         };
         var components = [_]model.GeneratedComponent{
             .{ .name = "render.Voxel3D", .fields = &fields },
@@ -2600,6 +2694,12 @@ pub const Runtime = struct {
             6 => "chunk_voxels",
             7 => "view_radius",
             8 => "greedy",
+            9 => "edit_active",
+            10 => "edit_x",
+            11 => "edit_y",
+            12 => "edit_z",
+            13 => "edit_solid",
+            14 => "edit_material",
             else => return,
         };
         const value: ecs.Value = switch (field) {
@@ -2620,7 +2720,7 @@ pub const Runtime = struct {
                 };
                 break :blk .{ .f32 = clamped };
             },
-            0, 6, 7, 8 => blk: {
+            0, 6, 7, 8, 9, 13, 14 => blk: {
                 const parsed = std.fmt.parseInt(u64, text, 10) catch {
                     self.setStatusFmt("Invalid integer for voxel.{s}: {s}", .{ field_name, text });
                     return;
@@ -2630,9 +2730,19 @@ pub const Runtime = struct {
                     6 => std.math.clamp(parsed, 4, 32),
                     7 => std.math.clamp(parsed, 0, 8),
                     8 => if (parsed == 0) 0 else 1,
+                    9 => if (parsed == 0) 0 else 1,
+                    13 => if (parsed == 0) 0 else 1,
+                    14 => std.math.clamp(parsed, 0, 65535),
                     else => parsed,
                 };
                 break :blk .{ .u64 = clamped };
+            },
+            10, 11, 12 => blk: {
+                const parsed = std.fmt.parseInt(i64, text, 10) catch {
+                    self.setStatusFmt("Invalid integer for voxel.{s}: {s}", .{ field_name, text });
+                    return;
+                };
+                break :blk .{ .i64 = std.math.clamp(parsed, -4096, 4096) };
             },
             else => return,
         };
@@ -2649,7 +2759,7 @@ pub const Runtime = struct {
     fn syncVoxelUi(self: *Runtime) void {
         const defaults = comp.Voxel3D{};
         const node = self.state.selectedNode() orelse {
-            loomis_ui_set_voxel(0, 1, defaults.size, defaults.center_x, defaults.center_y, defaults.center_z, defaults.voxel_size, defaults.view_radius, defaults.chunk_voxels, defaults.greedy);
+            loomis_ui_set_voxel(0, 1, defaults.size, defaults.center_x, defaults.center_y, defaults.center_z, defaults.voxel_size, defaults.view_radius, defaults.chunk_voxels, defaults.greedy, defaults.edit_active, defaults.edit_x, defaults.edit_y, defaults.edit_z, defaults.edit_solid, defaults.edit_material);
             return;
         };
         var found = false;
@@ -2666,10 +2776,16 @@ pub const Runtime = struct {
             if (fieldNumber(component.fields, "chunk_voxels")) |value| params.chunk_voxels = @intFromFloat(@max(value, 0.0));
             if (fieldNumber(component.fields, "view_radius")) |value| params.view_radius = @intFromFloat(@max(value, 0.0));
             if (fieldNumber(component.fields, "greedy")) |value| params.greedy = if (value == 0.0) 0 else 1;
+            if (fieldNumber(component.fields, "edit_active")) |value| params.edit_active = if (value == 0.0) 0 else 1;
+            if (fieldNumber(component.fields, "edit_x")) |value| params.edit_x = @intFromFloat(value);
+            if (fieldNumber(component.fields, "edit_y")) |value| params.edit_y = @intFromFloat(value);
+            if (fieldNumber(component.fields, "edit_z")) |value| params.edit_z = @intFromFloat(value);
+            if (fieldNumber(component.fields, "edit_solid")) |value| params.edit_solid = if (value == 0.0) 0 else 1;
+            if (fieldNumber(component.fields, "edit_material")) |value| params.edit_material = @intFromFloat(@max(value, 0.0));
             break;
         }
         if (!found) {
-            loomis_ui_set_voxel(0, 1, defaults.size, defaults.center_x, defaults.center_y, defaults.center_z, defaults.voxel_size, defaults.view_radius, defaults.chunk_voxels, defaults.greedy);
+            loomis_ui_set_voxel(0, 1, defaults.size, defaults.center_x, defaults.center_y, defaults.center_z, defaults.voxel_size, defaults.view_radius, defaults.chunk_voxels, defaults.greedy, defaults.edit_active, defaults.edit_x, defaults.edit_y, defaults.edit_z, defaults.edit_solid, defaults.edit_material);
             return;
         }
         loomis_ui_set_voxel(
@@ -2683,6 +2799,12 @@ pub const Runtime = struct {
             @floatFromInt(params.view_radius),
             @floatFromInt(params.chunk_voxels),
             @floatFromInt(params.greedy),
+            @floatFromInt(params.edit_active),
+            @floatFromInt(params.edit_x),
+            @floatFromInt(params.edit_y),
+            @floatFromInt(params.edit_z),
+            @floatFromInt(params.edit_solid),
+            @floatFromInt(params.edit_material),
         );
     }
 

@@ -136,6 +136,9 @@ pub const Terrain3D = extern struct {
     lod_coarse: u32 = 3,
     segments: u32 = 16,
     upload_budget: u32 = 2,
+    edit_x: i32 = 0,
+    edit_z: i32 = 0,
+    edit_delta: f32 = 0.0,
 };
 
 /// Optional chunked signed-distance-field solid component. Like terrain, geometry only exists
@@ -162,6 +165,14 @@ pub const Sdf3D = extern struct {
     lod_coarse: u32 = 2,
     sharp_edges: u32 = 1,
     upload_budget: u32 = 2,
+    edit_active: u32 = 0,
+    edit_op: u32 = 0,
+    edit_shape: u32 = 0,
+    edit_size: f32 = 0.8,
+    edit_secondary: f32 = 0.35,
+    edit_x: f32 = -1.2,
+    edit_y: f32 = 2.0,
+    edit_z: f32 = -1.2,
 };
 
 /// Optional chunked voxel volume component. Geometry only exists when this component is
@@ -179,6 +190,12 @@ pub const Voxel3D = extern struct {
     lod_coarse: u32 = 4,
     greedy: u32 = 1,
     upload_budget: u32 = 2,
+    edit_active: u32 = 0,
+    edit_x: i32 = 0,
+    edit_y: i32 = 0,
+    edit_z: i32 = 0,
+    edit_solid: u32 = 1,
+    edit_material: u32 = 0,
 };
 
 test "3d model matrix composes translation, rotation, and scale" {

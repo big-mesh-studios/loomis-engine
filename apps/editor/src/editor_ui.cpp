@@ -781,7 +781,18 @@ body.mobile .bar { margin-bottom: 16dp; }
               <span class="field-label">Chunk</span>
               <input id="inp-terrain-chunk" type="text" class="field-input" value="32"/>
             </div>
-            <div class="muted">Chunked heightfield with full / coarse / far LOD rings; edits rebuild resident chunks with undo.</div>
+            <div class="field-row">
+              <span class="field-label">Edit X / Z</span>
+              <div class="vec-row">
+                <div class="vec-cell"><input id="inp-terrain-edit-x" type="text" class="field-input" value="0"/></div>
+                <div class="vec-cell"><input id="inp-terrain-edit-z" type="text" class="field-input" value="0"/></div>
+              </div>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Edit Delta</span>
+              <input id="inp-terrain-edit-delta" type="text" class="field-input" value="0.00"/>
+            </div>
+            <div class="muted">Chunked heightfield with full / coarse / far LOD rings and anchored height edits; changes rebuild resident chunks with undo.</div>
           </div>
           <div id="pane-sdf" class="bar hidden">
             <span class="bar-label">SDF COMPONENT</span>
@@ -845,7 +856,30 @@ body.mobile .bar { margin-bottom: 16dp; }
               <span class="field-label">Sharp Edges</span>
               <input id="inp-sdf-sharp" type="text" class="field-input" value="1"/>
             </div>
-            <div class="muted">Chunked signed-distance solid with Surface Nets, CSG operand, distance LODs, QEF sharp edges, and budgeted streaming.</div>
+            <div class="field-row">
+              <span class="field-label">Edit Active / Op</span>
+              <div class="vec-row">
+                <div class="vec-cell"><input id="inp-sdf-edit-active" type="text" class="field-input" value="0"/></div>
+                <div class="vec-cell"><input id="inp-sdf-edit-op" type="text" class="field-input" value="0"/></div>
+                <div class="vec-cell"><input id="inp-sdf-edit-shape" type="text" class="field-input" value="0"/></div>
+              </div>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Edit Size / Sec</span>
+              <div class="vec-row">
+                <div class="vec-cell"><input id="inp-sdf-edit-size" type="text" class="field-input" value="0.80"/></div>
+                <div class="vec-cell"><input id="inp-sdf-edit-secondary" type="text" class="field-input" value="0.35"/></div>
+              </div>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Edit X / Y / Z</span>
+              <div class="vec-row">
+                <div class="vec-cell"><input id="inp-sdf-edit-x" type="text" class="field-input" value="-1.20"/></div>
+                <div class="vec-cell"><input id="inp-sdf-edit-y" type="text" class="field-input" value="2.00"/></div>
+                <div class="vec-cell"><input id="inp-sdf-edit-z" type="text" class="field-input" value="-1.20"/></div>
+              </div>
+            </div>
+            <div class="muted">Chunked signed-distance solid with Surface Nets, CSG operands/edits, distance LODs, QEF sharp edges, and budgeted streaming.</div>
           </div>
           <div id="pane-voxel" class="bar hidden">
             <span class="bar-label">VOXEL COMPONENT</span>
@@ -881,7 +915,23 @@ body.mobile .bar { margin-bottom: 16dp; }
               <span class="field-label">Greedy (0/1)</span>
               <input id="inp-voxel-greedy" type="text" class="field-input" value="1"/>
             </div>
-            <div class="muted">Chunked voxel volume with greedy face merging, padding-ring face culling, distance LODs, and budgeted streaming.</div>
+            <div class="field-row">
+              <span class="field-label">Edit Active / Solid</span>
+              <div class="vec-row">
+                <div class="vec-cell"><input id="inp-voxel-edit-active" type="text" class="field-input" value="0"/></div>
+                <div class="vec-cell"><input id="inp-voxel-edit-solid" type="text" class="field-input" value="1"/></div>
+                <div class="vec-cell"><input id="inp-voxel-edit-material" type="text" class="field-input" value="0"/></div>
+              </div>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Edit X / Y / Z</span>
+              <div class="vec-row">
+                <div class="vec-cell"><input id="inp-voxel-edit-x" type="text" class="field-input" value="0"/></div>
+                <div class="vec-cell"><input id="inp-voxel-edit-y" type="text" class="field-input" value="0"/></div>
+                <div class="vec-cell"><input id="inp-voxel-edit-z" type="text" class="field-input" value="0"/></div>
+              </div>
+            </div>
+            <div class="muted">Chunked voxel volume with greedy face merging, padding-ring face culling, anchored voxel edits, distance LODs, and budgeted streaming.</div>
           </div>
           <div class="bar">
             <span class="bar-label">TRANSFORM</span>
@@ -1195,6 +1245,9 @@ struct UiState {
     double terrain_seed = 1337.0;
     double terrain_view_radius = 4.0;
     double terrain_chunk_size = 32.0;
+    double terrain_edit_x = 0.0;
+    double terrain_edit_z = 0.0;
+    double terrain_edit_delta = 0.0;
     bool has_sdf = false;
     double sdf_base_shape = 1.0;
     double sdf_base_size = 2.0;
@@ -1213,6 +1266,14 @@ struct UiState {
     double sdf_chunk_cells = 16.0;
     double sdf_view_radius = 3.0;
     double sdf_sharp_edges = 1.0;
+    double sdf_edit_active = 0.0;
+    double sdf_edit_op = 0.0;
+    double sdf_edit_shape = 0.0;
+    double sdf_edit_size = 0.8;
+    double sdf_edit_secondary = 0.35;
+    double sdf_edit_x = -1.2;
+    double sdf_edit_y = 2.0;
+    double sdf_edit_z = -1.2;
     bool has_voxel = false;
     double voxel_shape = 1.0;
     double voxel_size = 2.0;
@@ -1223,6 +1284,12 @@ struct UiState {
     double voxel_chunk_voxels = 8.0;
     double voxel_view_radius = 4.0;
     double voxel_greedy = 1.0;
+    double voxel_edit_active = 0.0;
+    double voxel_edit_x = 0.0;
+    double voxel_edit_y = 0.0;
+    double voxel_edit_z = 0.0;
+    double voxel_edit_solid = 1.0;
+    double voxel_edit_material = 0.0;
 
     std::vector<DefinitionRow> definitions;
     bool has_model = false;
@@ -1951,6 +2018,9 @@ void applyModelToUi() {
     setInputValue("inp-terrain-seed", formatNumber(g_ui.terrain_seed, 0));
     setInputValue("inp-terrain-radius", formatNumber(g_ui.terrain_view_radius, 0));
     setInputValue("inp-terrain-chunk", formatNumber(g_ui.terrain_chunk_size, 1));
+    setInputValue("inp-terrain-edit-x", formatNumber(g_ui.terrain_edit_x, 0));
+    setInputValue("inp-terrain-edit-z", formatNumber(g_ui.terrain_edit_z, 0));
+    setInputValue("inp-terrain-edit-delta", formatNumber(g_ui.terrain_edit_delta, 2));
     if (Rml::Element* pane = byId("pane-sdf")) pane->SetClass("hidden", !g_ui.has_sdf);
     setInputValue("inp-sdf-base-shape", formatNumber(g_ui.sdf_base_shape, 0));
     setInputValue("inp-sdf-base-size", formatNumber(g_ui.sdf_base_size, 2));
@@ -1969,6 +2039,14 @@ void applyModelToUi() {
     setInputValue("inp-sdf-chunk-cells", formatNumber(g_ui.sdf_chunk_cells, 0));
     setInputValue("inp-sdf-radius", formatNumber(g_ui.sdf_view_radius, 0));
     setInputValue("inp-sdf-sharp", formatNumber(g_ui.sdf_sharp_edges, 0));
+    setInputValue("inp-sdf-edit-active", formatNumber(g_ui.sdf_edit_active, 0));
+    setInputValue("inp-sdf-edit-op", formatNumber(g_ui.sdf_edit_op, 0));
+    setInputValue("inp-sdf-edit-shape", formatNumber(g_ui.sdf_edit_shape, 0));
+    setInputValue("inp-sdf-edit-size", formatNumber(g_ui.sdf_edit_size, 2));
+    setInputValue("inp-sdf-edit-secondary", formatNumber(g_ui.sdf_edit_secondary, 2));
+    setInputValue("inp-sdf-edit-x", formatNumber(g_ui.sdf_edit_x, 2));
+    setInputValue("inp-sdf-edit-y", formatNumber(g_ui.sdf_edit_y, 2));
+    setInputValue("inp-sdf-edit-z", formatNumber(g_ui.sdf_edit_z, 2));
     if (Rml::Element* pane = byId("pane-voxel")) pane->SetClass("hidden", !g_ui.has_voxel);
     setInputValue("inp-voxel-shape", formatNumber(g_ui.voxel_shape, 0));
     setInputValue("inp-voxel-size", formatNumber(g_ui.voxel_size, 2));
@@ -1979,6 +2057,12 @@ void applyModelToUi() {
     setInputValue("inp-voxel-chunk-voxels", formatNumber(g_ui.voxel_chunk_voxels, 0));
     setInputValue("inp-voxel-radius", formatNumber(g_ui.voxel_view_radius, 0));
     setInputValue("inp-voxel-greedy", formatNumber(g_ui.voxel_greedy, 0));
+    setInputValue("inp-voxel-edit-active", formatNumber(g_ui.voxel_edit_active, 0));
+    setInputValue("inp-voxel-edit-x", formatNumber(g_ui.voxel_edit_x, 0));
+    setInputValue("inp-voxel-edit-y", formatNumber(g_ui.voxel_edit_y, 0));
+    setInputValue("inp-voxel-edit-z", formatNumber(g_ui.voxel_edit_z, 0));
+    setInputValue("inp-voxel-edit-solid", formatNumber(g_ui.voxel_edit_solid, 0));
+    setInputValue("inp-voxel-edit-material", formatNumber(g_ui.voxel_edit_material, 0));
     if (Rml::Element* element = byId("model-name")) element->SetInnerRML(escapeRml(g_ui.has_model ? ("Definition: " + g_ui.model_name) : ""));
     if (Rml::Element* element = byId("model-info")) element->SetInnerRML(escapeRml(g_ui.model_info));
     if (Rml::Element* element = byId("model-overrides")) element->SetInnerRML(escapeRml(g_ui.model_overrides));
@@ -2129,6 +2213,9 @@ void bindListeners() {
              {"inp-terrain-seed", 3},
              {"inp-terrain-radius", 4},
              {"inp-terrain-chunk", 5},
+             {"inp-terrain-edit-x", 6},
+             {"inp-terrain-edit-z", 7},
+             {"inp-terrain-edit-delta", 8},
          }) {
         const char* id = entry.first;
         const int field = entry.second;
@@ -2155,6 +2242,14 @@ void bindListeners() {
              {"inp-sdf-chunk-cells", 13},
              {"inp-sdf-sharp", 14},
              {"inp-sdf-operand-secondary", 16},
+             {"inp-sdf-edit-active", 17},
+             {"inp-sdf-edit-op", 18},
+             {"inp-sdf-edit-shape", 19},
+             {"inp-sdf-edit-size", 20},
+             {"inp-sdf-edit-secondary", 21},
+             {"inp-sdf-edit-x", 22},
+             {"inp-sdf-edit-y", 23},
+             {"inp-sdf-edit-z", 24},
          }) {
         const char* id = entry.first;
         const int field = entry.second;
@@ -2173,6 +2268,12 @@ void bindListeners() {
              {"inp-voxel-chunk-voxels", 6},
              {"inp-voxel-radius", 7},
              {"inp-voxel-greedy", 8},
+             {"inp-voxel-edit-active", 9},
+             {"inp-voxel-edit-x", 10},
+             {"inp-voxel-edit-y", 11},
+             {"inp-voxel-edit-z", 12},
+             {"inp-voxel-edit-solid", 13},
+             {"inp-voxel-edit-material", 14},
          }) {
         const char* id = entry.first;
         const int field = entry.second;
@@ -2652,7 +2753,7 @@ void loomis_ui_set_script_details(
     applyModelToUi();
 }
 
-void loomis_ui_set_terrain(int visible, double amplitude, double frequency, double base_height, double seed, double view_radius, double chunk_size) {
+void loomis_ui_set_terrain(int visible, double amplitude, double frequency, double base_height, double seed, double view_radius, double chunk_size, double edit_x, double edit_z, double edit_delta) {
     g_ui.has_terrain = visible != 0;
     g_ui.terrain_amplitude = amplitude;
     g_ui.terrain_frequency = frequency;
@@ -2660,6 +2761,9 @@ void loomis_ui_set_terrain(int visible, double amplitude, double frequency, doub
     g_ui.terrain_seed = seed;
     g_ui.terrain_view_radius = view_radius;
     g_ui.terrain_chunk_size = chunk_size;
+    g_ui.terrain_edit_x = edit_x;
+    g_ui.terrain_edit_z = edit_z;
+    g_ui.terrain_edit_delta = edit_delta;
 }
 
 void loomis_ui_set_sdf(
@@ -2668,7 +2772,9 @@ void loomis_ui_set_sdf(
     double operand_shape, double operand_op, double operand_size,
     double operand_x, double operand_y, double operand_z,
     double cell_size, double view_radius, double chunk_cells, double sharp_edges,
-    double base_secondary, double operand_secondary) {
+    double base_secondary, double operand_secondary,
+    double edit_active, double edit_op, double edit_shape, double edit_size,
+    double edit_secondary, double edit_x, double edit_y, double edit_z) {
     g_ui.has_sdf = visible != 0;
     g_ui.sdf_base_shape = base_shape;
     g_ui.sdf_base_size = base_size;
@@ -2687,11 +2793,20 @@ void loomis_ui_set_sdf(
     g_ui.sdf_view_radius = view_radius;
     g_ui.sdf_chunk_cells = chunk_cells;
     g_ui.sdf_sharp_edges = sharp_edges;
+    g_ui.sdf_edit_active = edit_active;
+    g_ui.sdf_edit_op = edit_op;
+    g_ui.sdf_edit_shape = edit_shape;
+    g_ui.sdf_edit_size = edit_size;
+    g_ui.sdf_edit_secondary = edit_secondary;
+    g_ui.sdf_edit_x = edit_x;
+    g_ui.sdf_edit_y = edit_y;
+    g_ui.sdf_edit_z = edit_z;
 }
 
 void loomis_ui_set_voxel(
     int visible, double shape, double size, double cx, double cy, double cz,
-    double voxel_size, double view_radius, double chunk_voxels, double greedy) {
+    double voxel_size, double view_radius, double chunk_voxels, double greedy,
+    double edit_active, double edit_x, double edit_y, double edit_z, double edit_solid, double edit_material) {
     g_ui.has_voxel = visible != 0;
     g_ui.voxel_shape = shape;
     g_ui.voxel_size = size;
@@ -2702,6 +2817,12 @@ void loomis_ui_set_voxel(
     g_ui.voxel_view_radius = view_radius;
     g_ui.voxel_chunk_voxels = chunk_voxels;
     g_ui.voxel_greedy = greedy;
+    g_ui.voxel_edit_active = edit_active;
+    g_ui.voxel_edit_x = edit_x;
+    g_ui.voxel_edit_y = edit_y;
+    g_ui.voxel_edit_z = edit_z;
+    g_ui.voxel_edit_solid = edit_solid;
+    g_ui.voxel_edit_material = edit_material;
 }
 
 void loomis_ui_set_selection(

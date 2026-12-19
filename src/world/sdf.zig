@@ -11,6 +11,7 @@ const edits_mod = @import("../edits.zig");
 const surface_nets = @import("surface_nets.zig");
 const types = @import("../render/types.zig");
 const mesh_data = @import("../render/mesh.zig");
+const jobs = @import("jobs.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -349,6 +350,7 @@ pub const ReadyMesh = struct {
     lod: u8,
     generation: u32,
     mesh: ChunkMesh,
+    allocator: Allocator,
 };
 
 const Slot = struct {
@@ -358,6 +360,7 @@ const Slot = struct {
     ready_mesh: ?ChunkMesh = null,
     completed_lod: ?u8 = null,
     completed_generation: u32 = 0,
+    in_flight_generation: u32 = 0,
 };
 
 const Job = struct {
@@ -365,6 +368,36 @@ const Job = struct {
     lod: u8,
     generation: u32,
 };
+
+const WorkerTask = struct {
+    coord: ChunkCoord,
+    lod: u8,
+    generation: u32,
+    params: Params,
+    focus: ChunkCoord,
+};
+
+const WorkerResult = struct {
+    coord: ChunkCoord,
+    lod: u8,
+    generation: u32,
+    mesh: ?ChunkMesh = null,
+};
+
+fn runWorkerTask(task: WorkerTask) WorkerResult {
+    const field = Field.init(task.params);
+    const mesh = buildChunkMeshWithSeams(std.heap.page_allocator, &field, task.coord, task.lod, task.focus) catch return .{
+        .coord = task.coord,
+        .lod = task.lod,
+        .generation = task.generation,
+    };
+    return .{
+        .coord = task.coord,
+        .lod = task.lod,
+        .generation = task.generation,
+        .mesh = mesh,
+    };
+}
 
 pub const StreamStats = struct {
     resident: u32 = 0,
@@ -379,12 +412,15 @@ pub const StreamStats = struct {
 
 pub const SdfStream = struct {
     allocator: Allocator,
+    mesh_allocator: Allocator,
     params: Params,
     field: Field,
     focus: ChunkCoord = .{ .x = 0, .y = 0, .z = 0 },
     slots: std.AutoHashMapUnmanaged(u64, Slot) = .empty,
     queue: ArrayList(Job) = .empty,
     scratch_keys: ArrayList(u64) = .empty,
+    pending_results: ArrayList(WorkerResult) = .empty,
+    pool: ?*jobs.ThreadPool(WorkerTask, WorkerResult) = null,
     stats: StreamStats = .{},
     has_focus: bool = false,
     window_dirty: bool = true,
@@ -392,15 +428,46 @@ pub const SdfStream = struct {
     pub fn init(allocator: Allocator, params: Params) SdfStream {
         return .{
             .allocator = allocator,
+            .mesh_allocator = allocator,
             .params = params,
             .field = Field.init(params),
         };
     }
 
+    pub fn initThreaded(allocator: Allocator, params: Params, worker_count: u32) !SdfStream {
+        var stream = init(allocator, params);
+        if (comptime jobs.worker_threads_supported) {
+            if (worker_count > 0) {
+                const pool = try jobs.ThreadPool(WorkerTask, WorkerResult).init(std.heap.page_allocator, runWorkerTask, worker_count);
+                stream.pool = pool;
+                stream.mesh_allocator = std.heap.page_allocator;
+            }
+        }
+        return stream;
+    }
+
+    pub fn initPreferred(allocator: Allocator, params: Params) SdfStream {
+        if (comptime jobs.worker_threads_supported) {
+            if (initThreaded(allocator, params, 2)) |stream| return stream else |_| {}
+        }
+        return init(allocator, params);
+    }
+
     pub fn deinit(self: *SdfStream) void {
+        if (self.pool) |pool| {
+            pool.shutdownAndJoin();
+            self.pending_results.clearRetainingCapacity();
+            pool.takeCompleted(self.allocator, &self.pending_results);
+            for (self.pending_results.items) |*result| {
+                if (result.mesh) |*mesh| mesh.deinit(self.mesh_allocator);
+            }
+            self.pending_results.deinit(self.allocator);
+            pool.deinit();
+            self.pool = null;
+        }
         var iterator = self.slots.valueIterator();
         while (iterator.next()) |slot| {
-            if (slot.ready_mesh) |*mesh| mesh.deinit(self.allocator);
+            if (slot.ready_mesh) |*mesh| mesh.deinit(self.mesh_allocator);
         }
         self.slots.deinit(self.allocator);
         self.queue.deinit(self.allocator);
@@ -418,13 +485,14 @@ pub const SdfStream = struct {
         var iterator = self.slots.valueIterator();
         while (iterator.next()) |slot| {
             if (slot.ready_mesh) |*mesh| {
-                mesh.deinit(self.allocator);
+                mesh.deinit(self.mesh_allocator);
                 slot.ready_mesh = null;
             }
             slot.generation +%= 1;
             if (slot.generation == 0) slot.generation = 1;
             slot.completed_lod = null;
             slot.completed_generation = 0;
+            slot.in_flight_generation = 0;
             if (self.has_focus) slot.target_lod = lodAt(slot.coord, self.focus, self.params);
         }
         self.enqueueMissing();
@@ -449,7 +517,7 @@ pub const SdfStream = struct {
         for (self.scratch_keys.items) |key| {
             if (self.slots.fetchRemove(key)) |removed| {
                 var slot = removed.value;
-                if (slot.ready_mesh) |*mesh| mesh.deinit(self.allocator);
+                if (slot.ready_mesh) |*mesh| mesh.deinit(self.mesh_allocator);
                 self.stats.evicted += 1;
             }
         }
@@ -467,7 +535,7 @@ pub const SdfStream = struct {
                     if (self.slots.getPtr(key)) |slot| {
                         if (slot.target_lod != wanted_lod) {
                             if (slot.ready_mesh) |*mesh| {
-                                mesh.deinit(self.allocator);
+                                mesh.deinit(self.mesh_allocator);
                                 slot.ready_mesh = null;
                             }
                             slot.generation +%= 1;
@@ -475,9 +543,10 @@ pub const SdfStream = struct {
                             slot.target_lod = wanted_lod;
                             slot.completed_lod = null;
                             slot.completed_generation = 0;
+                            slot.in_flight_generation = 0;
                             self.queue.append(self.allocator, .{ .coord = coord, .lod = wanted_lod, .generation = slot.generation }) catch {};
                         } else if (slot.completed_generation != slot.generation or slot.completed_lod == null) {
-                            if (!self.isQueued(coord, slot.generation)) {
+                            if (slot.in_flight_generation != slot.generation and !self.isQueued(coord, slot.generation)) {
                                 self.queue.append(self.allocator, .{ .coord = coord, .lod = wanted_lod, .generation = slot.generation }) catch {};
                             }
                         }
@@ -506,6 +575,7 @@ pub const SdfStream = struct {
         var iterator = self.slots.valueIterator();
         while (iterator.next()) |slot| {
             if (slot.completed_generation == slot.generation and slot.completed_lod != null) continue;
+            if (slot.in_flight_generation == slot.generation) continue;
             if (!self.isQueued(slot.coord, slot.generation)) {
                 self.queue.append(self.allocator, .{ .coord = slot.coord, .lod = slot.target_lod, .generation = slot.generation }) catch {};
             }
@@ -528,7 +598,83 @@ pub const SdfStream = struct {
         std.mem.sort(Job, self.queue.items, Context{ .focus = self.focus }, Context.lessThan);
     }
 
+    fn collectThreadResults(self: *SdfStream) void {
+        const pool = self.pool orelse return;
+        self.pending_results.clearRetainingCapacity();
+        pool.takeCompleted(self.allocator, &self.pending_results);
+        for (self.pending_results.items) |*result| {
+            if (result.mesh) |mesh_value| {
+                var mesh = mesh_value;
+                result.mesh = null;
+                self.stats.mesh_builds += 1;
+                const slot = self.slots.getPtr(packCoord(result.coord));
+                if (slot == null) {
+                    mesh.deinit(self.mesh_allocator);
+                    self.stats.cancelled_jobs += 1;
+                    continue;
+                }
+                const live = slot.?;
+                if (live.generation != result.generation or live.target_lod != result.lod) {
+                    mesh.deinit(self.mesh_allocator);
+                    self.stats.cancelled_jobs += 1;
+                    continue;
+                }
+                live.in_flight_generation = 0;
+                if (live.ready_mesh) |*old| old.deinit(self.mesh_allocator);
+                live.ready_mesh = mesh;
+                live.completed_lod = result.lod;
+                live.completed_generation = result.generation;
+            } else {
+                self.stats.cancelled_jobs += 1;
+                const slot = self.slots.getPtr(packCoord(result.coord));
+                if (slot) |live| {
+                    if (live.generation == result.generation) {
+                        live.in_flight_generation = 0;
+                        if (!self.isQueued(live.coord, live.generation)) {
+                            self.queue.append(self.allocator, .{ .coord = live.coord, .lod = live.target_lod, .generation = live.generation }) catch {};
+                        }
+                    }
+                }
+            }
+        }
+        self.pending_results.clearRetainingCapacity();
+    }
+
     pub fn processJobs(self: *SdfStream, max_jobs: u32) u32 {
+        if (self.pool) |pool| {
+            self.collectThreadResults();
+            var budget = max_jobs;
+            var submitted: u32 = 0;
+            while (budget > 0 and self.queue.items.len > 0) {
+                const job = self.queue.pop().?;
+                const key = packCoord(job.coord);
+                const slot = self.slots.getPtr(key) orelse {
+                    self.stats.cancelled_jobs += 1;
+                    continue;
+                };
+                if (slot.generation != job.generation or slot.target_lod != job.lod) {
+                    self.stats.cancelled_jobs += 1;
+                    continue;
+                }
+                if (slot.in_flight_generation == slot.generation) continue;
+                slot.in_flight_generation = slot.generation;
+                pool.submit(.{
+                    .coord = job.coord,
+                    .lod = job.lod,
+                    .generation = job.generation,
+                    .params = self.params,
+                    .focus = self.focus,
+                }) catch {
+                    slot.in_flight_generation = 0;
+                    self.stats.cancelled_jobs += 1;
+                    continue;
+                };
+                budget -= 1;
+                submitted += 1;
+            }
+            self.updateStats();
+            return submitted;
+        }
         var budget = max_jobs;
         while (budget > 0 and self.queue.items.len > 0) {
             const job = self.queue.pop().?;
@@ -541,11 +687,11 @@ pub const SdfStream = struct {
                 self.stats.cancelled_jobs += 1;
                 continue;
             }
-            const mesh = buildChunkMeshWithSeams(self.allocator, &self.field, job.coord, job.lod, self.focus) catch {
+            const mesh = buildChunkMeshWithSeams(self.mesh_allocator, &self.field, job.coord, job.lod, self.focus) catch {
                 self.stats.cancelled_jobs += 1;
                 continue;
             };
-            if (slot.ready_mesh) |*old| old.deinit(self.allocator);
+            if (slot.ready_mesh) |*old| old.deinit(self.mesh_allocator);
             slot.ready_mesh = mesh;
             slot.completed_lod = job.lod;
             slot.completed_generation = job.generation;
@@ -557,6 +703,7 @@ pub const SdfStream = struct {
     }
 
     pub fn takeReadyMeshes(self: *SdfStream, max_meshes: u32, out: *ArrayList(ReadyMesh)) void {
+        if (self.pool != null) self.collectThreadResults();
         const Context = struct {
             focus: ChunkCoord,
             fn lessThan(context: @This(), a: u64, b: u64) bool {
@@ -583,9 +730,10 @@ pub const SdfStream = struct {
                 .lod = mesh.lod,
                 .generation = slot.generation,
                 .mesh = mesh,
+                .allocator = self.mesh_allocator,
             }) catch {
                 var owned = mesh;
-                owned.deinit(self.allocator);
+                owned.deinit(self.mesh_allocator);
                 continue;
             };
             self.stats.uploads_taken += 1;
@@ -597,13 +745,14 @@ pub const SdfStream = struct {
     pub fn requeue(self: *SdfStream, coord: ChunkCoord) void {
         const slot = self.slots.getPtr(packCoord(coord)) orelse return;
         if (slot.ready_mesh) |*mesh| {
-            mesh.deinit(self.allocator);
+            mesh.deinit(self.mesh_allocator);
             slot.ready_mesh = null;
         }
         slot.generation +%= 1;
         if (slot.generation == 0) slot.generation = 1;
         slot.completed_lod = null;
         slot.completed_generation = 0;
+        slot.in_flight_generation = 0;
         if (!self.isQueued(coord, slot.generation)) {
             self.queue.append(self.allocator, .{ .coord = coord, .lod = slot.target_lod, .generation = slot.generation }) catch {};
         }
@@ -626,6 +775,9 @@ pub const SdfStream = struct {
     }
 
     pub fn busy(self: *const SdfStream) bool {
+        if (self.pool) |pool| {
+            if (pool.hasOutstanding()) return true;
+        }
         if (self.queue.items.len > 0) return true;
         var iterator = self.slots.valueIterator();
         while (iterator.next()) |slot| {
@@ -764,14 +916,14 @@ test "sdf stream fills a bounded window, budgets jobs/uploads, and rebuilds on p
     try testing.expect(stream.busy());
     var ready: ArrayList(ReadyMesh) = .empty;
     defer {
-        for (ready.items) |*entry| entry.mesh.deinit(testing.allocator);
+        for (ready.items) |*entry| entry.mesh.deinit(entry.allocator);
         ready.deinit(testing.allocator);
     }
     var frames: usize = 0;
     while (stream.busy() and frames < 300) : (frames += 1) {
         _ = stream.processJobs(1);
         stream.takeReadyMeshes(1, &ready);
-        for (ready.items) |*entry| entry.mesh.deinit(testing.allocator);
+        for (ready.items) |*entry| entry.mesh.deinit(entry.allocator);
         ready.clearRetainingCapacity();
     }
     try testing.expect(!stream.busy());
@@ -786,7 +938,7 @@ test "sdf stream fills a bounded window, budgets jobs/uploads, and rebuilds on p
     while (stream.busy() and frames < 300) : (frames += 1) {
         _ = stream.processJobs(2);
         stream.takeReadyMeshes(2, &ready);
-        for (ready.items) |*entry| entry.mesh.deinit(testing.allocator);
+        for (ready.items) |*entry| entry.mesh.deinit(entry.allocator);
         ready.clearRetainingCapacity();
     }
     try testing.expect(!stream.busy());

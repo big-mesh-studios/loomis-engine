@@ -57,7 +57,7 @@ fn paramsFromComponent(component: components.Terrain3D) terrain.Params {
     const lod_full = std.math.clamp(@as(i64, @intCast(component.lod_full)), 0, 16);
     const lod_coarse = @max(lod_full, std.math.clamp(@as(i64, @intCast(component.lod_coarse)), 0, 32));
     const upload_budget = std.math.clamp(@as(i64, @intCast(component.upload_budget)), 1, 8);
-    return .{
+    var params = terrain.Params{
         .seed = component.seed,
         .amplitude = std.math.clamp(finiteOr(component.amplitude, defaults.amplitude), 0.0, 128.0),
         .frequency = std.math.clamp(finiteOr(component.frequency, defaults.frequency), 0.0001, 2.0),
@@ -70,6 +70,15 @@ fn paramsFromComponent(component: components.Terrain3D) terrain.Params {
         .max_mesh_jobs = 2,
         .max_uploads = @intCast(upload_budget),
     };
+    const delta = std.math.clamp(finiteOr(component.edit_delta, 0.0), -64.0, 64.0);
+    if (delta != 0.0) {
+        params.appendHeightEdit(.{
+            .x = std.math.clamp(component.edit_x, -100000, 100000),
+            .z = std.math.clamp(component.edit_z, -100000, 100000),
+            .delta = delta,
+        });
+    }
+    return params;
 }
 
 fn sphereInFrustum(planes: *const [6][4]f32, center: [3]f32, radius: f32) bool {

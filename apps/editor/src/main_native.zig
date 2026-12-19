@@ -174,6 +174,82 @@ fn dispatchEvent(
     }
 }
 
+fn benchNowNs(io: std.Io) i96 {
+    return std.Io.Clock.awake.now(io).nanoseconds;
+}
+
+fn benchElapsedMs(start_ns: i96, end_ns: i96) f64 {
+    const delta: f64 = @floatFromInt(end_ns - start_ns);
+    return delta / 1_000_000.0;
+}
+
+const native_load_budget_ms: f64 = 15000.0;
+
+fn runBenchmark(runtime: *runtime_mod.Runtime, io: std.Io) !void {
+    const overall_start = benchNowNs(io);
+    _ = runtime.frame(0);
+
+    // Terrain streaming load.
+    const terrain_start = benchNowNs(io);
+    if (runtime.debugTerrainChunksResident() == 0 and !runtime.debugTerrainBusy()) {
+        try smokeClickId(runtime, "btn-add-terrain");
+        _ = runtime.frame(0);
+    }
+    var terrain_frames: usize = 0;
+    while (runtime.debugTerrainBusy() and terrain_frames < 200000) : (terrain_frames += 1) {
+        _ = runtime.frame(0);
+    }
+    try smokeExpect(!runtime.debugTerrainBusy(), "bench: terrain streaming settles");
+    const terrain_ms = benchElapsedMs(terrain_start, benchNowNs(io));
+    try smokeExpect(terrain_ms < native_load_budget_ms, "bench: terrain load within native budget");
+    try smokeExpect(runtime.debugTerrainChunksDrawn() > 0 and runtime.debugTerrainTriangles() > 0, "bench: terrain renders geometry");
+    std.debug.print(
+        "BENCH native terrain settle_ms={d:.1} frames={d} resident={d} drawn={d} triangles={d} builds={d}\n",
+        .{ terrain_ms, terrain_frames, runtime.debugTerrainChunksResident(), runtime.debugTerrainChunksDrawn(), runtime.debugTerrainTriangles(), runtime.debugTerrainMeshBuilds() },
+    );
+
+    // SDF streaming load.
+    const sdf_start = benchNowNs(io);
+    if (runtime.debugSdfChunksResident() == 0 and !runtime.debugSdfBusy()) {
+        try smokeClickId(runtime, "btn-add-sdf");
+        _ = runtime.frame(0);
+    }
+    var sdf_frames: usize = 0;
+    while (runtime.debugSdfBusy() and sdf_frames < 200000) : (sdf_frames += 1) {
+        _ = runtime.frame(0);
+    }
+    try smokeExpect(!runtime.debugSdfBusy(), "bench: sdf streaming settles");
+    const sdf_ms = benchElapsedMs(sdf_start, benchNowNs(io));
+    try smokeExpect(sdf_ms < native_load_budget_ms, "bench: sdf load within native budget");
+    try smokeExpect(runtime.debugSdfChunksDrawn() > 0 and runtime.debugSdfTriangles() > 0, "bench: sdf renders geometry");
+    std.debug.print(
+        "BENCH native sdf settle_ms={d:.1} frames={d} resident={d} drawn={d} triangles={d} builds={d}\n",
+        .{ sdf_ms, sdf_frames, runtime.debugSdfChunksResident(), runtime.debugSdfChunksDrawn(), runtime.debugSdfTriangles(), runtime.debugSdfMeshBuilds() },
+    );
+
+    // Voxel streaming load.
+    const voxel_start = benchNowNs(io);
+    if (runtime.debugVoxelChunksResident() == 0 and !runtime.debugVoxelBusy()) {
+        try smokeClickId(runtime, "btn-add-voxel");
+        _ = runtime.frame(0);
+    }
+    var voxel_frames: usize = 0;
+    while (runtime.debugVoxelBusy() and voxel_frames < 200000) : (voxel_frames += 1) {
+        _ = runtime.frame(0);
+    }
+    try smokeExpect(!runtime.debugVoxelBusy(), "bench: voxel streaming settles");
+    const voxel_ms = benchElapsedMs(voxel_start, benchNowNs(io));
+    try smokeExpect(voxel_ms < native_load_budget_ms, "bench: voxel load within native budget");
+    try smokeExpect(runtime.debugVoxelChunksDrawn() > 0 and runtime.debugVoxelTriangles() > 0, "bench: voxel renders geometry");
+    std.debug.print(
+        "BENCH native voxel settle_ms={d:.1} frames={d} resident={d} drawn={d} triangles={d} builds={d}\n",
+        .{ voxel_ms, voxel_frames, runtime.debugVoxelChunksResident(), runtime.debugVoxelChunksDrawn(), runtime.debugVoxelTriangles(), runtime.debugVoxelMeshBuilds() },
+    );
+
+    const total_ms = benchElapsedMs(overall_start, benchNowNs(io));
+    std.debug.print("BENCH native total_ms={d:.1}\n", .{total_ms});
+}
+
 fn smokeExpect(ok: bool, message: []const u8) !void {
     if (!ok) {
         std.debug.print("FAIL  {s}\n", .{message});
@@ -603,6 +679,16 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
     try smokeExpect(!runtime.debugTerrainBusy(), "smoke: terrain rebuild settles");
     try smokeExpect(runtime.debugTerrainMeshBuilds() > terrain_builds_before, "smoke: terrain parameter edit rebuilds resident chunks");
     try smokeExpect(runtime.debugTerrainChunksDrawn() > 0, "smoke: rebuilt terrain still renders");
+    try smokeClickId(runtime, "inp-terrain-edit-delta");
+    smokeSelectAllAndType(runtime, "1.5");
+    _ = runtime.frame(0);
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Updated terrain.edit_delta") != null, "smoke: terrain sparse edit field commits");
+    try smokeExpect(runtime.debugTerrainBusy(), "smoke: terrain sparse edit schedules rebuild");
+    terrain_frames = 0;
+    while (runtime.debugTerrainBusy() and terrain_frames < 400) : (terrain_frames += 1) {
+        _ = runtime.frame(0);
+    }
+    try smokeExpect(!runtime.debugTerrainBusy(), "smoke: terrain sparse edit rebuild settles");
 
     // Optional SDF solid: Surface Nets chunks only exist once an entity has render.Sdf3D.
     try smokeExpect(runtime.debugSdfChunksResident() == 0, "smoke: no sdf geometry before component exists");
@@ -671,6 +757,7 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     var smoke = false;
+    var benchmark = false;
     var external_editor: ?[]const u8 = init.environ_map.get("LOOMIS_EXTERNAL_EDITOR");
     var positional: [2][]const u8 = undefined;
     var positional_count: usize = 0;
@@ -679,6 +766,8 @@ pub fn main(init: std.process.Init) !void {
         const argument = args[argument_index];
         if (std.mem.eql(u8, argument, "--smoke")) {
             smoke = true;
+        } else if (std.mem.eql(u8, argument, "--benchmark")) {
+            benchmark = true;
         } else if (std.mem.eql(u8, argument, "--editor")) {
             if (argument_index + 1 >= args.len) return error.MissingEditorCommand;
             argument_index += 1;
@@ -791,6 +880,13 @@ pub fn main(init: std.process.Init) !void {
     if (smoke) {
         runSmoke(&runtime, script_files, model_files, mesh_files) catch |err| {
             std.debug.print("editor native smoke failed: {s}\n", .{@errorName(err)});
+            return err;
+        };
+        return;
+    }
+    if (benchmark) {
+        runBenchmark(&runtime, init.io) catch |err| {
+            std.debug.print("editor native benchmark failed: {s}\n", .{@errorName(err)});
             return err;
         };
         return;

@@ -1217,6 +1217,8 @@ async function connectPage(wsUrl) {
 
     // Optional world geometry: terrain appears only once an entity has render.Terrain3D.
     await clickId("btn-add-terrain");
+    const terrainStarted = Date.now();
+    let terrainElapsedMs = 0;
     let terrainSettled = false;
     let terrainState = null;
     {
@@ -1230,6 +1232,7 @@ async function connectPage(wsUrl) {
           !terrainState.terrainBusy &&
           terrainState.terrainResident >= 40
         ) {
+          terrainElapsedMs = Date.now() - terrainStarted;
           terrainSettled = true;
           break;
         }
@@ -1310,6 +1313,8 @@ async function connectPage(wsUrl) {
 
     // Optional SDF solid: geometry only appears once an entity has render.Sdf3D.
     await clickId("btn-add-sdf");
+    const sdfStarted = Date.now();
+    let sdfElapsedMs = 0;
     let sdfSettled = false;
     let sdfState = null;
     {
@@ -1323,6 +1328,7 @@ async function connectPage(wsUrl) {
           sdfState.sdfTriangles > 100 &&
           !sdfState.sdfBusy
         ) {
+          sdfElapsedMs = Date.now() - sdfStarted;
           sdfSettled = true;
           break;
         }
@@ -1386,6 +1392,8 @@ async function connectPage(wsUrl) {
 
     // Optional voxel volume: geometry only appears once an entity has render.Voxel3D.
     await clickId("btn-add-voxel");
+    const voxelStarted = Date.now();
+    let voxelElapsedMs = 0;
     let voxelSettled = false;
     let voxelState = null;
     {
@@ -1399,6 +1407,7 @@ async function connectPage(wsUrl) {
           voxelState.voxelTriangles > 0 &&
           !voxelState.voxelBusy
         ) {
+          voxelElapsedMs = Date.now() - voxelStarted;
           voxelSettled = true;
           break;
         }
@@ -1458,6 +1467,17 @@ async function connectPage(wsUrl) {
         buildsAfter: current.voxelBuilds,
         drawn: current.voxelChunks,
       })})`,
+    );
+
+    const browserLoadBudgetMs = 20000;
+    console.log(
+      `BENCH browser terrain_ms=${terrainElapsedMs} sdf_ms=${sdfElapsedMs} voxel_ms=${voxelElapsedMs} budget_ms=${browserLoadBudgetMs}`,
+    );
+    check(
+      terrainElapsedMs > 0 && terrainElapsedMs < browserLoadBudgetMs &&
+        sdfElapsedMs > 0 && sdfElapsedMs < browserLoadBudgetMs &&
+        voxelElapsedMs > 0 && voxelElapsedMs < browserLoadBudgetMs,
+      `browser streaming load budgets (terrain=${terrainElapsedMs}ms, sdf=${sdfElapsedMs}ms, voxel=${voxelElapsedMs}ms)`,
     );
 
     const exceptionEvents = cdp.events.filter(

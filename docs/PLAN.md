@@ -708,8 +708,15 @@ upload budgets, GPU mesh eviction, and editor `+ Voxel` creation/field editing. 
 now also includes cylinder/capsule/torus SDF primitives with editor secondary-dimension fields,
 anchored inline terrain height edits (`HeightDelta` smooth bumps), dual-grid tilemap corner-mask
 rendering behind `TilemapRenderer.dual_grid`, and `src/world/jobs.zig` native worker-thread
-chunk jobs with a synchronous wasm fallback (terrain streams submit/collect tasks through it,
-while SDF/voxel streams share the cooperative budgeted path).
+chunk jobs with a synchronous wasm fallback (terrain, SDF, and voxel streams submit/collect
+tasks through it, with cooperative per-frame budgets on wasm). Sparse domain edits are exposed
+as editor component fields (`Terrain3D.edit_x/edit_z/edit_delta`, `Voxel3D.edit_*`,
+`Sdf3D.edit_*`), preserving undo/rebuild behavior. Phase 6 gate closeout (2026-12-19):
+`apps/editor/project_world` supplies a representative terrain + CSG SDF + greedy voxel demo
+scene; `loomis_editor_native --benchmark [project]` reports load/settle frame budgets for all
+three streams, and the browser smoke logs equivalent load timing while asserting per-stream
+budgets (native debug run: terrain ~2.9s, SDF ~1.4s, voxel ~1.4s; browser debug wasm smoke:
+terrain ~6.7s, SDF ~2.6s, voxel ~1.9s, all inside the 15s/20s budgets).
 
 **Gate:** representative voxel and SDF scenes from the references run, remain editable
 while procedural parameters change, and meet measured frame/load budgets on both targets.

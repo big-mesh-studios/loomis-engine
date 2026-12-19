@@ -45,6 +45,12 @@ facade on both native and browser targets.
     height, and depth keep their stable `inp-mw`/`inp-mh`/`inp-md` ids), and override state;
     parameter edits and tint/removed overrides are undoable model-document snapshots (`model_io`
     bytes in scene history).
+- **Optional world geometry**: entities carry optional `render.Terrain3D`, `render.Sdf3D`, or
+  `render.Voxel3D` components (`+ Terrain`, `+ SDF`, `+ Voxel` in the scene panel). Each stream
+  is component-gated, chunks with distance LODs, supports editor-editable parameters and anchored
+  sparse edits, and settles under budgeted cooperative (browser) or worker-thread (native) jobs.
+  `apps/editor/project_world` is a representative terrain + CSG SDF + greedy voxel scene; run
+  `loomis_editor_native --benchmark [project]` to print load/settle frame timings.
 - **Retained RmlUi chrome** (`src/editor_ui.cpp`): scene graph, definition list, inspector,
   tools/gizmo/camera controls, reference panel, multi-scene File panel (open scene, new scene,
   save, save all), Scripts panel, and the viewport-first mobile Menu drawer. Widgets only queue

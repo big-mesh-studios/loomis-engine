@@ -141,7 +141,7 @@ pub const SdfRenderer = struct {
     pub fn deinit(self: *SdfRenderer) void {
         for (self.instances.items) |*instance| destroyInstance(instance, self.allocator, self.renderer);
         self.instances.deinit(self.allocator);
-        for (self.ready_buffer.items) |*ready| ready.mesh.deinit(self.allocator);
+        for (self.ready_buffer.items) |*ready| ready.mesh.deinit(ready.allocator);
         self.ready_buffer.deinit(self.allocator);
         self.scratch_keys.deinit(self.allocator);
         self.* = undefined;
@@ -202,7 +202,7 @@ pub const SdfRenderer = struct {
             if (!found) {
                 self.instances.append(self.allocator, .{
                     .entity = entity,
-                    .stream = sdf.SdfStream.init(self.allocator, params),
+                    .stream = sdf.SdfStream.initPreferred(self.allocator, params),
                 }) catch continue;
                 instance = &self.instances.items[self.instances.items.len - 1];
             }
@@ -235,21 +235,21 @@ pub const SdfRenderer = struct {
             instance.stream.takeReadyMeshes(params.max_uploads, &self.ready_buffer);
             for (self.ready_buffer.items) |*ready| {
                 const live_generation = instance.stream.slotGeneration(ready.coord) orelse {
-                    ready.mesh.deinit(self.allocator);
+                    ready.mesh.deinit(ready.allocator);
                     continue;
                 };
                 if (ready.generation != live_generation) {
-                    ready.mesh.deinit(self.allocator);
+                    ready.mesh.deinit(ready.allocator);
                     continue;
                 }
                 const key = sdf.packCoord(ready.coord);
                 if (ready.mesh.triangles == 0 or ready.mesh.vertices.len == 0 or ready.mesh.indices.len == 0) {
                     if (instance.gpu_chunks.fetchRemove(key)) |removed| self.renderer.deleteMesh(removed.value.gpu);
-                    ready.mesh.deinit(self.allocator);
+                    ready.mesh.deinit(ready.allocator);
                     continue;
                 }
                 const gpu = self.renderer.createMesh(&ready.mesh.data()) catch {
-                    ready.mesh.deinit(self.allocator);
+                    ready.mesh.deinit(ready.allocator);
                     instance.stream.requeue(ready.coord);
                     continue;
                 };
@@ -270,7 +270,7 @@ pub const SdfRenderer = struct {
                     };
                 }
                 self.stats.uploads += 1;
-                ready.mesh.deinit(self.allocator);
+                ready.mesh.deinit(ready.allocator);
             }
             self.ready_buffer.clearRetainingCapacity();
 

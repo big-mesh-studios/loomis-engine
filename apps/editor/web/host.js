@@ -469,8 +469,8 @@
       rml._loomis_ui_set_panel_layout(leftWidth, rightWidth, sideDock);
     },
 
-    loomis_ui_set_terrain(visible, amplitude, frequency, baseHeight, seed, viewRadius, chunkSize) {
-      rml._loomis_ui_set_terrain(visible, amplitude, frequency, baseHeight, seed, viewRadius, chunkSize);
+    loomis_ui_set_terrain(visible, amplitude, frequency, baseHeight, seed, viewRadius, chunkSize, editX, editZ, editDelta) {
+      rml._loomis_ui_set_terrain(visible, amplitude, frequency, baseHeight, seed, viewRadius, chunkSize, editX, editZ, editDelta);
     },
 
     loomis_ui_set_sdf(
@@ -492,6 +492,14 @@
       sharpEdges,
       baseSecondary,
       operandSecondary,
+      editActive,
+      editOp,
+      editShape,
+      editSize,
+      editSecondary,
+      editX,
+      editY,
+      editZ,
     ) {
       rml._loomis_ui_set_sdf(
         visible,
@@ -512,11 +520,19 @@
         sharpEdges,
         baseSecondary,
         operandSecondary,
+        editActive,
+        editOp,
+        editShape,
+        editSize,
+        editSecondary,
+        editX,
+        editY,
+        editZ,
       );
     },
 
-    loomis_ui_set_voxel(visible, shape, size, cx, cy, cz, voxelSize, viewRadius, chunkVoxels, greedy) {
-      rml._loomis_ui_set_voxel(visible, shape, size, cx, cy, cz, voxelSize, viewRadius, chunkVoxels, greedy);
+    loomis_ui_set_voxel(visible, shape, size, cx, cy, cz, voxelSize, viewRadius, chunkVoxels, greedy, editActive, editX, editY, editZ, editSolid, editMaterial) {
+      rml._loomis_ui_set_voxel(visible, shape, size, cx, cy, cz, voxelSize, viewRadius, chunkVoxels, greedy, editActive, editX, editY, editZ, editSolid, editMaterial);
     },
 
     loomis_ui_clear_nodes() {
