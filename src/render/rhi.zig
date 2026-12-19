@@ -42,8 +42,7 @@ const fragment_body =
     \\uniform sampler2D u_atlas;
     \\out vec4 frag_color;
     \\void main() {
-    \\    float coverage = texture(u_atlas, v_uv).a;
-    \\    frag_color = vec4(v_color.rgb, v_color.a * coverage);
+    \\    frag_color = texture(u_atlas, v_uv) * v_color;
     \\}
 ;
 

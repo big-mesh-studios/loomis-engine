@@ -187,11 +187,12 @@ pub const SceneRenderer = struct {
             const transform = item.values[0];
             const instance = item.values[1];
             if ((instance.layer_mask & camera.layer_mask) == 0) continue;
+            const scale = if (world.get(item.entity, components.Scale3D)) |scale_component| scale_component.scale else [3]f32{ 1, 1, 1 };
             switch (instance.mesh) {
                 .cube => {
                     self.scratch.clearRetainingCapacity();
                     appendCube(&self.scratch, self.allocator, instance.color) catch continue;
-                    const model_view_projection = math.multiply(view_projection, transform.modelMatrix());
+                    const model_view_projection = math.multiply(view_projection, transform.modelMatrix(scale));
                     self.renderer.drawBatch(
                         self.scratch.items,
                         self.renderer.solidTexture(),

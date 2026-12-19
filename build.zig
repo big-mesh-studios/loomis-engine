@@ -52,6 +52,31 @@ pub fn build(b: *std.Build) void {
     web_step.dependOn(&b.addInstallFileWithDir(b.path("spikes/platform/web/index.html"), .prefix, "web/index.html").step);
     web_step.dependOn(&b.addInstallFileWithDir(b.path("spikes/platform/web/host.js"), .prefix, "web/host.js").step);
 
+    // Phase 3 sandbox: the engine world runs in wasm, with the host supplying WebGL2.
+    const engine_web = b.createModule(.{
+        .root_source_file = b.path("src/loomis.zig"),
+        .target = wasm_target,
+        .optimize = .ReleaseSmall,
+    });
+    const sandbox_web_module = b.createModule(.{
+        .root_source_file = b.path("apps/sandbox/src/main_web.zig"),
+        .target = wasm_target,
+        .optimize = .ReleaseSmall,
+    });
+    sandbox_web_module.addImport("loomis", engine_web);
+    const sandbox_web_exe = b.addExecutable(.{
+        .name = "loomis_sandbox",
+        .root_module = sandbox_web_module,
+    });
+    sandbox_web_exe.entry = .disabled;
+    sandbox_web_exe.export_memory = true;
+    sandbox_web_exe.rdynamic = true;
+
+    const sandbox_web_step = b.step("sandbox-web", "Build the Phase 3 sandbox for the browser");
+    sandbox_web_step.dependOn(&b.addInstallFileWithDir(sandbox_web_exe.getEmittedBin(), .prefix, "sandbox-web/loomis_sandbox.wasm").step);
+    sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/web/index.html"), .prefix, "sandbox-web/index.html").step);
+    sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/web/host.js"), .prefix, "sandbox-web/host.js").step);
+
     // Native host: SDL3 provides the window, GL context, and input events. Point
     // `-Dsdl3-prefix=` at an SDL3 install prefix containing include/ and lib/.
     const native_step = b.step("native", "Build the Phase 0 SDL3 + OpenGL spike");

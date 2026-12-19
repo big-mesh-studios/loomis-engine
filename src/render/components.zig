@@ -20,14 +20,19 @@ pub const Transform3D = struct {
     /// Runtime orientation is always a quaternion. Editors convert to/from Euler angles only
     /// at their UI boundary.
     rotation: math.Quat = .{},
-    scale: [3]f32 = .{ 1, 1, 1 },
 
-    /// Translate * Rotation * Scale.
-    pub fn modelMatrix(self: Transform3D) math.Mat4 {
+    /// Translate * Rotation * Scale. Scale is supplied by the optional Scale3D component (or
+    /// the identity when absent); shear will similarly become its own optional component.
+    pub fn modelMatrix(self: Transform3D, scale: [3]f32) math.Mat4 {
         const translate = math.translation(self.position[0], self.position[1], self.position[2]);
-        const scale = math.scaling(self.scale[0], self.scale[1], self.scale[2]);
-        return math.multiply(translate, math.multiply(self.rotation.toMat4(), scale));
+        const scale_matrix = math.scaling(scale[0], scale[1], scale[2]);
+        return math.multiply(translate, math.multiply(self.rotation.toMat4(), scale_matrix));
     }
+};
+
+/// Optional component. Entities without it use unit scale.
+pub const Scale3D = struct {
+    scale: [3]f32 = .{ 1, 1, 1 },
 };
 
 pub const Camera2D = struct {
@@ -82,9 +87,8 @@ test "3d model matrix composes translation, rotation, and scale" {
     const transform = Transform3D{
         .position = .{ 2, 3, 4 },
         .rotation = math.Quat.fromAxisAngle(.{ 0, 1, 0 }, std.math.pi * 0.5),
-        .scale = .{ 2, 2, 2 },
     };
-    const world = math.transformPoint(transform.modelMatrix(), .{ 1, 0, 0 });
+    const world = math.transformPoint(transform.modelMatrix(.{ 2, 2, 2 }), .{ 1, 0, 0 });
     try std.testing.expectApproxEqAbs(@as(f32, 2), world[0], 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 3), world[1], 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 2), world[2], 0.0001);
