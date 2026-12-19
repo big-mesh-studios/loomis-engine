@@ -444,6 +444,14 @@ drives player/camera behavior in WebGL2 without JSON. Still open: broader ECS/co
 project-node APIs, coroutine scheduler, guard instrumentation, browser file-watch hot reload, and
 script-component-to-file mapping.
 
+Scripting API direction: the general Luau ECS API is the foundation; sandbox-oriented helpers
+such as `move_player`/`orbit_camera` are thin conveniences over it. Named entity lookup, transform
+access, and sound playback are the first general pieces. A concrete target for this phase and the
+editor ramp-up is recreating the `spacescape` `animal-hospital` game using Loomis's own API (API
+compatibility with the SpaceScape guest library is not required). That target will drive the
+needed ECS query/command surface, script components, timers/coroutines, audio, UI, and interaction
+with level/world content.
+
 **Gate:** sample game logic runs in Luau through the direct bindings without JSON; accidental
 runaway loops can be interrupted; fixed-step results repeat and match across targets for the
 supported feature set.

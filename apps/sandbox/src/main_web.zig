@@ -64,6 +64,42 @@ export fn loomis_script_orbit_camera(yaw: f64, pitch: f64, zoom: f64) void {
     runtime.scriptOrbit(yaw, pitch, zoom);
 }
 
+export fn loomis_script_find_entity(name: [*]const u8, length: usize) f64 {
+    return runtime.scriptFind(name[0..length]);
+}
+
+export fn loomis_script_get2d_x(entity: f64) f64 {
+    return runtime.scriptGet2DX(entity);
+}
+
+export fn loomis_script_get2d_y(entity: f64) f64 {
+    return runtime.scriptGet2DY(entity);
+}
+
+export fn loomis_script_set2d(entity: f64, x: f64, y: f64) u32 {
+    return @intFromBool(runtime.scriptSet2D(entity, x, y));
+}
+
+export fn loomis_script_get3d_x(entity: f64) f64 {
+    return runtime.scriptGet3DX(entity);
+}
+
+export fn loomis_script_get3d_y(entity: f64) f64 {
+    return runtime.scriptGet3DY(entity);
+}
+
+export fn loomis_script_get3d_z(entity: f64) f64 {
+    return runtime.scriptGet3DZ(entity);
+}
+
+export fn loomis_script_set3d(entity: f64, x: f64, y: f64, z: f64) u32 {
+    return @intFromBool(runtime.scriptSet3D(entity, x, y, z));
+}
+
+export fn loomis_script_play_sound(sound: i32, volume: f64, loop: u32) void {
+    runtime.scriptPlaySound(sound, volume, loop != 0);
+}
+
 export fn loomis_frame(delta_seconds: f32) void {
     runtime.frame(delta_seconds);
 }

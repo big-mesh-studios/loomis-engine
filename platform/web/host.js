@@ -10,6 +10,7 @@
   const canvas = document.getElementById("canvas");
   const status = document.getElementById("status");
   const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
 
   let gl = null;
   let wasm = null;
@@ -319,11 +320,15 @@
     },
   };
 
+  function readLuauCString(pointer) {
+    let end = pointer;
+    while (luau.HEAPU8[end] !== 0) end += 1;
+    return decoder.decode(luau.HEAPU8.slice(pointer, end));
+  }
+
   function installLuauHostCallbacks() {
     const logFunction = luau.addFunction((_userdata, messagePointer) => {
-      let end = messagePointer;
-      while (luau.HEAPU8[end] !== 0) end += 1;
-      console.warn("[loomis luau] " + decoder.decode(luau.HEAPU8.slice(messagePointer, end)));
+      console.warn("[loomis luau] " + readLuauCString(messagePointer));
     }, "vii");
     const inputFunction = luau.addFunction((_userdata, axis) => {
       return wasm ? wasm.loomis_script_input_axis(axis) : 0;
@@ -334,15 +339,60 @@
     const orbitFunction = luau.addFunction((_userdata, yaw, pitch, zoom) => {
       if (wasm) wasm.loomis_script_orbit_camera(yaw, pitch, zoom);
     }, "viddd");
+    const findFunction = luau.addFunction((_userdata, namePointer) => {
+      if (!wasm) return 0;
+      const name = readLuauCString(namePointer);
+      const bytes = encoder.encode(name);
+      const pointer = wasm.loomis_alloc(bytes.length);
+      if (!pointer) return 0;
+      new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
+      const result = wasm.loomis_script_find_entity(pointer, bytes.length);
+      wasm.loomis_free(pointer, bytes.length);
+      return result;
+    }, "dii");
+    const get2dFunction = luau.addFunction((_userdata, entity, outX, outY) => {
+      if (!wasm) return 0;
+      const x = wasm.loomis_script_get2d_x(entity);
+      if (Number.isNaN(x)) return 0;
+      const y = wasm.loomis_script_get2d_y(entity);
+      luau.HEAPF64[outX >> 3] = x;
+      luau.HEAPF64[outY >> 3] = y;
+      return 1;
+    }, "iidii");
+    const set2dFunction = luau.addFunction((_userdata, entity, x, y) => {
+      return wasm ? wasm.loomis_script_set2d(entity, x, y) : 0;
+    }, "iiddd");
+    const get3dFunction = luau.addFunction((_userdata, entity, outX, outY, outZ) => {
+      if (!wasm) return 0;
+      const x = wasm.loomis_script_get3d_x(entity);
+      if (Number.isNaN(x)) return 0;
+      luau.HEAPF64[outX >> 3] = x;
+      luau.HEAPF64[outY >> 3] = wasm.loomis_script_get3d_y(entity);
+      luau.HEAPF64[outZ >> 3] = wasm.loomis_script_get3d_z(entity);
+      return 1;
+    }, "iidiii");
+    const set3dFunction = luau.addFunction((_userdata, entity, x, y, z) => {
+      return wasm ? wasm.loomis_script_set3d(entity, x, y, z) : 0;
+    }, "iidddd");
+    const playSoundFunction = luau.addFunction((_userdata, sound, volume, loop) => {
+      if (wasm) wasm.loomis_script_play_sound(sound, volume, loop);
+    }, "viidi");
 
-    // LoomisScriptHost layout: userdata, log_message, input_axis, move_player, orbit_camera.
-    luauHostPointer = luau._malloc(20);
+    // LoomisScriptHost layout: userdata, log, input_axis, move_player, orbit_camera,
+    // find_entity, get/set_position2d, get/set_position3d, play_sound (11 fields).
+    luauHostPointer = luau._malloc(44);
     const words = luauHostPointer >> 2;
     luau.HEAP32[words] = 0;
     luau.HEAP32[words + 1] = logFunction;
     luau.HEAP32[words + 2] = inputFunction;
     luau.HEAP32[words + 3] = moveFunction;
     luau.HEAP32[words + 4] = orbitFunction;
+    luau.HEAP32[words + 5] = findFunction;
+    luau.HEAP32[words + 6] = get2dFunction;
+    luau.HEAP32[words + 7] = set2dFunction;
+    luau.HEAP32[words + 8] = get3dFunction;
+    luau.HEAP32[words + 9] = set3dFunction;
+    luau.HEAP32[words + 10] = playSoundFunction;
   }
 
   function resize() {

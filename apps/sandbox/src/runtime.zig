@@ -61,6 +61,17 @@ pub const Collectible = struct {
     points: u32 = 1,
 };
 
+pub const ScriptId = struct {
+    bytes: [24]u8 = @splat(0),
+};
+
+fn makeScriptId(name: []const u8) ScriptId {
+    var id: ScriptId = .{};
+    const length = @min(name.len, id.bytes.len);
+    @memcpy(id.bytes[0..length], name[0..length]);
+    return id;
+}
+
 pub const GameState = struct {
     score: u32 = 0,
     remaining: u32 = 0,
@@ -247,6 +258,7 @@ pub const Runtime = struct {
         _ = try self.world.registerComponent(Player2D, "sandbox.Player2D");
         _ = try self.world.registerComponent(OrbitController, "sandbox.OrbitController");
         _ = try self.world.registerComponent(Collectible, "sandbox.Collectible");
+        _ = try self.world.registerComponent(ScriptId, "sandbox.ScriptId");
         _ = try self.world.registerResource(TimeState, "sandbox.Time");
         _ = try self.world.registerResource(ViewState, "sandbox.View");
         _ = try self.world.registerResource(InputState, "sandbox.Input");
@@ -282,6 +294,7 @@ pub const Runtime = struct {
             .layer_mask = 1,
             .background = .{ .r = 0.035, .g = 0.05, .b = 0.085, .a = 1 },
         });
+        try self.world.set(self.camera2d, makeScriptId("camera_2d"));
         self.camera3d = try self.world.spawn();
         try self.world.set(self.camera3d, comp.Camera3D{
             .eye = .{ 5.2, 3.8, 7.0 },
@@ -289,6 +302,7 @@ pub const Runtime = struct {
             .fov_degrees = 48.0,
             .layer_mask = 2,
         });
+        try self.world.set(self.camera3d, makeScriptId("camera_3d"));
         try self.world.set(self.camera3d, OrbitController{
             .yaw = 0.62,
             .pitch = 0.38,
@@ -329,6 +343,7 @@ pub const Runtime = struct {
             .tiles = self.map_tiles[0..],
         });
         const map_entity = try self.world.spawn();
+        try self.world.set(map_entity, makeScriptId("tilemap"));
         try self.world.set(map_entity, comp.TilemapRenderer{
             .tilemap = tilemap_handle,
             .texture = self.tile_atlas,
@@ -348,9 +363,10 @@ pub const Runtime = struct {
             .layer_mask = 1,
         });
         try self.world.set(player, Player2D{});
-        try self.spawnCollectible(5.5, 2.5);
-        try self.spawnCollectible(8.5, 6.5);
-        try self.spawnCollectible(11.5, 3.5);
+        try self.world.set(player, makeScriptId("player"));
+        try self.spawnCollectible("gem_0", 5.5, 2.5);
+        try self.spawnCollectible("gem_1", 8.5, 6.5);
+        try self.spawnCollectible("gem_2", 11.5, 3.5);
         try self.world.insertResource(GameState{
             .remaining = 3,
             .total = 3,
@@ -384,6 +400,7 @@ pub const Runtime = struct {
 
         // Rotating 3D cubes, including one stacked above the centre.
         const ground = try self.world.spawn();
+        try self.world.set(ground, makeScriptId("ground"));
         try self.world.set(ground, comp.Transform3D{ .position = .{ 0, 0, 0 } });
         try self.world.set(ground, comp.MeshInstance3D{
             .mesh = plane_mesh,
@@ -407,6 +424,8 @@ pub const Runtime = struct {
         const cube_scales = [_]f32{ 1.0, 0.65, 1.15, 0.55 };
         for (cube_colors, 0..) |color, index| {
             const entity = try self.world.spawn();
+            const object_name = try std.fmt.allocPrint(allocator, "object_{d}", .{index});
+            try self.world.set(entity, makeScriptId(object_name));
             try self.world.set(entity, comp.Transform3D{
                 .position = cube_positions[index],
             });
@@ -429,12 +448,7 @@ pub const Runtime = struct {
         // (the browser stub before wasm VM integration), built-in systems keep the sandbox
         // playable with identical controls.
         if (script_source.len != 0) {
-            const host = luau.Host{
-                .userdata = self,
-                .input_axis = scriptInputAxis,
-                .move_player = scriptMovePlayer,
-                .orbit_camera = scriptOrbitCamera,
-            };
+            const host = scriptHost(self);
             var error_buffer: [512]u8 = @splat(0);
             self.script = luau.create(&host, script_source, &error_buffer);
         }
@@ -476,8 +490,9 @@ pub const Runtime = struct {
         if (code_point == 'r' or code_point == 'R') self.resetGame();
     }
 
-    fn spawnCollectible(self: *Runtime, x: f32, y: f32) !void {
+    fn spawnCollectible(self: *Runtime, name: []const u8, x: f32, y: f32) !void {
         const entity = try self.world.spawn();
+        try self.world.set(entity, makeScriptId(name));
         try self.world.set(entity, comp.Transform2D{ .position = .{ x, y } });
         try self.world.set(entity, comp.Sprite{
             .size = .{ 0.48, 0.48 },
@@ -502,9 +517,9 @@ pub const Runtime = struct {
         }
         for (entities[0..count]) |entity| self.world.despawn(entity) catch {};
 
-        self.spawnCollectible(5.5, 2.5) catch {};
-        self.spawnCollectible(8.5, 6.5) catch {};
-        self.spawnCollectible(11.5, 3.5) catch {};
+        self.spawnCollectible("gem_0", 5.5, 2.5) catch {};
+        self.spawnCollectible("gem_1", 8.5, 6.5) catch {};
+        self.spawnCollectible("gem_2", 11.5, 3.5) catch {};
 
         {
             var query = self.world.query(.{ comp.Transform2D, Player2D }, .{}) catch return;
@@ -541,6 +556,91 @@ pub const Runtime = struct {
         self.orbitCameraBy(@floatCast(yaw), @floatCast(pitch), @floatCast(zoom));
     }
 
+    pub fn scriptFind(self: *Runtime, name: []const u8) f64 {
+        var query = self.world.query(.{ScriptId}, .{}) catch return 0;
+        while (query.next()) |item| {
+            const id = item.values[0];
+            if (std.mem.eql(u8, std.mem.sliceTo(&id.bytes, 0), name)) return @floatFromInt(item.entity.toBits());
+        }
+        return 0;
+    }
+
+    fn entityFromScript(self: *Runtime, bits: f64) ?Entity {
+        if (!(bits > 0) or bits > @as(f64, @floatFromInt(std.math.maxInt(u64)))) return null;
+        const entity = Entity.fromBits(@intFromFloat(bits));
+        if (!self.world.isAlive(entity)) return null;
+        return entity;
+    }
+
+    pub fn scriptGet2D(self: *Runtime, bits: f64, out_x: *f64, out_y: *f64) bool {
+        const entity = self.entityFromScript(bits) orelse return false;
+        const transform = self.world.get(entity, comp.Transform2D) orelse return false;
+        out_x.* = transform.position[0];
+        out_y.* = transform.position[1];
+        return true;
+    }
+
+    pub fn scriptSet2D(self: *Runtime, bits: f64, x: f64, y: f64) bool {
+        const entity = self.entityFromScript(bits) orelse return false;
+        const transform = (self.world.getMut(entity, comp.Transform2D) catch null) orelse return false;
+        transform.position = .{ @floatCast(x), @floatCast(y) };
+        return true;
+    }
+
+    pub fn scriptGet3D(self: *Runtime, bits: f64, out_x: *f64, out_y: *f64, out_z: *f64) bool {
+        const entity = self.entityFromScript(bits) orelse return false;
+        const transform = self.world.get(entity, comp.Transform3D) orelse return false;
+        out_x.* = transform.position[0];
+        out_y.* = transform.position[1];
+        out_z.* = transform.position[2];
+        return true;
+    }
+
+    pub fn scriptSet3D(self: *Runtime, bits: f64, x: f64, y: f64, z: f64) bool {
+        const entity = self.entityFromScript(bits) orelse return false;
+        const transform = (self.world.getMut(entity, comp.Transform3D) catch null) orelse return false;
+        transform.position = .{ @floatCast(x), @floatCast(y), @floatCast(z) };
+        return true;
+    }
+
+    pub fn scriptPlaySound(self: *Runtime, sound: i32, volume: f64, loop: bool) void {
+        if (sound != 0) return;
+        loomis.audio.play(self.blip_sound, @floatCast(volume), loop);
+    }
+
+    pub fn scriptGet2DX(self: *Runtime, bits: f64) f64 {
+        var x: f64 = 0;
+        var y: f64 = 0;
+        return if (self.scriptGet2D(bits, &x, &y)) x else std.math.nan(f64);
+    }
+
+    pub fn scriptGet2DY(self: *Runtime, bits: f64) f64 {
+        var x: f64 = 0;
+        var y: f64 = 0;
+        return if (self.scriptGet2D(bits, &x, &y)) y else std.math.nan(f64);
+    }
+
+    pub fn scriptGet3DX(self: *Runtime, bits: f64) f64 {
+        var x: f64 = 0;
+        var y: f64 = 0;
+        var z: f64 = 0;
+        return if (self.scriptGet3D(bits, &x, &y, &z)) x else std.math.nan(f64);
+    }
+
+    pub fn scriptGet3DY(self: *Runtime, bits: f64) f64 {
+        var x: f64 = 0;
+        var y: f64 = 0;
+        var z: f64 = 0;
+        return if (self.scriptGet3D(bits, &x, &y, &z)) y else std.math.nan(f64);
+    }
+
+    pub fn scriptGet3DZ(self: *Runtime, bits: f64) f64 {
+        var x: f64 = 0;
+        var y: f64 = 0;
+        var z: f64 = 0;
+        return if (self.scriptGet3D(bits, &x, &y, &z)) z else std.math.nan(f64);
+    }
+
     pub fn keyEvent(self: *Runtime, code: u32, down: bool) void {
         if (!self.initialized) return;
         const input = (self.world.resourceMut(InputState) catch return) orelse return;
@@ -562,12 +662,7 @@ pub const Runtime = struct {
     /// Load a new script source, replacing the active context only if compilation succeeds.
     pub fn reloadScript(self: *Runtime, source: []const u8) bool {
         if (source.len == 0) return false;
-        const host = luau.Host{
-            .userdata = self,
-            .input_axis = scriptInputAxis,
-            .move_player = scriptMovePlayer,
-            .orbit_camera = scriptOrbitCamera,
-        };
+        const host = scriptHost(self);
         var error_buffer: [512]u8 = @splat(0);
         const new_context = luau.create(&host, source, &error_buffer) orelse return false;
         if (self.script) |old_context| luau.destroy(old_context);
@@ -679,4 +774,49 @@ fn scriptMovePlayer(userdata: ?*anyopaque, dx: f64, dy: f64) callconv(.c) void {
 fn scriptOrbitCamera(userdata: ?*anyopaque, yaw: f64, pitch: f64, zoom: f64) callconv(.c) void {
     const self: *Runtime = @ptrCast(@alignCast(userdata orelse return));
     self.orbitCameraBy(@floatCast(yaw), @floatCast(pitch), @floatCast(zoom));
+}
+
+fn scriptHost(self: *Runtime) luau.Host {
+    return .{
+        .userdata = self,
+        .input_axis = scriptInputAxis,
+        .move_player = scriptMovePlayer,
+        .orbit_camera = scriptOrbitCamera,
+        .find_entity = cbFindEntity,
+        .get_position2d = cbGetPosition2D,
+        .set_position2d = cbSetPosition2D,
+        .get_position3d = cbGetPosition3D,
+        .set_position3d = cbSetPosition3D,
+        .play_sound = cbPlaySound,
+    };
+}
+
+fn cbFindEntity(userdata: ?*anyopaque, name: [*:0]const u8) callconv(.c) f64 {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return self.scriptFind(std.mem.sliceTo(name, 0));
+}
+
+fn cbGetPosition2D(userdata: ?*anyopaque, entity: f64, x: *f64, y: *f64) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return @intFromBool(self.scriptGet2D(entity, x, y));
+}
+
+fn cbSetPosition2D(userdata: ?*anyopaque, entity: f64, x: f64, y: f64) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return @intFromBool(self.scriptSet2D(entity, x, y));
+}
+
+fn cbGetPosition3D(userdata: ?*anyopaque, entity: f64, x: *f64, y: *f64, z: *f64) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return @intFromBool(self.scriptGet3D(entity, x, y, z));
+}
+
+fn cbSetPosition3D(userdata: ?*anyopaque, entity: f64, x: f64, y: f64, z: f64) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return @intFromBool(self.scriptSet3D(entity, x, y, z));
+}
+
+fn cbPlaySound(userdata: ?*anyopaque, sound: c_int, volume: f64, loop: c_int) callconv(.c) void {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return));
+    self.scriptPlaySound(sound, volume, loop != 0);
 }

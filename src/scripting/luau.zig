@@ -10,6 +10,12 @@ pub const Host = extern struct {
     input_axis: ?*const fn (?*anyopaque, i32) callconv(.c) f64 = null,
     move_player: ?*const fn (?*anyopaque, f64, f64) callconv(.c) void = null,
     orbit_camera: ?*const fn (?*anyopaque, f64, f64, f64) callconv(.c) void = null,
+    find_entity: ?*const fn (?*anyopaque, [*:0]const u8) callconv(.c) f64 = null,
+    get_position2d: ?*const fn (?*anyopaque, f64, *f64, *f64) callconv(.c) c_int = null,
+    set_position2d: ?*const fn (?*anyopaque, f64, f64, f64) callconv(.c) c_int = null,
+    get_position3d: ?*const fn (?*anyopaque, f64, *f64, *f64, *f64) callconv(.c) c_int = null,
+    set_position3d: ?*const fn (?*anyopaque, f64, f64, f64, f64) callconv(.c) c_int = null,
+    play_sound: ?*const fn (?*anyopaque, c_int, f64, c_int) callconv(.c) void = null,
 };
 
 pub const Context = opaque {};

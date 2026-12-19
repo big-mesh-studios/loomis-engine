@@ -26,6 +26,10 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
   half a second on native while preserving the previous context if compilation fails. Browser
   builds use a temporary no-op Luau stub and fall back to the built-in player/camera systems until
   wasm VM integration lands.
+- The direct Luau API now includes `loomis.find(name)`, `get/set_position2d`, `get/set_position3d`,
+  and `play_sound(0, volume, loop)` over named entities (`player`, `camera_2d`, `camera_3d`,
+  `gem_0..2`, `ground`, `object_0..3`), in addition to input, player/camera helpers, and `log`.
+  Typings are generated from `src/scripting/typings.zig`.
 - Browser builds with the optional Emscripten flags load a separately compiled Luau VM module
   (`luau_web.mjs`) and drive the same `player.luau` script through JS closures that call the Zig
   engine exports directly. Without the module, the browser falls back to built-in systems.

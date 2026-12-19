@@ -27,6 +27,10 @@ pub fn generate(allocator: Allocator) ![]u8 {
         \\---| 3 # 3D camera orbit Y: +1 up, -1 down
         \\---| 4 # 3D camera distance: +1 zoom out, -1 zoom in
         \\
+        \\---@alias LoomisEntity number # Opaque entity handle; 0 means not found.
+        \\---@alias LoomisSound
+        \\---| 0 # blip
+        \\
         \\---@class LoomisScriptModule
         \\---@field update fun(dt: number): ()
         \\
@@ -53,6 +57,45 @@ pub fn generate(allocator: Allocator) ![]u8 {
         \\---@param zoom number
         \\function loomis.orbit_camera(yaw, pitch, zoom) end
         \\
+        \\---Find a named project entity (player, camera_2d, camera_3d, gem_0, object_0, ...).
+        \\---@param name string
+        \\---@return LoomisEntity
+        \\function loomis.find(name) end
+        \\
+        \\---Read a 2D transform position. Returns nil when the entity has no Transform2D.
+        \\---@param entity LoomisEntity
+        \\---@return number? x
+        \\---@return number? y
+        \\function loomis.get_position2d(entity) end
+        \\
+        \\---Write a 2D transform position. Returns false for a missing/dead entity or component.
+        \\---@param entity LoomisEntity
+        \\---@param x number
+        \\---@param y number
+        \\---@return boolean
+        \\function loomis.set_position2d(entity, x, y) end
+        \\
+        \\---Read a 3D transform position. Returns nil when the entity has no Transform3D.
+        \\---@param entity LoomisEntity
+        \\---@return number? x
+        \\---@return number? y
+        \\---@return number? z
+        \\function loomis.get_position3d(entity) end
+        \\
+        \\---Write a 3D transform position. Returns false for a missing/dead entity or component.
+        \\---@param entity LoomisEntity
+        \\---@param x number
+        \\---@param y number
+        \\---@param z number
+        \\---@return boolean
+        \\function loomis.set_position3d(entity, x, y, z) end
+        \\
+        \\---Play a project sound.
+        \\---@param sound LoomisSound
+        \\---@param volume number
+        \\---@param loop boolean
+        \\function loomis.play_sound(sound, volume, loop) end
+        \\
     );
     return output.toOwnedSlice(allocator);
 }
@@ -69,4 +112,7 @@ test "typing generator emits LuaLS metadata and direct API signatures" {
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.move_player(dx, dy) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.orbit_camera(yaw, pitch, zoom) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "@class LoomisScriptModule") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.find(name) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_position3d(entity, x, y, z) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.play_sound(sound, volume, loop) end") != null);
 }

@@ -19,6 +19,12 @@ typedef struct LoomisScriptHost {
     double (*input_axis)(void* userdata, int axis);
     void (*move_player)(void* userdata, double dx, double dy);
     void (*orbit_camera)(void* userdata, double yaw, double pitch, double zoom);
+    double (*find_entity)(void* userdata, const char* name);
+    int (*get_position2d)(void* userdata, double entity, double* out_x, double* out_y);
+    int (*set_position2d)(void* userdata, double entity, double x, double y);
+    int (*get_position3d)(void* userdata, double entity, double* out_x, double* out_y, double* out_z);
+    int (*set_position3d)(void* userdata, double entity, double x, double y, double z);
+    void (*play_sound)(void* userdata, int sound, double volume, int loop);
 } LoomisScriptHost;
 
 typedef struct LoomisLuauContext {
@@ -68,6 +74,69 @@ static int script_orbit_camera(lua_State* state) {
     return 0;
 }
 
+static int script_find(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* name = lua_tostring(state, 1);
+    double entity = (context && context->host.find_entity && name) ? context->host.find_entity(context->host.userdata, name) : 0.0;
+    lua_pushnumber(state, entity);
+    return 1;
+}
+
+static int script_get_position2d(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    double x = 0.0, y = 0.0;
+    if (context && context->host.get_position2d &&
+        context->host.get_position2d(context->host.userdata, lua_tonumber(state, 1), &x, &y)) {
+        lua_pushnumber(state, x);
+        lua_pushnumber(state, y);
+        return 2;
+    }
+    lua_pushnil(state);
+    return 1;
+}
+
+static int script_set_position2d(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    int ok = context && context->host.set_position2d &&
+        context->host.set_position2d(context->host.userdata, lua_tonumber(state, 1), lua_tonumber(state, 2), lua_tonumber(state, 3));
+    lua_pushboolean(state, ok);
+    return 1;
+}
+
+static int script_get_position3d(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    double x = 0.0, y = 0.0, z = 0.0;
+    if (context && context->host.get_position3d &&
+        context->host.get_position3d(context->host.userdata, lua_tonumber(state, 1), &x, &y, &z)) {
+        lua_pushnumber(state, x);
+        lua_pushnumber(state, y);
+        lua_pushnumber(state, z);
+        return 3;
+    }
+    lua_pushnil(state);
+    return 1;
+}
+
+static int script_set_position3d(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    int ok = context && context->host.set_position3d &&
+        context->host.set_position3d(context->host.userdata, lua_tonumber(state, 1), lua_tonumber(state, 2), lua_tonumber(state, 3), lua_tonumber(state, 4));
+    lua_pushboolean(state, ok);
+    return 1;
+}
+
+static int script_play_sound(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    if (context && context->host.play_sound) {
+        context->host.play_sound(
+            context->host.userdata,
+            static_cast<int>(lua_tonumber(state, 1)),
+            lua_tonumber(state, 2),
+            static_cast<int>(lua_tonumber(state, 3)));
+    }
+    return 0;
+}
+
 static void set_error(char* buffer, size_t capacity, const char* message) {
     if (!buffer || capacity == 0) return;
     const char* text = message ? message : "unknown Luau error";
@@ -107,6 +176,12 @@ void* loomis_luau_context_create(const LoomisScriptHost* host, const char* sourc
     register_function(state, context, "input_axis", script_input_axis);
     register_function(state, context, "move_player", script_move_player);
     register_function(state, context, "orbit_camera", script_orbit_camera);
+    register_function(state, context, "find", script_find);
+    register_function(state, context, "get_position2d", script_get_position2d);
+    register_function(state, context, "set_position2d", script_set_position2d);
+    register_function(state, context, "get_position3d", script_get_position3d);
+    register_function(state, context, "set_position3d", script_set_position3d);
+    register_function(state, context, "play_sound", script_play_sound);
     lua_setglobal(state, "loomis");
 
     size_t bytecode_size = 0;
