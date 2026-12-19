@@ -332,9 +332,13 @@ RHI and initial GL/WebGL2 backend, 2D sprite/tile renderer, basic 3D mesh render
 and layers, input, minimal audio, asset loading, cooked runtime packs, and Luau-free sample
 logic.
 
-Progress: only the Phase 0 platform spike exists (shared canvas UI over WebGL2 and SDL3 +
-OpenGL). The engine RHI, world/runtime loop, 2D/3D renderers, cameras/layers, assets, and sample
-worlds have not been started yet.
+Progress: the first vertical slice exists in `apps/sandbox/` and `src/render/`. It has engine
+math (matrices, quaternions), a shared RHI, ECS render components, a `Camera2D`/`Camera3D`
+domain split with layer masks, orthographic 2D tilemap/sprite rendering, an unlit 3D cube mesh
+path with depth testing, and ECS animation systems. It runs in WebGL2 (headless Chromium) and
+natively through SDL3 + OpenGL 3.3. Still open: runtime asset/pack loading, audio, indexed/general
+meshes, materials/lighting, culling and batching, text/game UI, voxel/SDF chunk renderers, and
+native/web host consolidation.
 
 **Gate:** a small tile game and walkable 3D scene run on desktop and in the browser, with 2D
 and 3D cameras coexisting and selectable.

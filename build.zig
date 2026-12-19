@@ -80,6 +80,7 @@ pub fn build(b: *std.Build) void {
     // Native host: SDL3 provides the window, GL context, and input events. Point
     // `-Dsdl3-prefix=` at an SDL3 install prefix containing include/ and lib/.
     const native_step = b.step("native", "Build the Phase 0 SDL3 + OpenGL spike");
+    const sandbox_native_step = b.step("sandbox-native", "Build the Phase 3 sandbox natively with SDL3 + OpenGL");
     if (b.option([]const u8, "sdl3-prefix", "SDL3 install prefix containing include/ and lib/")) |prefix| {
         const native_module = b.createModule(.{
             .root_source_file = b.path("spikes/platform/src/main_native.zig"),
@@ -108,9 +109,31 @@ pub fn build(b: *std.Build) void {
             .dest_dir = .{ .override = .prefix },
         });
         native_step.dependOn(&install_native.step);
+
+        const sandbox_native_module = b.createModule(.{
+            .root_source_file = b.path("apps/sandbox/src/main_native.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        sandbox_native_module.addImport("loomis", loomis);
+        sandbox_native_module.addImport("sdl3", sdl_translate.createModule());
+        sandbox_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
+        sandbox_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
+        sandbox_native_module.linkSystemLibrary("SDL3", .{});
+        const sandbox_native_exe = b.addExecutable(.{
+            .name = "loomis_sandbox_native",
+            .root_module = sandbox_native_module,
+        });
+        const install_sandbox_native = b.addInstallArtifact(sandbox_native_exe, .{
+            .dest_dir = .{ .override = .prefix },
+        });
+        sandbox_native_step.dependOn(&install_sandbox_native.step);
     } else {
         native_step.dependOn(&b.addFail(
             "the native spike needs an SDL3 prefix: zig build native -Dsdl3-prefix=/path/to/sdl3",
+        ).step);
+        sandbox_native_step.dependOn(&b.addFail(
+            "the native sandbox needs an SDL3 prefix: zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3",
         ).step);
     }
 }

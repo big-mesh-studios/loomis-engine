@@ -25,6 +25,13 @@ pub const model_io = @import("model_io.zig");
 pub const scene = @import("scene.zig");
 pub const history = @import("history.zig");
 pub const edits = @import("edits.zig");
+pub const render = struct {
+    pub const math = @import("render/math.zig");
+    pub const types = @import("render/types.zig");
+    pub const rhi = @import("render/rhi.zig");
+    pub const components = @import("render/components.zig");
+    pub const scene_renderer = @import("render/scene_renderer.zig");
+};
 
 test {
     _ = @import("core/id.zig");
@@ -41,4 +48,8 @@ test {
     _ = @import("scene.zig");
     _ = @import("history.zig");
     _ = @import("edits.zig");
+    _ = @import("render/math.zig");
+    _ = @import("render/rhi.zig");
+    _ = @import("render/components.zig");
+    _ = @import("render/scene_renderer.zig");
 }

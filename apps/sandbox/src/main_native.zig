@@ -1,0 +1,103 @@
+//! Native SDL3 + OpenGL 3.3 host for the Phase 3 sandbox.
+
+const std = @import("std");
+const sdl = @import("sdl3");
+const runtime_mod = @import("runtime.zig");
+const native_gl = @import("native_gl.zig");
+
+fn printSdlError(context: []const u8) void {
+    std.debug.print("loomis: {s}: {s}\n", .{ context, std.mem.span(sdl.SDL_GetError()) });
+}
+
+fn require(ok: bool, context: []const u8) !void {
+    if (!ok) {
+        printSdlError(context);
+        return error.SdlFailure;
+    }
+}
+
+fn setGlAttribute(attribute: sdl.SDL_GLAttr, value: i32) !void {
+    if (!sdl.SDL_GL_SetAttribute(attribute, value)) {
+        printSdlError("SDL_GL_SetAttribute");
+        return error.SdlFailure;
+    }
+}
+
+pub fn main(init: std.process.Init) !void {
+    _ = init;
+
+    try require(sdl.SDL_Init(sdl.SDL_INIT_VIDEO), "SDL_Init");
+    defer sdl.SDL_Quit();
+
+    try setGlAttribute(sdl.SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    try setGlAttribute(sdl.SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    try setGlAttribute(sdl.SDL_GL_CONTEXT_PROFILE_MASK, sdl.SDL_GL_CONTEXT_PROFILE_CORE);
+    try setGlAttribute(sdl.SDL_GL_DOUBLEBUFFER, 1);
+    try setGlAttribute(sdl.SDL_GL_DEPTH_SIZE, 24);
+
+    const window = sdl.SDL_CreateWindow(
+        "Loomis Phase 3 Sandbox",
+        960,
+        640,
+        sdl.SDL_WINDOW_OPENGL | sdl.SDL_WINDOW_RESIZABLE,
+    ) orelse {
+        printSdlError("SDL_CreateWindow");
+        return error.SdlFailure;
+    };
+    defer sdl.SDL_DestroyWindow(window);
+
+    const context = sdl.SDL_GL_CreateContext(window) orelse {
+        printSdlError("SDL_GL_CreateContext");
+        return error.SdlFailure;
+    };
+    defer _ = sdl.SDL_GL_DestroyContext(context);
+    try require(sdl.SDL_GL_MakeCurrent(window, context), "SDL_GL_MakeCurrent");
+    _ = sdl.SDL_GL_SetSwapInterval(1);
+
+    native_gl.load() catch return error.GlLoadFailed;
+
+    var pixel_width: c_int = 0;
+    var pixel_height: c_int = 0;
+    try require(
+        sdl.SDL_GetWindowSizeInPixels(window, &pixel_width, &pixel_height),
+        "SDL_GetWindowSizeInPixels",
+    );
+
+    var runtime: runtime_mod.Runtime = undefined;
+    try runtime.init(pixel_width, pixel_height);
+
+    var running = true;
+    var event: sdl.SDL_Event = undefined;
+    var previous_ticks = sdl.SDL_GetTicks();
+
+    while (running) {
+        while (sdl.SDL_PollEvent(&event)) {
+            switch (event.type) {
+                sdl.SDL_EVENT_QUIT => running = false,
+                sdl.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED, sdl.SDL_EVENT_WINDOW_RESIZED => {
+                    if (sdl.SDL_GetWindowSizeInPixels(window, &pixel_width, &pixel_height)) {
+                        runtime.resize(pixel_width, pixel_height);
+                    }
+                },
+                sdl.SDL_EVENT_KEY_DOWN => {
+                    if (event.key.repeat) continue;
+                    switch (event.key.key) {
+                        sdl.SDLK_1 => runtime.charInput('1'),
+                        sdl.SDLK_2 => runtime.charInput('2'),
+                        sdl.SDLK_SPACE, sdl.SDLK_RETURN => runtime.charInput(' '),
+                        sdl.SDLK_ESCAPE => running = false,
+                        else => {},
+                    }
+                },
+                else => {},
+            }
+        }
+
+        if (!running) break;
+        const now = sdl.SDL_GetTicks();
+        const delta_seconds: f32 = @as(f32, @floatFromInt(now - previous_ticks)) / 1000.0;
+        previous_ticks = now;
+        runtime.frame(delta_seconds);
+        _ = sdl.SDL_GL_SwapWindow(window);
+    }
+}

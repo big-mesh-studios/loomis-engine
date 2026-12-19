@@ -3,11 +3,12 @@
 Loomis is a Zig game engine for 2D and 3D games, with a tree-and-parameters editor over an
 ECS runtime. The architecture and delivery plan are in [`docs/PLAN.md`](docs/PLAN.md).
 
-The repository is at the foundation stage. It currently contains the first part of the core
-runtime (persistent IDs, a schema-backed deterministic ECS, deferred commands, resources, and
-ordered schedules) and the Phase 0 platform spike: one canvas-only UI app running through both
-WebGL2 in the browser and SDL3 + OpenGL on native Linux. The engine renderer and editor proper
-have not been started yet.
+The repository is in early Phase 3. It contains the core runtime (persistent IDs, a
+schema-backed deterministic ECS, hierarchy, snapshots, commands, schedules, events), the
+parametric model/override layer with domain edits, caching, persistence, and reconciliation, and
+a first running engine sandbox: an ECS world with a 2D tilemap/sprite camera and a 3D cube
+camera running through both WebGL2 and SDL3 + OpenGL. The editor and asset pipeline have not
+been started.
 
 ## Toolchain
 
@@ -20,11 +21,15 @@ zig build test
 zig build web      # Phase 0 WebGL2 spike -> zig-out/web
 ```
 
-The native Phase 0 spike additionally needs SDL3 3.4.x and an OpenGL 3.3 driver:
+Build and run the Phase 3 sandbox:
 
 ```sh
-zig build native -Dsdl3-prefix=/path/to/sdl3
+zig build sandbox-web       # zig-out/sandbox-web
+zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3
 ```
+
+The native hosts additionally need SDL3 3.4.x and an OpenGL 3.3 driver. No Vulkan context is
+required. See [`apps/sandbox/README.md`](apps/sandbox/README.md) for controls and scope.
 
 See [`spikes/platform/README.md`](spikes/platform/README.md) for running both hosts and the
 optional browser interaction smoke test.
@@ -49,6 +54,8 @@ On this machine the pinned toolchain was installed outside the repository at
 - `src/model_io.zig` — deterministic document save/load bytes.
 - `src/scene.zig` — reconciliation of resolved nodes and reflected components into ECS with change-aware writes.
 - `src/history.zig` — undo/redo over semantic parameter, override, and field edits.
+- `src/render/` — math (column-major matrices, quaternions), RHI, render components, and ECS scene renderer.
+- `apps/sandbox/` — Phase 3 running world with 2D/3D camera switching on web and native.
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.
 - `spikes/luau/` — Phase 0 Luau direct-binding coroutine probe, natively and in wasm/browser.

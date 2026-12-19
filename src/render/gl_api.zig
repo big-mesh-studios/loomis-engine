@@ -1,8 +1,9 @@
-//! Semantic GL operations required by the Phase 0 renderer.
+//! Semantic GL operations used by the Loomis renderer.
 //!
-//! On wasm these are imports supplied by web/host.js. On native they are exported wrappers
-//! around function pointers loaded through SDL_GL_GetProcAddress. Keeping GL enums and state
-//! details inside the backends lets the shared renderer stay target-agnostic.
+//! On wasm these are imports supplied by the checked-in host script. On native they are
+//! exported wrappers around function pointers loaded through SDL_GL_GetProcAddress. Keeping
+//! GL enums and state details inside the backends lets the shared renderer stay
+//! target-agnostic.
 
 pub const ShaderKind = enum(u32) {
     vertex = 0,
