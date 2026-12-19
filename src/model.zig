@@ -13,6 +13,9 @@ const std = @import("std");
 const Id = @import("core/id.zig").Id;
 const component = @import("ecs/component.zig");
 pub const Value = component.Value;
+const edits_mod = @import("edits.zig");
+const DomainEdit = edits_mod.DomainEdit;
+const EditLayer = edits_mod.EditLayer;
 
 const Allocator = std.mem.Allocator;
 
@@ -58,6 +61,16 @@ pub const ParamAssignment = struct {
 pub const Params = struct {
     specs: []const ParamSpec,
     values: []const ParamValue,
+    /// Sparse domain edits stored on the owning instance, grouped into named layers in
+    /// document order. Generators apply these over their procedural base values.
+    edit_layers: []const EditLayer = &.{},
+
+    pub fn domainEdits(self: Params, layer_name: []const u8) []const DomainEdit {
+        for (self.edit_layers) |layer| {
+            if (std.mem.eql(u8, layer.name, layer_name)) return layer.edits.items;
+        }
+        return &.{};
+    }
 
     pub fn get(self: Params, name: []const u8) ?ParamValue {
         for (self.specs, 0..) |spec, index| {
@@ -184,6 +197,7 @@ const Instance = struct {
     values: []ParamValue,
     overrides: std.StringHashMapUnmanaged(NodeOverride) = .empty,
     additions: std.ArrayListUnmanaged(AddedChild) = .empty,
+    edit_layers: std.ArrayListUnmanaged(EditLayer) = .empty,
 };
 
 pub const DocumentError = error{
@@ -331,6 +345,46 @@ pub const Document = struct {
     pub fn addedChildCount(self: *const Document, instance_id: Id) usize {
         const instance = self.findInstanceConst(instance_id) orelse return 0;
         return instance.additions.items.len;
+    }
+
+    /// Append a sparse domain edit to a named layer, creating the layer on first use. Edits
+    /// are generator inputs and are never rewritten into resolved nodes.
+    pub fn addDomainEdit(
+        self: *Document,
+        instance_id: Id,
+        layer_name: []const u8,
+        edit: DomainEdit,
+    ) DocumentError!void {
+        const allocator = self.arena.allocator();
+        const instance = self.findInstanceMut(instance_id) orelse return error.InstanceNotFound;
+        for (instance.edit_layers.items) |*layer| {
+            if (std.mem.eql(u8, layer.name, layer_name)) {
+                try layer.edits.append(allocator, edit);
+                return;
+            }
+        }
+        var new_layer = EditLayer{ .name = try allocator.dupe(u8, layer_name) };
+        try new_layer.edits.append(allocator, edit);
+        try instance.edit_layers.append(allocator, new_layer);
+    }
+
+    pub fn domainEdits(self: *const Document, instance_id: Id, layer_name: []const u8) []const DomainEdit {
+        const instance = self.findInstanceConst(instance_id) orelse return &.{};
+        for (instance.edit_layers.items) |layer| {
+            if (std.mem.eql(u8, layer.name, layer_name)) return layer.edits.items;
+        }
+        return &.{};
+    }
+
+    pub fn clearDomainLayer(self: *Document, instance_id: Id, layer_name: []const u8) DocumentError!bool {
+        const instance = self.findInstanceMut(instance_id) orelse return error.InstanceNotFound;
+        for (instance.edit_layers.items, 0..) |layer, index| {
+            if (std.mem.eql(u8, layer.name, layer_name)) {
+                _ = instance.edit_layers.orderedRemove(index);
+                return true;
+            }
+        }
+        return false;
     }
 
     /// Overlay one reflected field while preserving other fields and built-in override values.
@@ -533,7 +587,11 @@ pub fn expand(
 
     for (document.instances.items) |*instance| {
         const definition = findDefinition(definitions, instance.definition_name) orelse return error.UnknownDefinition;
-        const params = Params{ .specs = definition.specs, .values = instance.values };
+        const params = Params{
+            .specs = definition.specs,
+            .values = instance.values,
+            .edit_layers = instance.edit_layers.items,
+        };
         const generated = try definition.generate(allocator, params);
 
         var context = BuildContext{
@@ -1193,4 +1251,91 @@ test "added child under a missing parent is reported and retained" {
     try testing.expectEqual(@as(usize, 1), scene.diagnostics.len);
     try testing.expectEqual(DiagnosticKind.orphaned_added_child, scene.diagnostics[0].kind);
     try testing.expectEqual(@as(usize, 1), document.addedChildCount(shed_id));
+}
+
+const terrain_specs = [_]ParamSpec{
+    .{ .name = "amplitude", .kind = .float, .default = .{ .float = 1.0 } },
+};
+
+fn terrainGenerator(allocator: Allocator, params: Params) anyerror!GeneratedNode {
+    const amplitude: f32 = @floatCast(params.float("amplitude"));
+    var children: std.ArrayListUnmanaged(GeneratedNode) = .empty;
+    for (0..3) |x_usize| {
+        for (0..3) |z_usize| {
+            const x: i32 = @intCast(x_usize);
+            const z: i32 = @intCast(z_usize);
+            const base: f32 = amplitude * @as(f32, @floatFromInt(@mod(x * 3 + z * 5, 7)));
+            const height = edits_mod.applyHeightLayers(base, params.edit_layers, x, z);
+            const fields = try allocator.dupe(FieldValue, &.{
+                .{ .name = "height", .value = .{ .f32 = height } },
+            });
+            const components = try allocator.dupe(GeneratedComponent, &.{
+                .{ .name = "test.TerrainCell", .fields = fields },
+            });
+            const key = try std.fmt.allocPrint(allocator, "cell_{d}_{d}", .{ x, z });
+            try children.append(allocator, .{
+                .key = key,
+                .components = components,
+            });
+        }
+    }
+    return .{ .key = "", .children = try children.toOwnedSlice(allocator) };
+}
+
+const terrain_definition = Definition{
+    .name = "terrain",
+    .specs = &terrain_specs,
+    .generate = terrainGenerator,
+};
+const terrain_definitions = [_]Definition{terrain_definition};
+
+fn componentField(scene: *const ResolvedScene, instance_id: Id, path: []const u8, component_name: []const u8, field_name: []const u8) ?Value {
+    const node = scene.find(instance_id, path) orelse return null;
+    for (node.components) |entry| {
+        if (std.mem.eql(u8, entry.name, component_name)) {
+            for (entry.fields) |field| {
+                if (std.mem.eql(u8, field.name, field_name)) return field.value;
+            }
+        }
+    }
+    return null;
+}
+
+test "terrain height edits persist across procedural parameter changes and layers combine in order" {
+    const terrain_id = Id.fromWords(707, 808);
+    var document = Document.init(testing.allocator);
+    defer document.deinit();
+    try document.addInstance(terrain_id, &terrain_definition, &.{});
+    try document.addDomainEdit(terrain_id, "sculpt", .{ .height_delta = .{ .x = 1, .z = 1, .delta = 5.0 } });
+    try document.addDomainEdit(terrain_id, "detail", .{ .height_delta = .{ .x = 1, .z = 1, .delta = 2.0 } });
+    try document.addDomainEdit(terrain_id, "tiles", .{ .tile_paint = .{ .x = 1, .y = 1, .tile = 9 } });
+    try testing.expectEqual(@as(usize, 2), document.domainEdits(terrain_id, "sculpt").len + document.domainEdits(terrain_id, "detail").len);
+
+    var first = try expand(testing.allocator, &document, &terrain_definitions);
+    defer first.deinit();
+    // Base at (1,1) = amplitude * ((1*3 + 1*5) % 7) = 1, plus 5 + 2 from the two layers.
+    try testing.expectEqual(@as(f32, 8.0), componentField(&first, terrain_id, "cell_1_1", "test.TerrainCell", "height").?.f32);
+    try testing.expectEqual(@as(f32, 0.0), componentField(&first, terrain_id, "cell_0_0", "test.TerrainCell", "height").?.f32);
+
+    try document.setParam(terrain_id, &terrain_definition, "amplitude", .{ .float = 3.0 });
+    var second = try expand(testing.allocator, &document, &terrain_definitions);
+    defer second.deinit();
+    // Base is now 3, but both sparse edits remain anchored at the same cell: 3 + 5 + 2 = 10.
+    try testing.expectEqual(@as(f32, 10.0), componentField(&second, terrain_id, "cell_1_1", "test.TerrainCell", "height").?.f32);
+    // Untouched cells follow the new amplitude.
+    try testing.expectEqual(@as(f32, 0.0), componentField(&second, terrain_id, "cell_0_0", "test.TerrainCell", "height").?.f32);
+    try testing.expectEqual(@as(f32, 15.0), componentField(&second, terrain_id, "cell_0_1", "test.TerrainCell", "height").?.f32);
+
+    // An override on the final generated field still applies on top of base + domain edits.
+    try document.setFieldOverride(terrain_id, "cell_1_1", "test.TerrainCell", "height", .{ .f32 = 50.0 });
+    var third = try expand(testing.allocator, &document, &terrain_definitions);
+    defer third.deinit();
+    try testing.expectEqual(@as(f32, 50.0), componentField(&third, terrain_id, "cell_1_1", "test.TerrainCell", "height").?.f32);
+
+    try testing.expect(try document.clearDomainLayer(terrain_id, "sculpt"));
+    try testing.expect(!try document.clearDomainLayer(terrain_id, "missing"));
+    _ = try document.clearOverride(terrain_id, "cell_1_1");
+    var fourth = try expand(testing.allocator, &document, &terrain_definitions);
+    defer fourth.deinit();
+    try testing.expectEqual(@as(f32, 5.0), componentField(&fourth, terrain_id, "cell_1_1", "test.TerrainCell", "height").?.f32);
 }
