@@ -240,9 +240,11 @@ state. Core views:
 - Resolved values alongside override badges; direct viewport edits create overrides.
 - Camera creation, selection, preview, layers, and drag/drop into the scene.
 - A "play here" launch that creates the separate runtime world.
-- Script files are opened in the user's external IDE; the engine provides file selection,
-  generated API typings, diagnostics, reload state, and launch/reveal-in-IDE actions rather
-  than an integrated code editor.
+- Script files are opened in the user's external IDE by default; the engine provides file
+  selection, generated API typings, diagnostics, reload state, and launch/reveal-in-IDE
+  actions. An embedded code editor can be added later over the same plain script files
+  without changing the project format or script binding model; it is not required for the
+  editor MVP.
 
 Do not write a general-purpose UI toolkit first. Evaluate **dvui** (Zig 0.17, SDL3, web,
 docking) behind a Loomis UI facade. Adopt base widgets if RHI and input integration work on
@@ -406,7 +408,8 @@ supported feature set.
 Both editor targets, docking/panels, scene and definition trees, inspector with resolved and
 overridden states, viewport picking/gizmos, override creation, camera management, undo/redo,
 project save/load, play-in-editor, script-file panel, external-IDE launch, generated API
-information/typings, diagnostics, and hot reload. No integrated Luau text editor is required.
+information/typings, diagnostics, and hot reload. No integrated Luau text editor is required
+in the MVP; an embedded editor remains an optional later addition over the same script files.
 
 UI model preference: **use retained-mode UI for the level editor**, with event-driven redraws
 and no continuous render loop while the editor is idle, to keep CPU/GPU activity and battery
