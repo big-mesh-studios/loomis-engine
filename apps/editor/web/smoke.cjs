@@ -1384,6 +1384,82 @@ async function connectPage(wsUrl) {
       })})`,
     );
 
+    // Optional voxel volume: geometry only appears once an entity has render.Voxel3D.
+    await clickId("btn-add-voxel");
+    let voxelSettled = false;
+    let voxelState = null;
+    {
+      const started = Date.now();
+      while (Date.now() - started < 20000) {
+        await sleep(150);
+        voxelState = await state();
+        if (
+          voxelState &&
+          voxelState.voxelChunks > 0 &&
+          voxelState.voxelTriangles > 0 &&
+          !voxelState.voxelBusy
+        ) {
+          voxelSettled = true;
+          break;
+        }
+      }
+    }
+    check(
+      voxelSettled,
+      `voxel streams and renders greedy-meshed chunks (${JSON.stringify(voxelState && {
+        drawn: voxelState.voxelChunks,
+        resident: voxelState.voxelResident,
+        triangles: voxelState.voxelTriangles,
+        residentLods: voxelState.voxelResidentLods,
+        busy: voxelState.voxelBusy,
+      })})`,
+    );
+    await screenshot("editor-desktop-voxel.png");
+    await clickId("tab-inspector");
+    check((await rect("inp-voxel-size")) !== null, "voxel component inspector visible");
+    const voxelBuildsBefore = voxelState ? voxelState.voxelBuilds : 0;
+    await clickId("inp-voxel-size");
+    await selectAllAndType("2.5");
+    await pressEnter();
+    let voxelEditCommitted = false;
+    {
+      const started = Date.now();
+      while (Date.now() - started < 3000) {
+        current = await state();
+        if (current && current.status.includes("Updated voxel.size")) {
+          voxelEditCommitted = true;
+          break;
+        }
+        await sleep(100);
+      }
+    }
+    check(voxelEditCommitted, `voxel parameter edit commits (${current ? current.status : "null"})`);
+    let voxelRebuilt = false;
+    {
+      const started = Date.now();
+      while (Date.now() - started < 20000) {
+        await sleep(150);
+        current = await state();
+        if (
+          current &&
+          !current.voxelBusy &&
+          current.voxelBuilds > voxelBuildsBefore &&
+          current.voxelChunks > 0
+        ) {
+          voxelRebuilt = true;
+          break;
+        }
+      }
+    }
+    check(
+      voxelRebuilt,
+      `voxel parameter edit rebuilds resident chunks (${JSON.stringify(current && {
+        buildsBefore: voxelBuildsBefore,
+        buildsAfter: current.voxelBuilds,
+        drawn: current.voxelChunks,
+      })})`,
+    );
+
     const exceptionEvents = cdp.events.filter(
       (event) =>
         event.method === "Runtime.exceptionThrown" ||

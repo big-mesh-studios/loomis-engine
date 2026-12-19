@@ -511,6 +511,10 @@
       );
     },
 
+    loomis_ui_set_voxel(visible, shape, size, cx, cy, cz, voxelSize, viewRadius, chunkVoxels, greedy) {
+      rml._loomis_ui_set_voxel(visible, shape, size, cx, cy, cz, voxelSize, viewRadius, chunkVoxels, greedy);
+    },
+
     loomis_ui_clear_nodes() {
       rml._loomis_ui_clear_nodes();
     },
@@ -2943,6 +2947,16 @@
         ],
         sdfBuilds: wasm.loomis_editor_debug_sdf_mesh_builds(),
         sdfBusy: wasm.loomis_editor_debug_sdf_busy() !== 0,
+        voxelChunks: wasm.loomis_editor_debug_voxel_chunks_drawn(),
+        voxelResident: wasm.loomis_editor_debug_voxel_chunks_resident(),
+        voxelTriangles: wasm.loomis_editor_debug_voxel_triangles(),
+        voxelResidentLods: [
+          wasm.loomis_editor_debug_voxel_resident_lod(0),
+          wasm.loomis_editor_debug_voxel_resident_lod(1),
+          wasm.loomis_editor_debug_voxel_resident_lod(2),
+        ],
+        voxelBuilds: wasm.loomis_editor_debug_voxel_mesh_builds(),
+        voxelBusy: wasm.loomis_editor_debug_voxel_busy() !== 0,
         textInputActive: wasm.loomis_editor_debug_text_input_active() !== 0,
         dpr: currentDpr(),
         folder: projectDirectoryName,

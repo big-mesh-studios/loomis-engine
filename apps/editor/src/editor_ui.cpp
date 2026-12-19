@@ -378,6 +378,7 @@ button:disabled, button.disabled {
 #pane-model.hidden { display: none; }
 #pane-terrain.hidden { display: none; }
 #pane-sdf.hidden { display: none; }
+#pane-voxel.hidden { display: none; }
 .panel-body.compact {
   flex: 0 0 auto;
   max-height: 150dp;
@@ -659,6 +660,7 @@ body.mobile .bar { margin-bottom: 16dp; }
         <button id="btn-add-cube">+ Cube</button>
         <button id="btn-add-terrain">+ Terrain</button>
         <button id="btn-add-sdf">+ SDF</button>
+        <button id="btn-add-voxel">+ Voxel</button>
         <button id="btn-delete-node" class="danger">Delete</button>
       </div>
     </aside>
@@ -837,6 +839,42 @@ body.mobile .bar { margin-bottom: 16dp; }
             </div>
             <div class="muted">Chunked signed-distance solid with Surface Nets, CSG operand, distance LODs, QEF sharp edges, and budgeted streaming.</div>
           </div>
+          <div id="pane-voxel" class="bar hidden">
+            <span class="bar-label">VOXEL COMPONENT</span>
+            <div class="field-row">
+              <span class="field-label">Shape (0s/1b)</span>
+              <input id="inp-voxel-shape" type="text" class="field-input" value="1"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Size</span>
+              <input id="inp-voxel-size" type="text" class="field-input" value="2.00"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Center X / Y / Z</span>
+              <div class="vec-row">
+                <div class="vec-cell"><input id="inp-voxel-x" type="text" class="field-input" value="0.00"/></div>
+                <div class="vec-cell"><input id="inp-voxel-y" type="text" class="field-input" value="2.00"/></div>
+                <div class="vec-cell"><input id="inp-voxel-z" type="text" class="field-input" value="0.00"/></div>
+              </div>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Voxel Size</span>
+              <input id="inp-voxel-voxel-size" type="text" class="field-input" value="0.50"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Chunk Voxels</span>
+              <input id="inp-voxel-chunk-voxels" type="text" class="field-input" value="8"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">View Radius</span>
+              <input id="inp-voxel-radius" type="text" class="field-input" value="4"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Greedy (0/1)</span>
+              <input id="inp-voxel-greedy" type="text" class="field-input" value="1"/>
+            </div>
+            <div class="muted">Chunked voxel volume with greedy face merging, padding-ring face culling, distance LODs, and budgeted streaming.</div>
+          </div>
           <div class="bar">
             <span class="bar-label">TRANSFORM</span>
             <div class="field-row">
@@ -1003,6 +1041,8 @@ enum CommandKind {
     SET_TERRAIN_FIELD = 44,
     ADD_SDF = 45,
     SET_SDF_FIELD = 46,
+    ADD_VOXEL = 47,
+    SET_VOXEL_FIELD = 48,
 };
 
 struct NodeRow {
@@ -1163,6 +1203,16 @@ struct UiState {
     double sdf_chunk_cells = 16.0;
     double sdf_view_radius = 3.0;
     double sdf_sharp_edges = 1.0;
+    bool has_voxel = false;
+    double voxel_shape = 1.0;
+    double voxel_size = 2.0;
+    double voxel_center_x = 0.0;
+    double voxel_center_y = 2.0;
+    double voxel_center_z = 0.0;
+    double voxel_voxel_size = 0.5;
+    double voxel_chunk_voxels = 8.0;
+    double voxel_view_radius = 4.0;
+    double voxel_greedy = 1.0;
 
     std::vector<DefinitionRow> definitions;
     bool has_model = false;
@@ -1441,6 +1491,7 @@ std::string kindLabel(int kind) {
     case 9: return "Prop";
     case 10: return "Terrain";
     case 11: return "SDF";
+    case 12: return "Voxel";
     default: return "Node";
     }
 }
@@ -1457,7 +1508,8 @@ std::string kindClass(int kind) {
     case 8:
     case 9:
     case 10:
-    case 11: return "box";
+    case 11:
+    case 12: return "box";
     default: return "prop";
     }
 }
@@ -1905,6 +1957,16 @@ void applyModelToUi() {
     setInputValue("inp-sdf-chunk-cells", formatNumber(g_ui.sdf_chunk_cells, 0));
     setInputValue("inp-sdf-radius", formatNumber(g_ui.sdf_view_radius, 0));
     setInputValue("inp-sdf-sharp", formatNumber(g_ui.sdf_sharp_edges, 0));
+    if (Rml::Element* pane = byId("pane-voxel")) pane->SetClass("hidden", !g_ui.has_voxel);
+    setInputValue("inp-voxel-shape", formatNumber(g_ui.voxel_shape, 0));
+    setInputValue("inp-voxel-size", formatNumber(g_ui.voxel_size, 2));
+    setInputValue("inp-voxel-x", formatNumber(g_ui.voxel_center_x, 2));
+    setInputValue("inp-voxel-y", formatNumber(g_ui.voxel_center_y, 2));
+    setInputValue("inp-voxel-z", formatNumber(g_ui.voxel_center_z, 2));
+    setInputValue("inp-voxel-voxel-size", formatNumber(g_ui.voxel_voxel_size, 2));
+    setInputValue("inp-voxel-chunk-voxels", formatNumber(g_ui.voxel_chunk_voxels, 0));
+    setInputValue("inp-voxel-radius", formatNumber(g_ui.voxel_view_radius, 0));
+    setInputValue("inp-voxel-greedy", formatNumber(g_ui.voxel_greedy, 0));
     if (Rml::Element* element = byId("model-name")) element->SetInnerRML(escapeRml(g_ui.has_model ? ("Definition: " + g_ui.model_name) : ""));
     if (Rml::Element* element = byId("model-info")) element->SetInnerRML(escapeRml(g_ui.model_info));
     if (Rml::Element* element = byId("model-overrides")) element->SetInnerRML(escapeRml(g_ui.model_overrides));
@@ -2011,6 +2073,7 @@ void bindListeners() {
     addListenerById("btn-add-cube", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_NODE); });
     addListenerById("btn-add-terrain", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_TERRAIN); });
     addListenerById("btn-add-sdf", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_SDF); });
+    addListenerById("btn-add-voxel", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_VOXEL); });
     addListenerById("btn-delete-node", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REMOVE_NODE); });
     addListenerById("btn-apply", Rml::EventId::Click, [](Rml::Event&) { queueTransformFromFields(); });
     addListenerById("btn-reset", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RESET_TRANSFORM); });
@@ -2084,6 +2147,24 @@ void bindListeners() {
         addTextCommitListeners(id, [id, field]() {
             auto* input = inputById(id);
             if (input) pushCommand(SET_SDF_FIELD, field, 0, 0, 0, 0, 0, 0, 0, 0, input->GetValue().c_str());
+        });
+    }
+    for (const auto& entry : std::initializer_list<std::pair<const char*, int>>{
+             {"inp-voxel-shape", 0},
+             {"inp-voxel-size", 1},
+             {"inp-voxel-x", 2},
+             {"inp-voxel-y", 3},
+             {"inp-voxel-z", 4},
+             {"inp-voxel-voxel-size", 5},
+             {"inp-voxel-chunk-voxels", 6},
+             {"inp-voxel-radius", 7},
+             {"inp-voxel-greedy", 8},
+         }) {
+        const char* id = entry.first;
+        const int field = entry.second;
+        addTextCommitListeners(id, [id, field]() {
+            auto* input = inputById(id);
+            if (input) pushCommand(SET_VOXEL_FIELD, field, 0, 0, 0, 0, 0, 0, 0, 0, input->GetValue().c_str());
         });
     }
     addListenerById("inp-visible", Rml::EventId::Change, [](Rml::Event& event) {
@@ -2589,6 +2670,21 @@ void loomis_ui_set_sdf(
     g_ui.sdf_view_radius = view_radius;
     g_ui.sdf_chunk_cells = chunk_cells;
     g_ui.sdf_sharp_edges = sharp_edges;
+}
+
+void loomis_ui_set_voxel(
+    int visible, double shape, double size, double cx, double cy, double cz,
+    double voxel_size, double view_radius, double chunk_voxels, double greedy) {
+    g_ui.has_voxel = visible != 0;
+    g_ui.voxel_shape = shape;
+    g_ui.voxel_size = size;
+    g_ui.voxel_center_x = cx;
+    g_ui.voxel_center_y = cy;
+    g_ui.voxel_center_z = cz;
+    g_ui.voxel_voxel_size = voxel_size;
+    g_ui.voxel_view_radius = view_radius;
+    g_ui.voxel_chunk_voxels = chunk_voxels;
+    g_ui.voxel_greedy = greedy;
 }
 
 void loomis_ui_set_selection(

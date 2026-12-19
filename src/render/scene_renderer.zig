@@ -15,6 +15,7 @@ const components = @import("components.zig");
 const mesh_data = @import("mesh.zig");
 const terrain_renderer = @import("terrain_renderer.zig");
 const sdf_renderer = @import("sdf_renderer.zig");
+const voxel_renderer = @import("voxel_renderer.zig");
 const MeshData = mesh_data.MeshData;
 
 const Allocator = std.mem.Allocator;
@@ -139,6 +140,11 @@ pub const RenderStats = struct {
     sdf_triangles: u32 = 0,
     sdf_lods: [3]u32 = .{ 0, 0, 0 },
     sdf_resident_lods: [3]u32 = .{ 0, 0, 0 },
+    voxel_chunks_resident: u32 = 0,
+    voxel_chunks_drawn: u32 = 0,
+    voxel_triangles: u32 = 0,
+    voxel_lods: [3]u32 = .{ 0, 0, 0 },
+    voxel_resident_lods: [3]u32 = .{ 0, 0, 0 },
 };
 
 pub const Frustum = struct {
@@ -211,6 +217,7 @@ pub const SceneRenderer = struct {
     stats: RenderStats = .{},
     terrain: terrain_renderer.TerrainRenderer,
     sdf: sdf_renderer.SdfRenderer,
+    voxel: voxel_renderer.VoxelRenderer,
 
     pub fn init(allocator: Allocator, renderer: *rhi.Renderer, assets: *const RenderAssets) SceneRenderer {
         return .{
@@ -219,10 +226,12 @@ pub const SceneRenderer = struct {
             .assets = assets,
             .terrain = terrain_renderer.TerrainRenderer.init(allocator, renderer),
             .sdf = sdf_renderer.SdfRenderer.init(allocator, renderer),
+            .voxel = voxel_renderer.VoxelRenderer.init(allocator, renderer),
         };
     }
 
     pub fn deinit(self: *SceneRenderer) void {
+        self.voxel.deinit();
         self.sdf.deinit();
         self.terrain.deinit();
         self.scratch.deinit(self.allocator);
@@ -235,6 +244,10 @@ pub const SceneRenderer = struct {
 
     pub fn sdfBusy(self: *const SceneRenderer) bool {
         return self.sdf.busy();
+    }
+
+    pub fn voxelBusy(self: *const SceneRenderer) bool {
+        return self.voxel.busy();
     }
 
     pub fn renderCamera(
@@ -412,6 +425,14 @@ pub const SceneRenderer = struct {
         self.stats.sdf_lods = self.sdf.stats.lod_drawn;
         self.stats.sdf_resident_lods = self.sdf.stats.lod_resident;
         self.stats.draw_calls += self.sdf.stats.chunks_drawn;
+
+        self.voxel.render(world, camera, view_projection, &frustum.planes);
+        self.stats.voxel_chunks_resident = self.voxel.stats.chunks_resident;
+        self.stats.voxel_chunks_drawn = self.voxel.stats.chunks_drawn;
+        self.stats.voxel_triangles = self.voxel.stats.triangles_drawn;
+        self.stats.voxel_lods = self.voxel.stats.lod_drawn;
+        self.stats.voxel_resident_lods = self.voxel.stats.lod_resident;
+        self.stats.draw_calls += self.voxel.stats.chunks_drawn;
     }
 
     fn flush(self: *SceneRenderer, texture: TextureHandle, view_projection: math.Mat4, use_depth: bool) void {

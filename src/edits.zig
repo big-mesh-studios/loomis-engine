@@ -196,6 +196,17 @@ pub fn applyVoxelEdits(base: VoxelSample, edits: []const DomainEdit, x: i32, y: 
     return sample;
 }
 
+/// Apply an ordered inline list of voxel changes with last-write-wins semantics.
+pub fn applyVoxelChangeList(base: VoxelSample, changes: []const VoxelChange, x: i32, y: i32, z: i32) VoxelSample {
+    var sample = base;
+    for (changes) |change| {
+        if (change.x == x and change.y == y and change.z == z) {
+            sample = .{ .solid = change.solid, .material = change.material };
+        }
+    }
+    return sample;
+}
+
 /// Apply SDF union/subtract/intersect edits in order to a base signed distance.
 pub fn applySdfEdits(base_distance: f32, edits: []const DomainEdit, point: [3]f32) f32 {
     var distance = base_distance;

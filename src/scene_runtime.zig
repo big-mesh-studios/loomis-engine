@@ -114,6 +114,7 @@ const ComponentIds = struct {
     tilemap: ComponentId,
     terrain: ComponentId,
     sdf: ComponentId,
+    voxel: ComponentId,
     identity: ComponentId,
     material: ComponentId,
     visibility: ComponentId,
@@ -148,6 +149,7 @@ pub const SceneRuntime = struct {
             .tilemap = try world.registerComponent(render.TilemapRenderer, "render.TilemapRenderer"),
             .terrain = try world.registerComponent(render.Terrain3D, "render.Terrain3D"),
             .sdf = try world.registerComponent(render.Sdf3D, "render.Sdf3D"),
+            .voxel = try world.registerComponent(render.Voxel3D, "render.Voxel3D"),
             .identity = try world.registerComponent(scene.NodeIdentity, "loomis.scene.NodeIdentity"),
             .material = try world.registerComponent(scene.MaterialName, "loomis.scene.MaterialName"),
             .visibility = try world.registerComponent(Visibility, "loomis.scene.Visibility"),
@@ -503,6 +505,8 @@ pub const SceneRuntime = struct {
             writeStructBytes(scratch, render.Terrain3D{});
         } else if (component_id == self.ids.sdf) {
             writeStructBytes(scratch, render.Sdf3D{});
+        } else if (component_id == self.ids.voxel) {
+            writeStructBytes(scratch, render.Voxel3D{});
         }
     }
 };

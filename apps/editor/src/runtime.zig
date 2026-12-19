@@ -151,6 +151,18 @@ extern fn loomis_ui_clear_model_params() void;
 extern fn loomis_ui_add_model_param(name: [*]const u8, name_len: c_int, kind: c_int, value: [*]const u8, value_len: c_int) void;
 extern fn loomis_ui_commit_model_params() void;
 extern fn loomis_ui_set_terrain(visible: c_int, amplitude: f64, frequency: f64, base_height: f64, seed: f64, view_radius: f64, chunk_size: f64) void;
+extern fn loomis_ui_set_voxel(
+    visible: c_int,
+    shape: f64,
+    size: f64,
+    center_x: f64,
+    center_y: f64,
+    center_z: f64,
+    voxel_size: f64,
+    view_radius: f64,
+    chunk_voxels: f64,
+    greedy: f64,
+) void;
 extern fn loomis_ui_set_sdf(
     visible: c_int,
     base_shape: f64,
@@ -244,6 +256,8 @@ const CommandKind = enum(c_int) {
     set_terrain_field = 44,
     add_sdf = 45,
     set_sdf_field = 46,
+    add_voxel = 47,
+    set_voxel_field = 48,
     _,
 };
 
@@ -1421,7 +1435,7 @@ pub const Runtime = struct {
 
     pub fn needsRedraw(self: *const Runtime) bool {
         if (!self.initialized) return false;
-        return self.redraw_requested or self.state.playing or self.ui_model_dirty or self.preview_dirty or self.scene_renderer.terrainBusy() or self.scene_renderer.sdfBusy() or loomis_ui_is_dirty() != 0;
+        return self.redraw_requested or self.state.playing or self.ui_model_dirty or self.preview_dirty or self.scene_renderer.terrainBusy() or self.scene_renderer.sdfBusy() or self.scene_renderer.voxelBusy() or loomis_ui_is_dirty() != 0;
     }
 
     pub fn frame(self: *Runtime, dt: f32) bool {
@@ -1632,6 +1646,8 @@ pub const Runtime = struct {
             .set_terrain_field => self.setSelectedTerrainField(index, text),
             .add_sdf => self.addSdfNode(),
             .set_sdf_field => self.setSelectedSdfField(index, text),
+            .add_voxel => self.addVoxelNode(),
+            .set_voxel_field => self.setSelectedVoxelField(index, text),
             .override_model_tint => self.overrideSelectedModelTint(),
             .remove_model_generated => self.toggleSelectedModelRemoved(),
             .clear_model_overrides => self.clearSelectedModelOverrides(),
@@ -2504,6 +2520,162 @@ pub const Runtime = struct {
         );
     }
 
+    fn addVoxelNode(self: *Runtime) void {
+        var id = Id.fromWords(0xED170007, self.next_node_id);
+        while (self.state.document.findNodeConst(id) != null) {
+            self.next_node_id += 1;
+            id = Id.fromWords(0xED170007, self.next_node_id);
+        }
+        self.next_node_id += 1;
+        const defaults = comp.Voxel3D{};
+        var fields = [_]model.FieldValue{
+            .{ .name = "shape", .value = .{ .u64 = defaults.shape } },
+            .{ .name = "size", .value = .{ .f32 = defaults.size } },
+            .{ .name = "center_x", .value = .{ .f32 = defaults.center_x } },
+            .{ .name = "center_y", .value = .{ .f32 = defaults.center_y } },
+            .{ .name = "center_z", .value = .{ .f32 = defaults.center_z } },
+            .{ .name = "voxel_size", .value = .{ .f32 = defaults.voxel_size } },
+            .{ .name = "chunk_voxels", .value = .{ .u64 = defaults.chunk_voxels } },
+            .{ .name = "view_radius", .value = .{ .u64 = defaults.view_radius } },
+            .{ .name = "lod_full", .value = .{ .u64 = defaults.lod_full } },
+            .{ .name = "lod_coarse", .value = .{ .u64 = defaults.lod_coarse } },
+            .{ .name = "greedy", .value = .{ .u64 = defaults.greedy } },
+            .{ .name = "upload_budget", .value = .{ .u64 = defaults.upload_budget } },
+        };
+        var components = [_]model.GeneratedComponent{
+            .{ .name = "render.Voxel3D", .fields = &fields },
+        };
+        const parent_id: ?Id = blk: {
+            for (self.state.document.nodes.items) |node| {
+                if (node.parent == null) break :blk node.id;
+            }
+            break :blk null;
+        };
+        const name = std.fmt.allocPrint(self.allocator, "Voxel {d}", .{self.next_node_id}) catch return;
+        defer self.allocator.free(name);
+        const node = scene_document.SceneNode{
+            .id = id,
+            .parent = parent_id,
+            .name = name,
+            .kind = .voxel,
+            .components = &components,
+        };
+        self.state.addNode(self.state.document.nodes.items.len, node) catch |err| {
+            self.setStatusFmt("add voxel failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Added voxel {s}", .{name});
+    }
+
+    fn setSelectedVoxelField(self: *Runtime, field: i32, raw_text: []const u8) void {
+        const node_id = self.state.selection orelse {
+            self.setStatus("Select a voxel node first");
+            return;
+        };
+        const text = std.mem.trim(u8, raw_text, " \t\r\n");
+        if (text.len == 0) {
+            self.setStatus("Voxel field cannot be empty");
+            return;
+        }
+        const field_name: []const u8 = switch (field) {
+            0 => "shape",
+            1 => "size",
+            2 => "center_x",
+            3 => "center_y",
+            4 => "center_z",
+            5 => "voxel_size",
+            6 => "chunk_voxels",
+            7 => "view_radius",
+            8 => "greedy",
+            else => return,
+        };
+        const value: ecs.Value = switch (field) {
+            1, 2, 3, 4, 5 => blk: {
+                const parsed = std.fmt.parseFloat(f64, text) catch {
+                    self.setStatusFmt("Invalid number for voxel.{s}: {s}", .{ field_name, text });
+                    return;
+                };
+                if (!std.math.isFinite(parsed)) {
+                    self.setStatusFmt("Invalid number for voxel.{s}: {s}", .{ field_name, text });
+                    return;
+                }
+                const clamped: f32 = switch (field) {
+                    1 => @floatCast(std.math.clamp(parsed, 0.1, 64.0)),
+                    2, 3, 4 => @floatCast(std.math.clamp(parsed, -512.0, 512.0)),
+                    5 => @floatCast(std.math.clamp(parsed, 0.05, 4.0)),
+                    else => 0,
+                };
+                break :blk .{ .f32 = clamped };
+            },
+            0, 6, 7, 8 => blk: {
+                const parsed = std.fmt.parseInt(u64, text, 10) catch {
+                    self.setStatusFmt("Invalid integer for voxel.{s}: {s}", .{ field_name, text });
+                    return;
+                };
+                const clamped: u64 = switch (field) {
+                    0 => std.math.clamp(parsed, 0, 1),
+                    6 => std.math.clamp(parsed, 4, 32),
+                    7 => std.math.clamp(parsed, 0, 8),
+                    8 => if (parsed == 0) 0 else 1,
+                    else => parsed,
+                };
+                break :blk .{ .u64 = clamped };
+            },
+            else => return,
+        };
+        _ = self.state.setNodeField(node_id, "render.Voxel3D", field_name, value) catch |err| {
+            self.setStatusFmt("voxel field failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Updated voxel.{s}", .{field_name});
+    }
+
+    fn syncVoxelUi(self: *Runtime) void {
+        const defaults = comp.Voxel3D{};
+        const node = self.state.selectedNode() orelse {
+            loomis_ui_set_voxel(0, 1, defaults.size, defaults.center_x, defaults.center_y, defaults.center_z, defaults.voxel_size, defaults.view_radius, defaults.chunk_voxels, defaults.greedy);
+            return;
+        };
+        var found = false;
+        var params = comp.Voxel3D{};
+        for (node.components) |component| {
+            if (!std.mem.eql(u8, component.name, "render.Voxel3D")) continue;
+            found = true;
+            if (fieldNumber(component.fields, "shape")) |value| params.shape = @intFromFloat(@max(value, 0.0));
+            if (fieldNumber(component.fields, "size")) |value| params.size = @floatCast(value);
+            if (fieldNumber(component.fields, "center_x")) |value| params.center_x = @floatCast(value);
+            if (fieldNumber(component.fields, "center_y")) |value| params.center_y = @floatCast(value);
+            if (fieldNumber(component.fields, "center_z")) |value| params.center_z = @floatCast(value);
+            if (fieldNumber(component.fields, "voxel_size")) |value| params.voxel_size = @floatCast(value);
+            if (fieldNumber(component.fields, "chunk_voxels")) |value| params.chunk_voxels = @intFromFloat(@max(value, 0.0));
+            if (fieldNumber(component.fields, "view_radius")) |value| params.view_radius = @intFromFloat(@max(value, 0.0));
+            if (fieldNumber(component.fields, "greedy")) |value| params.greedy = if (value == 0.0) 0 else 1;
+            break;
+        }
+        if (!found) {
+            loomis_ui_set_voxel(0, 1, defaults.size, defaults.center_x, defaults.center_y, defaults.center_z, defaults.voxel_size, defaults.view_radius, defaults.chunk_voxels, defaults.greedy);
+            return;
+        }
+        loomis_ui_set_voxel(
+            1,
+            @floatFromInt(params.shape),
+            params.size,
+            params.center_x,
+            params.center_y,
+            params.center_z,
+            params.voxel_size,
+            @floatFromInt(params.view_radius),
+            @floatFromInt(params.chunk_voxels),
+            @floatFromInt(params.greedy),
+        );
+    }
+
     fn addCameraNode(self: *Runtime) void {
         var id = Id.fromWords(0xED170002, self.next_node_id);
         while (self.state.document.findNodeConst(id) != null) {
@@ -3034,6 +3206,7 @@ pub const Runtime = struct {
         self.syncModelUi();
         self.syncTerrainUi();
         self.syncSdfUi();
+        self.syncVoxelUi();
 
         loomis_ui_clear_scenes();
         for (self.project.scenes.items, 0..) |entry, index| {
@@ -3710,6 +3883,31 @@ pub const Runtime = struct {
 
     pub fn debugSdfBusy(self: *const Runtime) bool {
         return self.scene_renderer.sdfBusy();
+    }
+
+    pub fn debugVoxelChunksDrawn(self: *const Runtime) i32 {
+        return @intCast(self.scene_renderer.stats.voxel_chunks_drawn);
+    }
+
+    pub fn debugVoxelChunksResident(self: *const Runtime) i32 {
+        return @intCast(self.scene_renderer.stats.voxel_chunks_resident);
+    }
+
+    pub fn debugVoxelTriangles(self: *const Runtime) i32 {
+        return @intCast(self.scene_renderer.stats.voxel_triangles);
+    }
+
+    pub fn debugVoxelResidentLod(self: *const Runtime, lod: i32) i32 {
+        if (lod < 0 or lod >= 3) return 0;
+        return @intCast(self.scene_renderer.stats.voxel_resident_lods[@intCast(lod)]);
+    }
+
+    pub fn debugVoxelMeshBuilds(self: *const Runtime) i32 {
+        return @intCast(@min(self.scene_renderer.voxel.stats.mesh_builds, std.math.maxInt(i32)));
+    }
+
+    pub fn debugVoxelBusy(self: *const Runtime) bool {
+        return self.scene_renderer.voxelBusy();
     }
 
     pub fn debugUiRect(self: *const Runtime, id: []const u8) ?[4]i32 {

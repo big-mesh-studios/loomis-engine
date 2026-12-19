@@ -159,6 +159,23 @@ pub const Sdf3D = extern struct {
     upload_budget: u32 = 2,
 };
 
+/// Optional chunked voxel volume component. Geometry only exists when this component is
+/// attached; `VoxelRenderer` greedily meshes bounded chunks with padding and distance LOD.
+pub const Voxel3D = extern struct {
+    shape: u32 = 1,
+    size: f32 = 2.0,
+    center_x: f32 = 0.0,
+    center_y: f32 = 2.0,
+    center_z: f32 = 0.0,
+    voxel_size: f32 = 0.5,
+    chunk_voxels: u32 = 8,
+    view_radius: u32 = 4,
+    lod_full: u32 = 2,
+    lod_coarse: u32 = 4,
+    greedy: u32 = 1,
+    upload_budget: u32 = 2,
+};
+
 test "3d model matrix composes translation, rotation, and scale" {
     const transform = Transform3D{
         .position = .{ 2, 3, 4 },

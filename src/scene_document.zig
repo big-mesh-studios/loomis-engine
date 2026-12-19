@@ -35,6 +35,7 @@ pub const NodeKind = enum(u8) {
     prop = 9,
     terrain = 10,
     sdf = 11,
+    voxel = 12,
 };
 
 pub const SceneNode = struct {

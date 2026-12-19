@@ -700,8 +700,13 @@ Surface Nets chunks with sphere/box primitives, union/subtract/intersect CSG, in
 edits, low-padding cell ownership for seamless same-LOD boundaries, coarse-cell overlap across
 finer neighbours, optional QEF placement plus sharp-normal splitting, distance LOD bands,
 generation cancellation, upload budgets, GPU mesh eviction, and editor `+ SDF` creation/field
-editing. The remaining Phase 6 geometry (dual-grid tilemaps, voxel volumes, terrain height
-edits, additional SDF primitives, native worker threads) is still pending.
+editing. The voxel slice is implemented in `src/world/voxel.zig` and
+`src/render/voxel_renderer.zig`: `render.Voxel3D` entities stream bounded greedy-meshed voxel
+chunks with a one-voxel padding ring for face culling, anchored inline `VoxelChange` sparse
+edits, coarse-cell overlap across finer neighbours, distance LOD, generation cancellation,
+upload budgets, GPU mesh eviction, and editor `+ Voxel` creation/field editing. Remaining
+Phase 6 geometry: dual-grid tilemaps, terrain height edits, additional SDF primitives, and the
+native worker-thread scheduler.
 
 **Gate:** representative voxel and SDF scenes from the references run, remain editable
 while procedural parameters change, and meet measured frame/load budgets on both targets.

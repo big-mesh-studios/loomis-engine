@@ -634,6 +634,37 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
     try smokeExpect(!runtime.debugSdfBusy(), "smoke: sdf rebuild settles");
     try smokeExpect(runtime.debugSdfMeshBuilds() > sdf_builds_before, "smoke: sdf parameter edit rebuilds resident chunks");
     try smokeExpect(runtime.debugSdfChunksDrawn() > 0, "smoke: rebuilt sdf still renders");
+
+    // Optional voxel volume: greedy-meshed chunks only exist with render.Voxel3D attached.
+    try smokeExpect(runtime.debugVoxelChunksResident() == 0, "smoke: no voxel geometry before component exists");
+    try smokeClickId(runtime, "btn-add-voxel");
+    _ = runtime.frame(0);
+    try smokeExpect(runtime.debugVoxelBusy(), "smoke: adding voxel schedules chunk jobs");
+    var voxel_frames: usize = 0;
+    while (runtime.debugVoxelBusy() and voxel_frames < 800) : (voxel_frames += 1) {
+        _ = runtime.frame(0);
+    }
+    try smokeExpect(!runtime.debugVoxelBusy(), "smoke: voxel streaming settles under budgets");
+    try smokeExpect(runtime.debugVoxelChunksDrawn() > 0, "smoke: voxel chunks render");
+    try smokeExpect(runtime.debugVoxelTriangles() > 0, "smoke: voxel draws greedy-merged triangles");
+    try smokeExpect(runtime.debugVoxelChunksResident() > 0, "smoke: voxel window holds resident chunks");
+    try smokeExpect(runtime.debugVoxelResidentLod(0) + runtime.debugVoxelResidentLod(1) + runtime.debugVoxelResidentLod(2) > 0, "smoke: voxel chunks report LOD rings");
+    try smokeClickId(runtime, "tab-inspector");
+    _ = runtime.frame(0);
+    try smokeExpect(runtime.debugUiRect("inp-voxel-size") != null, "smoke: voxel component inspector visible");
+    const voxel_builds_before = runtime.debugVoxelMeshBuilds();
+    try smokeClickId(runtime, "inp-voxel-size");
+    smokeSelectAllAndType(runtime, "2.5");
+    _ = runtime.frame(0);
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Updated voxel.size") != null, "smoke: voxel parameter edit commits");
+    try smokeExpect(runtime.debugVoxelBusy(), "smoke: voxel parameter edit schedules rebuild");
+    voxel_frames = 0;
+    while (runtime.debugVoxelBusy() and voxel_frames < 800) : (voxel_frames += 1) {
+        _ = runtime.frame(0);
+    }
+    try smokeExpect(!runtime.debugVoxelBusy(), "smoke: voxel rebuild settles");
+    try smokeExpect(runtime.debugVoxelMeshBuilds() > voxel_builds_before, "smoke: voxel parameter edit rebuilds resident chunks");
+    try smokeExpect(runtime.debugVoxelChunksDrawn() > 0, "smoke: rebuilt voxel still renders");
 }
 
 pub fn main(init: std.process.Init) !void {

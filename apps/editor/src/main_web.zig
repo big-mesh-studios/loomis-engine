@@ -936,6 +936,36 @@ export fn loomis_editor_debug_sdf_busy() i32 {
     return @intFromBool(runtime.debugSdfBusy());
 }
 
+export fn loomis_editor_debug_voxel_chunks_drawn() i32 {
+    if (!initialized) return 0;
+    return runtime.debugVoxelChunksDrawn();
+}
+
+export fn loomis_editor_debug_voxel_chunks_resident() i32 {
+    if (!initialized) return 0;
+    return runtime.debugVoxelChunksResident();
+}
+
+export fn loomis_editor_debug_voxel_triangles() i32 {
+    if (!initialized) return 0;
+    return runtime.debugVoxelTriangles();
+}
+
+export fn loomis_editor_debug_voxel_resident_lod(lod: i32) i32 {
+    if (!initialized) return 0;
+    return runtime.debugVoxelResidentLod(lod);
+}
+
+export fn loomis_editor_debug_voxel_mesh_builds() i32 {
+    if (!initialized) return 0;
+    return runtime.debugVoxelMeshBuilds();
+}
+
+export fn loomis_editor_debug_voxel_busy() i32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.debugVoxelBusy());
+}
+
 export fn loomis_editor_debug_selected_model_param(index: i32) f64 {
     if (!initialized) return 0;
     return runtime.debugSelectedModelParam(index);
