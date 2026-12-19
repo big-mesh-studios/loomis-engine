@@ -638,9 +638,12 @@ uses the File System Access API directory picker, reads the manifest/scenes/scri
 textures/meshes into the live runtime, writes Save/Save All/typings back through directory
 handles, persists the handle in IndexedDB for reconnect, and polls folder handles for
 script/model/texture/mesh hot reload; browsers without directory pickers keep the served/
-in-memory fallback. The remaining web/platform items are a GitHub Actions workflow that
-publishes the browser editor to GitHub Pages on pushes to main and the Phase 5.1 polish items
-(virtualized docking, DPR/IME/clipboard; DPR/IME also required later for Android).
+in-memory fallback. The browser editor now also has a GitHub Actions workflow
+(`.github/workflows/pages.yml`) that builds/caches the pinned web dependencies, runs the browser
+smoke, and publishes `zig-out/editor-web` to GitHub Pages on pushes to main (with
+`tools/build_web_deps.sh` for reproducible Luau/RmlUi prefixes). Remaining web/platform items
+are the Phase 5.1 polish items (virtualized docking, DPR/IME/clipboard; DPR/IME also required
+later for Android) and the parked Android target.
 
 **Gate:** a user can build, customize, save, and run the shed and tile scenes in Loomis,
 edit the associated Luau scripts in an external IDE with generated typings, and see script

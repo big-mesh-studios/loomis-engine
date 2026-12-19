@@ -1,0 +1,90 @@
+name: Publish browser editor to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libfreetype-dev
+
+      - name: Setup Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Setup Emscripten 3.1.74
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 3.1.74
+          actions-cache-folder: emsdk-cache
+
+      - name: Cache pinned RmlUi and Luau prefixes
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/rmlui/6.3
+            ~/.local/share/rmlui/6.3-wasm
+            ~/.local/share/luau/0.751
+            ~/.local/share/luau/0.751-wasm
+          key: ${{ runner.os }}-loomis-web-deps-v1-rmlui6.3-luau0.751-${{ hashFiles('tools/build_web_deps.sh', 'spikes/rmlui/build_deps.sh', '.github/workflows/pages.yml') }}
+
+      - name: Build pinned web dependencies
+        run: tools/build_web_deps.sh
+
+      - name: Build browser editor
+        run: |
+          zig build editor-web \
+            -Demxx="$(command -v em++)" \
+            -Drmlui-wasm-prefix="$HOME/.local/share/rmlui/6.3-wasm" \
+            -Dluau-prefix="$HOME/.local/share/luau/0.751" \
+            -Dluau-wasm-lib="$HOME/.local/share/luau/0.751-wasm/lib"
+          touch zig-out/editor-web/.nojekyll
+
+      - name: Smoke test browser editor
+        run: |
+          python3 -m http.server 8787 --bind 127.0.0.1 --directory zig-out/editor-web &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          sleep 1
+          LOOMIS_URL=http://127.0.0.1:8787/index.html \
+          LOOMIS_SERVED_PROJECT=zig-out/editor-web/project \
+          CHROME_PATH=/usr/bin/google-chrome \
+          node apps/editor/web/smoke.cjs
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: zig-out/editor-web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -112,6 +112,14 @@ manifest OBJ mesh, scripts panel, typings, invalid/valid script hot reload, text
 hot reload, Luau play-mode updates and fork discard, and the mobile drawer/inspector flow.
 Screenshots are written to `LOOMIS_SHOT_DIR`.
 
+## Publishing to GitHub Pages
+
+`.github/workflows/pages.yml` runs on pushes to `main` (and manually via `workflow_dispatch`):
+it provisions Zig 0.17.1 and Emscripten 3.1.74, builds/caches the pinned RmlUi 6.3 and Luau 0.751
+prefixes with `tools/build_web_deps.sh`, builds `editor-web`, runs the browser smoke test, and
+uploads `zig-out/editor-web` as the Pages artifact. Enable **Settings → Pages → Source:
+GitHub Actions** once in the repository settings to publish it.
+
 ## Current scope and remaining polish
 
 Implemented for the Phase 5 editor flow: scene/definition trees, inspector with resolved model
@@ -123,7 +131,6 @@ and script + texture hot reload on both targets.
 Remaining polish deferred to a later phase: DPR/IME/clipboard handling, virtualized/drop-target
 docking beyond the current fixed desktop panels + mobile drawer, native `xdg-open` integration
 tests with an actual IDE, nested/advanced `.lmdef` generator features, and non-Chromium browser
-fallback persistence (download/upload/OPFS-backed project workflow). Planned web/platform
-follow-ups: a GitHub Actions workflow that publishes the browser editor to GitHub Pages on
-pushes to main. A native Android editor target (GLES3 RHI + SDL3 Android packaging +
-touch/DPR/IME) is parked behind the web workflow and world-geometry work.
+fallback persistence (download/upload/OPFS-backed project workflow). The browser editor is published to GitHub Pages by
+`.github/workflows/pages.yml` on pushes to main. A native Android editor target (GLES3 RHI +
+SDL3 Android packaging + touch/DPR/IME) is parked behind the world-geometry work.

@@ -49,6 +49,11 @@ python3 -m http.server 8787 --bind 127.0.0.1 --directory zig-out/editor-web
 LOOMIS_URL=http://127.0.0.1:8787/index.html node apps/editor/web/smoke.cjs
 ```
 
+Pushes to `main` build and publish `zig-out/editor-web` to GitHub Pages through
+`.github/workflows/pages.yml` (enable **Settings → Pages → Source: GitHub Actions** once in
+the repository). The workflow uses `tools/build_web_deps.sh` to build/cache the pinned RmlUi 6.3
+and Luau 0.751 prefixes, runs the browser smoke test, and uploads the static site.
+
 The native hosts additionally need SDL3 3.4.x and an OpenGL 3.3 driver. No Vulkan context is
 required. The browser Luau static libraries must be compiled with `-fexceptions` (and the bridge
 is compiled with the same flag) so Luau runtime errors and `pcall` are catchable in wasm; see
@@ -96,7 +101,7 @@ On this machine Zig 0.17.1 is installed under
 - `apps/sandbox/project/` — checked-in sample project with manifest, scripts directory, and PPM/PGM/OBJ sources.
 - `apps/sandbox/` — Phase 3 running world: 2D collectible tile mini-game, 3D orbitable lit scene, web/native hosts.
 - `apps/animal-hospital/` — Phase 4 proof slice: hand-editable Loomis project recreating the `animal-hospital` intake loop (wall lines, props, patient journey, HUD, hot reload).
-- `apps/editor/` — Phase 5 editor shell: shared Zig runtime over `EditorState`/`ProjectSession`/`PlaySession`, real RHI viewport, retained RmlUi 6.3 chrome, native SDL3/OpenGL and browser WebGL2 hosts, and event-driven browser smoke test.
+- `apps/editor/` — Phase 5 editor shell: shared Zig runtime over `EditorState`/`ProjectSession`/`PlaySession`, real RHI viewport, retained RmlUi 6.3 chrome, native SDL3/OpenGL and browser WebGL2 hosts, folder-backed browser projects via File System Access API, and event-driven browser smoke test.
 - `platform/` — shared web and native host bindings (WebGL2/WebAudio host script, SDL3/OpenGL/audio wrappers).
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.
