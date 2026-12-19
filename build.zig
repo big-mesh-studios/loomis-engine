@@ -71,6 +71,20 @@ pub fn build(b: *std.Build) void {
     const assetc_step = b.step("assetc", "Build the Loomis source asset cooker");
     assetc_step.dependOn(&b.addInstallArtifact(assetc_exe, .{}).step);
 
+    // Generate Luau/LuaLS definitions for the project script API.
+    const luau_types_module = b.createModule(.{
+        .root_source_file = b.path("tools/luau_types.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    luau_types_module.addImport("loomis", loomis);
+    const luau_types_exe = b.addExecutable(.{
+        .name = "loomis-luau-types",
+        .root_module = luau_types_module,
+    });
+    const luau_types_step = b.step("luau-types", "Build the project Luau/LuaLS type generator");
+    luau_types_step.dependOn(&b.addInstallArtifact(luau_types_exe, .{}).step);
+
     // Cook the checked-in sandbox project into a runtime pack. The same bytes are copied to
     // both host outputs and can be regenerated with `zig build sandbox-cook`.
     const run_cook = b.addRunArtifact(assetc_exe);

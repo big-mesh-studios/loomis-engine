@@ -436,9 +436,11 @@ Progress: direct numeric bindings and host-resumed coroutines are proven nativel
 wasm browser probe (`spikes/luau/`). The sandbox now has a persistent native Luau context loaded
 from `scripts/player.luau`; the script drives player movement and 3D camera orbit through direct
 typed `loomis.*` callbacks inside the frame loop, with a built-in-system fallback when no script
-context exists. Still open: wasm/browser VM integration (currently a no-op stub), generated
-Luau typings in `.loomis/generated/`, broader ECS/component/audio/project-node APIs, coroutine
-scheduler, guard instrumentation, hot reload, and script-component-to-file mapping.
+context exists. `loomis-luau-types` generates LuaLS/Luau-LSP definitions into a project's
+`.loomis/generated/loomis.d.luau`, and native save-driven hot reload replaces the VM context only
+when the new script compiles. Still open: wasm/browser VM integration (currently a no-op stub),
+broader ECS/component/audio/project-node APIs, coroutine scheduler, guard instrumentation, and
+script-component-to-file mapping.
 
 **Gate:** sample game logic runs in Luau through the direct bindings without JSON; accidental
 runaway loops can be interrupted; fixed-step results repeat and match across targets for the

@@ -547,6 +547,22 @@ pub const Runtime = struct {
         }
     }
 
+    /// Load a new script source, replacing the active context only if compilation succeeds.
+    pub fn reloadScript(self: *Runtime, source: []const u8) bool {
+        if (source.len == 0) return false;
+        const host = luau.Host{
+            .userdata = self,
+            .input_axis = scriptInputAxis,
+            .move_player = scriptMovePlayer,
+            .orbit_camera = scriptOrbitCamera,
+        };
+        var error_buffer: [512]u8 = @splat(0);
+        const new_context = luau.create(&host, source, &error_buffer) orelse return false;
+        if (self.script) |old_context| luau.destroy(old_context);
+        self.script = new_context;
+        return true;
+    }
+
     pub fn clearKeys(self: *Runtime) void {
         if (!self.initialized) return;
         if (self.world.resourceMut(InputState) catch null) |input| input.* = .{};

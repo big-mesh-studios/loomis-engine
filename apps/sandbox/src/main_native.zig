@@ -87,10 +87,14 @@ pub fn main(init: std.process.Init) !void {
 
     var runtime: runtime_mod.Runtime = undefined;
     try runtime.init(pixel_width, pixel_height, pack_bytes, script_source);
+    const script_allocator = std.heap.page_allocator;
+    var current_script = try script_allocator.dupe(u8, script_source);
+    defer script_allocator.free(current_script);
 
     var running = true;
     var event: sdl.SDL_Event = undefined;
     var previous_ticks = sdl.SDL_GetTicks();
+    var last_script_check = previous_ticks;
 
     while (running) {
         while (sdl.SDL_PollEvent(&event)) {
@@ -126,6 +130,17 @@ pub fn main(init: std.process.Init) !void {
 
         if (!running) break;
         const now = sdl.SDL_GetTicks();
+        if (now - last_script_check >= 500) {
+            last_script_check = now;
+            if (std.Io.Dir.cwd().readFileAlloc(init.io, script_path, script_allocator, .limited(1024 * 1024))) |new_script| {
+                if (!std.mem.eql(u8, new_script, current_script) and runtime.reloadScript(new_script)) {
+                    script_allocator.free(current_script);
+                    current_script = new_script;
+                } else {
+                    script_allocator.free(new_script);
+                }
+            } else |_| {}
+        }
         const delta_seconds: f32 = @as(f32, @floatFromInt(now - previous_ticks)) / 1000.0;
         previous_ticks = now;
         runtime.frame(delta_seconds);

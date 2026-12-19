@@ -28,6 +28,7 @@ pub const edits = @import("edits.zig");
 pub const audio = @import("audio.zig");
 pub const scripting = struct {
     pub const luau = @import("scripting/luau.zig");
+    pub const typings = @import("scripting/typings.zig");
 };
 pub const project = @import("project/manifest.zig");
 pub const assets = struct {
@@ -64,6 +65,7 @@ test {
     _ = @import("history.zig");
     _ = @import("edits.zig");
     _ = @import("audio.zig");
+    _ = @import("scripting/typings.zig");
     _ = @import("assets/pack.zig");
     _ = @import("assets/obj.zig");
     _ = @import("assets/ppm.zig");
