@@ -8,6 +8,7 @@ const std = @import("std");
 const Id = @import("../core/id.zig").Id;
 const component = @import("../ecs/component.zig");
 const model = @import("../model.zig");
+const model_io = @import("../model_io.zig");
 const scene_document = @import("../scene_document.zig");
 const history_mod = @import("history.zig");
 
@@ -25,6 +26,7 @@ pub const Panel = enum {
     inspector,
     reference,
     file,
+    scripts,
 };
 
 pub const GizmoMode = enum {
@@ -114,6 +116,7 @@ pub const EditorState = struct {
         var decoded = try scene_document.decode(self.allocator, bytes, definitions);
         errdefer decoded.deinit();
         self.loadDocument(decoded);
+        self.history.setDefinitions(definitions);
     }
 
     // ---- UI/layout state (retained, viewport-first mobile drawer) ----
@@ -301,6 +304,78 @@ pub const EditorState = struct {
     pub fn setSelectedField(self: *EditorState, component_name: []const u8, field_name: []const u8, value: Value) HistoryError!bool {
         const id = self.selection orelse return false;
         return self.setNodeField(id, component_name, field_name, value);
+    }
+
+    pub fn setModelParams(
+        self: *EditorState,
+        instance_id: Id,
+        definition: *const model.Definition,
+        assignments: []const model.ParamAssignment,
+        definitions: []const model.Definition,
+    ) !bool {
+        const before = try model_io.encode(self.allocator, &self.document.models, definitions);
+        defer self.allocator.free(before);
+        for (assignments) |assignment| {
+            try self.document.models.setParam(instance_id, definition, assignment.name, assignment.value);
+        }
+        const after = try model_io.encode(self.allocator, &self.document.models, definitions);
+        defer self.allocator.free(after);
+        const changed = try self.history.recordModelEdit(&self.document, definitions, "Edit model parameters", before, after);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn setModelFieldOverride(
+        self: *EditorState,
+        instance_id: Id,
+        path: []const u8,
+        component_name: []const u8,
+        field_name: []const u8,
+        value: Value,
+        definitions: []const model.Definition,
+    ) !bool {
+        const before = try model_io.encode(self.allocator, &self.document.models, definitions);
+        defer self.allocator.free(before);
+        try self.document.models.setFieldOverride(instance_id, path, component_name, field_name, value);
+        const after = try model_io.encode(self.allocator, &self.document.models, definitions);
+        defer self.allocator.free(after);
+        const changed = try self.history.recordModelEdit(&self.document, definitions, "Create model override", before, after);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn setModelOverride(
+        self: *EditorState,
+        instance_id: Id,
+        path: []const u8,
+        override: model.NodeOverride,
+        definitions: []const model.Definition,
+    ) !bool {
+        const before = try model_io.encode(self.allocator, &self.document.models, definitions);
+        defer self.allocator.free(before);
+        try self.document.models.setOverride(instance_id, path, override);
+        const after = try model_io.encode(self.allocator, &self.document.models, definitions);
+        defer self.allocator.free(after);
+        const changed = try self.history.recordModelEdit(&self.document, definitions, "Edit model override", before, after);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn clearModelOverride(
+        self: *EditorState,
+        instance_id: Id,
+        path: []const u8,
+        definitions: []const model.Definition,
+    ) !bool {
+        const before = try model_io.encode(self.allocator, &self.document.models, definitions);
+        defer self.allocator.free(before);
+        const removed = try self.document.models.clearOverride(instance_id, path);
+        if (!removed) return false;
+        const after = try model_io.encode(self.allocator, &self.document.models, definitions);
+        defer self.allocator.free(after);
+        const changed = try self.history.recordModelEdit(&self.document, definitions, "Clear model override", before, after);
+        if (changed) self.dirty = true;
+        return changed;
     }
 
     pub fn undo(self: *EditorState) HistoryError!void {

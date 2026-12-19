@@ -1,17 +1,39 @@
 //! Browser entry points for the Loomis editor.
 //!
-//! The freestanding Zig module owns the project/editor state, preview/play worlds, and the
-//! Loomis RHI viewport. The minimal JS host supplies WebGL2 through `loomis_gl_*` and forwards
-//! the retained RmlUi facade calls to the co-loaded Emscripten UI module on the same canvas
-//! context.
+//! The freestanding Zig module owns the project/editor state, preview/play worlds, script
+//! runtime, and the Loomis RHI viewport. The minimal JS host supplies WebGL2 through
+//! `loomis_gl_*`, forwards the retained RmlUi facade calls to the co-loaded Emscripten UI
+//! module on the same canvas context, and bridges the Luau module's direct typed callbacks.
 
 const std = @import("std");
 const runtime_mod = @import("runtime.zig");
+
+const allocator = std.heap.page_allocator;
 
 var runtime: runtime_mod.Runtime = undefined;
 var initialized = false;
 var error_buffer: [128]u8 = @splat(0);
 var error_length: usize = 0;
+
+const OwnedScene = struct {
+    path: []u8,
+    bytes: []u8,
+};
+const OwnedScript = struct {
+    name: []u8,
+    path: []u8,
+    source: []u8,
+};
+const OwnedTexture = struct {
+    name: []u8,
+    path: []u8,
+    bytes: []u8,
+};
+
+var preload_manifest: []u8 = &.{};
+var preload_scenes: std.ArrayList(OwnedScene) = .empty;
+var preload_scripts: std.ArrayList(OwnedScript) = .empty;
+var preload_textures: std.ArrayList(OwnedTexture) = .empty;
 
 fn setError(err: anyerror) void {
     const name = @errorName(err);
@@ -20,42 +42,164 @@ fn setError(err: anyerror) void {
     error_length = length;
 }
 
+fn dupeBytes(pointer: [*]const u8, length: usize) ?[]u8 {
+    const bytes = allocator.alloc(u8, length) catch return null;
+    if (length > 0) @memcpy(bytes, pointer[0..length]);
+    return bytes;
+}
+
+fn freePreload() void {
+    if (preload_manifest.len != 0) allocator.free(preload_manifest);
+    preload_manifest = &.{};
+    for (preload_scenes.items) |entry| {
+        allocator.free(entry.path);
+        allocator.free(entry.bytes);
+    }
+    preload_scenes.clearRetainingCapacity();
+    for (preload_scripts.items) |entry| {
+        allocator.free(entry.name);
+        allocator.free(entry.path);
+        allocator.free(entry.source);
+    }
+    preload_scripts.clearRetainingCapacity();
+    for (preload_textures.items) |entry| {
+        allocator.free(entry.name);
+        allocator.free(entry.path);
+        allocator.free(entry.bytes);
+    }
+    preload_textures.clearRetainingCapacity();
+}
+
 export fn loomis_alloc(size: u32) u32 {
-    const memory = std.heap.page_allocator.alloc(u8, size) catch return 0;
+    const memory = allocator.alloc(u8, size) catch return 0;
     return @intCast(@intFromPtr(memory.ptr));
 }
 
 export fn loomis_free(pointer: u32, size: u32) void {
     const memory: [*]u8 = @ptrFromInt(pointer);
-    std.heap.page_allocator.free(memory[0..size]);
+    allocator.free(memory[0..size]);
 }
 
-export fn loomis_editor_init(
-    width: i32,
-    height: i32,
-    manifest_pointer: [*]const u8,
-    manifest_length: usize,
-    scene_path_pointer: [*]const u8,
-    scene_path_length: usize,
-    scene_pointer: [*]const u8,
-    scene_length: usize,
-    font_pointer: [*]const u8,
-    font_length: usize,
-) i32 {
+export fn loomis_editor_preload_reset() void {
+    freePreload();
+}
+
+export fn loomis_editor_preload_manifest(pointer: [*]const u8, length: usize) u32 {
+    if (preload_manifest.len != 0) allocator.free(preload_manifest);
+    preload_manifest = dupeBytes(pointer, length) orelse return 0;
+    return 1;
+}
+
+export fn loomis_editor_preload_scene(path_pointer: [*]const u8, path_length: usize, bytes_pointer: [*]const u8, bytes_length: usize) u32 {
+    if (path_length == 0) return 0;
+    const path = dupeBytes(path_pointer, path_length) orelse return 0;
+    const bytes = dupeBytes(bytes_pointer, bytes_length) orelse {
+        allocator.free(path);
+        return 0;
+    };
+    preload_scenes.append(allocator, .{ .path = path, .bytes = bytes }) catch {
+        allocator.free(path);
+        allocator.free(bytes);
+        return 0;
+    };
+    return 1;
+}
+
+export fn loomis_editor_preload_script(
+    name_pointer: [*]const u8,
+    name_length: usize,
+    path_pointer: [*]const u8,
+    path_length: usize,
+    source_pointer: [*]const u8,
+    source_length: usize,
+) u32 {
+    if (name_length == 0) return 0;
+    const name = dupeBytes(name_pointer, name_length) orelse return 0;
+    const path = dupeBytes(path_pointer, path_length) orelse {
+        allocator.free(name);
+        return 0;
+    };
+    const source = dupeBytes(source_pointer, source_length) orelse {
+        allocator.free(name);
+        allocator.free(path);
+        return 0;
+    };
+    preload_scripts.append(allocator, .{ .name = name, .path = path, .source = source }) catch {
+        allocator.free(name);
+        allocator.free(path);
+        allocator.free(source);
+        return 0;
+    };
+    return 1;
+}
+
+export fn loomis_editor_preload_texture(
+    name_pointer: [*]const u8,
+    name_length: usize,
+    path_pointer: [*]const u8,
+    path_length: usize,
+    bytes_pointer: [*]const u8,
+    bytes_length: usize,
+) u32 {
+    if (name_length == 0 or path_length == 0) return 0;
+    const name = dupeBytes(name_pointer, name_length) orelse return 0;
+    const path = dupeBytes(path_pointer, path_length) orelse {
+        allocator.free(name);
+        return 0;
+    };
+    const bytes = dupeBytes(bytes_pointer, bytes_length) orelse {
+        allocator.free(name);
+        allocator.free(path);
+        return 0;
+    };
+    preload_textures.append(allocator, .{ .name = name, .path = path, .bytes = bytes }) catch {
+        allocator.free(name);
+        allocator.free(path);
+        allocator.free(bytes);
+        return 0;
+    };
+    return 1;
+}
+
+export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8, font_length: usize) i32 {
     if (initialized) return 1;
+    if (preload_manifest.len == 0 or preload_scenes.items.len == 0) {
+        const message = "missing project preload";
+        @memcpy(error_buffer[0..message.len], message);
+        error_length = message.len;
+        return 0;
+    }
+    const scene_files = allocator.alloc(runtime_mod.SceneFile, preload_scenes.items.len) catch return 0;
+    defer allocator.free(scene_files);
+    for (preload_scenes.items, 0..) |scene, index| {
+        scene_files[index] = .{ .path = scene.path, .bytes = scene.bytes };
+    }
+    const script_files = allocator.alloc(runtime_mod.ScriptFile, preload_scripts.items.len) catch return 0;
+    defer allocator.free(script_files);
+    for (preload_scripts.items, 0..) |script, index| {
+        script_files[index] = .{ .name = script.name, .path = script.path, .source = script.source };
+    }
+    const texture_files = allocator.alloc(runtime_mod.TextureFile, preload_textures.items.len) catch return 0;
+    defer allocator.free(texture_files);
+    for (preload_textures.items, 0..) |texture, index| {
+        texture_files[index] = .{ .name = texture.name, .path = texture.path, .bytes = texture.bytes };
+    }
     runtime.init(
         width,
         height,
         null,
         null,
-        manifest_pointer[0..manifest_length],
-        scene_path_pointer[0..scene_path_length],
-        scene_pointer[0..scene_length],
+        preload_manifest,
+        scene_files,
+        script_files,
+        texture_files,
         font_pointer[0..font_length],
     ) catch |err| {
         setError(err);
+        freePreload();
         return 0;
     };
+    freePreload();
     initialized = true;
     return 1;
 }
@@ -128,6 +272,260 @@ export fn loomis_editor_shutdown() void {
     initialized = false;
 }
 
+// ---- Luau direct-callback bridge (called by the JS host closures) ----
+
+export fn loomis_script_input_axis(axis: i32) f64 {
+    return if (initialized) runtime.scripts.inputAxis(axis) else 0;
+}
+
+export fn loomis_script_move_player(_: f64, _: f64) void {}
+export fn loomis_script_orbit_camera(_: f64, _: f64, _: f64) void {}
+
+export fn loomis_script_find_entity(name_pointer: [*]const u8, length: usize) f64 {
+    return if (initialized) runtime.scripts.findEntity(name_pointer[0..length]) else 0;
+}
+
+export fn loomis_script_get2d_x(entity: f64) f64 {
+    if (!initialized) return std.math.nan(f64);
+    var x: f64 = 0;
+    var y: f64 = 0;
+    return if (runtime.scripts.getPosition2D(entity, &x, &y)) x else std.math.nan(f64);
+}
+
+export fn loomis_script_get2d_y(entity: f64) f64 {
+    if (!initialized) return std.math.nan(f64);
+    var x: f64 = 0;
+    var y: f64 = 0;
+    return if (runtime.scripts.getPosition2D(entity, &x, &y)) y else std.math.nan(f64);
+}
+
+export fn loomis_script_set2d(entity: f64, x: f64, y: f64) u32 {
+    return if (initialized) @intFromBool(runtime.scripts.setPosition2D(entity, x, y)) else 0;
+}
+
+export fn loomis_script_get3d_x(entity: f64) f64 {
+    if (!initialized) return std.math.nan(f64);
+    var x: f64 = 0;
+    var y: f64 = 0;
+    var z: f64 = 0;
+    return if (runtime.scripts.getPosition3D(entity, &x, &y, &z)) x else std.math.nan(f64);
+}
+
+export fn loomis_script_get3d_y(entity: f64) f64 {
+    if (!initialized) return std.math.nan(f64);
+    var x: f64 = 0;
+    var y: f64 = 0;
+    var z: f64 = 0;
+    return if (runtime.scripts.getPosition3D(entity, &x, &y, &z)) y else std.math.nan(f64);
+}
+
+export fn loomis_script_get3d_z(entity: f64) f64 {
+    if (!initialized) return std.math.nan(f64);
+    var x: f64 = 0;
+    var y: f64 = 0;
+    var z: f64 = 0;
+    return if (runtime.scripts.getPosition3D(entity, &x, &y, &z)) z else std.math.nan(f64);
+}
+
+export fn loomis_script_set3d(entity: f64, x: f64, y: f64, z: f64) u32 {
+    return if (initialized) @intFromBool(runtime.scripts.setPosition3D(entity, x, y, z)) else 0;
+}
+
+export fn loomis_script_get_scale3d_x(entity: f64) f64 {
+    if (!initialized) return std.math.nan(f64);
+    var x: f64 = 0;
+    var y: f64 = 0;
+    var z: f64 = 0;
+    return if (runtime.scripts.getScale3D(entity, &x, &y, &z)) x else std.math.nan(f64);
+}
+
+export fn loomis_script_get_scale3d_y(entity: f64) f64 {
+    if (!initialized) return std.math.nan(f64);
+    var x: f64 = 0;
+    var y: f64 = 0;
+    var z: f64 = 0;
+    return if (runtime.scripts.getScale3D(entity, &x, &y, &z)) y else std.math.nan(f64);
+}
+
+export fn loomis_script_get_scale3d_z(entity: f64) f64 {
+    if (!initialized) return std.math.nan(f64);
+    var x: f64 = 0;
+    var y: f64 = 0;
+    var z: f64 = 0;
+    return if (runtime.scripts.getScale3D(entity, &x, &y, &z)) z else std.math.nan(f64);
+}
+
+export fn loomis_script_set_scale3d(entity: f64, x: f64, y: f64, z: f64) u32 {
+    return if (initialized) @intFromBool(runtime.scripts.setScale3D(entity, x, y, z)) else 0;
+}
+
+export fn loomis_script_play_sound(_: i32, _: f64, _: u32) void {}
+
+export fn loomis_script_get_field(
+    entity: f64,
+    component: [*]const u8,
+    component_length: usize,
+    field: [*]const u8,
+    field_length: usize,
+    output: [*]f64,
+) u32 {
+    if (!initialized) return 0;
+    var number: f64 = 0;
+    var boolean: c_int = 0;
+    const kind = runtime.scripts.getField(entity, component[0..component_length], field[0..field_length], &number, &boolean);
+    if (kind == 1) output[0] = number else if (kind == 2) output[0] = @floatFromInt(boolean);
+    return @intCast(kind);
+}
+
+export fn loomis_script_set_field(
+    entity: f64,
+    component: [*]const u8,
+    component_length: usize,
+    field: [*]const u8,
+    field_length: usize,
+    is_boolean: u32,
+    number: f64,
+    boolean: u32,
+) u32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.scripts.setField(
+        entity,
+        component[0..component_length],
+        field[0..field_length],
+        @intCast(is_boolean),
+        number,
+        @intCast(boolean),
+    ));
+}
+
+export fn loomis_script_query_count(
+    c1_pointer: [*]const u8,
+    c1_length: usize,
+    c2_pointer: [*]const u8,
+    c2_length: usize,
+    c3_pointer: [*]const u8,
+    c3_length: usize,
+) u32 {
+    if (!initialized) return 0;
+    const c1: ?[]const u8 = if (c1_length == 0) null else c1_pointer[0..c1_length];
+    const c2: ?[]const u8 = if (c2_length == 0) null else c2_pointer[0..c2_length];
+    const c3: ?[]const u8 = if (c3_length == 0) null else c3_pointer[0..c3_length];
+    return @intCast(runtime.scripts.queryCount(c1, c2, c3));
+}
+
+export fn loomis_script_query_entity(
+    c1_pointer: [*]const u8,
+    c1_length: usize,
+    c2_pointer: [*]const u8,
+    c2_length: usize,
+    c3_pointer: [*]const u8,
+    c3_length: usize,
+    index: u32,
+) f64 {
+    if (!initialized) return 0;
+    const c1: ?[]const u8 = if (c1_length == 0) null else c1_pointer[0..c1_length];
+    const c2: ?[]const u8 = if (c2_length == 0) null else c2_pointer[0..c2_length];
+    const c3: ?[]const u8 = if (c3_length == 0) null else c3_pointer[0..c3_length];
+    return runtime.scripts.queryEntity(c1, c2, c3, @intCast(index));
+}
+
+export fn loomis_script_is_alive(entity: f64) u32 {
+    return if (initialized) @intFromBool(runtime.scripts.isAlive(entity)) else 0;
+}
+
+export fn loomis_script_despawn(entity: f64) u32 {
+    return if (initialized) @intFromBool(runtime.scripts.despawn(entity)) else 0;
+}
+
+export fn loomis_script_spawn() f64 {
+    return if (initialized) runtime.scripts.spawn() else 0;
+}
+
+export fn loomis_script_insert(entity: f64, component: [*]const u8, component_length: usize) u32 {
+    return if (initialized) @intFromBool(runtime.scripts.insert(entity, component[0..component_length])) else 0;
+}
+
+export fn loomis_script_remove(entity: f64, component: [*]const u8, component_length: usize) u32 {
+    return if (initialized) @intFromBool(runtime.scripts.remove(entity, component[0..component_length])) else 0;
+}
+
+export fn loomis_script_get_vector(
+    entity: f64,
+    component: [*]const u8,
+    component_length: usize,
+    field: [*]const u8,
+    field_length: usize,
+    output: [*]f64,
+    max_values: i32,
+) u32 {
+    if (!initialized) return 0;
+    return @intCast(runtime.scripts.getVector(entity, component[0..component_length], field[0..field_length], output, max_values));
+}
+
+export fn loomis_script_set_vector(
+    entity: f64,
+    component: [*]const u8,
+    component_length: usize,
+    field: [*]const u8,
+    field_length: usize,
+    values: [*]const f64,
+    count: i32,
+) u32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.scripts.setVector(entity, component[0..component_length], field[0..field_length], values, count));
+}
+
+export fn loomis_script_emit_event(
+    name: [*]const u8,
+    name_length: usize,
+    kind: i32,
+    number: f64,
+    boolean: u32,
+    text: [*]const u8,
+    text_length: usize,
+) u32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.scripts.emitEvent(name[0..name_length], kind, number, boolean != 0, text[0..text_length]));
+}
+
+export fn loomis_script_mesh_handle(name: [*]const u8, length: usize) f64 {
+    return if (initialized) runtime.scripts.meshHandle(name[0..length]) else 0;
+}
+
+export fn loomis_script_set_hud(_: i32, _: [*]const u8, _: usize) void {}
+export fn loomis_script_set_hud_panel(_: [*]const u8, _: usize, _: f64, _: f64) void {}
+
+export fn loomis_script_count() u32 {
+    return if (initialized) @intCast(runtime.scripts.definitionCount()) else 0;
+}
+
+export fn loomis_script_name_pointer(index: u32) u32 {
+    if (!initialized) return 0;
+    const definition = runtime.scripts.definitionAt(index) orelse return 0;
+    return @intCast(@intFromPtr(definition.name.ptr));
+}
+
+export fn loomis_script_name_length(index: u32) u32 {
+    if (!initialized) return 0;
+    const definition = runtime.scripts.definitionAt(index) orelse return 0;
+    return @intCast(definition.name.len);
+}
+
+export fn loomis_script_source(name_pointer: [*]const u8, name_length: usize, output: ?[*]u8, capacity: u32) i32 {
+    if (!initialized) return -1;
+    const source = runtime.scripts.scriptSource(name_pointer[0..name_length]) orelse return -1;
+    if (source.len > std.math.maxInt(i32)) return -1;
+    if (output == null or capacity == 0) return @intCast(source.len);
+    if (capacity < source.len) return -1;
+    @memcpy(output.?[0..source.len], source);
+    return @intCast(source.len);
+}
+
+export fn loomis_reload_script(name_pointer: [*]const u8, name_length: usize, source_pointer: [*]const u8, source_length: usize) u32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.reloadScriptSource(name_pointer[0..name_length], source_pointer[0..source_length]));
+}
+
 // ---- Read-only state/debug getters for hosts and smoke tests ----
 
 export fn loomis_editor_debug_node_count() i32 {
@@ -198,4 +596,108 @@ export fn loomis_editor_debug_status_pointer() u32 {
 export fn loomis_editor_debug_status_length() u32 {
     if (!initialized) return 0;
     return @intCast(runtime.debugStatus().len);
+}
+
+export fn loomis_editor_debug_scene_count() i32 {
+    if (!initialized) return 0;
+    return runtime.debugSceneCount();
+}
+
+export fn loomis_editor_debug_active_scene() i32 {
+    if (!initialized) return 0;
+    return runtime.debugActiveScene();
+}
+
+export fn loomis_editor_debug_script_count() i32 {
+    if (!initialized) return 0;
+    return runtime.debugScriptCount();
+}
+
+export fn loomis_editor_debug_selected_script() i32 {
+    if (!initialized) return 0;
+    return runtime.debugSelectedScript();
+}
+
+export fn loomis_editor_debug_script_ok(index: i32) i32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.debugScriptOK(index));
+}
+
+export fn loomis_editor_debug_script_diagnostic_pointer(index: i32) u32 {
+    if (!initialized) return 0;
+    return @intCast(@intFromPtr(runtime.debugScriptDiagnostic(index).ptr));
+}
+
+export fn loomis_editor_debug_script_diagnostic_length(index: i32) u32 {
+    if (!initialized) return 0;
+    return @intCast(runtime.debugScriptDiagnostic(index).len);
+}
+
+export fn loomis_editor_debug_script_instances() i32 {
+    if (!initialized) return 0;
+    return runtime.debugScriptInstances();
+}
+
+export fn loomis_editor_debug_play_entity_y(name_pointer: [*]const u8, name_length: usize) f64 {
+    if (!initialized) return std.math.nan(f64);
+    return runtime.debugPlayEntityY(name_pointer[0..name_length]);
+}
+
+export fn loomis_editor_debug_camera_eye_x() f64 {
+    if (!initialized) return 0;
+    return runtime.debugCameraEyeX();
+}
+
+export fn loomis_editor_debug_camera_target_x() f64 {
+    if (!initialized) return 0;
+    return runtime.debugCameraTargetX();
+}
+
+export fn loomis_editor_debug_gizmo_axis() i32 {
+    if (!initialized) return -1;
+    return runtime.debugGizmoAxis();
+}
+
+export fn loomis_editor_debug_gizmo_arm(axis: i32, output: [*]f32) u32 {
+    if (!initialized) return 0;
+    const arm = runtime.debugGizmoArm(axis) orelse return 0;
+    for (arm, 0..) |value, index| output[index] = value;
+    return 1;
+}
+
+export fn loomis_editor_debug_gizmo_ring(axis: i32, output: [*]f32) u32 {
+    if (!initialized) return 0;
+    const ring = runtime.debugGizmoRingPoint(axis) orelse return 0;
+    for (ring, 0..) |value, index| output[index] = value;
+    return 1;
+}
+
+export fn loomis_editor_debug_selected_scale_x() f64 {
+    if (!initialized) return 1;
+    return runtime.debugSelectedScaleX();
+}
+
+export fn loomis_editor_debug_selected_yaw() f64 {
+    if (!initialized) return 0;
+    return runtime.debugSelectedYaw();
+}
+
+export fn loomis_editor_debug_selected_model_width() f64 {
+    if (!initialized) return 0;
+    return runtime.debugSelectedModelWidth();
+}
+
+export fn loomis_editor_debug_selected_model_override_count() i32 {
+    if (!initialized) return -1;
+    return runtime.debugSelectedModelOverrideCount();
+}
+
+export fn loomis_editor_debug_selected_model_removed() i32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.debugSelectedModelRemoved());
+}
+
+export fn loomis_reload_texture(path_pointer: [*]const u8, path_length: usize, bytes_pointer: [*]const u8, bytes_length: usize) u32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.reloadTextureSource(path_pointer[0..path_length], bytes_pointer[0..bytes_length]));
 }

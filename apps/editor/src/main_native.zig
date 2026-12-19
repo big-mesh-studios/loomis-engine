@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const sdl = @import("sdl3");
+const loomis = @import("loomis");
 const runtime_mod = @import("runtime.zig");
 const native_platform = @import("native_platform");
 const native_gl = native_platform.gl;
@@ -145,25 +146,6 @@ fn dispatchEvent(
     }
 }
 
-fn scenePathFromManifest(manifest_bytes: []const u8, buffer: []u8) []const u8 {
-    var lines = std.mem.splitScalar(u8, manifest_bytes, '\n');
-    while (lines.next()) |raw_line| {
-        const comment = std.mem.indexOfScalar(u8, raw_line, '#') orelse raw_line.len;
-        const line = std.mem.trim(u8, raw_line[0..comment], " \t\r");
-        if (!std.mem.startsWith(u8, line, "scene")) continue;
-        const equals = std.mem.indexOfScalar(u8, line, '=') orelse continue;
-        if (!std.mem.eql(u8, std.mem.trim(u8, line[0..equals], " \t"), "scene")) continue;
-        const value = std.mem.trim(u8, line[equals + 1 ..], " \t");
-        if (value.len > 0 and value.len <= buffer.len) {
-            @memcpy(buffer[0..value.len], value);
-            return buffer[0..value.len];
-        }
-    }
-    const fallback = "scenes/main.scene";
-    @memcpy(buffer[0..fallback.len], fallback);
-    return buffer[0..fallback.len];
-}
-
 fn smokeExpect(ok: bool, message: []const u8) !void {
     if (!ok) {
         std.debug.print("FAIL  {s}\n", .{message});
@@ -192,59 +174,221 @@ fn smokeSelectAllAndType(runtime: *runtime_mod.Runtime, text: []const u8) void {
     _ = runtime.frame(0);
 }
 
-fn runSmoke(runtime: *runtime_mod.Runtime) !void {
+fn smokeClickId(runtime: *runtime_mod.Runtime, id: []const u8) !void {
+    const rect = runtime.debugUiRect(id) orelse {
+        std.debug.print("FAIL  smoke: missing UI element {s}\n", .{id});
+        return error.SmokeMissingElement;
+    };
+    const cx: f32 = @as(f32, @floatFromInt(rect[0])) + @as(f32, @floatFromInt(rect[2])) * 0.5;
+    const cy: f32 = @as(f32, @floatFromInt(rect[1])) + @as(f32, @floatFromInt(rect[3])) * 0.5;
+    smokeClick(runtime, cx, cy);
+}
+
+fn smokeDragGizmo(runtime: *runtime_mod.Runtime, axis: i32, drag_pixels: f32, ring: bool) !void {
+    const points = (if (ring) runtime.debugGizmoRingPoint(axis) else runtime.debugGizmoArm(axis)) orelse {
+        std.debug.print("FAIL  smoke: missing gizmo handle for axis {d}\n", .{axis});
+        return error.SmokeMissingGizmo;
+    };
+    const from_x = points[0];
+    const from_y = points[1];
+    const to_x = points[2];
+    const to_y = points[3];
+    const dx = to_x - from_x;
+    const dy = to_y - from_y;
+    const length = @sqrt(dx * dx + dy * dy);
+    if (length < 0.001) return error.SmokeMissingGizmo;
+    const ux = dx / length;
+    const uy = dy / length;
+    const start_x = if (ring) from_x else from_x + ux * length * 0.35;
+    const start_y = if (ring) from_y else from_y + uy * length * 0.35;
+    const end_x = if (ring) to_x else start_x + ux * drag_pixels;
+    const end_y = if (ring) to_y else start_y + uy * drag_pixels;
+    runtime.pointerMove(start_x, start_y);
+    _ = runtime.frame(0);
+    runtime.pointerDown(start_x, start_y, 0);
+    _ = runtime.frame(0);
+    runtime.pointerMove(end_x, end_y);
+    _ = runtime.frame(0);
+    runtime.pointerUp(end_x, end_y, 0);
     _ = runtime.frame(0);
     _ = runtime.frame(0);
-    try smokeExpect(runtime.debugNodeCount() == 6, "smoke: six authored nodes loaded");
+}
+
+fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFile) !void {
+    _ = runtime.frame(0);
+    _ = runtime.frame(0);
+    try smokeExpect(runtime.debugNodeCount() == 7, "smoke: seven authored nodes loaded");
+    try smokeExpect(runtime.debugUiRect("definition-row-0") != null, "smoke: definition tree lists built-in model definition");
     try smokeExpect(runtime.debugSelectedIndex() == -1, "smoke: no initial selection");
     try smokeExpect(runtime.debugMeshesDrawn() >= 3, "smoke: real RHI viewport drew meshes");
+    try smokeExpect(runtime.debugSceneCount() == 2, "smoke: two project scenes loaded");
+    try smokeExpect(runtime.debugScriptCount() == 1, "smoke: project script loaded");
 
-    smokeClick(runtime, 120, 192);
+    // Viewport picking: click the crate's projected body in the center viewport.
+    const viewport_rect = runtime.debugUiRect("viewport") orelse return error.SmokeMissingElement;
+    const pick_x: f32 = @as(f32, @floatFromInt(viewport_rect[0])) + @as(f32, @floatFromInt(viewport_rect[2])) * 0.5;
+    const pick_y: f32 = @as(f32, @floatFromInt(viewport_rect[1])) + @as(f32, @floatFromInt(viewport_rect[3])) * 0.44;
+    smokeClick(runtime, pick_x, pick_y);
+    try smokeExpect(runtime.debugSelectedIndex() == 3 and std.mem.eql(u8, runtime.debugSelectedName(), "Crate"), "smoke: viewport click picks Crate");
+
+    try smokeClickId(runtime, "node-row-3");
     try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Crate"), "smoke: scene graph click selects Crate");
+    try smokeExpect(runtime.debugUiRect("inp-mw") == null, "smoke: model inspector hidden for non-model node");
 
-    smokeClick(runtime, 1120, 132);
+    try smokeClickId(runtime, "inp-name");
     smokeSelectAllAndType(runtime, "Native Crate");
     try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Native Crate"), "smoke: inspector rename commits");
     try smokeExpect(runtime.debugDirty() and runtime.debugCanUndo(), "smoke: edit marks dirty and builds history");
 
-    smokeClick(runtime, 1066, 279);
+    try smokeClickId(runtime, "inp-x");
     smokeSelectAllAndType(runtime, "2.5");
     try smokeExpect(@abs(runtime.debugSelectedX() - 2.5) < 0.001, "smoke: transform edit updates authored preview");
     try smokeExpect(runtime.debugMeshesDrawn() >= 3, "smoke: preview still renders after edit");
-    smokeClick(runtime, 1147, 22);
+    try smokeClickId(runtime, "btn-undo");
     try smokeExpect(@abs(runtime.debugSelectedX()) < 0.001, "smoke: undo restores transform");
-    smokeClick(runtime, 1201, 22);
+    try smokeClickId(runtime, "btn-redo");
     try smokeExpect(@abs(runtime.debugSelectedX() - 2.5) < 0.001, "smoke: redo reapplies transform");
 
-    smokeClick(runtime, 982, 66);
-    smokeClick(runtime, 1069, 197);
+    // Model instance inspector: params, override creation, and snapshot undo.
+    try smokeClickId(runtime, "node-row-6");
+    try smokeExpect(runtime.debugUiRect("inp-mw") != null, "smoke: model instance inspector shown");
+    try smokeExpect(@abs(runtime.debugSelectedModelWidth() - 1.5) < 0.001, "smoke: model width param loaded");
+    try smokeClickId(runtime, "inp-mw");
+    smokeSelectAllAndType(runtime, "2.0");
+    try smokeExpect(@abs(runtime.debugSelectedModelWidth() - 2.0) < 0.001, "smoke: model param edit updates model document");
+    try smokeClickId(runtime, "btn-undo");
+    try smokeExpect(@abs(runtime.debugSelectedModelWidth() - 1.5) < 0.001, "smoke: undo restores model param");
+    try smokeClickId(runtime, "btn-redo");
+    try smokeExpect(@abs(runtime.debugSelectedModelWidth() - 2.0) < 0.001, "smoke: redo reapplies model param");
+    try smokeClickId(runtime, "btn-undo");
+    try smokeClickId(runtime, "btn-model-override-tint");
+    try smokeExpect(runtime.debugSelectedModelOverrideCount() == 1, "smoke: model tint override created");
+    try smokeClickId(runtime, "btn-model-hide");
+    try smokeExpect(runtime.debugSelectedModelRemoved(), "smoke: model removed override toggled");
+    try smokeClickId(runtime, "btn-model-clear-overrides");
+    try smokeExpect(runtime.debugSelectedModelOverrideCount() == 0 and !runtime.debugSelectedModelRemoved(), "smoke: model overrides cleared");
+
+    try smokeClickId(runtime, "tab-tools");
+    try smokeClickId(runtime, "gizmo-rotate-btn");
     try smokeExpect(runtime.debugGizmo() == 2, "smoke: rotate gizmo selection");
+    try smokeClickId(runtime, "gizmo-move-btn");
 
-    smokeClick(runtime, 60, 750);
-    try smokeExpect(runtime.debugNodeCount() == 7 and std.mem.eql(u8, runtime.debugSelectedName(), "Cube 2"), "smoke: add cube command");
-    smokeClick(runtime, 178, 750);
-    try smokeExpect(runtime.debugNodeCount() == 6, "smoke: delete node command");
-    smokeClick(runtime, 1147, 22);
-    try smokeExpect(runtime.debugNodeCount() == 7, "smoke: undo delete restores node");
+    // Gizmo move drag on the Jelly Cube along X, then undo the semantic edit.
+    try smokeClickId(runtime, "node-row-4");
+    try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Jelly Cube"), "smoke: select Jelly Cube for gizmo drag");
+    const before_move_x = runtime.debugSelectedX();
+    runtime.pointerMove(0, 0);
+    _ = runtime.frame(0);
+    try smokeDragGizmo(runtime, 0, 26.0, false);
+    try smokeExpect(runtime.debugSelectedX() > before_move_x + 0.05, "smoke: gizmo move drag updates position");
+    try smokeClickId(runtime, "btn-undo");
+    try smokeExpect(@abs(runtime.debugSelectedX() - before_move_x) < 0.01, "smoke: undo restores gizmo move");
 
-    smokeClick(runtime, 1237, 66);
-    smokeClick(runtime, 976, 135);
+    // Gizmo scale drag.
+    try smokeClickId(runtime, "gizmo-scale-btn");
+    const before_scale_x = runtime.debugSelectedScaleX();
+    try smokeDragGizmo(runtime, 0, 18.0, false);
+    try smokeExpect(runtime.debugSelectedScaleX() > before_scale_x + 0.02, "smoke: gizmo scale drag updates scale");
+    try smokeClickId(runtime, "btn-undo");
+    try smokeExpect(@abs(runtime.debugSelectedScaleX() - before_scale_x) < 0.01, "smoke: undo restores gizmo scale");
+
+    // Gizmo rotate ring drag.
+    try smokeClickId(runtime, "gizmo-rotate-btn");
+    const before_yaw = runtime.debugSelectedYaw();
+    try smokeDragGizmo(runtime, 1, 26.0, true);
+    try smokeExpect(@abs(runtime.debugSelectedYaw() - before_yaw) > 5.0, "smoke: gizmo rotate ring updates yaw");
+    try smokeClickId(runtime, "btn-undo");
+    try smokeExpect(@abs(runtime.debugSelectedYaw() - before_yaw) < 0.1, "smoke: undo restores gizmo rotation");
+
+    // Camera orbit, zoom, and reset view.
+    const vp = runtime.debugUiRect("viewport") orelse return error.SmokeMissingElement;
+    const cam_cx: f32 = @as(f32, @floatFromInt(vp[0])) + @as(f32, @floatFromInt(vp[2])) * 0.5;
+    const cam_cy: f32 = @as(f32, @floatFromInt(vp[1])) + @as(f32, @floatFromInt(vp[3])) * 0.5;
+    const eye_before = runtime.debugCameraEyeX();
+    runtime.pointerMove(cam_cx, cam_cy);
+    _ = runtime.frame(0);
+    runtime.pointerDown(cam_cx, cam_cy, 1);
+    runtime.pointerMove(cam_cx + 45.0, cam_cy);
+    _ = runtime.frame(0);
+    runtime.pointerUp(cam_cx + 45.0, cam_cy, 1);
+    _ = runtime.frame(0);
+    try smokeExpect(@abs(runtime.debugCameraEyeX() - eye_before) > 0.1, "smoke: right-drag orbits viewport camera");
+    try smokeClickId(runtime, "btn-reset-view");
+    try smokeExpect(@abs(runtime.debugCameraEyeX() - eye_before) < 0.1, "smoke: reset view restores authored camera");
+    runtime.pointerMove(cam_cx, cam_cy);
+    runtime.wheel(0, 60);
+    _ = runtime.frame(0);
+    try smokeExpect(@abs(runtime.debugCameraEyeX() - eye_before) > 0.05, "smoke: wheel zooms viewport camera");
+    try smokeClickId(runtime, "btn-reset-view");
+
+    try smokeClickId(runtime, "btn-add-camera");
+    try smokeExpect(runtime.debugNodeCount() == 8 and std.mem.startsWith(u8, runtime.debugSelectedName(), "Camera"), "smoke: add camera creates camera node");
+    try smokeExpect(@abs(runtime.debugCameraEyeX() - 8.0) < 0.2, "smoke: added camera becomes active viewport camera");
+    try smokeClickId(runtime, "btn-undo");
+    try smokeExpect(runtime.debugNodeCount() == 7 and @abs(runtime.debugCameraEyeX() - 6.0) < 0.2, "smoke: undo add camera restores previous camera");
+    try smokeClickId(runtime, "node-row-1");
+    try smokeClickId(runtime, "btn-use-camera");
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Active camera") != null, "smoke: use selected camera command");
+
+    try smokeClickId(runtime, "btn-add-cube");
+    try smokeExpect(runtime.debugNodeCount() == 8 and std.mem.startsWith(u8, runtime.debugSelectedName(), "Cube"), "smoke: add cube command");
+    try smokeClickId(runtime, "btn-delete-node");
+    try smokeExpect(runtime.debugNodeCount() == 7, "smoke: delete node command");
+    try smokeClickId(runtime, "btn-undo");
+    try smokeExpect(runtime.debugNodeCount() == 8, "smoke: undo delete restores node");
+
+    try smokeClickId(runtime, "tab-file");
+    try smokeClickId(runtime, "btn-save");
     try smokeExpect(!runtime.debugDirty(), "smoke: save clears dirty in memory");
     try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Saved scene"), "smoke: save status");
 
-    smokeClick(runtime, 1255, 22);
+    // Multi-scene switch through the project panel.
+    try smokeClickId(runtime, "scene-row-1");
+    try smokeExpect(runtime.debugActiveScene() == 1 and runtime.debugNodeCount() == 4, "smoke: scene row opens second scene");
+    try smokeClickId(runtime, "scene-row-0");
+    try smokeExpect(runtime.debugActiveScene() == 0 and runtime.debugNodeCount() == 8, "smoke: scene row switches back to main scene");
+
+    // Scripts panel: list, typings, and diagnostics/hot reload state.
+    try smokeClickId(runtime, "tab-scripts");
+    try smokeClickId(runtime, "script-row-0");
+    try smokeExpect(runtime.debugSelectedScript() == 0 and runtime.debugScriptOK(0), "smoke: script row selects valid jelly script");
+    try smokeClickId(runtime, "btn-generate-typings");
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Generated typings") != null, "smoke: generate typings command reports success");
+    if (scripts.len > 0) {
+        const original = scripts[0].source;
+        _ = runtime.reloadScriptSource(scripts[0].name, "return { update = function(");
+        try smokeExpect(!runtime.debugScriptOK(0), "smoke: invalid hot reload surfaces diagnostic");
+        _ = runtime.reloadScriptSource(scripts[0].name, original);
+        try smokeExpect(runtime.debugScriptOK(0), "smoke: valid hot reload restores script");
+    }
+
+    // Play mode with Luau script attached to Jelly Cube.
+    try smokeClickId(runtime, "btn-play");
     try smokeExpect(runtime.debugPlaying(), "smoke: play mode starts forked world");
+    try smokeExpect(runtime.debugScriptInstances() >= 1, "smoke: play mode attaches Luau script");
     try smokeExpect(runtime.needsRedraw(), "smoke: play mode keeps redraw active");
-    smokeClick(runtime, 1255, 22);
+    _ = runtime.frame(0.1);
+    _ = runtime.frame(0.1);
+    const scripted_y = runtime.debugPlayEntityY("Jelly Cube");
+    try smokeExpect(!std.math.isNan(scripted_y) and @abs(scripted_y - 0.75) > 0.02, "smoke: Luau script updates play world entity");
+    try smokeClickId(runtime, "btn-play");
     try smokeExpect(!runtime.debugPlaying(), "smoke: play mode stops and discards fresh world");
+    try smokeExpect(runtime.debugScriptInstances() == 0, "smoke: stopping play destroys script VMs");
 
     runtime.resize(390, 780);
     _ = runtime.frame(0);
     _ = runtime.frame(0);
     try smokeExpect(runtime.debugMobile(), "smoke: narrow viewport switches to mobile layout");
     try smokeExpect(!runtime.debugDrawerOpen(), "smoke: mobile drawer starts closed (viewport-first)");
-    smokeClick(runtime, 30, 22);
+    try smokeClickId(runtime, "btn-menu");
     try smokeExpect(runtime.debugDrawerOpen(), "smoke: mobile Menu opens drawer");
+    try smokeClickId(runtime, "node-row-4");
+    try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Jelly Cube"), "smoke: mobile scene row selection");
+    try smokeClickId(runtime, "m-tab-inspect");
+    try smokeExpect(runtime.debugUiRect("inp-name") != null, "smoke: mobile inspector visible");
+    try smokeClickId(runtime, "inp-name");
+    smokeSelectAllAndType(runtime, "Jelly Mobile");
+    try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Jelly Mobile"), "smoke: mobile inspector edit commits");
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -266,10 +410,26 @@ pub fn main(init: std.process.Init) !void {
 
     const manifest_path = try std.fs.path.join(arena, &.{ project_dir, "loomis.project" });
     const manifest_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, manifest_path, arena, .limited(4 * 1024 * 1024));
-    var scene_path_buffer: [256]u8 = undefined;
-    const scene_path = scenePathFromManifest(manifest_bytes, &scene_path_buffer);
-    const scene_full_path = try std.fs.path.join(arena, &.{ project_dir, scene_path });
-    const scene_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, scene_full_path, arena, .limited(32 * 1024 * 1024));
+    const parsed_project = try loomis.project.Project.parse(arena, manifest_bytes);
+    if (parsed_project.scenes.items.len == 0) return error.NoScenesInProject;
+    var scene_files = try arena.alloc(runtime_mod.SceneFile, parsed_project.scenes.items.len);
+    for (parsed_project.scenes.items, 0..) |scene_path, index| {
+        const scene_full_path = try std.fs.path.join(arena, &.{ project_dir, scene_path });
+        const scene_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, scene_full_path, arena, .limited(32 * 1024 * 1024));
+        scene_files[index] = .{ .path = scene_path, .bytes = scene_bytes };
+    }
+    var script_files = try arena.alloc(runtime_mod.ScriptFile, parsed_project.scripts.items.len);
+    for (parsed_project.scripts.items, 0..) |script, index| {
+        const script_full_path = try std.fs.path.join(arena, &.{ project_dir, script.path });
+        const source = std.Io.Dir.cwd().readFileAlloc(init.io, script_full_path, arena, .limited(4 * 1024 * 1024)) catch try arena.dupe(u8, "");
+        script_files[index] = .{ .name = script.name, .path = script.path, .source = source };
+    }
+    var texture_files = try arena.alloc(runtime_mod.TextureFile, parsed_project.textures.items.len);
+    for (parsed_project.textures.items, 0..) |texture, index| {
+        const texture_full_path = try std.fs.path.join(arena, &.{ project_dir, texture.path });
+        const texture_bytes = std.Io.Dir.cwd().readFileAlloc(init.io, texture_full_path, arena, .limited(16 * 1024 * 1024)) catch try arena.dupe(u8, "");
+        texture_files[index] = .{ .name = texture.name, .path = texture.path, .bytes = texture_bytes };
+    }
     const font_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, font_path, arena, .limited(8 * 1024 * 1024));
 
     try require(sdl.SDL_Init(sdl.SDL_INIT_VIDEO), "SDL_Init");
@@ -317,18 +477,69 @@ pub fn main(init: std.process.Init) !void {
         if (smoke) null else init.io,
         project_dir,
         manifest_bytes,
-        scene_path,
-        scene_bytes,
+        scene_files,
+        script_files,
+        texture_files,
         font_bytes,
     );
     defer runtime.deinit();
 
     if (smoke) {
-        runSmoke(&runtime) catch |err| {
+        runSmoke(&runtime, script_files) catch |err| {
             std.debug.print("editor native smoke failed: {s}\n", .{@errorName(err)});
             return err;
         };
         return;
+    }
+
+    const ScriptWatch = struct {
+        name: []const u8,
+        full_path: []u8,
+        current: []u8,
+    };
+    const watch_allocator = std.heap.page_allocator;
+    var watches = std.ArrayList(ScriptWatch).empty;
+    defer {
+        for (watches.items) |watch| {
+            watch_allocator.free(watch.full_path);
+            watch_allocator.free(watch.current);
+        }
+        watches.deinit(watch_allocator);
+    }
+    for (script_files) |script| {
+        const full_path = std.fs.path.join(watch_allocator, &.{ project_dir, script.path }) catch continue;
+        const current = watch_allocator.dupe(u8, script.source) catch {
+            watch_allocator.free(full_path);
+            continue;
+        };
+        watches.append(watch_allocator, .{ .name = script.name, .full_path = full_path, .current = current }) catch {
+            watch_allocator.free(full_path);
+            watch_allocator.free(current);
+        };
+    }
+    const TextureWatch = struct {
+        path: []const u8,
+        full_path: []u8,
+        current: []u8,
+    };
+    var texture_watches = std.ArrayList(TextureWatch).empty;
+    defer {
+        for (texture_watches.items) |watch| {
+            watch_allocator.free(watch.full_path);
+            watch_allocator.free(watch.current);
+        }
+        texture_watches.deinit(watch_allocator);
+    }
+    for (texture_files) |texture| {
+        const full_path = std.fs.path.join(watch_allocator, &.{ project_dir, texture.path }) catch continue;
+        const current = watch_allocator.dupe(u8, texture.bytes) catch {
+            watch_allocator.free(full_path);
+            continue;
+        };
+        texture_watches.append(watch_allocator, .{ .path = texture.path, .full_path = full_path, .current = current }) catch {
+            watch_allocator.free(full_path);
+            watch_allocator.free(current);
+        };
     }
 
     _ = sdl.SDL_StartTextInput(window);
@@ -337,7 +548,36 @@ pub fn main(init: std.process.Init) !void {
     var running = true;
     var event: sdl.SDL_Event = undefined;
     var previous_ticks = sdl.SDL_GetTicks();
+    var last_script_check = previous_ticks;
     while (running) {
+        const loop_now = sdl.SDL_GetTicks();
+        if (loop_now -% last_script_check >= 500) {
+            last_script_check = loop_now;
+            for (watches.items) |*watch| {
+                if (std.Io.Dir.cwd().readFileAlloc(init.io, watch.full_path, watch_allocator, .limited(4 * 1024 * 1024))) |new_source| {
+                    if (!std.mem.eql(u8, new_source, watch.current)) {
+                        const previous = watch.current;
+                        watch.current = new_source;
+                        _ = runtime.reloadScriptSource(watch.name, new_source);
+                        watch_allocator.free(previous);
+                    } else {
+                        watch_allocator.free(new_source);
+                    }
+                } else |_| {}
+            }
+            for (texture_watches.items) |*watch| {
+                if (std.Io.Dir.cwd().readFileAlloc(init.io, watch.full_path, watch_allocator, .limited(16 * 1024 * 1024))) |new_bytes| {
+                    if (!std.mem.eql(u8, new_bytes, watch.current)) {
+                        const previous = watch.current;
+                        watch.current = new_bytes;
+                        _ = runtime.reloadTextureSource(watch.path, new_bytes);
+                        watch_allocator.free(previous);
+                    } else {
+                        watch_allocator.free(new_bytes);
+                    }
+                } else |_| {}
+            }
+        }
         if (runtime.needsRedraw() or runtime.playing()) {
             while (sdl.SDL_PollEvent(&event)) {
                 dispatchEvent(&event, &runtime, window, &pixel_width, &pixel_height, &running);
@@ -360,7 +600,7 @@ pub fn main(init: std.process.Init) !void {
                 }
             }
         } else {
-            if (!sdl.SDL_WaitEvent(&event)) continue;
+            if (!sdl.SDL_WaitEventTimeout(&event, 250)) continue;
             dispatchEvent(&event, &runtime, window, &pixel_width, &pixel_height, &running);
         }
     }

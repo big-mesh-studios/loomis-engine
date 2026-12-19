@@ -9,7 +9,10 @@ const model = loomis.model;
 const scene_document = loomis.scene_document;
 const scene_runtime = loomis.scene_runtime;
 const editor = loomis.editor;
+const gizmo = editor.gizmo;
+const script_runtime_mod = editor.script_runtime;
 const ecs = loomis.ecs;
+const scene_mod = loomis.scene;
 const render = loomis.render;
 const comp = render.components;
 const rhi = render.rhi;
@@ -17,11 +20,45 @@ const scene_renderer = render.scene_renderer;
 const mesh_data = render.mesh;
 const types = render.types;
 const math = render.math;
+const ppm = loomis.assets.ppm;
 
 const Allocator = std.mem.Allocator;
 const Id = loomis.Id;
 
-const definitions_storage = [_]model.Definition{};
+const editor_box_specs = [_]model.ParamSpec{
+    .{ .name = "width", .kind = .float, .default = .{ .float = 1.0 } },
+    .{ .name = "height", .kind = .float, .default = .{ .float = 1.0 } },
+    .{ .name = "depth", .kind = .float, .default = .{ .float = 1.0 } },
+};
+
+fn editorBoxGenerator(allocator: Allocator, params: model.Params) anyerror!model.GeneratedNode {
+    const width: f32 = @floatCast(@max(params.float("width"), 0.01));
+    const height: f32 = @floatCast(@max(params.float("height"), 0.01));
+    const depth: f32 = @floatCast(@max(params.float("depth"), 0.01));
+    const tint = try allocator.alloc(f32, 4);
+    tint[0] = 0.72;
+    tint[1] = 0.52;
+    tint[2] = 0.88;
+    tint[3] = 1.0;
+    const fields = try allocator.alloc(model.FieldValue, 3);
+    fields[0] = .{ .name = "mesh", .value = .{ .u64 = 1 } };
+    fields[1] = .{ .name = "tint", .value = .{ .bytes = std.mem.sliceAsBytes(tint) } };
+    fields[2] = .{ .name = "layer_mask", .value = .{ .u64 = 2 } };
+    const components = try allocator.alloc(model.GeneratedComponent, 1);
+    components[0] = .{ .name = "render.MeshInstance3D", .fields = fields };
+    return .{
+        .key = "",
+        .local = .{ .scale = .{ width, height, depth } },
+        .components = components,
+    };
+}
+
+const editor_box_definition = model.Definition{
+    .name = "editor-box",
+    .specs = &editor_box_specs,
+    .generate = editorBoxGenerator,
+};
+const definitions_storage = [_]model.Definition{editor_box_definition};
 const script_binder = scene_runtime.ScriptBinder{
     .userdata = null,
     .attach = stubAttach,
@@ -75,12 +112,47 @@ extern fn loomis_ui_set_selection(
     script_len: c_int,
 ) void;
 extern fn loomis_ui_set_reference(path: [*]const u8, path_len: c_int, opacity: f64, visible: c_int) void;
+extern fn loomis_ui_clear_scenes() void;
+extern fn loomis_ui_add_scene(name: [*]const u8, name_len: c_int, path: [*]const u8, path_len: c_int, active: c_int, dirty: c_int) void;
+extern fn loomis_ui_commit_scenes() void;
+extern fn loomis_ui_clear_scripts() void;
+extern fn loomis_ui_add_script(name: [*]const u8, name_len: c_int, path: [*]const u8, path_len: c_int, ok: c_int, selected: c_int) void;
+extern fn loomis_ui_commit_scripts() void;
+extern fn loomis_ui_clear_definitions() void;
+extern fn loomis_ui_add_definition(name: [*]const u8, name_len: c_int, summary: [*]const u8, summary_len: c_int) void;
+extern fn loomis_ui_commit_definitions() void;
+extern fn loomis_ui_set_model(
+    has_model: c_int,
+    name: [*]const u8,
+    name_len: c_int,
+    width: f64,
+    height: f64,
+    depth: f64,
+    info: [*]const u8,
+    info_len: c_int,
+    overrides: [*]const u8,
+    overrides_len: c_int,
+) void;
+extern fn loomis_ui_set_script_details(
+    name: [*]const u8,
+    name_len: c_int,
+    path: [*]const u8,
+    path_len: c_int,
+    ok: c_int,
+    source: [*]const u8,
+    source_len: c_int,
+    diagnostic: [*]const u8,
+    diagnostic_len: c_int,
+    typing_status: [*]const u8,
+    typing_status_len: c_int,
+) void;
 extern fn loomis_ui_viewport_rect(x: *i32, y: *i32, width: *i32, height: *i32) void;
 extern fn loomis_ui_poll_command() c_int;
 extern fn loomis_ui_command_index() c_int;
 extern fn loomis_ui_command_flag() c_int;
 extern fn loomis_ui_command_value(index: c_int) f64;
 extern fn loomis_ui_command_text_copy(out: [*]u8, capacity: c_int) c_int;
+extern fn loomis_ui_element_rect(id: [*]const u8, id_length: c_int, x: *i32, y: *i32, width: *i32, height: *i32) c_int;
 
 const CommandKind = enum(c_int) {
     none = 0,
@@ -105,8 +177,176 @@ const CommandKind = enum(c_int) {
     choose_reference = 19,
     clear_reference = 20,
     reset_transform = 21,
+    reset_camera = 22,
+    select_scene = 23,
+    new_scene = 24,
+    save_all = 25,
+    select_script = 26,
+    reload_script = 27,
+    open_script_ide = 28,
+    generate_typings = 29,
+    set_model_params = 30,
+    override_model_tint = 31,
+    remove_model_generated = 32,
+    clear_model_overrides = 33,
+    add_camera = 34,
+    use_camera = 35,
     _,
 };
+
+pub const SceneFile = struct {
+    path: []const u8,
+    bytes: []const u8,
+};
+
+pub const ScriptFile = struct {
+    name: []const u8,
+    path: []const u8,
+    source: []const u8,
+};
+
+pub const TextureFile = struct {
+    name: []const u8,
+    path: []const u8,
+    bytes: []const u8,
+};
+
+const EditorTexture = struct {
+    name: []u8,
+    path: []u8,
+    handle: types.TextureHandle,
+    width: u32,
+    height: u32,
+};
+
+const GizmoDrag = struct {
+    mode: editor.state.GizmoMode,
+    axis: gizmo.Axis,
+    node_id: Id,
+    start_local: gizmo.ScreenPoint,
+    start_transform: model.Transform,
+    arm: ?gizmo.ArmOnScreen = null,
+    ring: ?gizmo.RingOnScreen = null,
+    arm_length_world: f32,
+};
+
+const CameraDrag = struct {
+    button: c_int,
+    start_x: f32,
+    start_y: f32,
+    start_eye: [3]f32,
+    start_target: [3]f32,
+};
+
+fn vsub(a: [3]f32, b: [3]f32) [3]f32 {
+    return .{ a[0] - b[0], a[1] - b[1], a[2] - b[2] };
+}
+
+fn vadd(a: [3]f32, b: [3]f32) [3]f32 {
+    return .{ a[0] + b[0], a[1] + b[1], a[2] + b[2] };
+}
+
+fn vscale(a: [3]f32, amount: f32) [3]f32 {
+    return .{ a[0] * amount, a[1] * amount, a[2] * amount };
+}
+
+fn vdiv(a: [3]f32, b: [3]f32) [3]f32 {
+    return .{ a[0] / b[0], a[1] / b[1], a[2] / b[2] };
+}
+
+fn vdot(a: [3]f32, b: [3]f32) f32 {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+fn vcross(a: [3]f32, b: [3]f32) [3]f32 {
+    return .{
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    };
+}
+
+fn vlength(a: [3]f32) f32 {
+    return @sqrt(vdot(a, a));
+}
+
+fn vnormalize(a: [3]f32) [3]f32 {
+    const length = vlength(a);
+    if (length == 0) return .{ 0, 0, 0 };
+    return vscale(a, 1.0 / length);
+}
+
+fn overlayVertex(x: f32, y: f32, color: types.Color) types.Vertex {
+    return .{
+        .position = .{ x, y, 0 },
+        .normal = .{ 0, 0, 1 },
+        .uv = .{ 0, 0 },
+        .color = color,
+    };
+}
+
+fn appendOverlayTri(list: *std.ArrayList(types.Vertex), allocator: Allocator, a: gizmo.ScreenPoint, b: gizmo.ScreenPoint, c: gizmo.ScreenPoint, color: types.Color) void {
+    list.ensureUnusedCapacity(allocator, 3) catch return;
+    list.appendAssumeCapacity(overlayVertex(a.x, a.y, color));
+    list.appendAssumeCapacity(overlayVertex(b.x, b.y, color));
+    list.appendAssumeCapacity(overlayVertex(c.x, c.y, color));
+}
+
+fn appendOverlayQuad(list: *std.ArrayList(types.Vertex), allocator: Allocator, a: gizmo.ScreenPoint, b: gizmo.ScreenPoint, c: gizmo.ScreenPoint, d: gizmo.ScreenPoint, color: types.Color) void {
+    appendOverlayTri(list, allocator, a, b, c, color);
+    appendOverlayTri(list, allocator, a, c, d, color);
+}
+
+fn appendOverlayLine(list: *std.ArrayList(types.Vertex), allocator: Allocator, a: gizmo.ScreenPoint, b: gizmo.ScreenPoint, thickness: f32, color: types.Color) void {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const length = @sqrt(dx * dx + dy * dy);
+    if (length < 0.001) return;
+    const nx = -dy / length * thickness * 0.5;
+    const ny = dx / length * thickness * 0.5;
+    appendOverlayQuad(
+        list,
+        allocator,
+        .{ .x = a.x + nx, .y = a.y + ny },
+        .{ .x = b.x + nx, .y = b.y + ny },
+        .{ .x = b.x - nx, .y = b.y - ny },
+        .{ .x = a.x - nx, .y = a.y - ny },
+        color,
+    );
+}
+
+fn appendOverlayDisc(list: *std.ArrayList(types.Vertex), allocator: Allocator, center: gizmo.ScreenPoint, radius: f32, color: types.Color, segments: usize) void {
+    var previous = gizmo.ScreenPoint{ .x = center.x + radius, .y = center.y };
+    for (1..segments + 1) |step| {
+        const angle = @as(f32, @floatFromInt(step)) / @as(f32, @floatFromInt(segments)) * std.math.tau;
+        const next = gizmo.ScreenPoint{ .x = center.x + @cos(angle) * radius, .y = center.y + @sin(angle) * radius };
+        appendOverlayTri(list, allocator, center, previous, next, color);
+        previous = next;
+    }
+}
+
+fn appendOverlaySquare(list: *std.ArrayList(types.Vertex), allocator: Allocator, center: gizmo.ScreenPoint, half: f32, color: types.Color) void {
+    appendOverlayQuad(
+        list,
+        allocator,
+        .{ .x = center.x - half, .y = center.y - half },
+        .{ .x = center.x + half, .y = center.y - half },
+        .{ .x = center.x + half, .y = center.y + half },
+        .{ .x = center.x - half, .y = center.y + half },
+        color,
+    );
+}
+
+fn overlayAxisColor(axis: gizmo.Axis, held: bool) types.Color {
+    const base = gizmo.axis_colors[axis.index()];
+    const boost: f32 = if (held) 1.35 else 1.0;
+    return .{
+        .r = @min(base[0] * boost, 1.0),
+        .g = @min(base[1] * boost, 1.0),
+        .b = @min(base[2] * boost, 1.0),
+        .a = 1.0,
+    };
+}
 
 pub const Runtime = struct {
     allocator: Allocator,
@@ -115,6 +355,8 @@ pub const Runtime = struct {
     state: editor.state.EditorState,
     preview: project.session.PlaySession,
     play: project.session.PlaySession,
+    scripts: script_runtime_mod.ScriptRuntime,
+    textures: std.ArrayList(EditorTexture) = .empty,
     renderer: rhi.Renderer = .{},
     assets: scene_renderer.RenderAssets,
     scene_renderer: scene_renderer.SceneRenderer = undefined,
@@ -129,6 +371,33 @@ pub const Runtime = struct {
     next_node_id: u64 = 1,
     status_buffer: [256]u8 = @splat(0),
     status_len: usize = 0,
+    overlay_vertices: std.ArrayList(types.Vertex) = .empty,
+    viewport_rect: [4]i32 = .{ 0, 0, 0, 0 },
+    last_pointer: [2]f32 = .{ 0, 0 },
+    gizmo_drag: ?GizmoDrag = null,
+    camera_drag: ?CameraDrag = null,
+    active_gizmo_axis: ?gizmo.Axis = null,
+    camera_eye: [3]f32 = .{ 6, 4.2, 8 },
+    camera_target: [3]f32 = .{ 0, 0.8, 0 },
+    camera_up: [3]f32 = .{ 0, 1, 0 },
+    camera_fov: f32 = 48,
+    camera_near: f32 = 0.05,
+    camera_far: f32 = 200,
+    camera_manual_override: bool = false,
+    camera_matches_3d: bool = true,
+    active_camera_node_id: ?Id = null,
+    last_preview_camera: ?ecs.Entity = null,
+    authored_camera_valid: bool = false,
+    authored_camera_eye: [3]f32 = .{ 6, 4.2, 8 },
+    authored_camera_target: [3]f32 = .{ 0, 0.8, 0 },
+    authored_camera_up: [3]f32 = .{ 0, 1, 0 },
+    authored_camera_fov: f32 = 48,
+    authored_camera_near: f32 = 0.05,
+    authored_camera_far: f32 = 200,
+    selected_script: usize = 0,
+    scene_counter: u64 = 2,
+    typing_status: [160]u8 = @splat(0),
+    typing_status_len: usize = 0,
 
     pub fn init(
         self: *Runtime,
@@ -137,8 +406,9 @@ pub const Runtime = struct {
         io: ?std.Io,
         project_dir: ?[]const u8,
         manifest_bytes: []const u8,
-        scene_path: []const u8,
-        scene_bytes: []const u8,
+        scenes: []const SceneFile,
+        script_files: []const ScriptFile,
+        texture_files: []const TextureFile,
         font_data: []const u8,
     ) !void {
         const allocator = std.heap.page_allocator;
@@ -149,6 +419,8 @@ pub const Runtime = struct {
             .state = undefined,
             .preview = project.session.PlaySession.init(allocator),
             .play = project.session.PlaySession.init(allocator),
+            .scripts = script_runtime_mod.ScriptRuntime.init(allocator),
+            .textures = .empty,
             .assets = scene_renderer.RenderAssets.init(allocator),
             .width = @max(width, 1),
             .height = @max(height, 1),
@@ -158,7 +430,12 @@ pub const Runtime = struct {
         var session = project.session.ProjectSession.init(allocator, manifest, &definitions_storage);
         errdefer session.deinit();
         if (project_dir) |dir| try session.setProjectDirectory(dir);
-        _ = try session.loadSceneBytes(scene_path, scene_bytes);
+        if (scenes.len == 0) return error.NoScenesInProject;
+        for (scenes) |scene_file| {
+            if (scene_file.path.len == 0) return error.InvalidScenePath;
+            _ = try session.loadSceneBytes(scene_file.path, scene_file.bytes);
+        }
+        session.setActive(0) catch {};
         self.project = session;
 
         self.state = editor.state.EditorState.init(allocator);
@@ -171,6 +448,27 @@ pub const Runtime = struct {
         self.scene_renderer = scene_renderer.SceneRenderer.init(allocator, &self.renderer, &self.assets);
         _ = try self.assets.addMesh(&self.renderer, mesh_data.cube());
         _ = try self.assets.addMesh(&self.renderer, mesh_data.plane());
+        try self.scripts.addMeshName("cube", 1);
+        try self.scripts.addMeshName("plane", 2);
+        for (texture_files) |texture_file| {
+            var image = ppm.parse(allocator, texture_file.bytes) catch continue;
+            defer image.deinit(allocator);
+            const handle = try self.renderer.createTextureRgba(image.width, image.height, image.rgba);
+            try self.textures.append(allocator, .{
+                .name = try allocator.dupe(u8, texture_file.name),
+                .path = try allocator.dupe(u8, texture_file.path),
+                .handle = handle,
+                .width = image.width,
+                .height = image.height,
+            });
+        }
+        for (script_files) |script_file| {
+            if (script_file.name.len == 0) continue;
+            self.scripts.addDefinition(script_file.name, script_file.path, script_file.source) catch |err| switch (err) {
+                error.DuplicateScriptName => {},
+                else => return err,
+            };
+        }
 
         try self.preview.start(&self.state.document, &definitions_storage, script_binder);
 
@@ -187,6 +485,14 @@ pub const Runtime = struct {
     pub fn deinit(self: *Runtime) void {
         if (self.initialized) {
             loomis_ui_shutdown();
+            self.overlay_vertices.deinit(self.allocator);
+            self.scripts.stop();
+            self.scripts.deinit();
+            for (self.textures.items) |texture| {
+                self.allocator.free(texture.name);
+                self.allocator.free(texture.path);
+            }
+            self.textures.deinit(self.allocator);
             self.play.deinit();
             self.preview.deinit();
             self.state.deinit();
@@ -216,21 +522,286 @@ pub const Runtime = struct {
         self.redraw_requested = true;
     }
 
+    fn updateViewportRect(self: *Runtime) void {
+        var rx: i32 = 0;
+        var ry: i32 = 0;
+        var rw: i32 = 0;
+        var rh: i32 = 0;
+        loomis_ui_viewport_rect(&rx, &ry, &rw, &rh);
+        rx = std.math.clamp(rx, 0, @max(self.width - 1, 0));
+        ry = std.math.clamp(ry, 0, @max(self.height - 1, 0));
+        rw = std.math.clamp(rw, 1, @max(self.width - rx, 1));
+        rh = std.math.clamp(rh, 1, @max(self.height - ry, 1));
+        self.viewport_rect = .{ rx, ry, rw, rh };
+    }
+
+    fn pointInViewport(self: *const Runtime, x: f32, y: f32) ?gizmo.ScreenPoint {
+        const rx: f32 = @floatFromInt(self.viewport_rect[0]);
+        const ry: f32 = @floatFromInt(self.viewport_rect[1]);
+        const rw: f32 = @floatFromInt(self.viewport_rect[2]);
+        const rh: f32 = @floatFromInt(self.viewport_rect[3]);
+        if (x < rx or y < ry or x >= rx + rw or y >= ry + rh) return null;
+        return .{ .x = x - rx, .y = y - ry };
+    }
+
+    fn viewportInteractive(self: *const Runtime) bool {
+        return !(self.state.layout == .mobile and self.state.drawer_open);
+    }
+
+    fn currentCamera3D(self: *const Runtime) ?comp.Camera3D {
+        if (!self.camera_matches_3d) return null;
+        return .{
+            .eye = self.camera_eye,
+            .target = self.camera_target,
+            .up = self.camera_up,
+            .fov_degrees = self.camera_fov,
+            .near = self.camera_near,
+            .far = self.camera_far,
+            .layer_mask = 2,
+            .background = .{ .r = 0.045, .g = 0.07, .b = 0.11, .a = 1 },
+        };
+    }
+
+    fn currentGizmoFrame(self: *const Runtime) ?gizmo.Frame {
+        if (self.state.playing) return null;
+        const node = self.state.selectedNode() orelse return null;
+        if (node.kind == .reference_image) return null;
+        const rect = self.viewport_rect;
+        if (rect[2] <= 1 or rect[3] <= 1) return null;
+        const camera = self.currentCamera3D() orelse return null;
+        const width: f32 = @floatFromInt(rect[2]);
+        const height: f32 = @floatFromInt(rect[3]);
+        const view_projection = scene_renderer.camera3DViewProjection(camera, width / height);
+        return gizmo.computeFrame(node.transform.position, camera.eye, view_projection, .{ .width = width, .height = height });
+    }
+
+    fn pickNodeAt(self: *Runtime, local: gizmo.ScreenPoint) ?Id {
+        const world = self.preview.world() orelse return null;
+        const camera = self.currentCamera3D() orelse return null;
+        const rect = self.viewport_rect;
+        if (rect[2] <= 1 or rect[3] <= 1) return null;
+        const width: f32 = @floatFromInt(rect[2]);
+        const height: f32 = @floatFromInt(rect[3]);
+        const ray = gizmo.buildRay(camera.eye, camera.target, camera.up, camera.fov_degrees, width / height, local, .{ .width = width, .height = height });
+        var best_distance: f32 = std.math.inf(f32);
+        var best_entity: ?ecs.Entity = null;
+        var query = world.query(.{ comp.Transform3D, comp.MeshInstance3D }, .{}) catch return null;
+        while (query.next()) |item| {
+            const transform = item.values[0];
+            const instance = item.values[1];
+            if (world.get(item.entity, scene_runtime.Visibility)) |visibility| {
+                if (!visibility.visible) continue;
+            }
+            const render_mesh = self.assets.getMesh(instance.mesh) orelse continue;
+            var scale_vec = [3]f32{ 1, 1, 1 };
+            if (world.get(item.entity, comp.Scale3D)) |scale| scale_vec = scale.scale;
+            if (@abs(scale_vec[0]) < 1e-5 or @abs(scale_vec[1]) < 1e-5 or @abs(scale_vec[2]) < 1e-5) continue;
+            const rotation = transform.rotation;
+            const conjugate = math.Quat{ .x = -rotation.x, .y = -rotation.y, .z = -rotation.z, .w = rotation.w };
+            const relative_origin = vsub(ray.origin, transform.position);
+            const local_ray = gizmo.Ray{
+                .origin = conjugate.rotate(vdiv(relative_origin, scale_vec)),
+                .direction = conjugate.rotate(vdiv(ray.direction, scale_vec)),
+            };
+            if (gizmo.rayAabbIntersection(local_ray, render_mesh.bounds_min, render_mesh.bounds_max)) |distance| {
+                if (distance < best_distance) {
+                    best_distance = distance;
+                    best_entity = item.entity;
+                }
+            }
+        }
+        const entity = best_entity orelse return null;
+        const identity = world.get(entity, scene_mod.NodeIdentity) orelse return null;
+        return identity.id;
+    }
+
+    fn applyGizmoDrag(self: *Runtime, x: f32, y: f32) void {
+        const drag = &(self.gizmo_drag orelse return);
+        const local = self.pointInViewport(x, y) orelse return;
+        const node = self.state.document.findNode(drag.node_id) orelse return;
+        const delta = gizmo.ScreenPoint{ .x = local.x - drag.start_local.x, .y = local.y - drag.start_local.y };
+        var next = drag.start_transform;
+        switch (drag.mode) {
+            .move => {
+                const arm = drag.arm orelse return;
+                const amount = gizmo.distanceDragged(delta, arm, drag.arm_length_world);
+                next.position[drag.axis.index()] += amount;
+            },
+            .rotate => {
+                const ring = drag.ring orelse return;
+                const radians = gizmo.radiansDragged(drag.start_local, local, &ring);
+                next.rotation_degrees[drag.axis.index()] += radians * 180.0 / @as(f32, std.math.pi);
+            },
+            .scale => {
+                const arm = drag.arm orelse return;
+                const factor = gizmo.scaleFactorFromDrag(delta, arm);
+                next.scale[drag.axis.index()] = @max(0.01, drag.start_transform.scale[drag.axis.index()] * factor);
+            },
+            .none => return,
+        }
+        node.transform = next;
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+    }
+
+    fn finishGizmoDrag(self: *Runtime) void {
+        const drag = self.gizmo_drag orelse return;
+        self.gizmo_drag = null;
+        self.active_gizmo_axis = null;
+        const node = self.state.document.findNode(drag.node_id) orelse return;
+        const final = node.transform;
+        if (final.eql(drag.start_transform)) return;
+        // Restore the pre-drag transform directly, then let semantic history record one edit
+        // from grab to release (not one entry per pointer motion).
+        node.transform = drag.start_transform;
+        _ = self.state.selectNode(drag.node_id);
+        if (self.state.setSelectedTransform(final)) |changed| {
+            if (changed) {
+                self.preview_dirty = true;
+                self.ui_model_dirty = true;
+                self.setStatusFmt("Moved {s}", .{node.name});
+            }
+        } else |err| {
+            node.transform = final;
+            self.setStatusFmt("transform commit failed: {s}", .{@errorName(err)});
+        }
+    }
+
+    fn applyCameraDrag(self: *Runtime, x: f32, y: f32) void {
+        const drag = self.camera_drag orelse return;
+        const dx = x - drag.start_x;
+        const dy = y - drag.start_y;
+        const offset = vsub(drag.start_eye, drag.start_target);
+        const distance = vlength(offset);
+        if (distance < 0.001) return;
+        self.camera_manual_override = true;
+        if (drag.button == 1) {
+            var yaw = std.math.atan2(offset[0], offset[2]);
+            var pitch = std.math.asin(std.math.clamp(offset[1] / distance, -0.999, 0.999));
+            yaw -= dx * 0.008;
+            pitch = std.math.clamp(pitch + dy * 0.008, -1.45, 1.45);
+            const horizontal = @cos(pitch) * distance;
+            self.camera_target = drag.start_target;
+            self.camera_eye = .{
+                drag.start_target[0] + @sin(yaw) * horizontal,
+                drag.start_target[1] + @sin(pitch) * distance,
+                drag.start_target[2] + @cos(yaw) * horizontal,
+            };
+        } else {
+            const forward = vnormalize(vsub(drag.start_target, drag.start_eye));
+            const right = vnormalize(vcross(forward, self.camera_up));
+            const up_true = vcross(right, forward);
+            const amount = distance * 0.0018;
+            const movement = vadd(vscale(right, -dx * amount), vscale(up_true, dy * amount));
+            self.camera_target = vadd(drag.start_target, movement);
+            self.camera_eye = vadd(drag.start_eye, movement);
+        }
+        self.redraw_requested = true;
+    }
+
+    fn zoomCamera(self: *Runtime, dy: f32) void {
+        const offset = vsub(self.camera_eye, self.camera_target);
+        const distance = vlength(offset);
+        if (distance < 0.001) return;
+        const factor = @exp(std.math.clamp(dy * 0.0015, -2.0, 2.0));
+        const next_distance = std.math.clamp(distance * factor, 0.1, 1000.0);
+        self.camera_eye = vadd(self.camera_target, vscale(offset, next_distance / distance));
+        self.camera_manual_override = true;
+        self.redraw_requested = true;
+    }
+
     pub fn pointerMove(self: *Runtime, x: f32, y: f32) void {
         if (!self.initialized) return;
+        self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.viewportInteractive()) {
+            if (self.gizmo_drag != null) {
+                self.applyGizmoDrag(x, y);
+            } else if (self.camera_drag != null) {
+                self.applyCameraDrag(x, y);
+            }
+        }
         loomis_ui_pointer_move(x, y);
     }
 
     pub fn pointerDown(self: *Runtime, x: f32, y: f32, button: c_int) void {
         if (!self.initialized) return;
+        self.last_pointer = .{ x, y };
         self.markInput();
+        if (!self.state.playing and self.viewportInteractive()) {
+            if (self.pointInViewport(x, y)) |local| {
+                if (button == 0) {
+                    if (self.state.gizmo != .none) {
+                        if (self.currentGizmoFrame()) |gizmo_frame| {
+                            const axis: ?gizmo.Axis = switch (self.state.gizmo) {
+                                .move, .scale => gizmo.armUnderPointer(local, &gizmo_frame),
+                                .rotate => gizmo.ringUnderPointer(local, &gizmo_frame),
+                                .none => null,
+                            };
+                            if (axis) |hit_axis| {
+                                const index = hit_axis.index();
+                                const arm = gizmo_frame.arms[index];
+                                const ring = gizmo_frame.rings[index];
+                                const can_drag = switch (self.state.gizmo) {
+                                    .move, .scale => arm != null,
+                                    .rotate => ring != null,
+                                    .none => false,
+                                };
+                                if (can_drag) {
+                                    if (self.selectedNode()) |node| {
+                                        self.gizmo_drag = .{
+                                            .mode = self.state.gizmo,
+                                            .axis = hit_axis,
+                                            .node_id = node.id,
+                                            .start_local = local,
+                                            .start_transform = node.transform,
+                                            .arm = arm,
+                                            .ring = ring,
+                                            .arm_length_world = gizmo_frame.arm_length_world,
+                                        };
+                                        self.active_gizmo_axis = hit_axis;
+                                        self.redraw_requested = true;
+                                        loomis_ui_pointer_down(x, y, button);
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (self.pickNodeAt(local)) |picked| {
+                        if (self.state.selectNode(picked)) {
+                            self.ui_model_dirty = true;
+                            self.setStatusFmt("Selected {s}", .{self.debugSelectedName()});
+                        }
+                    } else {
+                        self.state.clearSelection();
+                        self.ui_model_dirty = true;
+                        self.setStatus("Selection cleared");
+                    }
+                } else if (button == 1 or button == 2) {
+                    self.camera_drag = .{
+                        .button = button,
+                        .start_x = x,
+                        .start_y = y,
+                        .start_eye = self.camera_eye,
+                        .start_target = self.camera_target,
+                    };
+                }
+            }
+        }
         loomis_ui_pointer_down(x, y, button);
     }
 
     pub fn pointerUp(self: *Runtime, x: f32, y: f32, button: c_int) void {
         if (!self.initialized) return;
+        self.last_pointer = .{ x, y };
         self.markInput();
+        if (button == 0 and self.gizmo_drag != null) {
+            self.finishGizmoDrag();
+        }
+        if (self.camera_drag) |drag| {
+            if (drag.button == button) self.camera_drag = null;
+        }
         loomis_ui_pointer_up(x, y, button);
     }
 
@@ -243,18 +814,33 @@ pub const Runtime = struct {
     pub fn wheel(self: *Runtime, dx: f32, dy: f32) void {
         if (!self.initialized) return;
         self.markInput();
+        if (!self.state.playing and self.viewportInteractive() and self.pointInViewport(self.last_pointer[0], self.last_pointer[1]) != null and self.currentCamera3D() != null) {
+            self.zoomCamera(dy);
+            return;
+        }
         loomis_ui_wheel(dx, dy);
+    }
+
+    fn scriptKey(code: c_int, down: bool, runtime: *Runtime) void {
+        if (!runtime.state.playing) return;
+        if (code >= 32 and code < 58) {
+            runtime.scripts.keyEvent(@intCast('A' + (code - 32)), down);
+        } else if (code == 3) {
+            runtime.scripts.keyEvent('F', down);
+        }
     }
 
     pub fn keyDown(self: *Runtime, key: c_int, modifiers: c_int) void {
         if (!self.initialized) return;
         self.markInput();
+        scriptKey(key, true, self);
         loomis_ui_key_down(key, modifiers);
     }
 
     pub fn keyUp(self: *Runtime, key: c_int, modifiers: c_int) void {
         if (!self.initialized) return;
         self.markInput();
+        scriptKey(key, false, self);
         loomis_ui_key_up(key, modifiers);
     }
 
@@ -321,14 +907,16 @@ pub const Runtime = struct {
     }
 
     pub fn frame(self: *Runtime, dt: f32) bool {
-        _ = dt;
         if (!self.initialized) return false;
+        const clamped_dt = std.math.clamp(dt, 0.0, 0.05);
         self.processUiCommands();
+        if (self.state.playing) self.scripts.frame(clamped_dt);
         if (self.preview_dirty) {
             _ = self.preview.sync(&self.state.document) catch |err| {
                 self.setStatusFmt("preview sync failed: {s}", .{@errorName(err)});
             };
             self.preview_dirty = false;
+            self.refreshAuthoredCamera();
         }
         if (self.ui_model_dirty) {
             self.syncUi();
@@ -428,12 +1016,12 @@ pub const Runtime = struct {
                 self.setStatusFmt("Gizmo: {s}", .{@tagName(self.state.gizmo)});
             },
             .set_panel => {
-                const panel_index: usize = @intCast(@max(0, @min(index, 4)));
+                const panel_index: usize = @intCast(@max(0, @min(index, 5)));
                 self.state.setPanel(@fromBackingInt(@intCast(panel_index)));
                 self.setStatusFmt("Panel: {s}", .{@tagName(self.state.active_panel)});
             },
             .set_mobile_panel => {
-                const panel_index: usize = @intCast(@max(0, @min(index, 4)));
+                const panel_index: usize = @intCast(@max(0, @min(index, 5)));
                 self.state.setMobilePanel(@fromBackingInt(@intCast(panel_index)));
                 self.setStatusFmt("Panel: {s}", .{@tagName(self.state.mobile_panel)});
             },
@@ -491,15 +1079,16 @@ pub const Runtime = struct {
             },
             .choose_reference => {
                 const opacity = if (self.state.document.reference) |ref| ref.opacity else 0.5;
+                const asset_path: []const u8 = if (self.textures.items.len > 0) self.textures.items[0].path else "assets/reference.ppm";
                 _ = self.state.setReference(.{
-                    .asset_path = "assets/reference.png",
+                    .asset_path = asset_path,
                     .opacity = opacity,
                     .visible = true,
                 }) catch |err| {
                     self.setStatusFmt("reference failed: {s}", .{@errorName(err)});
                     return;
                 };
-                self.setStatus("Reference image chosen: assets/reference.png");
+                self.setStatusFmt("Reference image chosen: {s}", .{asset_path});
             },
             .clear_reference => {
                 _ = self.state.setReference(null) catch |err| {
@@ -508,42 +1097,79 @@ pub const Runtime = struct {
                 };
                 self.setStatus("Reference image cleared");
             },
+            .reset_camera => {
+                self.camera_manual_override = false;
+                self.setStatus("Reset camera view");
+            },
+            .select_scene => self.switchScene(index),
+            .new_scene => self.createScene(),
+            .save_all => self.saveAllProject(),
+            .select_script => self.selectScript(index),
+            .reload_script => self.reloadSelectedScript(),
+            .open_script_ide => self.openSelectedScriptInIde(),
+            .generate_typings => self.generateTypings(),
+            .set_model_params => self.setSelectedModelParams(values),
+            .override_model_tint => self.overrideSelectedModelTint(),
+            .remove_model_generated => self.toggleSelectedModelRemoved(),
+            .clear_model_overrides => self.clearSelectedModelOverrides(),
+            .add_camera => self.addCameraNode(),
+            .use_camera => self.useSelectedCamera(),
             else => {},
         }
     }
 
+    fn stopPlay(self: *Runtime) void {
+        self.scripts.stop();
+        self.play.stop();
+        self.state.setPlaying(false);
+        self.preview_dirty = true;
+    }
+
     fn togglePlay(self: *Runtime) void {
         if (self.state.playing) {
-            self.play.stop();
-            self.state.setPlaying(false);
-            self.preview_dirty = true;
+            self.stopPlay();
             self.setStatus("Stopped play mode");
             return;
         }
+        self.scripts.beginPlay();
         self.play.stop();
-        self.play.start(&self.state.document, &definitions_storage, script_binder) catch |err| {
+        self.play.start(&self.state.document, &definitions_storage, self.scripts.binder()) catch |err| {
+            self.scripts.stop();
             self.setStatusFmt("play start failed: {s}", .{@errorName(err)});
             return;
         };
+        if (self.play.world()) |world| {
+            self.scripts.bindWorld(world) catch |err| {
+                self.scripts.stop();
+                self.play.stop();
+                self.setStatusFmt("play script setup failed: {s}", .{@errorName(err)});
+                return;
+            };
+        }
         self.state.setPlaying(true);
+        self.ui_model_dirty = true;
         self.setStatus("Play mode: fresh forked runtime world");
     }
 
+    fn flushStateToSession(self: *Runtime) !void {
+        if (!self.state.isDirty()) return;
+        const active = self.project.active_scene;
+        const bytes = try self.state.encode(&definitions_storage);
+        defer self.allocator.free(bytes);
+        try self.project.replaceSceneBytes(active, bytes);
+    }
+
     fn saveProject(self: *Runtime) void {
-        const bytes = self.state.encode(&definitions_storage) catch |err| {
+        const active = self.project.active_scene;
+        self.flushStateToSession() catch |err| {
             self.setStatusFmt("save encode failed: {s}", .{@errorName(err)});
             return;
         };
-        defer self.allocator.free(bytes);
-        self.project.replaceSceneBytes(0, bytes) catch |err| {
-            self.setStatusFmt("save scene failed: {s}", .{@errorName(err)});
-            return;
-        };
-        self.project.markSceneClean(0) catch {};
+        self.project.markSceneClean(active) catch {};
         if (builtin.target.os.tag != .freestanding) {
             if (self.io) |io| {
                 if (self.project.project_dir != null) {
-                    self.project.saveScene(io, 0) catch |err| {
+                    self.project.saveScene(io, active) catch |err| {
                         self.setStatusFmt("save disk failed: {s}", .{@errorName(err)});
                         return;
                     };
@@ -555,6 +1181,445 @@ pub const Runtime = struct {
         }
         self.state.markSaved();
         self.setStatus("Saved scene in memory");
+    }
+
+    fn saveAllProject(self: *Runtime) void {
+        self.flushStateToSession() catch |err| {
+            self.setStatusFmt("save encode failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (builtin.target.os.tag != .freestanding) {
+            if (self.io) |io| {
+                if (self.project.project_dir != null) {
+                    self.project.saveAll(io) catch |err| {
+                        self.setStatusFmt("save project failed: {s}", .{@errorName(err)});
+                        return;
+                    };
+                    self.state.markSaved();
+                    self.setStatus("Saved project scenes and manifest");
+                    return;
+                }
+            }
+        }
+        for (0..self.project.sceneCount()) |index| self.project.markSceneClean(index) catch {};
+        self.state.markSaved();
+        self.setStatus("Saved project in memory");
+    }
+
+    fn switchScene(self: *Runtime, index: i32) void {
+        const count: i32 = @intCast(self.project.sceneCount());
+        if (index < 0 or index >= count) return;
+        const target: usize = @intCast(index);
+        if (target == self.project.active_scene) return;
+        if (self.state.playing) self.stopPlay();
+        self.flushStateToSession() catch |err| {
+            self.setStatusFmt("scene flush failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.project.setActive(target) catch |err| {
+            self.setStatusFmt("scene switch failed: {s}", .{@errorName(err)});
+            return;
+        };
+        const bytes = self.project.encodeScene(target) catch |err| {
+            self.setStatusFmt("scene load failed: {s}", .{@errorName(err)});
+            return;
+        };
+        defer self.allocator.free(bytes);
+        const previous_panel = self.state.active_panel;
+        const previous_mobile_panel = self.state.mobile_panel;
+        const previous_drawer = self.state.drawer_open;
+        const previous_tool = self.state.tool;
+        const previous_gizmo_mode = self.state.gizmo;
+        self.state.loadBytes(bytes, &definitions_storage) catch |err| {
+            self.setStatusFmt("scene decode failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.state.active_panel = previous_panel;
+        self.state.mobile_panel = previous_mobile_panel;
+        self.state.tool = previous_tool;
+        self.state.gizmo = previous_gizmo_mode;
+        self.state.setViewportSize(self.width, self.height);
+        _ = self.state.setDrawerOpen(previous_drawer);
+        self.state.setViewportSize(self.width, self.height);
+        self.camera_manual_override = false;
+        self.authored_camera_valid = false;
+        self.last_preview_camera = null;
+        self.selectInitialCamera();
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        const path = if (self.project.activeEntry()) |entry| entry.path else "";
+        self.setStatusFmt("Opened scene {s}", .{path});
+    }
+
+    fn createScene(self: *Runtime) void {
+        if (self.state.playing) self.stopPlay();
+        self.flushStateToSession() catch |err| {
+            self.setStatusFmt("scene flush failed: {s}", .{@errorName(err)});
+            return;
+        };
+        var number = self.scene_counter;
+        var path: []u8 = &.{};
+        while (number < self.scene_counter + 1024) : (number += 1) {
+            const candidate = std.fmt.allocPrint(self.allocator, "scenes/scene_{d}.scene", .{number}) catch return;
+            if (self.project.findSceneIndex(candidate) == null) {
+                path = candidate;
+                break;
+            }
+            self.allocator.free(candidate);
+        }
+        if (path.len == 0) {
+            self.setStatus("Could not allocate a new scene path");
+            return;
+        }
+        defer self.allocator.free(path);
+        self.scene_counter = number + 1;
+
+        var doc = scene_document.SceneDocument.init(self.allocator);
+        doc.setName(std.fs.path.stem(path)) catch {
+            doc.deinit();
+            return;
+        };
+        doc.addNode(.{
+            .id = Id.fromWords(0xED17C001, number),
+            .name = "Scene",
+            .kind = .group,
+        }) catch |err| {
+            doc.deinit();
+            self.setStatusFmt("new scene failed: {s}", .{@errorName(err)});
+            return;
+        };
+        const new_index = self.project.addScene(path, doc) catch |err| {
+            doc.deinit();
+            self.setStatusFmt("new scene failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.project.setActive(new_index) catch {};
+        self.project.markSceneDirty(new_index) catch {};
+        const bytes = self.project.encodeScene(new_index) catch |err| {
+            self.setStatusFmt("new scene encode failed: {s}", .{@errorName(err)});
+            return;
+        };
+        defer self.allocator.free(bytes);
+        const previous_panel = self.state.active_panel;
+        const previous_mobile_panel = self.state.mobile_panel;
+        const previous_drawer = self.state.drawer_open;
+        const previous_tool = self.state.tool;
+        const previous_gizmo_mode = self.state.gizmo;
+        self.state.loadBytes(bytes, &definitions_storage) catch |err| {
+            self.setStatusFmt("new scene load failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.state.active_panel = previous_panel;
+        self.state.mobile_panel = previous_mobile_panel;
+        self.state.tool = previous_tool;
+        self.state.gizmo = previous_gizmo_mode;
+        self.state.setViewportSize(self.width, self.height);
+        _ = self.state.setDrawerOpen(previous_drawer);
+        self.camera_manual_override = false;
+        self.authored_camera_valid = false;
+        self.last_preview_camera = null;
+        self.selectInitialCamera();
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Created scene {s}", .{path});
+    }
+
+    fn selectedModelContext(self: *Runtime) ?struct { instance_id: Id, definition: *const model.Definition } {
+        const node = self.selectedNode() orelse return null;
+        if (node.kind != .model_instance) return null;
+        const instance_id = node.model_instance orelse return null;
+        for (self.state.document.models.instances.items) |instance| {
+            if (!instance.id.eql(instance_id)) continue;
+            const definition = model.findDefinition(&definitions_storage, instance.definition_name) orelse return null;
+            return .{ .instance_id = instance_id, .definition = definition };
+        }
+        return null;
+    }
+
+    fn setSelectedModelParams(self: *Runtime, values: [8]f64) void {
+        const context = self.selectedModelContext() orelse {
+            self.setStatus("No model instance selected");
+            return;
+        };
+        const width = @max(values[0], 0.05);
+        const height = @max(values[1], 0.05);
+        const depth = @max(values[2], 0.05);
+        if (!std.math.isFinite(width) or !std.math.isFinite(height) or !std.math.isFinite(depth)) return;
+        var assignments: [3]model.ParamAssignment = undefined;
+        var assignment_count: usize = 0;
+        const names = [_][]const u8{ "width", "height", "depth" };
+        const numbers = [_]f64{ width, height, depth };
+        for (context.definition.specs) |spec| {
+            for (names, numbers) |name, value| {
+                if (spec.name.len == 0 or !std.mem.eql(u8, spec.name, name)) continue;
+                if (assignment_count >= assignments.len) break;
+                assignments[assignment_count] = .{ .name = spec.name, .value = .{ .float = value } };
+                assignment_count += 1;
+            }
+        }
+        if (assignment_count == 0) return;
+        if (self.state.setModelParams(context.instance_id, context.definition, assignments[0..assignment_count], &definitions_storage) catch |err| {
+            self.setStatusFmt("model param edit failed: {s}", .{@errorName(err)});
+            return;
+        }) {
+            self.preview_dirty = true;
+            self.ui_model_dirty = true;
+            self.setStatusFmt("Updated {s} parameters", .{context.definition.name});
+        }
+    }
+
+    fn overrideSelectedModelTint(self: *Runtime) void {
+        const context = self.selectedModelContext() orelse {
+            self.setStatus("No model instance selected");
+            return;
+        };
+        const tint = [4]f32{ 0.96, 0.76, 0.28, 1.0 };
+        if (self.state.setModelFieldOverride(
+            context.instance_id,
+            "",
+            "render.MeshInstance3D",
+            "tint",
+            .{ .bytes = std.mem.sliceAsBytes(&tint) },
+            &definitions_storage,
+        ) catch |err| {
+            self.setStatusFmt("model override failed: {s}", .{@errorName(err)});
+            return;
+        }) {
+            self.preview_dirty = true;
+            self.ui_model_dirty = true;
+            self.setStatus("Created model tint override");
+        }
+    }
+
+    fn toggleSelectedModelRemoved(self: *Runtime) void {
+        const context = self.selectedModelContext() orelse {
+            self.setStatus("No model instance selected");
+            return;
+        };
+        var updated = self.state.document.models.getOverride(context.instance_id, "") orelse model.NodeOverride{};
+        updated.removed = !updated.removed;
+        if (self.state.setModelOverride(context.instance_id, "", updated, &definitions_storage) catch |err| {
+            self.setStatusFmt("model override failed: {s}", .{@errorName(err)});
+            return;
+        }) {
+            self.preview_dirty = true;
+            self.ui_model_dirty = true;
+            self.setStatus(if (updated.removed) "Model instance override: hidden" else "Model instance override: restored");
+        }
+    }
+
+    fn clearSelectedModelOverrides(self: *Runtime) void {
+        const context = self.selectedModelContext() orelse {
+            self.setStatus("No model instance selected");
+            return;
+        };
+        if (self.state.clearModelOverride(context.instance_id, "", &definitions_storage) catch |err| {
+            self.setStatusFmt("model override clear failed: {s}", .{@errorName(err)});
+            return;
+        }) {
+            self.preview_dirty = true;
+            self.ui_model_dirty = true;
+            self.setStatus("Cleared model overrides");
+        }
+    }
+
+    fn selectInitialCamera(self: *Runtime) void {
+        for (self.state.document.nodes.items) |node| {
+            if (node.kind == .camera3d or node.kind == .camera2d) {
+                self.active_camera_node_id = node.id;
+                return;
+            }
+        }
+        self.active_camera_node_id = null;
+    }
+
+    fn addCameraNode(self: *Runtime) void {
+        var id = Id.fromWords(0xED170002, self.next_node_id);
+        while (self.state.document.findNodeConst(id) != null) {
+            self.next_node_id += 1;
+            id = Id.fromWords(0xED170002, self.next_node_id);
+        }
+        self.next_node_id += 1;
+        const eye = [_]f32{ 8.0, 5.0, 10.0 };
+        const target = [_]f32{ 0.0, 0.5, 0.0 };
+        const up = [_]f32{ 0.0, 1.0, 0.0 };
+        const background = [_]f32{ 0.045, 0.07, 0.11, 1.0 };
+        var fields = [_]model.FieldValue{
+            .{ .name = "eye", .value = .{ .bytes = std.mem.sliceAsBytes(&eye) } },
+            .{ .name = "target", .value = .{ .bytes = std.mem.sliceAsBytes(&target) } },
+            .{ .name = "up", .value = .{ .bytes = std.mem.sliceAsBytes(&up) } },
+            .{ .name = "fov_degrees", .value = .{ .f32 = 50.0 } },
+            .{ .name = "near", .value = .{ .f32 = 0.05 } },
+            .{ .name = "far", .value = .{ .f32 = 200.0 } },
+            .{ .name = "layer_mask", .value = .{ .u64 = 2 } },
+            .{ .name = "background", .value = .{ .bytes = std.mem.sliceAsBytes(&background) } },
+        };
+        var components = [_]model.GeneratedComponent{
+            .{ .name = "render.Camera3D", .fields = &fields },
+        };
+        const parent_id: ?Id = blk: {
+            for (self.state.document.nodes.items) |node| {
+                if (node.parent == null) break :blk node.id;
+            }
+            break :blk null;
+        };
+        const name = std.fmt.allocPrint(self.allocator, "Camera {d}", .{self.next_node_id}) catch return;
+        defer self.allocator.free(name);
+        const node = scene_document.SceneNode{
+            .id = id,
+            .parent = parent_id,
+            .name = name,
+            .kind = .camera3d,
+            .components = &components,
+        };
+        self.state.addNode(self.state.document.nodes.items.len, node) catch |err| {
+            self.setStatusFmt("add camera failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.active_camera_node_id = id;
+        self.camera_manual_override = false;
+        self.authored_camera_valid = false;
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.setStatusFmt("Added camera {s}", .{name});
+    }
+
+    fn useSelectedCamera(self: *Runtime) void {
+        const node = self.selectedNode() orelse {
+            self.setStatus("Select a camera node first");
+            return;
+        };
+        if (node.kind != .camera3d and node.kind != .camera2d) {
+            self.setStatus("Selected node is not a camera");
+            return;
+        }
+        self.active_camera_node_id = node.id;
+        self.camera_manual_override = false;
+        self.authored_camera_valid = false;
+        self.ui_model_dirty = true;
+        self.setStatusFmt("Active camera: {s}", .{node.name});
+    }
+
+    fn selectScript(self: *Runtime, index: i32) void {
+        const count: i32 = @intCast(self.scripts.definitionCount());
+        if (index < 0 or index >= count) return;
+        self.selected_script = @intCast(index);
+        self.ui_model_dirty = true;
+        if (self.scripts.definitionAt(self.selected_script)) |definition| {
+            self.setStatusFmt("Script: {s}", .{definition.name});
+        }
+    }
+
+    pub fn reloadScriptSource(self: *Runtime, name: []const u8, source: []const u8) bool {
+        const ok = self.scripts.reloadScript(name, source);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        if (ok) {
+            self.setStatusFmt("Reloaded script {s}", .{name});
+        } else {
+            const index = self.scripts.definitionIndex(name);
+            const diagnostic = if (index) |definition_index| blk: {
+                const definition = self.scripts.definitionAt(definition_index) orelse break :blk "reload failed";
+                break :blk if (definition.diagnostic.len != 0) definition.diagnostic else "reload failed";
+            } else "unknown script";
+            self.setStatusFmt("Script {s} failed: {s}", .{ name, diagnostic });
+        }
+        return ok;
+    }
+
+    fn reloadSelectedScript(self: *Runtime) void {
+        const definition = self.scripts.definitionAt(self.selected_script) orelse {
+            self.setStatus("No script selected");
+            return;
+        };
+        const name = self.allocator.dupe(u8, definition.name) catch return;
+        defer self.allocator.free(name);
+        const path = self.allocator.dupe(u8, definition.path) catch return;
+        defer self.allocator.free(path);
+        if (builtin.target.os.tag != .freestanding) {
+            if (self.io) |io| {
+                if (self.project.project_dir) |project_dir| {
+                    const full_path = std.fs.path.join(self.allocator, &.{ project_dir, path }) catch return;
+                    defer self.allocator.free(full_path);
+                    const source = std.Io.Dir.cwd().readFileAlloc(io, full_path, self.allocator, .limited(4 * 1024 * 1024)) catch |err| {
+                        self.setStatusFmt("reload read failed: {s}", .{@errorName(err)});
+                        return;
+                    };
+                    defer self.allocator.free(source);
+                    _ = self.reloadScriptSource(name, source);
+                    return;
+                }
+            }
+        }
+        const source = self.scripts.scriptSource(name) orelse "";
+        _ = self.reloadScriptSource(name, source);
+    }
+
+    fn openSelectedScriptInIde(self: *Runtime) void {
+        const definition = self.scripts.definitionAt(self.selected_script) orelse {
+            self.setStatus("No script selected");
+            return;
+        };
+        if (builtin.target.os.tag != .freestanding) {
+            if (self.io) |io| {
+                if (self.project.project_dir) |project_dir| {
+                    const full_path = std.fs.path.join(self.allocator, &.{ project_dir, definition.path }) catch return;
+                    defer self.allocator.free(full_path);
+                    var child = std.process.spawn(io, .{
+                        .argv = &.{ "xdg-open", full_path },
+                        .stdin = .ignore,
+                        .stdout = .ignore,
+                        .stderr = .ignore,
+                    }) catch |err| {
+                        self.setStatusFmt("external IDE launch failed: {s}", .{@errorName(err)});
+                        return;
+                    };
+                    _ = child.wait(io) catch {};
+                    self.setStatusFmt("Opened {s} in external IDE", .{definition.path});
+                    return;
+                }
+            }
+        }
+        self.setStatusFmt("Script path: {s}", .{definition.path});
+    }
+
+    fn generateTypings(self: *Runtime) void {
+        const bytes = loomis.scripting.typings.generate(self.allocator) catch |err| {
+            self.setStatusFmt("typings generate failed: {s}", .{@errorName(err)});
+            return;
+        };
+        defer self.allocator.free(bytes);
+        if (builtin.target.os.tag != .freestanding) {
+            if (self.io) |io| {
+                if (self.project.project_dir) |project_dir| {
+                    const directory = std.fs.path.join(self.allocator, &.{ project_dir, ".loomis", "generated" }) catch return;
+                    defer self.allocator.free(directory);
+                    std.Io.Dir.cwd().createDirPath(io, directory) catch |err| {
+                        self.setStatusFmt("typings directory failed: {s}", .{@errorName(err)});
+                        return;
+                    };
+                    const output = std.fs.path.join(self.allocator, &.{ directory, "loomis.d.luau" }) catch return;
+                    defer self.allocator.free(output);
+                    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = output, .data = bytes }) catch |err| {
+                        self.setStatusFmt("typings write failed: {s}", .{@errorName(err)});
+                        return;
+                    };
+                    self.setTypingStatusFmt("Generated {d} bytes -> .loomis/generated/loomis.d.luau", .{bytes.len});
+                    self.setStatusFmt("Generated typings ({d} bytes)", .{bytes.len});
+                    return;
+                }
+            }
+        }
+        self.setTypingStatusFmt("Generated {d} bytes (browser preview)", .{bytes.len});
+        self.setStatusFmt("Generated typings ({d} bytes)", .{bytes.len});
+    }
+
+    fn setTypingStatusFmt(self: *Runtime, comptime fmt: []const u8, args: anytype) void {
+        const message = std.fmt.bufPrint(&self.typing_status, fmt, args) catch self.typing_status[0..];
+        self.typing_status_len = message.len;
+        self.ui_model_dirty = true;
     }
 
     fn addCube(self: *Runtime) void {
@@ -628,6 +1693,76 @@ pub const Runtime = struct {
         return @min(depth, 5);
     }
 
+    fn syncModelUi(self: *Runtime) void {
+        const node = self.state.selectedNode() orelse {
+            const empty = "";
+            loomis_ui_set_model(0, empty.ptr, 0, 1, 1, 1, empty.ptr, 0, empty.ptr, 0);
+            return;
+        };
+        if (node.kind != .model_instance) {
+            const empty = "";
+            loomis_ui_set_model(0, empty.ptr, 0, 1, 1, 1, empty.ptr, 0, empty.ptr, 0);
+            return;
+        }
+        const instance_id = node.model_instance orelse {
+            const empty = "";
+            loomis_ui_set_model(0, empty.ptr, 0, 1, 1, 1, empty.ptr, 0, empty.ptr, 0);
+            return;
+        };
+        var definition_name: []const u8 = "";
+        var width: f64 = 1;
+        var height: f64 = 1;
+        var depth: f64 = 1;
+        for (self.state.document.models.instances.items) |*instance| {
+            if (!instance.id.eql(instance_id)) continue;
+            definition_name = instance.definition_name;
+            if (model.findDefinition(&definitions_storage, instance.definition_name)) |definition| {
+                for (definition.specs, 0..) |spec, index| {
+                    if (index >= instance.values.len) break;
+                    const value = instance.values[index].asFloat();
+                    if (std.mem.eql(u8, spec.name, "width")) width = value else if (std.mem.eql(u8, spec.name, "height")) height = value else if (std.mem.eql(u8, spec.name, "depth")) depth = value;
+                }
+            }
+            break;
+        }
+        var info_buffer: [256]u8 = undefined;
+        var info: []const u8 = "Model document instance";
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        if (model.expand(arena.allocator(), &self.state.document.models, &definitions_storage)) |resolved| {
+            if (resolved.find(instance_id, "")) |root| {
+                info = std.fmt.bufPrint(&info_buffer, "Resolved scale {d:.2} x {d:.2} x {d:.2} · {d} node(s) · {d} component(s)", .{
+                    root.local.scale[0],
+                    root.local.scale[1],
+                    root.local.scale[2],
+                    resolved.activeCount(),
+                    root.components.len,
+                }) catch info;
+            }
+        } else |_| {}
+        var override_buffer: [192]u8 = undefined;
+        var override_text: []const u8 = "Overrides: none (generated values)";
+        if (self.state.document.models.getOverride(instance_id, "")) |existing| {
+            override_text = std.fmt.bufPrint(&override_buffer, "Overrides active: {s}removed={s} fields={d}", .{
+                if (existing.local != null or existing.material != null or existing.visible != null) "transform/material/visibility, " else "",
+                if (existing.removed) "yes" else "no",
+                existing.fields.len,
+            }) catch override_text;
+        }
+        loomis_ui_set_model(
+            1,
+            definition_name.ptr,
+            @intCast(definition_name.len),
+            width,
+            height,
+            depth,
+            info.ptr,
+            @intCast(info.len),
+            override_text.ptr,
+            @intCast(override_text.len),
+        );
+    }
+
     fn syncUi(self: *Runtime) void {
         const project_name = self.project.manifest.name;
         const scene_path = if (self.project.activeEntry()) |entry| entry.path else "";
@@ -697,6 +1832,76 @@ pub const Runtime = struct {
             const empty = "";
             loomis_ui_set_reference(empty.ptr, 0, 0.5, 0);
         }
+
+        loomis_ui_clear_definitions();
+        for (definitions_storage) |definition| {
+            var summary_buffer: [192]u8 = undefined;
+            var summary_len: usize = 0;
+            for (definition.specs, 0..) |spec, spec_index| {
+                if (spec_index > 0 and summary_len + 2 <= summary_buffer.len) {
+                    summary_buffer[summary_len] = ',';
+                    summary_buffer[summary_len + 1] = ' ';
+                    summary_len += 2;
+                }
+                const copy_len = @min(spec.name.len, summary_buffer.len - summary_len);
+                @memcpy(summary_buffer[summary_len .. summary_len + copy_len], spec.name[0..copy_len]);
+                summary_len += copy_len;
+            }
+            loomis_ui_add_definition(definition.name.ptr, @intCast(definition.name.len), summary_buffer[0..summary_len].ptr, @intCast(summary_len));
+        }
+        loomis_ui_commit_definitions();
+
+        self.syncModelUi();
+
+        loomis_ui_clear_scenes();
+        for (self.project.scenes.items, 0..) |entry, index| {
+            const active = index == self.project.active_scene;
+            const dirty = entry.dirty or (active and self.state.isDirty());
+            loomis_ui_add_scene(
+                entry.path.ptr,
+                @intCast(entry.path.len),
+                entry.path.ptr,
+                @intCast(entry.path.len),
+                @intFromBool(active),
+                @intFromBool(dirty),
+            );
+        }
+        loomis_ui_commit_scenes();
+
+        loomis_ui_clear_scripts();
+        for (self.scripts.definitions.items, 0..) |definition, index| {
+            const ok = definition.valid and definition.diagnostic.len == 0;
+            loomis_ui_add_script(
+                definition.name.ptr,
+                @intCast(definition.name.len),
+                definition.path.ptr,
+                @intCast(definition.path.len),
+                @intFromBool(ok),
+                @intFromBool(index == self.selected_script),
+            );
+        }
+        loomis_ui_commit_scripts();
+        if (self.scripts.definitionAt(self.selected_script)) |definition| {
+            const source_len = @min(definition.source.len, 1024);
+            const diagnostic = definition.diagnostic;
+            const typing = self.typing_status[0..self.typing_status_len];
+            loomis_ui_set_script_details(
+                definition.name.ptr,
+                @intCast(definition.name.len),
+                definition.path.ptr,
+                @intCast(definition.path.len),
+                @intFromBool(definition.valid and diagnostic.len == 0),
+                definition.source.ptr,
+                @intCast(source_len),
+                diagnostic.ptr,
+                @intCast(diagnostic.len),
+                typing.ptr,
+                @intCast(typing.len),
+            );
+        } else {
+            const empty = "";
+            loomis_ui_set_script_details(empty.ptr, 0, empty.ptr, 0, 1, empty.ptr, 0, empty.ptr, 0, empty.ptr, 0);
+        }
     }
 
     fn findOrCreateCamera(world: *ecs.World, fallback: *?ecs.Entity) !ecs.Entity {
@@ -721,6 +1926,255 @@ pub const Runtime = struct {
         return entity;
     }
 
+    pub fn reloadTextureSource(self: *Runtime, path: []const u8, bytes: []const u8) bool {
+        var image = ppm.parse(self.allocator, bytes) catch {
+            self.setStatusFmt("Texture {s} reload failed (invalid PPM)", .{path});
+            return false;
+        };
+        defer image.deinit(self.allocator);
+        const handle = self.renderer.createTextureRgba(image.width, image.height, image.rgba) catch |err| {
+            self.setStatusFmt("Texture {s} upload failed: {s}", .{ path, @errorName(err) });
+            return false;
+        };
+        var target_index: ?usize = null;
+        for (self.textures.items, 0..) |texture, index| {
+            if (std.mem.eql(u8, texture.path, path) or std.mem.eql(u8, texture.name, path)) {
+                target_index = index;
+                break;
+            }
+        }
+        const stem = std.fs.path.stem(path);
+        if (target_index == null) {
+            for (self.textures.items, 0..) |texture, index| {
+                if (std.mem.eql(u8, texture.name, stem) or std.mem.eql(u8, std.fs.path.stem(texture.path), stem)) {
+                    target_index = index;
+                    break;
+                }
+            }
+        }
+        if (target_index) |index| {
+            self.textures.items[index].handle = handle;
+            self.textures.items[index].width = image.width;
+            self.textures.items[index].height = image.height;
+        } else {
+            self.textures.append(self.allocator, .{
+                .name = self.allocator.dupe(u8, stem) catch return false,
+                .path = self.allocator.dupe(u8, path) catch return false,
+                .handle = handle,
+                .width = image.width,
+                .height = image.height,
+            }) catch return false;
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Reloaded texture {s} ({d}x{d})", .{ path, image.width, image.height });
+        return true;
+    }
+
+    fn findReferenceTexture(self: *const Runtime, path: []const u8) ?*const EditorTexture {
+        for (self.textures.items) |*texture| {
+            if (std.mem.eql(u8, texture.path, path) or std.mem.eql(u8, texture.name, path)) return texture;
+        }
+        const stem = std.fs.path.stem(path);
+        for (self.textures.items) |*texture| {
+            if (std.mem.eql(u8, texture.name, stem) or std.mem.eql(u8, std.fs.path.stem(texture.path), stem)) return texture;
+        }
+        return null;
+    }
+
+    fn drawReferenceOverlay(self: *Runtime, rx: i32, ry: i32, rw: i32, rh: i32) void {
+        const reference = self.state.document.reference orelse return;
+        if (!reference.visible) return;
+        const opacity = std.math.clamp(reference.opacity, 0.0, 1.0);
+        if (opacity <= 0.001) return;
+        const texture = self.findReferenceTexture(reference.asset_path) orelse return;
+        if (texture.width == 0 or texture.height == 0) return;
+        const view_w: f32 = @floatFromInt(@max(rw, 1));
+        const view_h: f32 = @floatFromInt(@max(rh, 1));
+        const aspect = @as(f32, @floatFromInt(texture.width)) / @as(f32, @floatFromInt(texture.height));
+        var quad_w = view_w * 0.68;
+        var quad_h = quad_w / aspect;
+        const max_h = view_h * 0.72;
+        if (quad_h > max_h) {
+            quad_h = max_h;
+            quad_w = quad_h * aspect;
+        }
+        const center_x = @as(f32, @floatFromInt(rx)) + view_w * 0.5;
+        const center_y = @as(f32, @floatFromInt(ry)) + view_h * 0.5;
+        const x0 = center_x - quad_w * 0.5;
+        const x1 = center_x + quad_w * 0.5;
+        const y0 = center_y - quad_h * 0.5;
+        const y1 = center_y + quad_h * 0.5;
+        const color = types.Color{ .r = 1, .g = 1, .b = 1, .a = opacity };
+        const vertices = [_]types.Vertex{
+            .{ .position = .{ x0, y0, 0 }, .uv = .{ 0, 0 }, .color = color },
+            .{ .position = .{ x1, y0, 0 }, .uv = .{ 1, 0 }, .color = color },
+            .{ .position = .{ x1, y1, 0 }, .uv = .{ 1, 1 }, .color = color },
+            .{ .position = .{ x0, y0, 0 }, .uv = .{ 0, 0 }, .color = color },
+            .{ .position = .{ x1, y1, 0 }, .uv = .{ 1, 1 }, .color = color },
+            .{ .position = .{ x0, y1, 0 }, .uv = .{ 0, 1 }, .color = color },
+        };
+        self.renderer.beginOverlay(self.width, self.height);
+        const screen = math.ortho(0, @floatFromInt(self.width), @floatFromInt(self.height), 0, -1, 1);
+        self.renderer.drawBatch(&vertices, texture.handle, screen, false);
+    }
+
+    fn drawGizmoOverlay(self: *Runtime, rx: i32, ry: i32, rw: i32, rh: i32) void {
+        _ = rw;
+        _ = rh;
+        if (self.state.playing or self.state.gizmo == .none) return;
+        const gizmo_frame = self.currentGizmoFrame() orelse return;
+        self.overlay_vertices.clearRetainingCapacity();
+        const offset_x: f32 = @floatFromInt(rx);
+        const offset_y: f32 = @floatFromInt(ry);
+        const origin = gizmo.ScreenPoint{ .x = gizmo_frame.origin.x + offset_x, .y = gizmo_frame.origin.y + offset_y };
+        const held = self.active_gizmo_axis;
+        const hub_color = types.Color{ .r = 0.9, .g = 0.94, .b = 1.0, .a = 0.9 };
+
+        switch (self.state.gizmo) {
+            .move => {
+                for (gizmo_frame.arms) |maybe_arm| {
+                    const arm = maybe_arm orelse continue;
+                    const is_held = if (held) |axis| axis == arm.axis else false;
+                    const color = overlayAxisColor(arm.axis, is_held);
+                    const from = gizmo.ScreenPoint{ .x = arm.from.x + offset_x, .y = arm.from.y + offset_y };
+                    const to = gizmo.ScreenPoint{ .x = arm.to.x + offset_x, .y = arm.to.y + offset_y };
+                    appendOverlayLine(&self.overlay_vertices, self.allocator, from, to, if (is_held) 5.0 else 3.0, color);
+                    const dx = to.x - from.x;
+                    const dy = to.y - from.y;
+                    const length = @sqrt(dx * dx + dy * dy);
+                    if (length > 9.0) {
+                        const dir_x = dx / length;
+                        const dir_y = dy / length;
+                        const base_x = to.x - dir_x * 10.0;
+                        const base_y = to.y - dir_y * 10.0;
+                        const half: f32 = if (is_held) 6.5 else 5.5;
+                        appendOverlayTri(
+                            &self.overlay_vertices,
+                            self.allocator,
+                            .{ .x = base_x - dir_y * half, .y = base_y + dir_x * half },
+                            .{ .x = base_x + dir_y * half, .y = base_y - dir_x * half },
+                            to,
+                            color,
+                        );
+                    }
+                }
+                appendOverlayDisc(&self.overlay_vertices, self.allocator, origin, 4.5, hub_color, 12);
+            },
+            .scale => {
+                for (gizmo_frame.arms) |maybe_arm| {
+                    const arm = maybe_arm orelse continue;
+                    const is_held = if (held) |axis| axis == arm.axis else false;
+                    const color = overlayAxisColor(arm.axis, is_held);
+                    const from = gizmo.ScreenPoint{ .x = arm.from.x + offset_x, .y = arm.from.y + offset_y };
+                    const to = gizmo.ScreenPoint{ .x = arm.to.x + offset_x, .y = arm.to.y + offset_y };
+                    appendOverlayLine(&self.overlay_vertices, self.allocator, from, to, if (is_held) 5.0 else 3.0, color);
+                    appendOverlaySquare(&self.overlay_vertices, self.allocator, to, if (is_held) 6.5 else 5.0, color);
+                }
+                appendOverlaySquare(&self.overlay_vertices, self.allocator, origin, 4.0, hub_color);
+            },
+            .rotate => {
+                for (gizmo_frame.rings) |maybe_ring| {
+                    const ring = maybe_ring orelse continue;
+                    const is_held = if (held) |axis| axis == ring.axis else false;
+                    const color = overlayAxisColor(ring.axis, is_held);
+                    for (0..gizmo.around_count) |step| {
+                        const a = ring.around[step];
+                        const b = ring.around[(step + 1) % gizmo.around_count];
+                        appendOverlayLine(
+                            &self.overlay_vertices,
+                            self.allocator,
+                            .{ .x = a.x + offset_x, .y = a.y + offset_y },
+                            .{ .x = b.x + offset_x, .y = b.y + offset_y },
+                            if (is_held) 4.5 else 2.5,
+                            color,
+                        );
+                    }
+                }
+                appendOverlayDisc(&self.overlay_vertices, self.allocator, origin, 3.0, hub_color, 10);
+            },
+            .none => {},
+        }
+
+        if (self.overlay_vertices.items.len == 0) return;
+        self.renderer.beginOverlay(self.width, self.height);
+        const screen = math.ortho(0, @floatFromInt(self.width), @floatFromInt(self.height), 0, -1, 1);
+        self.renderer.drawBatch(self.overlay_vertices.items, self.renderer.solidTexture(), screen, false);
+    }
+
+    fn previewCameraEntity(self: *Runtime) ?ecs.Entity {
+        if (self.active_camera_node_id) |id| {
+            if (self.preview.sceneRuntime()) |scene_rt| {
+                if (scene_rt.entityFor(id)) |entity| {
+                    if (self.preview.world()) |world| {
+                        if (world.isAlive(entity)) return entity;
+                    }
+                }
+            }
+            self.active_camera_node_id = null;
+            self.authored_camera_valid = false;
+            self.camera_manual_override = false;
+        }
+        const preview_world = self.preview.world() orelse return null;
+        return findOrCreateCamera(preview_world, &self.preview_camera) catch null;
+    }
+
+    fn refreshAuthoredCamera(self: *Runtime) void {
+        const preview_world = self.preview.world() orelse return;
+        const camera_entity = self.previewCameraEntity() orelse return;
+        const camera = preview_world.get(camera_entity, comp.Camera3D) orelse return;
+        self.authored_camera_eye = camera.eye;
+        self.authored_camera_target = camera.target;
+        self.authored_camera_up = camera.up;
+        self.authored_camera_fov = camera.fov_degrees;
+        self.authored_camera_near = camera.near;
+        self.authored_camera_far = camera.far;
+        self.authored_camera_valid = true;
+    }
+
+    fn syncPreviewCamera(self: *Runtime, world: *ecs.World, camera_entity: ecs.Entity) void {
+        if (world.getMut(camera_entity, comp.Camera3D) catch null) |camera| {
+            if (self.last_preview_camera == null or !self.last_preview_camera.?.eql(camera_entity)) {
+                self.last_preview_camera = camera_entity;
+                self.authored_camera_valid = false;
+                self.camera_manual_override = false;
+            }
+            self.camera_matches_3d = true;
+            if (!self.authored_camera_valid) {
+                self.authored_camera_eye = camera.eye;
+                self.authored_camera_target = camera.target;
+                self.authored_camera_up = camera.up;
+                self.authored_camera_fov = camera.fov_degrees;
+                self.authored_camera_near = camera.near;
+                self.authored_camera_far = camera.far;
+                self.authored_camera_valid = true;
+            }
+            if (self.camera_manual_override) {
+                camera.eye = self.camera_eye;
+                camera.target = self.camera_target;
+                camera.up = self.camera_up;
+                camera.fov_degrees = self.camera_fov;
+                camera.near = self.camera_near;
+                camera.far = self.camera_far;
+            } else {
+                camera.eye = self.authored_camera_eye;
+                camera.target = self.authored_camera_target;
+                camera.up = self.authored_camera_up;
+                camera.fov_degrees = self.authored_camera_fov;
+                camera.near = self.authored_camera_near;
+                camera.far = self.authored_camera_far;
+                self.camera_eye = self.authored_camera_eye;
+                self.camera_target = self.authored_camera_target;
+                self.camera_up = self.authored_camera_up;
+                self.camera_fov = self.authored_camera_fov;
+                self.camera_near = self.authored_camera_near;
+                self.camera_far = self.authored_camera_far;
+            }
+        } else {
+            self.camera_matches_3d = false;
+        }
+    }
+
     fn renderViewport(self: *Runtime) void {
         var world: *ecs.World = undefined;
         if (self.state.playing and self.play.world() != null) {
@@ -732,19 +2186,19 @@ pub const Runtime = struct {
         const camera_entity = if (self.state.playing)
             findOrCreateCamera(world, &self.play_camera) catch return
         else
-            findOrCreateCamera(world, &self.preview_camera) catch return;
+            self.previewCameraEntity() orelse return;
 
-        var rx: i32 = 0;
-        var ry: i32 = 0;
-        var rw: i32 = 0;
-        var rh: i32 = 0;
-        loomis_ui_viewport_rect(&rx, &ry, &rw, &rh);
-        rx = std.math.clamp(rx, 0, self.width - 1);
-        ry = std.math.clamp(ry, 0, self.height - 1);
-        rw = std.math.clamp(rw, 1, self.width - rx);
-        rh = std.math.clamp(rh, 1, self.height - ry);
+        self.updateViewportRect();
+        const rx = self.viewport_rect[0];
+        const ry = self.viewport_rect[1];
+        const rw = self.viewport_rect[2];
+        const rh = self.viewport_rect[3];
+        if (!self.state.playing) self.syncPreviewCamera(world, camera_entity);
         self.scene_renderer.renderCameraRegion(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null) catch return;
-        _ = math;
+        if (!self.state.playing) {
+            self.drawReferenceOverlay(rx, ry, rw, rh);
+            self.drawGizmoOverlay(rx, ry, rw, rh);
+        }
     }
 
     // ---- Debug/test inspection (used by host smoke tests) ----
@@ -803,8 +2257,145 @@ pub const Runtime = struct {
         return @intCast(self.scene_renderer.stats.meshes_drawn);
     }
 
+    pub fn debugGizmoArm(self: *const Runtime, axis_index: i32) ?[4]f32 {
+        if (axis_index < 0 or axis_index >= 3) return null;
+        const gizmo_frame = self.currentGizmoFrame() orelse return null;
+        const arm = gizmo_frame.arms[@intCast(axis_index)] orelse return null;
+        const offset_x: f32 = @floatFromInt(self.viewport_rect[0]);
+        const offset_y: f32 = @floatFromInt(self.viewport_rect[1]);
+        return .{ arm.from.x + offset_x, arm.from.y + offset_y, arm.to.x + offset_x, arm.to.y + offset_y };
+    }
+
+    pub fn debugGizmoRingPoint(self: *const Runtime, axis_index: i32) ?[4]f32 {
+        if (axis_index < 0 or axis_index >= 3) return null;
+        const gizmo_frame = self.currentGizmoFrame() orelse return null;
+        const ring = gizmo_frame.rings[@intCast(axis_index)] orelse return null;
+        const offset_x: f32 = @floatFromInt(self.viewport_rect[0]);
+        const offset_y: f32 = @floatFromInt(self.viewport_rect[1]);
+        const a = ring.around[4];
+        const b = ring.around[4 + gizmo.around_count / 4];
+        return .{ a.x + offset_x, a.y + offset_y, b.x + offset_x, b.y + offset_y };
+    }
+
+    pub fn debugSelectedScaleX(self: *const Runtime) f64 {
+        if (self.state.selectedNode()) |node| return node.transform.scale[0];
+        return 1;
+    }
+
+    pub fn debugSelectedModelWidth(self: *const Runtime) f64 {
+        const node = self.state.selectedNode() orelse return 0;
+        if (node.kind != .model_instance) return 0;
+        const instance_id = node.model_instance orelse return 0;
+        for (self.state.document.models.instances.items) |instance| {
+            if (!instance.id.eql(instance_id)) continue;
+            const definition = model.findDefinition(&definitions_storage, instance.definition_name) orelse return 0;
+            const value = self.state.document.models.param(instance_id, definition, "width") orelse return 0;
+            return value.asFloat();
+        }
+        return 0;
+    }
+
+    pub fn debugSelectedModelOverrideCount(self: *const Runtime) i32 {
+        const node = self.state.selectedNode() orelse return -1;
+        if (node.kind != .model_instance) return -1;
+        const instance_id = node.model_instance orelse return -1;
+        const override = self.state.document.models.getOverride(instance_id, "") orelse return 0;
+        return @intCast(override.fields.len + @intFromBool(override.removed) + @intFromBool(override.local != null) + @intFromBool(override.visible != null) + @intFromBool(override.material != null));
+    }
+
+    pub fn debugSelectedModelRemoved(self: *const Runtime) bool {
+        const node = self.state.selectedNode() orelse return false;
+        if (node.kind != .model_instance) return false;
+        const instance_id = node.model_instance orelse return false;
+        const override = self.state.document.models.getOverride(instance_id, "") orelse return false;
+        return override.removed;
+    }
+
+    pub fn debugSelectedYaw(self: *const Runtime) f64 {
+        if (self.state.selectedNode()) |node| return node.transform.rotation_degrees[1];
+        return 0;
+    }
+
+    pub fn debugGizmoAxis(self: *const Runtime) i32 {
+        const axis = self.active_gizmo_axis orelse return -1;
+        return @backingInt(axis);
+    }
+
+    pub fn debugDraggingGizmo(self: *const Runtime) bool {
+        return self.gizmo_drag != null;
+    }
+
+    pub fn debugCameraEyeX(self: *const Runtime) f64 {
+        return self.camera_eye[0];
+    }
+
+    pub fn debugCameraTargetX(self: *const Runtime) f64 {
+        return self.camera_target[0];
+    }
+
+    pub fn debugViewportWidth(self: *const Runtime) i32 {
+        return self.viewport_rect[2];
+    }
+
+    pub fn debugViewportX(self: *const Runtime) i32 {
+        return self.viewport_rect[0];
+    }
+
     pub fn playing(self: *const Runtime) bool {
         return self.state.playing;
+    }
+
+    pub fn debugUiRect(self: *const Runtime, id: []const u8) ?[4]i32 {
+        if (!self.initialized) return null;
+        var x: i32 = 0;
+        var y: i32 = 0;
+        var w: i32 = 0;
+        var h: i32 = 0;
+        if (loomis_ui_element_rect(id.ptr, @intCast(id.len), &x, &y, &w, &h) == 0) return null;
+        return .{ x, y, w, h };
+    }
+
+    pub fn debugSceneCount(self: *const Runtime) i32 {
+        return @intCast(self.project.sceneCount());
+    }
+
+    pub fn debugActiveScene(self: *const Runtime) i32 {
+        return @intCast(self.project.active_scene);
+    }
+
+    pub fn debugScriptCount(self: *const Runtime) i32 {
+        return @intCast(self.scripts.definitionCount());
+    }
+
+    pub fn debugSelectedScript(self: *const Runtime) i32 {
+        return @intCast(self.selected_script);
+    }
+
+    pub fn debugScriptOK(self: *const Runtime, index: i32) bool {
+        if (index < 0) return false;
+        const definition = self.scripts.definitionAt(@intCast(index)) orelse return false;
+        return definition.valid and definition.diagnostic.len == 0;
+    }
+
+    pub fn debugScriptDiagnostic(self: *const Runtime, index: i32) []const u8 {
+        if (index < 0) return "";
+        const definition = self.scripts.definitionAt(@intCast(index)) orelse return "";
+        return definition.diagnostic;
+    }
+
+    pub fn debugScriptInstances(self: *const Runtime) i32 {
+        return @intCast(self.scripts.instances.items.len);
+    }
+
+    pub fn debugPlayEntityY(self: *Runtime, name: []const u8) f64 {
+        const world = self.play.world() orelse return std.math.nan(f64);
+        var query = world.query(.{ scene_runtime.SceneName, comp.Transform3D }, .{}) catch return std.math.nan(f64);
+        while (query.next()) |item| {
+            if (std.mem.eql(u8, item.values[0].asSlice(), name)) {
+                return item.values[1].position[1];
+            }
+        }
+        return std.math.nan(f64);
     }
 };
 

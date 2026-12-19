@@ -31,6 +31,8 @@ pub const scene_runtime = @import("scene_runtime.zig");
 pub const editor = struct {
     pub const state = @import("editor/state.zig");
     pub const history = @import("editor/history.zig");
+    pub const gizmo = @import("editor/gizmo.zig");
+    pub const script_runtime = @import("editor/script_runtime.zig");
 };
 pub const history = @import("history.zig");
 pub const edits = @import("edits.zig");
@@ -82,6 +84,8 @@ test {
     _ = @import("scene_runtime.zig");
     _ = @import("editor/state.zig");
     _ = @import("editor/history.zig");
+    _ = @import("editor/gizmo.zig");
+    _ = @import("editor/script_runtime.zig");
     _ = @import("history.zig");
     _ = @import("edits.zig");
     _ = @import("audio.zig");

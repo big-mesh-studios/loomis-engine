@@ -35,13 +35,16 @@ Build and run the Phase 5 editor shell:
 ```sh
 zig build editor-native \
   -Dsdl3-prefix=/tmp/opencode/deps/sdl3 \
-  -Drmlui-prefix=$HOME/.local/share/rmlui/6.3
+  -Drmlui-prefix=$HOME/.local/share/rmlui/6.3 \
+  -Dluau-prefix=$HOME/.local/share/luau/0.751
 ./zig-out/loomis_editor_native
 xvfb-run -a ./zig-out/loomis_editor_native --smoke
 
 zig build editor-web \
   -Demxx=$HOME/emsdk/upstream/emscripten/em++ \
-  -Drmlui-wasm-prefix=$HOME/.local/share/rmlui/6.3-wasm
+  -Drmlui-wasm-prefix=$HOME/.local/share/rmlui/6.3-wasm \
+  -Dluau-prefix=$HOME/.local/share/luau/0.751 \
+  -Dluau-wasm-lib=$HOME/.local/share/luau/0.751-wasm/lib
 python3 -m http.server 8787 --bind 127.0.0.1 --directory zig-out/editor-web
 LOOMIS_URL=http://127.0.0.1:8787/index.html node apps/editor/web/smoke.cjs
 ```

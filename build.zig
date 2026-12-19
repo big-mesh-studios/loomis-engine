@@ -196,6 +196,8 @@ pub fn build(b: *std.Build) void {
 
     // Optional browser Luau VM module (Emscripten). Without the options the host uses its
     // no-op stub and the shared runtime falls back to built-in player/camera systems.
+    var luau_web_output: ?std.Build.LazyPath = null;
+    var luau_web_build_step: ?*std.Build.Step = null;
     if (emxx != null and luau_prefix != null and luau_wasm_lib != null) {
         const web_luau = b.addSystemCommand(&.{ emxx.?, "-O2", "-std=c++17", "-fexceptions" });
         for ([_][]const u8{ "VM", "Compiler", "Ast", "Common" }) |include_dir| {
@@ -221,6 +223,8 @@ pub fn build(b: *std.Build) void {
             "-o",
         });
         const luau_web_module = web_luau.addOutputFileArg("luau_web.mjs");
+        luau_web_output = luau_web_module;
+        luau_web_build_step = &web_luau.step;
         sandbox_web_step.dependOn(&web_luau.step);
         sandbox_web_step.dependOn(&b.addInstallFileWithDir(luau_web_module, .prefix, "sandbox-web/luau_web.mjs").step);
         animal_hospital_web_step.dependOn(&web_luau.step);
@@ -293,9 +297,13 @@ pub fn build(b: *std.Build) void {
     editor_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/editor/web/index.html"), .prefix, "editor-web/index.html").step);
     editor_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/editor/web/host.js"), .prefix, "editor-web/host.js").step);
     editor_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/editor/assets/LatoLatin-Regular.ttf"), .prefix, "editor-web/LatoLatin-Regular.ttf").step);
-    editor_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/editor/project/loomis.project"), .prefix, "editor-web/project/loomis.project").step);
-    editor_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/editor/project/scenes/main.scene"), .prefix, "editor-web/project/scenes/main.scene").step);
-    if (emxx != null and rmlui_wasm_prefix != null) {
+    const editor_project_install = b.addInstallDirectory(.{
+        .source_dir = b.path("apps/editor/project"),
+        .install_dir = .prefix,
+        .install_subdir = "editor-web/project",
+    });
+    editor_web_step.dependOn(&editor_project_install.step);
+    if (emxx != null and rmlui_wasm_prefix != null and luau_web_output != null) {
         const editor_ui_web = b.addSystemCommand(&.{emxx.?});
         editor_ui_web.addArgs(&.{
             "-O2",
@@ -322,16 +330,18 @@ pub fn build(b: *std.Build) void {
             "-sEXPORT_ES6=1",
             "-sENVIRONMENT=web,node",
             "-sSINGLE_FILE=1",
-            "-sEXPORTED_FUNCTIONS=[\"_loomis_ui_init\",\"_loomis_ui_init_memory\",\"_loomis_ui_shutdown\",\"_loomis_ui_resize\",\"_loomis_ui_is_dirty\",\"_loomis_ui_invalidate\",\"_loomis_ui_frame\",\"_loomis_ui_pointer_move\",\"_loomis_ui_pointer_down\",\"_loomis_ui_pointer_up\",\"_loomis_ui_pointer_leave\",\"_loomis_ui_wheel\",\"_loomis_ui_key_down\",\"_loomis_ui_key_up\",\"_loomis_ui_text_input_codepoint\",\"_loomis_ui_set_header\",\"_loomis_ui_set_status\",\"_loomis_ui_set_layout\",\"_loomis_ui_clear_nodes\",\"_loomis_ui_add_node\",\"_loomis_ui_commit_nodes\",\"_loomis_ui_set_selection\",\"_loomis_ui_set_reference\",\"_loomis_ui_viewport_rect\",\"_loomis_ui_poll_command\",\"_loomis_ui_command_index\",\"_loomis_ui_command_flag\",\"_loomis_ui_command_value\",\"_loomis_ui_command_text_copy\",\"_malloc\",\"_free\"]",
+            "-sEXPORTED_FUNCTIONS=[\"_loomis_ui_init\",\"_loomis_ui_init_memory\",\"_loomis_ui_shutdown\",\"_loomis_ui_resize\",\"_loomis_ui_is_dirty\",\"_loomis_ui_invalidate\",\"_loomis_ui_frame\",\"_loomis_ui_pointer_move\",\"_loomis_ui_pointer_down\",\"_loomis_ui_pointer_up\",\"_loomis_ui_pointer_leave\",\"_loomis_ui_wheel\",\"_loomis_ui_key_down\",\"_loomis_ui_key_up\",\"_loomis_ui_text_input_codepoint\",\"_loomis_ui_set_header\",\"_loomis_ui_set_status\",\"_loomis_ui_set_layout\",\"_loomis_ui_clear_nodes\",\"_loomis_ui_add_node\",\"_loomis_ui_commit_nodes\",\"_loomis_ui_set_selection\",\"_loomis_ui_set_reference\",\"_loomis_ui_clear_definitions\",\"_loomis_ui_add_definition\",\"_loomis_ui_commit_definitions\",\"_loomis_ui_set_model\",\"_loomis_ui_clear_scenes\",\"_loomis_ui_add_scene\",\"_loomis_ui_commit_scenes\",\"_loomis_ui_clear_scripts\",\"_loomis_ui_add_script\",\"_loomis_ui_commit_scripts\",\"_loomis_ui_set_script_details\",\"_loomis_ui_viewport_rect\",\"_loomis_ui_poll_command\",\"_loomis_ui_command_index\",\"_loomis_ui_command_flag\",\"_loomis_ui_command_value\",\"_loomis_ui_command_text_copy\",\"_loomis_ui_element_rect\",\"_malloc\",\"_free\"]",
             "-sEXPORTED_RUNTIME_METHODS=[\"HEAPU8\",\"HEAP32\"]",
             "-o",
         });
         const editor_ui_web_module = editor_ui_web.addOutputFileArg("editor_ui_web.mjs");
         editor_web_step.dependOn(&editor_ui_web.step);
         editor_web_step.dependOn(&b.addInstallFileWithDir(editor_ui_web_module, .prefix, "editor-web/editor_ui_web.mjs").step);
+        editor_web_step.dependOn(luau_web_build_step.?);
+        editor_web_step.dependOn(&b.addInstallFileWithDir(luau_web_output.?, .prefix, "editor-web/luau_web.mjs").step);
     } else {
         editor_web_step.dependOn(&b.addFail(
-            "the editor web build needs -Demxx=/path/to/em++ -Drmlui-wasm-prefix=/path/to/rmlui-wasm-prefix",
+            "the editor web build needs -Demxx=/path/to/em++ -Drmlui-wasm-prefix=/path/to/rmlui-wasm-prefix -Dluau-prefix=/path/to/luau -Dluau-wasm-lib=/path/to/luau-wasm-libs",
         ).step);
     }
 
@@ -513,35 +523,56 @@ pub fn build(b: *std.Build) void {
             editor_facade.addArg("-o");
             const editor_facade_object = editor_facade.addOutputFileArg("editor_ui.o");
 
-            const editor_native_module = b.createModule(.{
-                .root_source_file = b.path("apps/editor/src/main_native.zig"),
-                .target = target,
-                .optimize = optimize,
-            });
-            editor_native_module.addImport("loomis", loomis);
-            editor_native_module.addImport("sdl3", sdl3_module);
-            editor_native_module.addImport("native_platform", native_platform_module);
-            editor_native_module.link_libc = true;
-            editor_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
-            editor_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
-            editor_native_module.linkSystemLibrary("SDL3", .{});
-            editor_native_module.addObjectFile(editor_facade_object);
-            editor_native_module.addObjectFile(rmlui_renderer_object);
-            editor_native_module.addObjectFile(.{
-                .cwd_relative = b.pathJoin(&.{ rp, "lib", "librmlui.a" }),
-            });
-            editor_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libstdc++.so.6" });
-            editor_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1" });
-            editor_native_module.linkSystemLibrary("m", .{});
-            editor_native_module.linkSystemLibrary("dl", .{});
-            editor_native_module.linkSystemLibrary("freetype", .{});
-            const editor_native_exe = b.addExecutable(.{
-                .name = "loomis_editor_native",
-                .root_module = editor_native_module,
-            });
-            editor_native_step.dependOn(&b.addInstallArtifact(editor_native_exe, .{
-                .dest_dir = .{ .override = .prefix },
-            }).step);
+            if (luau_prefix) |lp| {
+                const editor_luau_bridge = b.addSystemCommand(&.{ "g++", "-O2", "-std=c++17", "-fPIC" });
+                for ([_][]const u8{ "VM", "Compiler", "Ast", "Common" }) |include_dir| {
+                    editor_luau_bridge.addArg(b.fmt("-I{s}/include/{s}", .{ lp, include_dir }));
+                }
+                editor_luau_bridge.addArg("-c");
+                editor_luau_bridge.addFileArg(b.path("src/scripting/luau_bridge.cpp"));
+                editor_luau_bridge.addArg("-o");
+                const editor_luau_bridge_object = editor_luau_bridge.addOutputFileArg("editor_luau_bridge.o");
+
+                const editor_native_module = b.createModule(.{
+                    .root_source_file = b.path("apps/editor/src/main_native.zig"),
+                    .target = target,
+                    .optimize = optimize,
+                });
+                editor_native_module.addImport("loomis", loomis);
+                editor_native_module.addImport("sdl3", sdl3_module);
+                editor_native_module.addImport("native_platform", native_platform_module);
+                editor_native_module.link_libc = true;
+                editor_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
+                editor_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
+                editor_native_module.linkSystemLibrary("SDL3", .{});
+                editor_native_module.addObjectFile(editor_facade_object);
+                editor_native_module.addObjectFile(rmlui_renderer_object);
+                editor_native_module.addObjectFile(.{
+                    .cwd_relative = b.pathJoin(&.{ rp, "lib", "librmlui.a" }),
+                });
+                editor_native_module.addObjectFile(editor_luau_bridge_object);
+                for ([_][]const u8{ "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {
+                    editor_native_module.addObjectFile(.{
+                        .cwd_relative = b.pathJoin(&.{ lp, "lib", b.fmt("libLuau.{s}.a", .{library}) }),
+                    });
+                }
+                editor_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libstdc++.so.6" });
+                editor_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1" });
+                editor_native_module.linkSystemLibrary("m", .{});
+                editor_native_module.linkSystemLibrary("dl", .{});
+                editor_native_module.linkSystemLibrary("freetype", .{});
+                const editor_native_exe = b.addExecutable(.{
+                    .name = "loomis_editor_native",
+                    .root_module = editor_native_module,
+                });
+                editor_native_step.dependOn(&b.addInstallArtifact(editor_native_exe, .{
+                    .dest_dir = .{ .override = .prefix },
+                }).step);
+            } else {
+                editor_native_step.dependOn(&b.addFail(
+                    "the native editor needs a Luau prefix: add -Dluau-prefix=/path/to/luau-prefix",
+                ).step);
+            }
         } else {
             rmlui_spike_native_step.dependOn(&b.addFail(
                 "the RmlUi native spike needs -Drmlui-prefix=/path/to/rmlui-prefix",

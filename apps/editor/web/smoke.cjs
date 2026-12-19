@@ -7,7 +7,8 @@
 //   LOOMIS_URL=http://127.0.0.1:8787/index.html node apps/editor/web/smoke.cjs
 //
 // Optional: CHROME_PATH selects the Chromium/Chrome executable, LOOMIS_SHOT_DIR chooses where
-// screenshots are written (default: current directory).
+// screenshots are written (default: current directory), LOOMIS_SERVED_PROJECT points at the
+// served project folder for the hot-reload check (default: zig-out/editor-web/project).
 
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -19,6 +20,7 @@ const url = process.env.LOOMIS_URL || "http://127.0.0.1:8787/index.html";
 const outDir = process.env.LOOMIS_SHOT_DIR || ".";
 const chromePath = process.env.CHROME_PATH || "/usr/bin/google-chrome";
 const debugPort = Number(process.env.LOOMIS_CDP_PORT || 9337);
+const servedProject = process.env.LOOMIS_SERVED_PROJECT || "zig-out/editor-web/project";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -153,60 +155,121 @@ async function connectPage(wsUrl) {
     });
     await cdp.send("Page.navigate", { url });
 
+    const state = () => cdp.evaluate("window.__loomisEditor.state()");
+    const frames = () => cdp.evaluate("window.__loomisEditor.frames");
+    const rect = (id) => cdp.evaluate(`window.__loomisEditor.rect(${JSON.stringify(id)})`);
+    const gizmoArm = (axis) => cdp.evaluate(`window.__loomisEditor.gizmoArm(${axis})`);
+    const gizmoRing = (axis) => cdp.evaluate(`window.__loomisEditor.gizmoRing(${axis})`);
+    const playEntityY = (name) =>
+      cdp.evaluate(`window.__loomisEditor.playEntityY(${JSON.stringify(name)})`);
+
     const waitForState = async (timeoutMs = 15000) => {
       const started = Date.now();
       while (Date.now() - started < timeoutMs) {
-        const state = await cdp.evaluate(
-          "window.__loomisEditor && window.__loomisEditor.state ? window.__loomisEditor.state() : null",
+        const current = await cdp.evaluate(
+          "(() => { try { return window.__loomisEditor && window.__loomisEditor.state ? window.__loomisEditor.state() : null; } catch (error) { return {__error: (error && error.stack) || String(error)}; } })()",
         );
-        if (state) return state;
+        if (current && current.__error) throw new Error(current.__error);
+        if (current) return current;
         await sleep(100);
       }
       const diagnostics = await cdp.evaluate(
         "JSON.stringify({href: location.href, ready: document.readyState, status: document.getElementById('status') ? document.getElementById('status').textContent : '', editor: typeof window.__loomisEditor})",
       );
       const runtimeErrors = cdp.events
-        .filter((event) => event.method === "Runtime.exceptionThrown" || (event.method === "Runtime.consoleAPICalled" && event.params.type === "error"))
+        .filter(
+          (event) =>
+            event.method === "Runtime.exceptionThrown" ||
+            (event.method === "Runtime.consoleAPICalled" && event.params.type === "error"),
+        )
         .map((event) => JSON.stringify(event.params));
-      throw new Error(`editor state not ready; diagnostics=${diagnostics}; console=${runtimeErrors.join(" | ")}`);
+      throw new Error(
+        `editor state not ready; diagnostics=${diagnostics}; console=${runtimeErrors.join(" | ")}`,
+      );
     };
 
-    const state = () => cdp.evaluate("window.__loomisEditor.state()");
-    const frames = () => cdp.evaluate("window.__loomisEditor.frames");
-
-    const mouse = async (type, x, y, extra = {}) => {
+    const mouseEvent = async (type, x, y, extra = {}) => {
       await cdp.send("Input.dispatchMouseEvent", {
         type,
         x,
         y,
-        button: type === "mouseMoved" ? "none" : "left",
-        buttons: type === "mousePressed" ? 1 : 0,
-        clickCount: type === "mousePressed" || type === "mouseReleased" ? 1 : 0,
+        button: "none",
+        buttons: 0,
+        clickCount: 0,
         ...extra,
       });
     };
-    const click = async (x, y) => {
-      await mouse("mouseMoved", x, y);
-      await mouse("mousePressed", x, y);
-      await mouse("mouseReleased", x, y);
-      await sleep(90);
+    const click = async (x, y, button = "left") => {
+      const buttons = button === "left" ? 1 : button === "right" ? 2 : 4;
+      await mouseEvent("mouseMoved", x, y);
+      await mouseEvent("mousePressed", x, y, { button, buttons, clickCount: 1 });
+      await mouseEvent("mouseReleased", x, y, { button, buttons: 0, clickCount: 1 });
+      await sleep(110);
+    };
+    const clickId = async (id) => {
+      const box = await rect(id);
+      if (!box) throw new Error(`missing UI element: ${id}`);
+      await click(box.cx, box.cy);
+    };
+    const rightDrag = async (x0, y0, x1, y1) => {
+      await mouseEvent("mouseMoved", x0, y0);
+      await mouseEvent("mousePressed", x0, y0, { button: "right", buttons: 2, clickCount: 1 });
+      await sleep(30);
+      await mouseEvent("mouseMoved", x1, y1, { button: "right", buttons: 2 });
+      await sleep(60);
+      await mouseEvent("mouseReleased", x1, y1, { button: "right", buttons: 0, clickCount: 1 });
+      await sleep(110);
+    };
+    const wheel = async (x, y, deltaY) => {
+      await mouseEvent("mouseMoved", x, y);
+      await mouseEvent("mouseWheel", x, y, { deltaX: 0, deltaY });
+      await sleep(110);
+    };
+    const dragBetween = async (x0, y0, x1, y1) => {
+      await mouseEvent("mouseMoved", x0, y0);
+      await sleep(20);
+      await mouseEvent("mousePressed", x0, y0, { button: "left", buttons: 1, clickCount: 1 });
+      await sleep(40);
+      await mouseEvent("mouseMoved", x1, y1, { button: "left", buttons: 1 });
+      await sleep(60);
+      await mouseEvent("mouseReleased", x1, y1, { button: "left", buttons: 0, clickCount: 1 });
+      await sleep(130);
+    };
+    const dragGizmoArm = async (axis, dragPixels) => {
+      const points = await gizmoArm(axis);
+      if (!points) throw new Error(`missing gizmo arm ${axis}`);
+      const [fx, fy, tx, ty] = points;
+      const dx = tx - fx;
+      const dy = ty - fy;
+      const length = Math.hypot(dx, dy);
+      const ux = dx / length;
+      const uy = dy / length;
+      const sx = fx + ux * length * 0.35;
+      const sy = fy + uy * length * 0.35;
+      await dragBetween(sx, sy, sx + ux * dragPixels, sy + uy * dragPixels);
+    };
+    const dragGizmoRing = async (axis) => {
+      const points = await gizmoRing(axis);
+      if (!points) throw new Error(`missing gizmo ring ${axis}`);
+      await dragBetween(points[0], points[1], points[2], points[3]);
     };
     const shortcut = async (key, code, modifiers = 0) => {
+      const vk = key.toUpperCase().charCodeAt(0);
       await cdp.send("Input.dispatchKeyEvent", {
         type: "keyDown",
         key,
         code,
         modifiers,
-        windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0),
-        nativeVirtualKeyCode: key.toUpperCase().charCodeAt(0),
+        windowsVirtualKeyCode: vk,
+        nativeVirtualKeyCode: vk,
       });
       await cdp.send("Input.dispatchKeyEvent", {
         type: "keyUp",
         key,
         code,
         modifiers,
-        windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0),
-        nativeVirtualKeyCode: key.toUpperCase().charCodeAt(0),
+        windowsVirtualKeyCode: vk,
+        nativeVirtualKeyCode: vk,
       });
       await sleep(50);
     };
@@ -225,30 +288,32 @@ async function connectPage(wsUrl) {
         windowsVirtualKeyCode: 13,
         nativeVirtualKeyCode: 13,
       });
-      await sleep(70);
+      await sleep(100);
     };
     const selectAllAndType = async (text) => {
       await shortcut("a", "KeyA", 2);
       for (const character of text) {
         const isSpace = character === " ";
+        const code = isSpace ? "Space" : `Key${character.toUpperCase()}`;
+        const vk = character.toUpperCase().charCodeAt(0);
         await cdp.send("Input.dispatchKeyEvent", {
           type: "keyDown",
           key: character,
-          code: isSpace ? "Space" : `Key${character.toUpperCase()}`,
+          code,
           text: character,
           unmodifiedText: character,
-          windowsVirtualKeyCode: character.toUpperCase().charCodeAt(0),
-          nativeVirtualKeyCode: character.toUpperCase().charCodeAt(0),
+          windowsVirtualKeyCode: vk,
+          nativeVirtualKeyCode: vk,
         });
         await cdp.send("Input.dispatchKeyEvent", {
           type: "keyUp",
           key: character,
-          code: isSpace ? "Space" : `Key${character.toUpperCase()}`,
-          windowsVirtualKeyCode: character.toUpperCase().charCodeAt(0),
-          nativeVirtualKeyCode: character.toUpperCase().charCodeAt(0),
+          code,
+          windowsVirtualKeyCode: vk,
+          nativeVirtualKeyCode: vk,
         });
       }
-      await sleep(70);
+      await sleep(90);
     };
     const screenshot = async (name) => {
       const result = await cdp.send("Page.captureScreenshot", { format: "png" });
@@ -261,90 +326,276 @@ async function connectPage(wsUrl) {
       (await cdp.evaluate("document.querySelectorAll('input,textarea,select,button').length")) === 0,
       "no DOM-rendered controls",
     );
-    check(current.nodes === 6, `6 authored nodes (got ${current.nodes})`);
+    check(current.nodes === 7, `7 authored nodes (got ${current.nodes})`);
+    check((await rect("definition-row-0")) !== null, "definition tree lists built-in model definition");
     check(current.selected === -1, `no initial selection (got ${current.selected})`);
     check(current.meshesDrawn > 0, `real RHI viewport drew meshes (${current.meshesDrawn})`);
+    check(current.scenes === 2, `2 project scenes loaded (got ${current.scenes})`);
+    check(current.scripts === 1 && current.scriptInfos[0].ok, "jelly script loaded and valid");
     await screenshot("editor-desktop-initial.png");
 
-    // Event-driven idle: no new animation frames while nothing changes.
     const idleA = await frames();
     await sleep(450);
     const idleB = await frames();
     check(idleA === idleB, `idle edit produces no redraw frames (${idleA} -> ${idleB})`);
 
-    // Select the Crate row in the scene graph and edit its name via the inspector.
-    await click(120, 192);
+    // Viewport picking: click the crate's projected body.
+    const viewport = await rect("viewport");
+    await click(
+      viewport.x + viewport.width * 0.5,
+      viewport.y + viewport.height * 0.44,
+    );
     current = await state();
-    check(current.selected === 3 && current.name === "Crate", `row click selects Crate (${JSON.stringify(current)})`);
+    check(
+      current.selected === 3 && current.name === "Crate",
+      `viewport click picks Crate (${JSON.stringify(current)})`,
+    );
 
-    await click(1120, 132);
+    await clickId("node-row-3");
+    check((await rect("inp-mw")) === null, "model inspector hidden for non-model node");
+    await clickId("inp-name");
     await selectAllAndType("Crate Renamed");
     await pressEnter();
     current = await state();
     check(current.name === "Crate Renamed", `inspector rename commits (${JSON.stringify(current)})`);
-    check(current.dirty && current.canUndo, `rename marks dirty and builds history (${JSON.stringify(current)})`);
+    check(current.dirty && current.canUndo, "rename marks dirty and builds history");
 
-    // Edit transform X, verify preview world updated the authored value, then undo/redo.
-    await click(1066, 279);
+    await clickId("inp-x");
     await selectAllAndType("3.5");
     await pressEnter();
     current = await state();
-    check(Math.abs(current.selectedX - 3.5) < 0.001, `transform edit updates authored preview (${JSON.stringify(current)})`);
-    check(current.meshesDrawn > 0, `real RHI viewport still draws after edit (${JSON.stringify(current)})`);
-    await click(1147, 22); // Undo
+    check(Math.abs(current.selectedX - 3.5) < 0.001, "transform edit updates authored preview");
+    check(current.meshesDrawn > 0, "real RHI viewport still draws after edit");
+    await clickId("btn-undo");
     current = await state();
-    check(Math.abs(current.selectedX) < 0.001, `undo restores transform (${JSON.stringify(current)})`);
-    await click(1201, 22); // Redo
+    check(Math.abs(current.selectedX) < 0.001, "undo restores transform");
+    await clickId("btn-redo");
     current = await state();
-    check(Math.abs(current.selectedX - 3.5) < 0.001, `redo reapplies transform (${JSON.stringify(current)})`);
+    check(Math.abs(current.selectedX - 3.5) < 0.001, "redo reapplies transform");
     await screenshot("editor-desktop-edited.png");
 
-    // Tools tab + Rotate gizmo.
-    await click(982, 66);
-    await click(1069, 197);
+    // Model instance inspector: params, override creation, and snapshot undo.
+    await clickId("node-row-6");
     current = await state();
-    check(current.gizmo === 2, `rotate gizmo selected (${JSON.stringify(current)})`);
+    check(current.name === "Generated Box" && current.selectedModelWidth === 1.5, `model instance inspector loads params (${JSON.stringify(current)})`);
+    await clickId("inp-mw");
+    await selectAllAndType("2.0");
+    await pressEnter();
+    current = await state();
+    check(Math.abs(current.selectedModelWidth - 2.0) < 0.001, "model param edit updates model document");
+    await clickId("btn-undo");
+    current = await state();
+    check(Math.abs(current.selectedModelWidth - 1.5) < 0.001, "undo restores model param");
+    await clickId("btn-redo");
+    current = await state();
+    check(Math.abs(current.selectedModelWidth - 2.0) < 0.001, "redo reapplies model param");
+    await clickId("btn-undo");
+    await clickId("btn-model-override-tint");
+    current = await state();
+    check(current.selectedModelOverrides === 1, `model tint override created (${JSON.stringify(current)})`);
+    await clickId("btn-model-hide");
+    current = await state();
+    check(current.selectedModelRemoved, "model removed override toggled");
+    await clickId("btn-model-clear-overrides");
+    current = await state();
+    check(current.selectedModelOverrides === 0 && !current.selectedModelRemoved, "model overrides cleared");
 
-    // Add a cube, then delete the selected cube; undo restores it.
-    await click(60, 750);
+    // Gizmo drags on Jelly Cube.
+    await clickId("tab-tools");
+    await clickId("gizmo-rotate-btn");
     current = await state();
-    check(current.nodes === 7 && current.name === "Cube 2", `add cube creates and selects new node (${JSON.stringify(current)})`);
-    await click(178, 750);
+    check(current.gizmo === 2, "rotate gizmo selected");
+    await clickId("gizmo-move-btn");
+    await clickId("node-row-4");
     current = await state();
-    check(current.nodes === 6, `delete removes selected node (${JSON.stringify(current)})`);
-    await click(1147, 22);
-    current = await state();
-    check(current.nodes === 7, `undo restores deleted node (${JSON.stringify(current)})`);
+    check(current.name === "Jelly Cube", "select Jelly Cube for gizmo drag");
 
-    // File tab: save writes through the session (in-memory on web) and clears dirty.
-    await click(1237, 66);
-    await click(976, 135);
+    const beforeMoveX = current.selectedX;
+    await dragGizmoArm(0, 26);
     current = await state();
-    check(!current.dirty, `save clears dirty flag (${JSON.stringify(current)})`);
+    check(current.selectedX > beforeMoveX + 0.05, `gizmo move drag updates position (${JSON.stringify(current)})`);
+    await clickId("btn-undo");
+    current = await state();
+    check(Math.abs(current.selectedX - beforeMoveX) < 0.01, "undo restores gizmo move");
+
+    await clickId("gizmo-scale-btn");
+    current = await state();
+    const beforeScaleX = current.selectedScaleX;
+    await dragGizmoArm(0, 18);
+    current = await state();
+    check(current.selectedScaleX > beforeScaleX + 0.02, `gizmo scale drag updates scale (${JSON.stringify(current)})`);
+    await clickId("btn-undo");
+    current = await state();
+    check(Math.abs(current.selectedScaleX - beforeScaleX) < 0.01, "undo restores gizmo scale");
+
+    await clickId("gizmo-rotate-btn");
+    current = await state();
+    const beforeYaw = current.selectedYaw;
+    await dragGizmoRing(1);
+    current = await state();
+    check(Math.abs(current.selectedYaw - beforeYaw) > 5.0, `gizmo rotate ring updates yaw (${JSON.stringify(current)})`);
+    await clickId("btn-undo");
+    current = await state();
+    check(Math.abs(current.selectedYaw - beforeYaw) < 0.1, "undo restores gizmo rotation");
+
+    // Camera orbit, zoom, and reset view.
+    const px = viewport.x + viewport.width * 0.5;
+    const py = viewport.y + viewport.height * 0.5;
+    const eyeBefore = current.cameraEyeX;
+    await rightDrag(px, py, px + 45, py);
+    current = await state();
+    check(Math.abs(current.cameraEyeX - eyeBefore) > 0.1, "right-drag orbits viewport camera");
+    await clickId("btn-reset-view");
+    current = await state();
+    check(Math.abs(current.cameraEyeX - eyeBefore) < 0.1, "reset view restores authored camera");
+    await wheel(px, py, 60);
+    current = await state();
+    check(Math.abs(current.cameraEyeX - eyeBefore) > 0.05, "wheel zooms viewport camera");
+    await clickId("btn-reset-view");
+
+    // Camera management: add camera, undo, and make the selected camera active.
+    await clickId("btn-add-camera");
+    current = await state();
+    check(
+      current.nodes === 8 && current.name.startsWith("Camera"),
+      `add camera creates camera node (${JSON.stringify(current)})`,
+    );
+    check(Math.abs(current.cameraEyeX - 8.0) < 0.2, "added camera becomes active viewport camera");
+    await clickId("btn-undo");
+    current = await state();
+    check(
+      current.nodes === 7 && Math.abs(current.cameraEyeX - 6.0) < 0.2,
+      "undo add camera restores previous camera",
+    );
+    await clickId("node-row-1");
+    await clickId("btn-use-camera");
+    current = await state();
+    check(current.status.includes("Active camera"), `use selected camera command (${current.status})`);
+
+    // Add/delete/undo.
+    await clickId("btn-add-cube");
+    current = await state();
+    check(current.nodes === 8 && current.name.startsWith("Cube"), "add cube creates and selects new node");
+    await clickId("btn-delete-node");
+    current = await state();
+    check(current.nodes === 7, "delete removes selected node");
+    await clickId("btn-undo");
+    current = await state();
+    check(current.nodes === 8, "undo restores deleted node");
+
+    // Save and multi-scene switching.
+    await clickId("tab-file");
+    await clickId("btn-save");
+    current = await state();
+    check(!current.dirty, "save clears dirty flag");
     check(current.status.includes("Saved scene"), `save reports session status (${current.status})`);
+    await clickId("scene-row-1");
+    current = await state();
+    check(current.activeScene === 1 && current.nodes === 4, "scene row opens second scene");
+    await clickId("scene-row-0");
+    current = await state();
+    check(current.activeScene === 0 && current.nodes === 8, "scene row switches back to main scene");
 
-    // Play/Stop forks the runtime world and resumes event-driven idle when stopped.
-    await click(1255, 22);
+    // Scripts panel, typings, and live browser hot reload.
+    await clickId("tab-scripts");
+    await clickId("script-row-0");
     current = await state();
-    check(current.playing, `play mode starts forked world (${JSON.stringify(current)})`);
-    const playA = await frames();
-    await sleep(220);
-    const playB = await frames();
-    check(playB > playA, `play mode schedules frames (${playA} -> ${playB})`);
-    await click(1255, 22);
+    check(current.selectedScript === 0 && current.scriptInfos[0].ok, "script row selects valid jelly script");
+    await clickId("btn-generate-typings");
     current = await state();
-    check(!current.playing, `play mode stops (${JSON.stringify(current)})`);
-    await sleep(120);
+    check(current.status.includes("Generated typings"), `generate typings command reports success (${current.status})`);
+    await clickId("btn-script-reload");
+    current = await state();
+    check(current.status.includes("Reloaded script"), `manual script reload works (${current.status})`);
+
+    const scriptFilePath = path.resolve(servedProject, "scripts/jelly.luau");
+    if (fs.existsSync(scriptFilePath)) {
+      const original = fs.readFileSync(scriptFilePath, "utf8");
+      try {
+        fs.writeFileSync(scriptFilePath, "return { update = function(\n");
+        const started = Date.now();
+        let bad = false;
+        while (Date.now() - started < 4000) {
+          await sleep(150);
+          current = await state();
+          if (current && current.scriptInfos[0] && !current.scriptInfos[0].ok) {
+            bad = true;
+            break;
+          }
+        }
+        check(bad, "browser hot reload surfaces invalid script diagnostic");
+        await screenshot("editor-desktop-script-error.png");
+        fs.writeFileSync(scriptFilePath, original);
+        const restoreStart = Date.now();
+        let restored = false;
+        while (Date.now() - restoreStart < 4000) {
+          await sleep(150);
+          current = await state();
+          if (current && current.scriptInfos[0] && current.scriptInfos[0].ok) {
+            restored = true;
+            break;
+          }
+        }
+        check(restored, "browser hot reload restores valid script");
+      } finally {
+        fs.writeFileSync(scriptFilePath, original);
+      }
+    } else {
+      errors.push(`served script not found for hot reload check: ${scriptFilePath}`);
+    }
+    const textureFilePath = path.resolve(servedProject, "assets/reference.ppm");
+    if (fs.existsSync(textureFilePath)) {
+      const original = fs.readFileSync(textureFilePath);
+      try {
+        const modified = Buffer.from(original);
+        modified[modified.length - 1] = modified[modified.length - 1] ^ 1;
+        fs.writeFileSync(textureFilePath, modified);
+        const started = Date.now();
+        let reloaded = false;
+        while (Date.now() - started < 4000) {
+          await sleep(150);
+          current = await state();
+          if (current && current.status.includes("Reloaded texture")) {
+            reloaded = true;
+            break;
+          }
+        }
+        check(reloaded, `browser hot reload updates reference texture (${current ? current.status : ""})`);
+      } finally {
+        fs.writeFileSync(textureFilePath, original);
+      }
+      await sleep(900);
+    } else {
+      errors.push(`served texture not found for hot reload check: ${textureFilePath}`);
+    }
+    await screenshot("editor-desktop-scripts.png");
+
+    // Play mode with Luau script attached to Jelly Cube.
+    await clickId("btn-play");
+    current = await state();
+    check(current.playing, "play mode starts forked world");
+    check(current.scriptInstances >= 1, "play mode attaches Luau script");
+    await sleep(350);
+    const scriptedY = await playEntityY("Jelly Cube");
+    check(
+      scriptedY !== null && !Number.isNaN(scriptedY) && Math.abs(scriptedY - 0.75) > 0.02,
+      `Luau script updates play world entity (y=${scriptedY})`,
+    );
+    await screenshot("editor-desktop-playing.png");
+    await clickId("btn-play");
+    current = await state();
+    check(!current.playing, "play mode stops");
+    check(current.scriptInstances === 0, "stopping play destroys script VMs");
+    await sleep(150);
     const stopA = await frames();
     await sleep(350);
     const stopB = await frames();
     check(stopA === stopB, `stopping play returns to idle redraws (${stopA} -> ${stopB})`);
 
-    // Reference panel: reference overlay is editor chrome and toggleable.
-    await click(1152, 66);
+    await clickId("tab-reference");
     await screenshot("editor-desktop-reference.png");
 
-    // Mobile: viewport-first with Menu drawer.
+    // Mobile: viewport-first with Menu drawer, row selection, and inspector edit.
     await cdp.send("Emulation.setDeviceMetricsOverride", {
       width: 390,
       height: 780,
@@ -353,26 +604,29 @@ async function connectPage(wsUrl) {
     });
     await sleep(300);
     current = await state();
-    check(current.mobile && !current.drawer, `narrow viewport is mobile with drawer closed (${JSON.stringify(current)})`);
+    check(current.mobile && !current.drawer, "narrow viewport is mobile with drawer closed");
     await screenshot("editor-mobile-closed.png");
-    await click(30, 22);
+    await clickId("btn-menu");
     current = await state();
-    check(current.drawer, `mobile Menu opens drawer (${JSON.stringify(current)})`);
+    check(current.drawer, "mobile Menu opens drawer");
     await screenshot("editor-mobile-drawer.png");
-    await click(120, 330); // Jelly Cube row in the Scene drawer tab.
+    await clickId("node-row-4");
     current = await state();
-    check(current.selected === 4 && current.name === "Jelly Cube", `mobile scene row selects Jelly Cube (${JSON.stringify(current)})`);
-    await click(187, 70); // Inspect mobile tab.
+    check(current.selected === 4 && current.name === "Jelly Cube", "mobile scene row selects Jelly Cube");
+    await clickId("m-tab-inspect");
     await sleep(120);
     await screenshot("editor-mobile-inspector.png");
-    await click(230, 150); // Mobile Name field.
+    await clickId("inp-name");
     await selectAllAndType("Jelly Mobile");
     await pressEnter();
     current = await state();
     check(current.name === "Jelly Mobile", `mobile inspector edit commits (${JSON.stringify(current)})`);
+    await screenshot("editor-mobile-inspector-edited.png");
 
     const exceptionEvents = cdp.events.filter(
-      (event) => event.method === "Runtime.exceptionThrown" || (event.method === "Runtime.consoleAPICalled" && event.params.type === "error"),
+      (event) =>
+        event.method === "Runtime.exceptionThrown" ||
+        (event.method === "Runtime.consoleAPICalled" && event.params.type === "error"),
     );
     for (const event of exceptionEvents) {
       errors.push(`browser runtime error: ${JSON.stringify(event.params)}`);

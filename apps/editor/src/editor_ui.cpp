@@ -319,11 +319,34 @@ button:disabled, button.disabled {
   padding: 4px 5px;
   font-size: 12px;
 }
+.hidden { display: none; }
+#pane-model.hidden { display: none; }
+.panel-body.compact {
+  flex: 0 0 auto;
+  max-height: 150px;
+  padding: 8px 10px;
+  border-top: 1px #1d293b;
+}
 .pane { display: none; }
 body.tab-tools #pane-tools { display: block; }
 body.tab-inspector #pane-inspector { display: block; }
 body.tab-reference #pane-reference { display: block; }
 body.tab-file #pane-file { display: block; }
+body.tab-scripts #pane-scripts { display: block; }
+.source-preview {
+  max-height: 220px;
+  margin-bottom: 12px;
+  padding: 8px;
+  overflow-y: auto;
+  border: 1px #1d293b;
+  border-radius: 4px;
+  background-color: #0a1019;
+  color: #b8c7dc;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: pre-wrap;
+  box-sizing: border-box;
+}
 .bar { display: block; margin-bottom: 12px; }
 .bar-label {
   display: block;
@@ -443,11 +466,14 @@ scrollbarvertical sliderbar {
 }
 scrollbarvertical sliderbar:hover { background-color: #587293; }
 .muted {
+  display: block;
   color: #7f90a8;
   font-size: 12px;
   line-height: 17px;
 }
 .log-line {
+  display: block;
+  width: 100%;
   margin-top: 10px;
   padding: 8px;
   min-height: 34px;
@@ -522,7 +548,8 @@ body.mobile.drawer-open.mp-scene #scene-panel { display: flex; }
 body.mobile.drawer-open.mp-tools #side-panel,
 body.mobile.drawer-open.mp-inspect #side-panel,
 body.mobile.drawer-open.mp-reference #side-panel,
-body.mobile.drawer-open.mp-file #side-panel { display: flex; }
+body.mobile.drawer-open.mp-file #side-panel,
+body.mobile.drawer-open.mp-scripts #side-panel { display: flex; }
 body.mobile .panel-body { padding: 14px; }
 body.mobile .panel-actions { padding: 10px; }
 body.mobile #workspace { flex-direction: column; }
@@ -554,6 +581,7 @@ body.mobile .bar { margin-bottom: 16px; }
     <button id="m-tab-inspect">Inspect</button>
     <button id="m-tab-reference">Ref</button>
     <button id="m-tab-file">File</button>
+    <button id="m-tab-scripts">Scripts</button>
   </div>
 
   <div id="workspace">
@@ -563,6 +591,10 @@ body.mobile .bar { margin-bottom: 16px; }
         <div id="scene-list"></div>
         <div class="hint">Select a node, then edit it in Inspect or drag gizmo handles over the viewport.</div>
       </div>
+      <div class="panel-head">DEFINITIONS</div>
+      <div class="panel-body compact">
+        <div id="definition-list"></div>
+      </div>
       <div class="panel-actions">
         <button id="btn-add-cube">+ Cube</button>
         <button id="btn-delete-node" class="danger">Delete</button>
@@ -570,9 +602,6 @@ body.mobile .bar { margin-bottom: 16px; }
     </aside>
 
     <section id="viewport">
-      <div id="reference-overlay">
-        <div id="reference-overlay-frame"><span id="reference-overlay-label">REFERENCE</span></div>
-      </div>
       <div id="viewport-hud">
         <span id="view-mode" class="pill">EDIT MODE</span>
         <span id="view-selected" class="pill accent">Selected: —</span>
@@ -590,6 +619,7 @@ body.mobile .bar { margin-bottom: 16px; }
         <button id="tab-inspector" class="tab selected">Inspect</button>
         <button id="tab-reference" class="tab">Reference</button>
         <button id="tab-file" class="tab">File</button>
+        <button id="tab-scripts" class="tab">Scripts</button>
       </div>
       <div class="panel-body">
         <div id="pane-tools" class="pane">
@@ -611,7 +641,15 @@ body.mobile .bar { margin-bottom: 16px; }
               <button id="gizmo-off-btn">None</button>
             </div>
           </div>
-          <div class="hint">Scene edits are command-driven and undoable. The viewport is rendered by the engine RHI; this panel is retained RmlUi chrome.</div>
+          <div class="bar">
+            <span class="bar-label">CAMERA</span>
+            <div class="bar-actions">
+              <button id="btn-reset-view">Reset View</button>
+              <button id="btn-add-camera">+ Camera</button>
+              <button id="btn-use-camera">Use Selected</button>
+            </div>
+          </div>
+          <div class="hint">Drag the colored gizmo handles to move, rotate, or scale the selected node. Right-drag the viewport to orbit, middle-drag to pan, wheel to zoom. Scene edits are command-driven and undoable.</div>
         </div>
 
         <div id="pane-inspector" class="pane">
@@ -629,6 +667,30 @@ body.mobile .bar { margin-bottom: 16px; }
               <input id="inp-visible" type="checkbox" checked="checked"/>
               <span>Visible</span>
             </label>
+          </div>
+          <div id="pane-model" class="bar hidden">
+            <span class="bar-label">MODEL INSTANCE</span>
+            <div id="model-name" class="muted"></div>
+            <div class="field-row">
+              <span class="field-label">Width</span>
+              <input id="inp-mw" type="text" class="field-input" value="1.00"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Height</span>
+              <input id="inp-mh" type="text" class="field-input" value="1.00"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Depth</span>
+              <input id="inp-md" type="text" class="field-input" value="1.00"/>
+            </div>
+            <div class="bar-actions">
+              <button id="btn-model-apply" class="primary">Apply Params</button>
+              <button id="btn-model-override-tint">Override Tint</button>
+              <button id="btn-model-hide">Hide / Show</button>
+              <button id="btn-model-clear-overrides">Clear Overrides</button>
+            </div>
+            <div id="model-info" class="muted"></div>
+            <div id="model-overrides" class="log-line"></div>
           </div>
           <div class="bar">
             <span class="bar-label">TRANSFORM</span>
@@ -684,14 +746,47 @@ body.mobile .bar { margin-bottom: 16px; }
 
         <div id="pane-file" class="pane">
           <div class="bar">
+            <span class="bar-label">SCENES</span>
+            <div id="project-scene-list"></div>
+          </div>
+          <div class="bar">
+            <div class="bar-actions">
+              <button id="btn-new-scene">+ Scene</button>
+              <button id="btn-save-all">Save All</button>
+            </div>
+          </div>
+          <div class="bar">
             <span class="bar-label">PROJECT</span>
             <div class="bar-actions">
               <button id="btn-save">Save</button>
               <button id="btn-play-here" class="primary">Play Here</button>
             </div>
           </div>
-          <div class="muted">Save writes the scene through the project session on desktop; web keeps the live session in memory.</div>
+          <div class="muted">Save writes the active scene through the project session on desktop; web keeps the live session in memory.</div>
           <div id="log-line" class="log-line">ready</div>
+        </div>
+
+        <div id="pane-scripts" class="pane">
+          <div class="bar">
+            <span class="bar-label">PROJECT SCRIPTS</span>
+            <div id="script-list"></div>
+          </div>
+          <div class="bar">
+            <div class="bar-actions">
+              <button id="btn-script-reload">Reload</button>
+              <button id="btn-script-ide">Open in IDE</button>
+              <button id="btn-generate-typings" class="primary">Generate Typings</button>
+            </div>
+          </div>
+          <div id="script-name" class="log-line">No scripts</div>
+          <div id="script-path" class="muted"></div>
+          <div id="script-diagnostic" class="log-line">OK</div>
+          <div id="typing-status" class="muted"></div>
+          <div class="bar">
+            <span class="bar-label">SOURCE PREVIEW (READ-ONLY)</span>
+            <div id="script-source" class="source-preview"></div>
+          </div>
+          <div class="muted">Edit script files in your external IDE; saves hot reload on both native and browser targets. Generated typings live under .loomis/generated/.</div>
         </div>
       </div>
     </aside>
@@ -729,6 +824,20 @@ enum CommandKind {
     CHOOSE_REFERENCE = 19,
     CLEAR_REFERENCE = 20,
     RESET_TRANSFORM = 21,
+    RESET_CAMERA = 22,
+    SELECT_SCENE = 23,
+    NEW_SCENE = 24,
+    SAVE_ALL = 25,
+    SELECT_SCRIPT = 26,
+    RELOAD_SCRIPT = 27,
+    OPEN_SCRIPT_IDE = 28,
+    GENERATE_TYPINGS = 29,
+    SET_MODEL_PARAMS = 30,
+    OVERRIDE_MODEL_TINT = 31,
+    REMOVE_MODEL_GENERATED = 32,
+    CLEAR_MODEL_OVERRIDES = 33,
+    ADD_CAMERA = 34,
+    USE_CAMERA = 35,
 };
 
 struct NodeRow {
@@ -736,6 +845,24 @@ struct NodeRow {
     int kind = 0;
     int depth = 0;
     bool selected = false;
+};
+
+struct SceneRow {
+    std::string path;
+    bool active = false;
+    bool dirty = false;
+};
+
+struct ScriptRow {
+    std::string name;
+    std::string path;
+    bool ok = true;
+    bool selected = false;
+};
+
+struct DefinitionRow {
+    std::string name;
+    std::string summary;
 };
 
 struct Command {
@@ -810,6 +937,22 @@ struct UiState {
     std::string ref_path;
     double ref_opacity = 0.5;
     bool ref_visible = false;
+
+    std::vector<SceneRow> scenes;
+    std::vector<ScriptRow> scripts;
+    std::string script_name;
+    std::string script_path;
+    std::string script_source;
+    std::string script_diagnostic;
+    std::string typing_status;
+    bool script_ok = true;
+
+    std::vector<DefinitionRow> definitions;
+    bool has_model = false;
+    std::string model_name;
+    std::string model_info;
+    std::string model_overrides;
+    double model_w = 1.0, model_h = 1.0, model_d = 1.0;
 
     int tool = 0;
     int gizmo = 1;
@@ -951,6 +1094,65 @@ void syncNodesToDocument() {
     g_ui.dirty = true;
 }
 
+void syncScenesToDocument() {
+    Rml::Element* list = byId("project-scene-list");
+    if (!list) return;
+    std::string rml;
+    for (size_t index = 0; index < g_ui.scenes.size(); ++index) {
+        const SceneRow& scene = g_ui.scenes[index];
+        rml += "<div id=\"scene-row-" + std::to_string(index) + "\" class=\"tree-row";
+        if (scene.active) rml += " selected";
+        rml += "\"><span class=\"row-icon overlay\"></span>";
+        rml += "<span class=\"row-name\">" + escapeRml(scene.path) + "</span>";
+        if (scene.dirty) rml += "<span class=\"row-kind\">unsaved</span>";
+        rml += "</div>";
+    }
+    if (rml.empty()) rml = "<div class=\"muted\">No scenes in this project.</div>";
+    list->SetInnerRML(rml);
+}
+
+void syncScriptsToDocument() {
+    Rml::Element* list = byId("script-list");
+    if (!list) return;
+    std::string rml;
+    for (size_t index = 0; index < g_ui.scripts.size(); ++index) {
+        const ScriptRow& script = g_ui.scripts[index];
+        rml += "<div id=\"script-row-" + std::to_string(index) + "\" class=\"tree-row";
+        if (script.selected) rml += " selected";
+        rml += "\"><span class=\"row-icon " + std::string(script.ok ? "box" : "prop") + "\"></span>";
+        rml += "<span class=\"row-name\">" + escapeRml(script.name) + "</span>";
+        rml += "<span class=\"row-kind\">" + std::string(script.ok ? "ok" : "error") + "</span></div>";
+    }
+    if (rml.empty()) rml = "<div class=\"muted\">No scripts declared in loomis.project.</div>";
+    list->SetInnerRML(rml);
+}
+
+void syncDefinitionsToDocument() {
+    Rml::Element* list = byId("definition-list");
+    if (!list) return;
+    std::string rml;
+    for (size_t index = 0; index < g_ui.definitions.size(); ++index) {
+        const DefinitionRow& definition = g_ui.definitions[index];
+        rml += "<div id=\"definition-row-" + std::to_string(index) + "\" class=\"tree-row\"><span class=\"row-icon group\"></span>";
+        rml += "<span class=\"row-name\">" + escapeRml(definition.name) + "</span>";
+        rml += "<span class=\"row-kind\">" + escapeRml(definition.summary) + "</span></div>";
+    }
+    if (rml.empty()) rml = "<div class=\"muted\">No parametric definitions registered.</div>";
+    list->SetInnerRML(rml);
+}
+
+double readInputNumber(const char* id, double fallback);
+
+void queueModelParamsFromFields() {
+    pushCommand(
+        SET_MODEL_PARAMS,
+        0,
+        0,
+        readInputNumber("inp-mw", 1.0),
+        readInputNumber("inp-mh", 1.0),
+        readInputNumber("inp-md", 1.0));
+}
+
 void setInputValue(const char* id, const std::string& value) {
     auto* input = inputById(id);
     if (!input) return;
@@ -1033,13 +1235,15 @@ void applyModelToUi() {
     if (Rml::Element* doc = g_ui.document) {
         doc->SetClass("mobile", g_ui.mobile);
         doc->SetClass("drawer-open", g_ui.mobile && g_ui.drawer_open);
-        const char* tabs[] = {"tools", "inspector", "reference", "file"};
+        const char* tabs[] = {"tools", "inspector", "reference", "file", "scripts"};
         for (const char* tab : tabs) {
-            doc->SetClass(std::string("tab-") + tab, g_ui.panel == (std::string(tab) == "tools" ? 1 : std::string(tab) == "inspector" ? 2 : std::string(tab) == "reference" ? 3 : 4));
+            const int value = (std::string(tab) == "tools" ? 1 : std::string(tab) == "inspector" ? 2 : std::string(tab) == "reference" ? 3 : std::string(tab) == "file" ? 4 : 5);
+            doc->SetClass(std::string("tab-") + tab, g_ui.panel == value);
         }
-        const char* panels[] = {"scene", "tools", "inspect", "reference", "file"};
+        const char* panels[] = {"scene", "tools", "inspect", "reference", "file", "scripts"};
         for (const char* panel_name : panels) {
-            doc->SetClass(std::string("mp-") + panel_name, g_ui.mobile_panel == (std::string(panel_name) == "scene" ? 0 : std::string(panel_name) == "tools" ? 1 : std::string(panel_name) == "inspect" ? 2 : std::string(panel_name) == "reference" ? 3 : 4));
+            const int value = (std::string(panel_name) == "scene" ? 0 : std::string(panel_name) == "tools" ? 1 : std::string(panel_name) == "inspect" ? 2 : std::string(panel_name) == "reference" ? 3 : std::string(panel_name) == "file" ? 4 : 5);
+            doc->SetClass(std::string("mp-") + panel_name, g_ui.mobile_panel == value);
         }
     }
     if (Rml::Element* menu = byId("btn-menu")) menu->SetInnerRML(g_ui.drawer_open ? "Close" : "Menu");
@@ -1059,11 +1263,13 @@ void applyModelToUi() {
     setSelected("tab-inspector", g_ui.panel == 2);
     setSelected("tab-reference", g_ui.panel == 3);
     setSelected("tab-file", g_ui.panel == 4);
+    setSelected("tab-scripts", g_ui.panel == 5);
     setSelected("m-tab-scene", g_ui.mobile_panel == 0);
     setSelected("m-tab-tools", g_ui.mobile_panel == 1);
     setSelected("m-tab-inspect", g_ui.mobile_panel == 2);
     setSelected("m-tab-reference", g_ui.mobile_panel == 3);
     setSelected("m-tab-file", g_ui.mobile_panel == 4);
+    setSelected("m-tab-scripts", g_ui.mobile_panel == 5);
 
     setInputValue("inp-name", g_ui.sel_name);
     setInputValue("inp-script", g_ui.sel_script);
@@ -1106,7 +1312,30 @@ void applyModelToUi() {
         ref_label->SetInnerRML(escapeRml(g_ui.ref_path.empty() ? "REFERENCE" : g_ui.ref_path));
     }
 
+    if (Rml::Element* pane = byId("pane-model")) pane->SetClass("hidden", !g_ui.has_model);
+    if (Rml::Element* element = byId("model-name")) element->SetInnerRML(escapeRml(g_ui.has_model ? ("Definition: " + g_ui.model_name) : ""));
+    if (Rml::Element* element = byId("model-info")) element->SetInnerRML(escapeRml(g_ui.model_info));
+    if (Rml::Element* element = byId("model-overrides")) element->SetInnerRML(escapeRml(g_ui.model_overrides));
+    setInputValue("inp-mw", formatNumber(g_ui.model_w));
+    setInputValue("inp-mh", formatNumber(g_ui.model_h));
+    setInputValue("inp-md", formatNumber(g_ui.model_d));
+
+    syncDefinitionsToDocument();
     syncNodesToDocument();
+    syncScenesToDocument();
+    syncScriptsToDocument();
+
+    if (Rml::Element* element = byId("script-name")) {
+        element->SetInnerRML(g_ui.script_name.empty() ? "No scripts" : escapeRml(g_ui.script_name + (g_ui.script_ok ? "  (ok)" : "  (error)")));
+    }
+    if (Rml::Element* element = byId("script-path")) element->SetInnerRML(escapeRml(g_ui.script_path));
+    if (Rml::Element* element = byId("script-diagnostic")) {
+        const std::string text = g_ui.script_diagnostic.empty() ? (g_ui.script_name.empty() ? "" : "No diagnostics") : g_ui.script_diagnostic;
+        element->SetInnerRML(escapeRml(text));
+    }
+    if (Rml::Element* element = byId("typing-status")) element->SetInnerRML(escapeRml(g_ui.typing_status));
+    if (Rml::Element* element = byId("script-source")) element->SetInnerRML(escapeRml(g_ui.script_source));
+
     g_ui.dirty = true;
 }
 
@@ -1130,11 +1359,38 @@ void bindListeners() {
     addListenerById("tab-inspector", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_PANEL, 2); });
     addListenerById("tab-reference", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_PANEL, 3); });
     addListenerById("tab-file", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_PANEL, 4); });
+    addListenerById("tab-scripts", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_PANEL, 5); });
     addListenerById("m-tab-scene", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_MOBILE_PANEL, 0); });
     addListenerById("m-tab-tools", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_MOBILE_PANEL, 1); });
     addListenerById("m-tab-inspect", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_MOBILE_PANEL, 2); });
     addListenerById("m-tab-reference", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_MOBILE_PANEL, 3); });
     addListenerById("m-tab-file", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_MOBILE_PANEL, 4); });
+    addListenerById("m-tab-scripts", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_MOBILE_PANEL, 5); });
+
+    addListenerById("project-scene-list", Rml::EventId::Click, [](Rml::Event& event) {
+        Rml::Element* current = event.GetTargetElement();
+        Rml::Element* list = byId("project-scene-list");
+        while (current != nullptr && current != list) {
+            const Rml::String& id = current->GetId();
+            if (id.rfind("scene-row-", 0) == 0) {
+                pushCommand(SELECT_SCENE, std::atoi(id.c_str() + 10));
+                return;
+            }
+            current = current->GetParentNode();
+        }
+    });
+    addListenerById("script-list", Rml::EventId::Click, [](Rml::Event& event) {
+        Rml::Element* current = event.GetTargetElement();
+        Rml::Element* list = byId("script-list");
+        while (current != nullptr && current != list) {
+            const Rml::String& id = current->GetId();
+            if (id.rfind("script-row-", 0) == 0) {
+                pushCommand(SELECT_SCRIPT, std::atoi(id.c_str() + 11));
+                return;
+            }
+            current = current->GetParentNode();
+        }
+    });
 
     addListenerById("tool-select", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_TOOL, 0); });
     addListenerById("tool-walls", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_TOOL, 1); });
@@ -1154,6 +1410,18 @@ void bindListeners() {
     addListenerById("btn-play-here", Rml::EventId::Click, [](Rml::Event&) { pushCommand(TOGGLE_PLAY); });
     addListenerById("btn-undo", Rml::EventId::Click, [](Rml::Event&) { pushCommand(UNDO); });
     addListenerById("btn-redo", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REDO); });
+    addListenerById("btn-new-scene", Rml::EventId::Click, [](Rml::Event&) { pushCommand(NEW_SCENE); });
+    addListenerById("btn-save-all", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SAVE_ALL); });
+    addListenerById("btn-script-reload", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RELOAD_SCRIPT); });
+    addListenerById("btn-script-ide", Rml::EventId::Click, [](Rml::Event&) { pushCommand(OPEN_SCRIPT_IDE); });
+    addListenerById("btn-generate-typings", Rml::EventId::Click, [](Rml::Event&) { pushCommand(GENERATE_TYPINGS); });
+    addListenerById("btn-reset-view", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RESET_CAMERA); });
+    addListenerById("btn-add-camera", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_CAMERA); });
+    addListenerById("btn-use-camera", Rml::EventId::Click, [](Rml::Event&) { pushCommand(USE_CAMERA); });
+    addListenerById("btn-model-apply", Rml::EventId::Click, [](Rml::Event&) { queueModelParamsFromFields(); });
+    addListenerById("btn-model-override-tint", Rml::EventId::Click, [](Rml::Event&) { pushCommand(OVERRIDE_MODEL_TINT); });
+    addListenerById("btn-model-hide", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REMOVE_MODEL_GENERATED); });
+    addListenerById("btn-model-clear-overrides", Rml::EventId::Click, [](Rml::Event&) { pushCommand(CLEAR_MODEL_OVERRIDES); });
 
     addTextCommitListeners("inp-name", []() {
         auto* input = inputById("inp-name");
@@ -1165,6 +1433,9 @@ void bindListeners() {
     });
     for (const char* id : {"inp-x", "inp-y", "inp-z", "inp-yaw", "inp-sx", "inp-sy", "inp-sz"}) {
         addTextCommitListeners(id, []() { queueTransformFromFields(); });
+    }
+    for (const char* id : {"inp-mw", "inp-mh", "inp-md"}) {
+        addTextCommitListeners(id, []() { queueModelParamsFromFields(); });
     }
     addListenerById("inp-visible", Rml::EventId::Change, [](Rml::Event& event) {
         if (g_ui.syncing) return;
@@ -1441,6 +1712,87 @@ void loomis_ui_commit_nodes() {
     syncNodesToDocument();
 }
 
+void loomis_ui_clear_definitions() {
+    g_ui.definitions.clear();
+}
+
+void loomis_ui_add_definition(const char* name, int name_length, const char* summary, int summary_length) {
+    DefinitionRow row;
+    row.name.assign(name ? name : "", name ? static_cast<size_t>(name_length) : 0);
+    row.summary.assign(summary ? summary : "", summary ? static_cast<size_t>(summary_length) : 0);
+    g_ui.definitions.push_back(std::move(row));
+}
+
+void loomis_ui_commit_definitions() {
+    syncDefinitionsToDocument();
+}
+
+void loomis_ui_set_model(
+    int has_model,
+    const char* name, int name_length,
+    double width, double height, double depth,
+    const char* info, int info_length,
+    const char* overrides, int overrides_length) {
+    g_ui.has_model = has_model != 0;
+    g_ui.model_name.assign(name ? name : "", name ? static_cast<size_t>(name_length) : 0);
+    g_ui.model_w = width;
+    g_ui.model_h = height;
+    g_ui.model_d = depth;
+    g_ui.model_info.assign(info ? info : "", info ? static_cast<size_t>(info_length) : 0);
+    g_ui.model_overrides.assign(overrides ? overrides : "", overrides ? static_cast<size_t>(overrides_length) : 0);
+}
+
+void loomis_ui_clear_scenes() {
+    g_ui.scenes.clear();
+}
+
+void loomis_ui_add_scene(const char* path, int path_length, const char* path_alias, int path_alias_length, int active, int dirty) {
+    (void)path_alias;
+    (void)path_alias_length;
+    SceneRow row;
+    row.path.assign(path ? path : "", path ? static_cast<size_t>(path_length) : 0);
+    row.active = active != 0;
+    row.dirty = dirty != 0;
+    g_ui.scenes.push_back(std::move(row));
+}
+
+void loomis_ui_commit_scenes() {
+    syncScenesToDocument();
+}
+
+void loomis_ui_clear_scripts() {
+    g_ui.scripts.clear();
+}
+
+void loomis_ui_add_script(const char* name, int name_length, const char* path, int path_length, int ok, int selected) {
+    ScriptRow row;
+    row.name.assign(name ? name : "", name ? static_cast<size_t>(name_length) : 0);
+    row.path.assign(path ? path : "", path ? static_cast<size_t>(path_length) : 0);
+    row.ok = ok != 0;
+    row.selected = selected != 0;
+    g_ui.scripts.push_back(std::move(row));
+}
+
+void loomis_ui_commit_scripts() {
+    syncScriptsToDocument();
+}
+
+void loomis_ui_set_script_details(
+    const char* name, int name_length,
+    const char* path, int path_length,
+    int ok,
+    const char* source, int source_length,
+    const char* diagnostic, int diagnostic_length,
+    const char* typing_status, int typing_status_length) {
+    g_ui.script_name.assign(name ? name : "", name ? static_cast<size_t>(name_length) : 0);
+    g_ui.script_path.assign(path ? path : "", path ? static_cast<size_t>(path_length) : 0);
+    g_ui.script_ok = ok != 0;
+    g_ui.script_source.assign(source ? source : "", source ? static_cast<size_t>(source_length) : 0);
+    g_ui.script_diagnostic.assign(diagnostic ? diagnostic : "", diagnostic ? static_cast<size_t>(diagnostic_length) : 0);
+    g_ui.typing_status.assign(typing_status ? typing_status : "", typing_status ? static_cast<size_t>(typing_status_length) : 0);
+    applyModelToUi();
+}
+
 void loomis_ui_set_selection(
     const char* name, int name_length,
     double x, double y, double z, double yaw,
@@ -1503,6 +1855,28 @@ int loomis_ui_command_flag() { return g_ui.active_command.flag; }
 double loomis_ui_command_value(int index) {
     if (index < 0 or index >= 8) return 0;
     return g_ui.active_command.values[index];
+}
+
+int loomis_ui_element_rect(const char* id, int id_length, int* out_x, int* out_y, int* out_width, int* out_height) {
+    if (out_x) *out_x = 0;
+    if (out_y) *out_y = 0;
+    if (out_width) *out_width = 0;
+    if (out_height) *out_height = 0;
+    if (!id || id_length <= 0) return 0;
+    std::string element_id(id, static_cast<size_t>(id_length));
+    if (!g_ui.initialized || !g_ui.context || !g_ui.document) return 0;
+    g_ui.context->Update();
+    Rml::Element* element = byId(element_id.c_str());
+    if (!element) return 0;
+    const int w = static_cast<int>(std::lround(element->GetClientWidth()));
+    const int h = static_cast<int>(std::lround(element->GetClientHeight()));
+    if (w <= 0 || h <= 0) return 0;
+    const Rml::Vector2f offset = element->GetAbsoluteOffset();
+    if (out_x) *out_x = static_cast<int>(std::lround(offset.x));
+    if (out_y) *out_y = static_cast<int>(std::lround(offset.y));
+    if (out_width) *out_width = w;
+    if (out_height) *out_height = h;
+    return 1;
 }
 
 int loomis_ui_command_text_copy(char* out, int capacity) {

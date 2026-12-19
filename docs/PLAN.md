@@ -608,6 +608,23 @@ mobile drawer interaction. Known follow-ups before the Phase 5 gate: interactive
 projection/dragging, actual reference-image bitmap loading, virtualized/docking tree panels,
 wiring the Luau script binder/asset cooking into editor play mode, and DPR/IME/clipboard polish.
 
+Phase 5 progress update (2026-12-19, second pass): `apps/editor/` now covers the remaining
+editor interaction and runtime loop: renderer-independent screen-space gizmo math
+(`src/editor/gizmo.zig`) drives interactive RHI-overlaid move/rotate/scale handles and
+ray/AABB viewport picking with single-edit undo commits; right-drag/middle-drag/wheel camera
+navigation, reset-view, camera creation, and active camera selection work; the project demo
+includes two scenes and a model-instance scene plus a built-in `editor-box` definition, with a
+definition tree, model parameter editor, resolved/override display, and snapshot-based model
+undo/redo in scene history; the reference annotation now renders a real PPM project texture as
+editor-only RHI chrome; ProjectSession loads all manifest scenes with scene switching/new scene
+and Save/Save All; the generic `editor.script_runtime` attaches Luau scripts through the scene
+bridge in forked play worlds with direct `loomis.*` bindings, events, module loading, budgets,
+diagnostics, typings generation, external-IDE launch (native), and state-preserving script hot
+reload on both targets; PPM textures also hot reload. Native and browser smoke tests pass with
+the expanded coverage. Remaining polish: DPR/IME/clipboard, fuller virtualized docking beyond
+fixed panels, browser-side project download/upload persistence, and project-defined generator
+loading beyond the built-in demo definition.
+
 **Gate:** a user can build, customize, save, and run the shed and tile scenes in Loomis,
 edit the associated Luau scripts in an external IDE with generated typings, and see script
 and asset changes reload without hand-editing project files outside the IDE.

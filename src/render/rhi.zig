@@ -178,6 +178,16 @@ pub const Renderer = struct {
         };
     }
 
+    /// Reset the viewport to the full frame for an overlay pass without clearing. Depth test
+    /// is turned off so editor gizmos draw over the scene.
+    pub fn beginOverlay(self: *Renderer, width: i32, height: i32) void {
+        gl.viewport(@max(width, 1), @max(height, 1));
+        if (self.depth_enabled) {
+            gl.disableDepth();
+            self.depth_enabled = false;
+        }
+    }
+
     /// Start a full-frame pass. Colour and depth are cleared once; batches choose whether
     /// depth test is active (2D off, 3D on).
     pub fn beginFrame(self: *Renderer, width: i32, height: i32, clear: Color) void {

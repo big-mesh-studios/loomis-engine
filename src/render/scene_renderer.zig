@@ -31,6 +31,8 @@ pub const Tilemap = struct {
 pub const RenderMesh = struct {
     gpu: rhi.GpuMesh,
     bounds_radius: f32,
+    bounds_min: [3]f32 = .{ -0.5, -0.5, -0.5 },
+    bounds_max: [3]f32 = .{ 0.5, 0.5, 0.5 },
 };
 
 pub const RenderAssets = struct {
@@ -63,11 +65,17 @@ pub const RenderAssets = struct {
     pub fn addMesh(self: *RenderAssets, renderer: *rhi.Renderer, data: MeshData) !u32 {
         const gpu = try renderer.createMesh(&data);
         var radius: f32 = 0;
+        var bounds_min: [3]f32 = .{ std.math.inf(f32), std.math.inf(f32), std.math.inf(f32) };
+        var bounds_max: [3]f32 = .{ -std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32) };
         for (data.vertices) |vertex| {
             const p = vertex.position;
             radius = @max(radius, @sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]));
+            for (0..3) |axis| {
+                bounds_min[axis] = @min(bounds_min[axis], p[axis]);
+                bounds_max[axis] = @max(bounds_max[axis], p[axis]);
+            }
         }
-        try self.meshes.append(self.allocator, .{ .gpu = gpu, .bounds_radius = radius });
+        try self.meshes.append(self.allocator, .{ .gpu = gpu, .bounds_radius = radius, .bounds_min = bounds_min, .bounds_max = bounds_max });
         return @intCast(self.meshes.items.len);
     }
 

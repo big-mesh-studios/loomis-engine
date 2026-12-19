@@ -12,9 +12,12 @@
   const canvas = document.getElementById("canvas");
   const status = document.getElementById("status");
   const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
 
   let gl = null;
   let rml = null;
+  let luau = null;
+  let luauHostPointer = 0;
   let wasm = null;
   let memory = null;
   let ready = false;
@@ -409,6 +412,107 @@
       withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_set_reference(buffer, len, opacity, visible));
     },
 
+    loomis_ui_clear_definitions() {
+      rml._loomis_ui_clear_definitions();
+    },
+
+    loomis_ui_add_definition(namePointer, nameLength, summaryPointer, summaryLength) {
+      const name = copyToRml(namePointer, nameLength);
+      const summary = copyToRml(summaryPointer, summaryLength);
+      try {
+        rml._loomis_ui_add_definition(name, nameLength, summary, summaryLength);
+      } finally {
+        freeRml(name);
+        freeRml(summary);
+      }
+    },
+
+    loomis_ui_commit_definitions() {
+      rml._loomis_ui_commit_definitions();
+    },
+
+    loomis_ui_set_model(hasModel, namePointer, nameLength, width, height, depth, infoPointer, infoLength, overridesPointer, overridesLength) {
+      const name = copyToRml(namePointer, nameLength);
+      const info = copyToRml(infoPointer, infoLength);
+      const overrides = copyToRml(overridesPointer, overridesLength);
+      try {
+        rml._loomis_ui_set_model(hasModel, name, nameLength, width, height, depth, info, infoLength, overrides, overridesLength);
+      } finally {
+        freeRml(name);
+        freeRml(info);
+        freeRml(overrides);
+      }
+    },
+
+    loomis_ui_clear_scenes() {
+      rml._loomis_ui_clear_scenes();
+    },
+
+    loomis_ui_add_scene(namePointer, nameLength, pathPointer, pathLength, active, dirty) {
+      const name = copyToRml(namePointer, nameLength);
+      const path = copyToRml(pathPointer, pathLength);
+      try {
+        rml._loomis_ui_add_scene(name, nameLength, path, pathLength, active, dirty);
+      } finally {
+        freeRml(name);
+        freeRml(path);
+      }
+    },
+
+    loomis_ui_commit_scenes() {
+      rml._loomis_ui_commit_scenes();
+    },
+
+    loomis_ui_clear_scripts() {
+      rml._loomis_ui_clear_scripts();
+    },
+
+    loomis_ui_add_script(namePointer, nameLength, pathPointer, pathLength, ok, selected) {
+      const name = copyToRml(namePointer, nameLength);
+      const path = copyToRml(pathPointer, pathLength);
+      try {
+        rml._loomis_ui_add_script(name, nameLength, path, pathLength, ok, selected);
+      } finally {
+        freeRml(name);
+        freeRml(path);
+      }
+    },
+
+    loomis_ui_commit_scripts() {
+      rml._loomis_ui_commit_scripts();
+    },
+
+    loomis_ui_set_script_details(
+      namePointer, nameLength,
+      pathPointer, pathLength,
+      ok,
+      sourcePointer, sourceLength,
+      diagnosticPointer, diagnosticLength,
+      typingPointer, typingLength,
+    ) {
+      const name = copyToRml(namePointer, nameLength);
+      const scriptPath = copyToRml(pathPointer, pathLength);
+      const source = copyToRml(sourcePointer, sourceLength);
+      const diagnostic = copyToRml(diagnosticPointer, diagnosticLength);
+      const typing = copyToRml(typingPointer, typingLength);
+      try {
+        rml._loomis_ui_set_script_details(
+          name, nameLength,
+          scriptPath, pathLength,
+          ok,
+          source, sourceLength,
+          diagnostic, diagnosticLength,
+          typing, typingLength,
+        );
+      } finally {
+        freeRml(name);
+        freeRml(scriptPath);
+        freeRml(source);
+        freeRml(diagnostic);
+        freeRml(typing);
+      }
+    },
+
     loomis_ui_viewport_rect(outX, outY, outWidth, outHeight) {
       const buffer = rml._malloc(16);
       try {
@@ -454,7 +558,559 @@
         rml._free(buffer);
       }
     },
+    // Typed proxy to the Emscripten-build Luau VM module. Engine callbacks call back into
+    // exported Zig functions directly with numbers; no JSON is involved.
+    loomis_luau_context_create(_hostPointer, namePointer, nameLength, sourcePointer, sourceLength, _errorPointer, _errorCapacity) {
+      if (!luau) return 0;
+      const name = nameLength > 0 ? new Uint8Array(memory.buffer, namePointer, nameLength) : new Uint8Array(0);
+      const source = new Uint8Array(memory.buffer, sourcePointer, sourceLength);
+      const nameInLuau = luau._malloc(nameLength + 1);
+      const sourceInLuau = luau._malloc(sourceLength);
+      const errorInLuau = luau._malloc(512);
+      if (!nameInLuau || !sourceInLuau || !errorInLuau) {
+        if (nameInLuau) luau._free(nameInLuau);
+        if (sourceInLuau) luau._free(sourceInLuau);
+        if (errorInLuau) luau._free(errorInLuau);
+        return 0;
+      }
+      if (nameLength > 0) luau.HEAPU8.set(name, nameInLuau);
+      luau.HEAPU8[nameInLuau + nameLength] = 0;
+      luau.HEAPU8.set(source, sourceInLuau);
+      let context = 0;
+      try {
+        context = luau._loomis_luau_context_create(
+          luauHostPointer,
+          nameInLuau,
+          nameLength,
+          sourceInLuau,
+          sourceLength,
+          errorInLuau,
+          512,
+        );
+      } catch (error) {
+        console.warn("[loomis luau] create threw", error, error && error.stack);
+      }
+      luau._free(nameInLuau);
+      luau._free(sourceInLuau);
+      if (!context) {
+        let end = errorInLuau;
+        while (luau.HEAPU8[end] !== 0) end += 1;
+        console.warn("[loomis luau] " + decoder.decode(luau.HEAPU8.slice(errorInLuau, end)));
+      }
+      luau._free(errorInLuau);
+      return context || 0;
+    },
+
+    loomis_luau_context_update(context, entity, dt) {
+      return luau ? luau._loomis_luau_context_update(context, entity, dt) : 0;
+    },
+
+    loomis_luau_context_start(context, entity) {
+      return luau ? luau._loomis_luau_context_start(context, entity) : 0;
+    },
+
+    loomis_luau_context_destroy_entity(context, entity) {
+      return luau ? luau._loomis_luau_context_destroy_entity(context, entity) : 0;
+    },
+
+    loomis_luau_context_frame(context, dt) {
+      return luau ? luau._loomis_luau_context_frame(context, dt) : 0;
+    },
+
+    loomis_luau_context_advance(context, dt) {
+      return luau ? luau._loomis_luau_context_advance(context, dt) : 0;
+    },
+
+    loomis_luau_context_dispatch_event(context, namePointer, nameLength, kind, number, boolean, textPointer, textLength) {
+      if (!luau) return 0;
+      const nameBytes = nameLength > 0 ? new Uint8Array(memory.buffer, namePointer, nameLength) : new Uint8Array(0);
+      const textBytes = textLength > 0 ? new Uint8Array(memory.buffer, textPointer, textLength) : new Uint8Array(0);
+      const nameInLuau = luau._malloc(nameLength + 1);
+      const textInLuau = luau._malloc(textLength + 1);
+      if (!nameInLuau || !textInLuau) {
+        if (nameInLuau) luau._free(nameInLuau);
+        if (textInLuau) luau._free(textInLuau);
+        return 0;
+      }
+      if (nameLength > 0) luau.HEAPU8.set(nameBytes, nameInLuau);
+      luau.HEAPU8[nameInLuau + nameLength] = 0;
+      if (textLength > 0) luau.HEAPU8.set(textBytes, textInLuau);
+      luau.HEAPU8[textInLuau + textLength] = 0;
+      const result = luau._loomis_luau_context_dispatch_event(
+        context,
+        nameInLuau,
+        nameLength,
+        kind,
+        number,
+        boolean,
+        textInLuau,
+        textLength,
+      );
+      luau._free(nameInLuau);
+      luau._free(textInLuau);
+      return result;
+    },
+
+    loomis_luau_context_set_budget(context, checkBudget, timeBudget) {
+      if (luau && context) luau._loomis_luau_context_set_budget(context, checkBudget, timeBudget);
+    },
+
+    loomis_luau_context_set_memory_budget(context, budgetBytes) {
+      if (luau && context) luau._loomis_luau_context_set_memory_budget(context, budgetBytes);
+    },
+
+    loomis_luau_context_reload(context, namePointer, nameLength, sourcePointer, sourceLength, entity, errorPointer, errorCapacity) {
+      if (!luau || !context) return -1;
+      const name = nameLength > 0 ? new Uint8Array(memory.buffer, namePointer, nameLength) : new Uint8Array(0);
+      const source = new Uint8Array(memory.buffer, sourcePointer, sourceLength);
+      const capacity = Math.max(errorCapacity, 512);
+      const nameInLuau = luau._malloc(nameLength + 1);
+      const sourceInLuau = luau._malloc(Math.max(sourceLength, 1));
+      const errorInLuau = luau._malloc(capacity);
+      if (!nameInLuau || !sourceInLuau || !errorInLuau) {
+        if (nameInLuau) luau._free(nameInLuau);
+        if (sourceInLuau) luau._free(sourceInLuau);
+        if (errorInLuau) luau._free(errorInLuau);
+        return -1;
+      }
+      if (nameLength > 0) luau.HEAPU8.set(name, nameInLuau);
+      luau.HEAPU8[nameInLuau + nameLength] = 0;
+      luau.HEAPU8.set(source, sourceInLuau);
+      luau.HEAPU8[errorInLuau] = 0;
+      let status = -1;
+      try {
+        status = luau._loomis_luau_context_reload(
+          context,
+          nameInLuau,
+          nameLength,
+          sourceInLuau,
+          sourceLength,
+          entity,
+          errorInLuau,
+          capacity,
+        );
+      } catch (error) {
+        console.warn("[loomis luau] reload threw", error, error && error.stack);
+      }
+      if (status < 0 && errorPointer && errorCapacity > 0) {
+        const bytes = new Uint8Array(capacity);
+        let end = 0;
+        while (end < capacity && luau.HEAPU8[errorInLuau + end] !== 0) end += 1;
+        bytes.set(luau.HEAPU8.subarray(errorInLuau, errorInLuau + end));
+        const max = Math.min(end, errorCapacity - 1);
+        new Uint8Array(memory.buffer, errorPointer, max).set(bytes.subarray(0, max));
+        new Uint8Array(memory.buffer, errorPointer + max, 1)[0] = 0;
+      }
+      luau._free(nameInLuau);
+      luau._free(sourceInLuau);
+      luau._free(errorInLuau);
+      return status;
+    },
+
+    loomis_luau_context_validate_source(namePointer, nameLength, sourcePointer, sourceLength, errorPointer, errorCapacity) {
+      if (!luau) return 0;
+      const name = nameLength > 0 ? new Uint8Array(memory.buffer, namePointer, nameLength) : new Uint8Array(0);
+      const source = new Uint8Array(memory.buffer, sourcePointer, sourceLength);
+      const capacity = Math.max(errorCapacity, 256);
+      const nameInLuau = luau._malloc(nameLength + 1);
+      const sourceInLuau = luau._malloc(Math.max(sourceLength, 1));
+      const errorInLuau = luau._malloc(capacity);
+      if (!nameInLuau || !sourceInLuau || !errorInLuau) {
+        if (nameInLuau) luau._free(nameInLuau);
+        if (sourceInLuau) luau._free(sourceInLuau);
+        if (errorInLuau) luau._free(errorInLuau);
+        return 0;
+      }
+      if (nameLength > 0) luau.HEAPU8.set(name, nameInLuau);
+      luau.HEAPU8[nameInLuau + nameLength] = 0;
+      luau.HEAPU8.set(source, sourceInLuau);
+      luau.HEAPU8[errorInLuau] = 0;
+      const ok = luau._loomis_luau_context_validate_source(
+        nameInLuau,
+        nameLength,
+        sourceInLuau,
+        sourceLength,
+        errorInLuau,
+        capacity,
+      );
+      if (!ok) {
+        let end = errorInLuau;
+        while (end < errorInLuau + capacity && luau.HEAPU8[end] !== 0) end += 1;
+        const message = decoder.decode(luau.HEAPU8.slice(errorInLuau, end));
+        console.warn("[loomis luau] Luau reload failed: " + message);
+        if (errorPointer && errorCapacity > 0) {
+          const encoded = encoder.encode(message);
+          const count = Math.min(encoded.length, errorCapacity - 1);
+          new Uint8Array(memory.buffer, errorPointer, count).set(encoded.subarray(0, count));
+          new Uint8Array(memory.buffer, errorPointer + count, 1)[0] = 0;
+        }
+      }
+      luau._free(nameInLuau);
+      luau._free(sourceInLuau);
+      luau._free(errorInLuau);
+      return ok;
+    },
+
+    loomis_luau_context_destroy(context) {
+      if (luau && context) luau._loomis_luau_context_destroy(context);
+    },
+
   };
+
+  function readLuauCString(pointer) {
+    let end = pointer;
+    while (luau.HEAPU8[end] !== 0) end += 1;
+    return decoder.decode(luau.HEAPU8.slice(pointer, end));
+  }
+
+  function installLuauHostCallbacks() {
+    const logFunction = luau.addFunction((_userdata, messagePointer) => {
+      console.warn("[loomis luau] " + readLuauCString(messagePointer));
+    }, "vii");
+    const inputFunction = luau.addFunction((_userdata, axis) => {
+      return wasm ? wasm.loomis_script_input_axis(axis) : 0;
+    }, "dii");
+    const moveFunction = luau.addFunction((_userdata, dx, dy) => {
+      if (wasm) wasm.loomis_script_move_player(dx, dy);
+    }, "vidd");
+    const orbitFunction = luau.addFunction((_userdata, yaw, pitch, zoom) => {
+      if (wasm) wasm.loomis_script_orbit_camera(yaw, pitch, zoom);
+    }, "viddd");
+    const findFunction = luau.addFunction((_userdata, namePointer) => {
+      if (!wasm) return 0;
+      const name = readLuauCString(namePointer);
+      const bytes = encoder.encode(name);
+      const pointer = wasm.loomis_alloc(bytes.length);
+      if (!pointer) return 0;
+      new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
+      const result = wasm.loomis_script_find_entity(pointer, bytes.length);
+      wasm.loomis_free(pointer, bytes.length);
+      return result;
+    }, "dii");
+    const get2dFunction = luau.addFunction((_userdata, entity, outX, outY) => {
+      if (!wasm) return 0;
+      const x = wasm.loomis_script_get2d_x(entity);
+      if (Number.isNaN(x)) return 0;
+      const y = wasm.loomis_script_get2d_y(entity);
+      luau.HEAPF64[outX >> 3] = x;
+      luau.HEAPF64[outY >> 3] = y;
+      return 1;
+    }, "iidii");
+    const set2dFunction = luau.addFunction((_userdata, entity, x, y) => {
+      return wasm ? wasm.loomis_script_set2d(entity, x, y) : 0;
+    }, "iiddd");
+    const get3dFunction = luau.addFunction((_userdata, entity, outX, outY, outZ) => {
+      if (!wasm) return 0;
+      const x = wasm.loomis_script_get3d_x(entity);
+      if (Number.isNaN(x)) return 0;
+      luau.HEAPF64[outX >> 3] = x;
+      luau.HEAPF64[outY >> 3] = wasm.loomis_script_get3d_y(entity);
+      luau.HEAPF64[outZ >> 3] = wasm.loomis_script_get3d_z(entity);
+      return 1;
+    }, "iidiii");
+    const set3dFunction = luau.addFunction((_userdata, entity, x, y, z) => {
+      return wasm ? wasm.loomis_script_set3d(entity, x, y, z) : 0;
+    }, "iidddd");
+    const playSoundFunction = luau.addFunction((_userdata, sound, volume, loop) => {
+      if (wasm) wasm.loomis_script_play_sound(sound, volume, loop);
+    }, "viidi");
+
+    const getFieldFunction = luau.addFunction((_userdata, entity, componentPointer, fieldPointer, outNumber, outBoolean) => {
+      if (!wasm) return 0;
+      const component = encoder.encode(readLuauCString(componentPointer));
+      const field = encoder.encode(readLuauCString(fieldPointer));
+      const componentInEngine = wasm.loomis_alloc(component.length);
+      const fieldInEngine = wasm.loomis_alloc(field.length);
+      const outputInEngine = wasm.loomis_alloc(16);
+      if (!componentInEngine || !fieldInEngine || !outputInEngine) return 0;
+      new Uint8Array(memory.buffer, componentInEngine, component.length).set(component);
+      new Uint8Array(memory.buffer, fieldInEngine, field.length).set(field);
+      const kind = wasm.loomis_script_get_field(entity, componentInEngine, component.length, fieldInEngine, field.length, outputInEngine);
+      if (kind !== 0) {
+        const output = new Float64Array(memory.buffer, outputInEngine, 2);
+        if (kind === 1) luau.HEAPF64[outNumber >> 3] = output[0];
+        if (kind === 2) luau.HEAP32[outBoolean >> 2] = output[0] !== 0 ? 1 : 0;
+      }
+      wasm.loomis_free(componentInEngine, component.length);
+      wasm.loomis_free(fieldInEngine, field.length);
+      wasm.loomis_free(outputInEngine, 16);
+      return kind;
+    }, "iidiiii");
+    const setFieldFunction = luau.addFunction((_userdata, entity, componentPointer, fieldPointer, isBoolean, number, boolean) => {
+      if (!wasm) return 0;
+      const component = encoder.encode(readLuauCString(componentPointer));
+      const field = encoder.encode(readLuauCString(fieldPointer));
+      const componentInEngine = wasm.loomis_alloc(component.length);
+      const fieldInEngine = wasm.loomis_alloc(field.length);
+      if (!componentInEngine || !fieldInEngine) return 0;
+      new Uint8Array(memory.buffer, componentInEngine, component.length).set(component);
+      new Uint8Array(memory.buffer, fieldInEngine, field.length).set(field);
+      const ok = wasm.loomis_script_set_field(entity, componentInEngine, component.length, fieldInEngine, field.length, isBoolean, number, boolean);
+      wasm.loomis_free(componentInEngine, component.length);
+      wasm.loomis_free(fieldInEngine, field.length);
+      return ok;
+    }, "iidiiidi");
+
+    function callQueryCount(componentPointers) {
+      if (!wasm) return 0;
+      const encoded = componentPointers.map((pointer) => (pointer ? encoder.encode(readLuauCString(pointer)) : null));
+      const allocated = encoded.map((bytes) => {
+        if (!bytes) return 0;
+        const pointer = wasm.loomis_alloc(bytes.length);
+        if (pointer) new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
+        return pointer;
+      });
+      const count = wasm.loomis_script_query_count(
+        allocated[0], encoded[0] ? encoded[0].length : 0,
+        allocated[1], encoded[1] ? encoded[1].length : 0,
+        allocated[2], encoded[2] ? encoded[2].length : 0,
+      );
+      for (let i = 0; i < 3; i += 1) {
+        if (allocated[i] && encoded[i]) wasm.loomis_free(allocated[i], encoded[i].length);
+      }
+      return count;
+    }
+
+    function callQueryEntity(componentPointers, index) {
+      if (!wasm) return 0;
+      const encoded = componentPointers.map((pointer) => (pointer ? encoder.encode(readLuauCString(pointer)) : null));
+      const allocated = encoded.map((bytes) => {
+        if (!bytes) return 0;
+        const pointer = wasm.loomis_alloc(bytes.length);
+        if (pointer) new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
+        return pointer;
+      });
+      const entity = wasm.loomis_script_query_entity(
+        allocated[0], encoded[0] ? encoded[0].length : 0,
+        allocated[1], encoded[1] ? encoded[1].length : 0,
+        allocated[2], encoded[2] ? encoded[2].length : 0,
+        index,
+      );
+      for (let i = 0; i < 3; i += 1) {
+        if (allocated[i] && encoded[i]) wasm.loomis_free(allocated[i], encoded[i].length);
+      }
+      return entity;
+    }
+
+    const queryCountFunction = luau.addFunction((_userdata, c1, c2, c3) => {
+      return callQueryCount([c1, c2, c3]);
+    }, "iiiii");
+    const queryEntityFunction = luau.addFunction((_userdata, c1, c2, c3, index) => {
+      return callQueryEntity([c1, c2, c3], index);
+    }, "diiiii");
+    const despawnFunction = luau.addFunction((_userdata, entity) => {
+      return wasm ? wasm.loomis_script_despawn(entity) : 0;
+    }, "iid");
+    const isAliveFunction = luau.addFunction((_userdata, entity) => {
+      return wasm ? wasm.loomis_script_is_alive(entity) : 0;
+    }, "iid");
+
+    const spawnFunction = luau.addFunction((_userdata) => {
+      return wasm ? wasm.loomis_script_spawn() : 0;
+    }, "di");
+    const insertFunction = luau.addFunction((_userdata, entity, componentPointer) => {
+      if (!wasm) return 0;
+      const component = encoder.encode(readLuauCString(componentPointer));
+      const pointer = wasm.loomis_alloc(component.length);
+      if (!pointer) return 0;
+      new Uint8Array(memory.buffer, pointer, component.length).set(component);
+      const result = wasm.loomis_script_insert(entity, pointer, component.length);
+      wasm.loomis_free(pointer, component.length);
+      return result;
+    }, "iidi");
+    const removeFunction = luau.addFunction((_userdata, entity, componentPointer) => {
+      if (!wasm) return 0;
+      const component = encoder.encode(readLuauCString(componentPointer));
+      const pointer = wasm.loomis_alloc(component.length);
+      if (!pointer) return 0;
+      new Uint8Array(memory.buffer, pointer, component.length).set(component);
+      const result = wasm.loomis_script_remove(entity, pointer, component.length);
+      wasm.loomis_free(pointer, component.length);
+      return result;
+    }, "iidi");
+
+    const getVectorFunction = luau.addFunction((_userdata, entity, componentPointer, fieldPointer, outValues, maxValues) => {
+      if (!wasm) return 0;
+      const component = encoder.encode(readLuauCString(componentPointer));
+      const field = encoder.encode(readLuauCString(fieldPointer));
+      const componentInEngine = wasm.loomis_alloc(component.length);
+      const fieldInEngine = wasm.loomis_alloc(field.length);
+      const valuesInEngine = wasm.loomis_alloc(maxValues * 8);
+      if (!componentInEngine || !fieldInEngine || !valuesInEngine) return 0;
+      new Uint8Array(memory.buffer, componentInEngine, component.length).set(component);
+      new Uint8Array(memory.buffer, fieldInEngine, field.length).set(field);
+      const count = wasm.loomis_script_get_vector(entity, componentInEngine, component.length, fieldInEngine, field.length, valuesInEngine, maxValues);
+      if (count > 0) {
+        const values = new Float64Array(memory.buffer, valuesInEngine, count);
+        for (let i = 0; i < count; i += 1) luau.HEAPF64[(outValues >> 3) + i] = values[i];
+      }
+      wasm.loomis_free(componentInEngine, component.length);
+      wasm.loomis_free(fieldInEngine, field.length);
+      wasm.loomis_free(valuesInEngine, maxValues * 8);
+      return count;
+    }, "iidiiii");
+    const setVectorFunction = luau.addFunction((_userdata, entity, componentPointer, fieldPointer, valuesPointer, count) => {
+      if (!wasm) return 0;
+      const component = encoder.encode(readLuauCString(componentPointer));
+      const field = encoder.encode(readLuauCString(fieldPointer));
+      const componentInEngine = wasm.loomis_alloc(component.length);
+      const fieldInEngine = wasm.loomis_alloc(field.length);
+      const valuesInEngine = wasm.loomis_alloc(count * 8);
+      if (!componentInEngine || !fieldInEngine || !valuesInEngine) return 0;
+      new Uint8Array(memory.buffer, componentInEngine, component.length).set(component);
+      new Uint8Array(memory.buffer, fieldInEngine, field.length).set(field);
+      new Float64Array(memory.buffer, valuesInEngine, count).set(new Float64Array(luau.HEAPF64.buffer, valuesPointer, count));
+      const ok = wasm.loomis_script_set_vector(entity, componentInEngine, component.length, fieldInEngine, field.length, valuesInEngine, count);
+      wasm.loomis_free(componentInEngine, component.length);
+      wasm.loomis_free(fieldInEngine, field.length);
+      wasm.loomis_free(valuesInEngine, count * 8);
+      return ok;
+    }, "iidiiii");
+
+    const getScale3dFunction = luau.addFunction((_userdata, entity, outX, outY, outZ) => {
+      if (!wasm) return 0;
+      const x = wasm.loomis_script_get_scale3d_x(entity);
+      if (Number.isNaN(x)) return 0;
+      luau.HEAPF64[outX >> 3] = x;
+      luau.HEAPF64[outY >> 3] = wasm.loomis_script_get_scale3d_y(entity);
+      luau.HEAPF64[outZ >> 3] = wasm.loomis_script_get_scale3d_z(entity);
+      return 1;
+    }, "iidiii");
+    const setScale3dFunction = luau.addFunction((_userdata, entity, x, y, z) => {
+      return wasm ? wasm.loomis_script_set_scale3d(entity, x, y, z) : 0;
+    }, "iidddd");
+    const emitEventFunction = luau.addFunction((_userdata, namePointer, kind, number, boolean, textPointer) => {
+      if (!wasm) return 0;
+      const name = encoder.encode(readLuauCString(namePointer));
+      const text = kind === 3 ? encoder.encode(readLuauCString(textPointer)) : new Uint8Array(0);
+      const nameBuffer = Math.max(name.length, 1);
+      const textBuffer = Math.max(text.length, 1);
+      const nameInEngine = wasm.loomis_alloc(nameBuffer);
+      const textInEngine = wasm.loomis_alloc(textBuffer);
+      if (!nameInEngine || !textInEngine) {
+        if (nameInEngine) wasm.loomis_free(nameInEngine, nameBuffer);
+        if (textInEngine) wasm.loomis_free(textInEngine, textBuffer);
+        return 0;
+      }
+      if (name.length > 0) new Uint8Array(memory.buffer, nameInEngine, name.length).set(name);
+      if (text.length > 0) new Uint8Array(memory.buffer, textInEngine, text.length).set(text);
+      const result = wasm.loomis_script_emit_event(
+        nameInEngine,
+        name.length,
+        kind,
+        number,
+        boolean,
+        textInEngine,
+        text.length,
+      );
+      wasm.loomis_free(nameInEngine, nameBuffer);
+      wasm.loomis_free(textInEngine, textBuffer);
+      return result;
+    }, "iiiidii");
+    const meshHandleFunction = luau.addFunction((_userdata, namePointer) => {
+      if (!wasm || !wasm.loomis_script_mesh_handle) return 0;
+      const name = encoder.encode(readLuauCString(namePointer));
+      const size = Math.max(name.length, 1);
+      const pointer = wasm.loomis_alloc(size);
+      if (!pointer) return 0;
+      if (name.length > 0) new Uint8Array(memory.buffer, pointer, name.length).set(name);
+      const result = wasm.loomis_script_mesh_handle(pointer, name.length);
+      wasm.loomis_free(pointer, size);
+      return result;
+    }, "dii");
+    const setHudFunction = luau.addFunction((_userdata, slot, textPointer) => {
+      if (!wasm || !wasm.loomis_script_set_hud) return;
+      const text = encoder.encode(readLuauCString(textPointer));
+      const size = Math.max(text.length, 1);
+      const pointer = wasm.loomis_alloc(size);
+      if (!pointer) return;
+      if (text.length > 0) new Uint8Array(memory.buffer, pointer, text.length).set(text);
+      wasm.loomis_script_set_hud(slot, pointer, text.length);
+      wasm.loomis_free(pointer, size);
+    }, "viii");
+    const setHudPanelFunction = luau.addFunction((_userdata, labelPointer, value, max) => {
+      if (!wasm || !wasm.loomis_script_set_hud_panel) return;
+      const label = encoder.encode(readLuauCString(labelPointer));
+      const size = Math.max(label.length, 1);
+      const pointer = wasm.loomis_alloc(size);
+      if (!pointer) return;
+      if (label.length > 0) new Uint8Array(memory.buffer, pointer, label.length).set(label);
+      wasm.loomis_script_set_hud_panel(pointer, label.length, value, max);
+      wasm.loomis_free(pointer, size);
+    }, "viidd");
+
+    const loadModuleFunction = luau.addFunction((_userdata, namePointer, bufferPointer, capacity) => {
+      if (!wasm || !wasm.loomis_script_source) return -1;
+      const name = encoder.encode(readLuauCString(namePointer));
+      const nameSize = Math.max(name.length, 1);
+      const nameInEngine = wasm.loomis_alloc(nameSize);
+      if (!nameInEngine) return -1;
+      if (name.length > 0) new Uint8Array(memory.buffer, nameInEngine, name.length).set(name);
+      const length = wasm.loomis_script_source(nameInEngine, name.length, 0, 0);
+      if (length < 0) {
+        wasm.loomis_free(nameInEngine, nameSize);
+        return -1;
+      }
+      if (capacity <= 0 || !bufferPointer) {
+        wasm.loomis_free(nameInEngine, nameSize);
+        return length;
+      }
+      if (capacity < length) {
+        wasm.loomis_free(nameInEngine, nameSize);
+        return -1;
+      }
+      const sourceSize = Math.max(length, 1);
+      const sourceInEngine = wasm.loomis_alloc(sourceSize);
+      if (!sourceInEngine) {
+        wasm.loomis_free(nameInEngine, nameSize);
+        return -1;
+      }
+      const copied = wasm.loomis_script_source(nameInEngine, name.length, sourceInEngine, capacity);
+      if (copied === length) {
+        luau.HEAPU8.set(new Uint8Array(memory.buffer, sourceInEngine, length), bufferPointer);
+      }
+      wasm.loomis_free(sourceInEngine, sourceSize);
+      wasm.loomis_free(nameInEngine, nameSize);
+      return copied;
+    }, "iiiii");
+
+    // LoomisScriptHost layout: userdata, log, input_axis, move_player, orbit_camera,
+    // find_entity, get/set_position2d, get/set_position3d, play_sound, get_field, set_field,
+    // query_count, query_entity, despawn, is_alive, spawn, insert, remove, get_vector,
+    // set_vector, get_scale3d, set_scale3d, emit_event, mesh_handle, set_hud, set_hud_panel,
+    // load_module (29 fields).
+    luauHostPointer = luau._malloc(116);
+    const words = luauHostPointer >> 2;
+    luau.HEAP32[words] = 0;
+    luau.HEAP32[words + 1] = logFunction;
+    luau.HEAP32[words + 2] = inputFunction;
+    luau.HEAP32[words + 3] = moveFunction;
+    luau.HEAP32[words + 4] = orbitFunction;
+    luau.HEAP32[words + 5] = findFunction;
+    luau.HEAP32[words + 6] = get2dFunction;
+    luau.HEAP32[words + 7] = set2dFunction;
+    luau.HEAP32[words + 8] = get3dFunction;
+    luau.HEAP32[words + 9] = set3dFunction;
+    luau.HEAP32[words + 10] = playSoundFunction;
+    luau.HEAP32[words + 11] = getFieldFunction;
+    luau.HEAP32[words + 12] = setFieldFunction;
+    luau.HEAP32[words + 13] = queryCountFunction;
+    luau.HEAP32[words + 14] = queryEntityFunction;
+    luau.HEAP32[words + 15] = despawnFunction;
+    luau.HEAP32[words + 16] = isAliveFunction;
+    luau.HEAP32[words + 17] = spawnFunction;
+    luau.HEAP32[words + 18] = insertFunction;
+    luau.HEAP32[words + 19] = removeFunction;
+    luau.HEAP32[words + 20] = getVectorFunction;
+    luau.HEAP32[words + 21] = setVectorFunction;
+    luau.HEAP32[words + 22] = getScale3dFunction;
+    luau.HEAP32[words + 23] = setScale3dFunction;
+    luau.HEAP32[words + 24] = emitEventFunction;
+    luau.HEAP32[words + 25] = meshHandleFunction;
+    luau.HEAP32[words + 26] = setHudFunction;
+    luau.HEAP32[words + 27] = setHudPanelFunction;
+    luau.HEAP32[words + 28] = loadModuleFunction;
+  }
 
   function cssSize() {
     return {
@@ -621,6 +1277,194 @@
     return { pointer, size };
   }
 
+  let scriptPaths = new Map();
+  let scriptRelativePaths = new Map();
+  let projectTextureEntries = [];
+
+  function parseProjectManifest(text) {
+    const scenes = [];
+    const scripts = [];
+    const textures = [];
+    const baseName = (path) => {
+      const name = path.split("/").pop() || path;
+      const dot = name.lastIndexOf(".");
+      return dot > 0 ? name.slice(0, dot) : name;
+    };
+    for (const rawLine of text.split("\n")) {
+      const line = rawLine.split("#")[0].trim();
+      if (!line) continue;
+      const equals = line.indexOf("=");
+      if (equals < 0) continue;
+      const key = line.slice(0, equals).trim();
+      const value = line.slice(equals + 1).trim();
+      if (!value) continue;
+      if (key === "scene") {
+        scenes.push(value);
+      } else if (key === "script") {
+        const inner = value.indexOf("=");
+        if (inner >= 0) {
+          const name = value.slice(0, inner).trim();
+          const path = value.slice(inner + 1).trim();
+          if (name && path) scripts.push({ name, path });
+        } else {
+          scripts.push({ name: baseName(value), path: value });
+        }
+      } else if (key === "texture") {
+        const inner = value.indexOf("=");
+        if (inner >= 0) {
+          const name = value.slice(0, inner).trim();
+          const path = value.slice(inner + 1).trim();
+          if (name && path) textures.push({ name, path });
+        }
+      }
+    }
+    return { scenes, scripts, textures };
+  }
+
+  function wasmScriptNames() {
+    if (!wasm) return [];
+    const count = wasm.loomis_script_count();
+    const names = [];
+    for (let index = 0; index < count; index += 1) {
+      const pointer = wasm.loomis_script_name_pointer(index);
+      const length = wasm.loomis_script_name_length(index);
+      if (!pointer || !length) continue;
+      names.push(decoder.decode(new Uint8Array(memory.buffer, pointer, length)));
+    }
+    return names;
+  }
+
+  function reloadWasmScript(name, source) {
+    if (!wasm) return false;
+    const nameBytes = encoder.encode(name);
+    const sourceBytes = encoder.encode(source);
+    const nameSize = Math.max(nameBytes.length, 1);
+    const sourceSize = Math.max(sourceBytes.length, 1);
+    const namePointer = wasm.loomis_alloc(nameSize);
+    const sourcePointer = wasm.loomis_alloc(sourceSize);
+    if (!namePointer || !sourcePointer) {
+      if (namePointer) wasm.loomis_free(namePointer, nameSize);
+      if (sourcePointer) wasm.loomis_free(sourcePointer, sourceSize);
+      return false;
+    }
+    if (nameBytes.length > 0) new Uint8Array(memory.buffer, namePointer, nameBytes.length).set(nameBytes);
+    if (sourceBytes.length > 0) new Uint8Array(memory.buffer, sourcePointer, sourceBytes.length).set(sourceBytes);
+    const result = wasm.loomis_reload_script(namePointer, nameBytes.length, sourcePointer, sourceBytes.length);
+    wasm.loomis_free(namePointer, nameSize);
+    wasm.loomis_free(sourcePointer, sourceSize);
+    if (ready) requestFrame();
+    return result !== 0;
+  }
+
+  function bytesEqual(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  function reloadWasmTexture(path, bytes) {
+    if (!wasm) return false;
+    const pathBytes = encoder.encode(path);
+    const pathSize = Math.max(pathBytes.length, 1);
+    const dataSize = Math.max(bytes.length, 1);
+    const pathPointer = wasm.loomis_alloc(pathSize);
+    const dataPointer = wasm.loomis_alloc(dataSize);
+    if (!pathPointer || !dataPointer) {
+      if (pathPointer) wasm.loomis_free(pathPointer, pathSize);
+      if (dataPointer) wasm.loomis_free(dataPointer, dataSize);
+      return false;
+    }
+    new Uint8Array(memory.buffer, pathPointer, pathBytes.length).set(pathBytes);
+    new Uint8Array(memory.buffer, dataPointer, bytes.length).set(bytes);
+    const result = wasm.loomis_reload_texture(pathPointer, pathBytes.length, dataPointer, bytes.length);
+    wasm.loomis_free(pathPointer, pathSize);
+    wasm.loomis_free(dataPointer, dataSize);
+    if (ready) requestFrame();
+    return result !== 0;
+  }
+
+  async function startTextureHotReload() {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("hot") === "0") return;
+    if (!projectTextureEntries || projectTextureEntries.length === 0) return;
+    const projectBase = params.get("projectBase") || "./project/";
+    const baseUrl = new URL(projectBase.endsWith("/") ? projectBase : `${projectBase}/`, window.location.href);
+    const watched = new Map();
+    for (const entry of projectTextureEntries) {
+      watched.set(entry.path, new Uint8Array(entry.bytes));
+    }
+    let polling = false;
+    const poll = async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        for (const [relative, previous] of watched) {
+          try {
+            const url = new URL(relative, baseUrl);
+            url.searchParams.set("t", String(Date.now()));
+            const response = await fetch(url, { cache: "no-store" });
+            if (!response.ok) continue;
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            if (bytesEqual(bytes, previous)) continue;
+            if (reloadWasmTexture(relative, bytes)) {
+              watched.set(relative, bytes);
+              console.info(`[loomis] hot reloaded texture ${relative}`);
+            }
+          } catch {}
+        }
+      } finally {
+        polling = false;
+      }
+      setTimeout(poll, 700);
+    };
+    setTimeout(poll, 700);
+  }
+
+  async function startScriptHotReload() {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("hot") === "0") return;
+    const projectBase = params.get("projectBase") || "./project/";
+    const baseUrl = new URL(projectBase.endsWith("/") ? projectBase : `${projectBase}/`, window.location.href);
+    const fetchSource = async (name) => {
+      const relative = scriptRelativePaths.get(name);
+      if (!relative) return null;
+      try {
+        const url = new URL(relative, baseUrl);
+        url.searchParams.set("t", String(Date.now()));
+        const response = await fetch(url, { cache: "no-store" });
+        if (!response.ok) return null;
+        return await response.text();
+      } catch {
+        return null;
+      }
+    };
+    const watched = new Map();
+    for (const name of wasmScriptNames()) {
+      const source = await fetchSource(name);
+      if (source !== null) watched.set(name, source);
+    }
+    if (watched.size === 0) return;
+    let polling = false;
+    const poll = async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        for (const [name, previousSource] of watched) {
+          const source = await fetchSource(name);
+          if (source === null || source.length === 0 || source === previousSource) continue;
+          const ok = reloadWasmScript(name, source);
+          watched.set(name, source);
+          if (ok) console.info(`[loomis] hot reloaded ${scriptRelativePaths.get(name) || name}`);
+          else console.warn(`[loomis] script ${name} reload failed; keeping previous context`);
+        }
+      } finally {
+        polling = false;
+      }
+      setTimeout(poll, 500);
+    };
+    setTimeout(poll, 500);
+  }
+
   async function start() {
     const { width, height } = cssSize();
     canvas.width = width;
@@ -643,19 +1487,59 @@
     }
 
     try {
-      const [uiFactory, wasmResponse, fontResponse, manifestResponse, sceneResponse] = await Promise.all([
+      const projectBase = new URL("./project/", window.location.href);
+      const [uiFactory, wasmResponse, fontResponse, manifestResponse] = await Promise.all([
         import("./editor_ui_web.mjs"),
         fetch("./loomis_editor.wasm"),
         fetch("./LatoLatin-Regular.ttf"),
-        fetch("./project/loomis.project"),
-        fetch("./project/scenes/main.scene"),
+        fetch(new URL("loomis.project", projectBase)),
       ]);
       if (!wasmResponse.ok) throw new Error(`wasm request failed: ${wasmResponse.status}`);
       if (!fontResponse.ok) throw new Error(`font request failed: ${fontResponse.status}`);
       if (!manifestResponse.ok) throw new Error(`manifest request failed: ${manifestResponse.status}`);
-      if (!sceneResponse.ok) throw new Error(`scene request failed: ${sceneResponse.status}`);
+
+      const manifestText = await manifestResponse.text();
+      const manifestBytes = encoder.encode(manifestText);
+      const project = parseProjectManifest(manifestText);
+      if (project.scenes.length === 0) throw new Error("loomis.project declares no scenes");
+      const fetchProjectFile = async (relative) => {
+        const response = await fetch(new URL(relative, projectBase), { cache: "no-store" });
+        if (!response.ok) throw new Error(`project file request failed: ${relative} (${response.status})`);
+        return new Uint8Array(await response.arrayBuffer());
+      };
+      const sceneEntries = [];
+      for (const scenePath of project.scenes) {
+        sceneEntries.push({ path: scenePath, bytes: await fetchProjectFile(scenePath) });
+      }
+      const scriptEntries = [];
+      for (const script of project.scripts) {
+        scriptPaths.set(script.name, script.path);
+        scriptRelativePaths.set(script.name, script.path);
+        let source = new Uint8Array(0);
+        try {
+          source = await fetchProjectFile(script.path);
+        } catch {
+          source = new Uint8Array(0);
+        }
+        scriptEntries.push({ name: script.name, path: script.path, source });
+      }
+      const textureEntries = [];
+      for (const texture of project.textures || []) {
+        let bytes = new Uint8Array(0);
+        try {
+          bytes = await fetchProjectFile(texture.path);
+        } catch {
+          bytes = new Uint8Array(0);
+        }
+        textureEntries.push({ name: texture.name, path: texture.path, bytes });
+      }
+      projectTextureEntries = textureEntries;
 
       rml = await uiFactory.default({ canvas });
+      const luauFactory = await import("./luau_web.mjs");
+      luau = await luauFactory.default();
+      installLuauHostCallbacks();
+
       const { instance } = await WebAssembly.instantiate(await wasmResponse.arrayBuffer(), {
         env: imports,
       });
@@ -664,33 +1548,60 @@
       if (!memory) throw new Error("wasm module did not export memory");
 
       const fontBytes = new Uint8Array(await fontResponse.arrayBuffer());
-      const manifestBytes = new Uint8Array(await manifestResponse.arrayBuffer());
-      const sceneBytes = new Uint8Array(await sceneResponse.arrayBuffer());
-      const scenePathBytes = new TextEncoder().encode("scenes/main.scene");
-
+      wasm.loomis_editor_preload_reset();
+      {
+        const manifest = allocAndSet(manifestBytes);
+        const ok = wasm.loomis_editor_preload_manifest(manifest.pointer, manifestBytes.length);
+        wasm.loomis_free(manifest.pointer, manifest.size);
+        if (!ok) throw new Error("could not preload project manifest");
+      }
+      for (const entry of sceneEntries) {
+        const pathBytes = encoder.encode(entry.path);
+        const path = allocAndSet(pathBytes);
+        const scene = allocAndSet(entry.bytes);
+        const ok = wasm.loomis_editor_preload_scene(path.pointer, pathBytes.length, scene.pointer, entry.bytes.length);
+        wasm.loomis_free(path.pointer, path.size);
+        wasm.loomis_free(scene.pointer, scene.size);
+        if (!ok) throw new Error(`could not preload scene ${entry.path}`);
+      }
+      for (const entry of scriptEntries) {
+        const nameBytes = encoder.encode(entry.name);
+        const pathBytes = encoder.encode(entry.path);
+        const name = allocAndSet(nameBytes);
+        const path = allocAndSet(pathBytes);
+        const source = allocAndSet(entry.source);
+        const ok = wasm.loomis_editor_preload_script(
+          name.pointer, nameBytes.length,
+          path.pointer, pathBytes.length,
+          source.pointer, entry.source.length,
+        );
+        wasm.loomis_free(name.pointer, name.size);
+        wasm.loomis_free(path.pointer, path.size);
+        wasm.loomis_free(source.pointer, source.size);
+        if (!ok) throw new Error(`could not preload script ${entry.name}`);
+      }
+      for (const entry of textureEntries) {
+        const nameBytes = encoder.encode(entry.name);
+        const pathBytes = encoder.encode(entry.path);
+        const name = allocAndSet(nameBytes);
+        const path = allocAndSet(pathBytes);
+        const bytes = allocAndSet(entry.bytes);
+        const ok = wasm.loomis_editor_preload_texture(
+          name.pointer, nameBytes.length,
+          path.pointer, pathBytes.length,
+          bytes.pointer, entry.bytes.length,
+        );
+        wasm.loomis_free(name.pointer, name.size);
+        wasm.loomis_free(path.pointer, path.size);
+        wasm.loomis_free(bytes.pointer, bytes.size);
+        if (!ok) throw new Error(`could not preload texture ${entry.name}`);
+      }
       const font = allocAndSet(fontBytes);
-      const manifest = allocAndSet(manifestBytes);
-      const scene = allocAndSet(sceneBytes);
-      const scenePath = allocAndSet(scenePathBytes);
       let ok = 0;
       try {
-        ok = wasm.loomis_editor_init(
-          width,
-          height,
-          manifest.pointer,
-          manifestBytes.length,
-          scenePath.pointer,
-          scenePathBytes.length,
-          scene.pointer,
-          sceneBytes.length,
-          font.pointer,
-          fontBytes.length,
-        );
+        ok = wasm.loomis_editor_init(width, height, font.pointer, fontBytes.length);
       } finally {
         wasm.loomis_free(font.pointer, font.size);
-        wasm.loomis_free(manifest.pointer, manifest.size);
-        wasm.loomis_free(scene.pointer, scene.size);
-        wasm.loomis_free(scenePath.pointer, scenePath.size);
       }
       if (!ok) {
         const message = readEngineString(
@@ -704,26 +1615,76 @@
       const coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
       wasm.loomis_editor_set_coarse_pointer(coarse ? 1 : 0);
       canvas.focus();
+      startScriptHotReload();
+      startTextureHotReload();
       requestFrame();
     } catch (error) {
       fatal(error instanceof Error ? error.stack || error.message : String(error));
     }
   }
 
+  function readEngineStringAt(pointer, length) {
+    if (!pointer || !length) return "";
+    return decoder.decode(new Uint8Array(memory.buffer, pointer, length));
+  }
+
   window.__loomisEditor = {
     get frames() {
       return frames;
     },
+    rect(id) {
+      if (!ready || !rml) return null;
+      const encoded = encoder.encode(id);
+      const idPointer = rml._malloc(Math.max(encoded.length, 1));
+      const outPointer = rml._malloc(16);
+      if (!idPointer || !outPointer) {
+        if (idPointer) rml._free(idPointer);
+        if (outPointer) rml._free(outPointer);
+        return null;
+      }
+      try {
+        if (encoded.length > 0) rml.HEAPU8.set(encoded, idPointer);
+        const ok = rml._loomis_ui_element_rect(
+          idPointer, encoded.length,
+          outPointer, outPointer + 4, outPointer + 8, outPointer + 12,
+        );
+        if (!ok) return null;
+        const values = new Int32Array(rml.HEAP32.buffer, outPointer, 4);
+        return {
+          x: values[0],
+          y: values[1],
+          width: values[2],
+          height: values[3],
+          cx: values[0] + values[2] / 2,
+          cy: values[1] + values[3] / 2,
+        };
+      } finally {
+        rml._free(idPointer);
+        rml._free(outPointer);
+      }
+    },
     state() {
       if (!ready) return null;
-      const name = readEngineString(
+      const name = readEngineStringAt(
         wasm.loomis_editor_debug_selected_name_pointer(),
         wasm.loomis_editor_debug_selected_name_length(),
       );
-      const statusText = readEngineString(
+      const statusText = readEngineStringAt(
         wasm.loomis_editor_debug_status_pointer(),
         wasm.loomis_editor_debug_status_length(),
       );
+      const scriptCount = wasm.loomis_editor_debug_script_count();
+      const scriptInfos = [];
+      for (let index = 0; index < scriptCount; index += 1) {
+        const diagnostic = readEngineStringAt(
+          wasm.loomis_editor_debug_script_diagnostic_pointer(index),
+          wasm.loomis_editor_debug_script_diagnostic_length(index),
+        );
+        scriptInfos.push({
+          ok: wasm.loomis_editor_debug_script_ok(index) !== 0,
+          diagnostic,
+        });
+      }
       return {
         nodes: wasm.loomis_editor_debug_node_count(),
         selected: wasm.loomis_editor_debug_selected_index(),
@@ -737,7 +1698,53 @@
         canUndo: wasm.loomis_editor_debug_can_undo() !== 0,
         meshesDrawn: wasm.loomis_editor_debug_meshes_drawn(),
         status: statusText,
+        scenes: wasm.loomis_editor_debug_scene_count(),
+        activeScene: wasm.loomis_editor_debug_active_scene(),
+        scripts: scriptCount,
+        selectedScript: wasm.loomis_editor_debug_selected_script(),
+        scriptInfos,
+        scriptInstances: wasm.loomis_editor_debug_script_instances(),
+        cameraEyeX: wasm.loomis_editor_debug_camera_eye_x(),
+        cameraTargetX: wasm.loomis_editor_debug_camera_target_x(),
+        gizmoAxis: wasm.loomis_editor_debug_gizmo_axis(),
+        selectedScaleX: wasm.loomis_editor_debug_selected_scale_x(),
+        selectedYaw: wasm.loomis_editor_debug_selected_yaw(),
+        selectedModelWidth: wasm.loomis_editor_debug_selected_model_width(),
+        selectedModelOverrides: wasm.loomis_editor_debug_selected_model_override_count(),
+        selectedModelRemoved: wasm.loomis_editor_debug_selected_model_removed() !== 0,
       };
+    },
+    gizmoArm(axis) {
+      if (!ready) return null;
+      const pointer = wasm.loomis_alloc(16);
+      if (!pointer) return null;
+      try {
+        if (!wasm.loomis_editor_debug_gizmo_arm(axis, pointer)) return null;
+        return Array.from(new Float32Array(memory.buffer, pointer, 4));
+      } finally {
+        wasm.loomis_free(pointer, 16);
+      }
+    },
+    gizmoRing(axis) {
+      if (!ready) return null;
+      const pointer = wasm.loomis_alloc(16);
+      if (!pointer) return null;
+      try {
+        if (!wasm.loomis_editor_debug_gizmo_ring(axis, pointer)) return null;
+        return Array.from(new Float32Array(memory.buffer, pointer, 4));
+      } finally {
+        wasm.loomis_free(pointer, 16);
+      }
+    },
+    playEntityY(name) {
+      if (!ready) return null;
+      const bytes = encoder.encode(name);
+      const pointer = wasm.loomis_alloc(Math.max(bytes.length, 1));
+      if (!pointer) return null;
+      new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
+      const value = wasm.loomis_editor_debug_play_entity_y(pointer, bytes.length);
+      wasm.loomis_free(pointer, Math.max(bytes.length, 1));
+      return value;
     },
   };
 

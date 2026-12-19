@@ -8,6 +8,7 @@ const std = @import("std");
 const Id = @import("../core/id.zig").Id;
 const component = @import("../ecs/component.zig");
 const model = @import("../model.zig");
+const model_io = @import("../model_io.zig");
 const scene_document = @import("../scene_document.zig");
 
 const Value = component.Value;
@@ -22,6 +23,18 @@ pub const HistoryError = error{
     OutOfMemory,
     NothingToUndo,
     NothingToRedo,
+    BadDocumentMagic,
+    UnsupportedDocumentVersion,
+    CorruptDocument,
+    UnknownDefinition,
+    ParameterCountMismatch,
+    InstanceAlreadyExists,
+    InstanceNotFound,
+    UnknownParameter,
+    InvalidParameterType,
+    InvalidOverride,
+    AddedChildExists,
+    AddedChildNotFound,
 } || scene_document.Error;
 
 fn dupeValue(allocator: Allocator, value: Value) !Value {
@@ -201,6 +214,7 @@ const Edit = union(enum) {
         after: ?OwnedValue,
     },
     set_reference: struct { before: ?OwnedReference, after: ?OwnedReference },
+    set_model: struct { before: []u8, after: []u8 },
     add_node: struct { index: usize, node: OwnedNode },
     remove_node: struct { root: Id, removed: []RemovedNode },
 
@@ -224,6 +238,10 @@ const Edit = union(enum) {
             .set_reference => |*edit| {
                 if (edit.before) |*ref| ref.deinit(allocator);
                 if (edit.after) |*ref| ref.deinit(allocator);
+            },
+            .set_model => |*edit| {
+                allocator.free(edit.before);
+                allocator.free(edit.after);
             },
             .add_node => |*edit| edit.node.deinit(allocator),
             .remove_node => |*edit| {
@@ -250,6 +268,7 @@ pub const SceneHistory = struct {
     allocator: Allocator,
     entries: ArrayList(Entry) = .empty,
     cursor: usize = 0,
+    definitions: []const model.Definition = &.{},
 
     pub fn init(allocator: Allocator) SceneHistory {
         return .{ .allocator = allocator };
@@ -259,6 +278,10 @@ pub const SceneHistory = struct {
         for (self.entries.items) |*entry| entry.deinit(self.allocator);
         self.entries.deinit(self.allocator);
         self.* = undefined;
+    }
+
+    pub fn setDefinitions(self: *SceneHistory, definitions: []const model.Definition) void {
+        self.definitions = definitions;
     }
 
     pub fn canUndo(self: *const SceneHistory) bool {
@@ -297,6 +320,37 @@ pub const SceneHistory = struct {
         self.discardRedo();
         try self.entries.append(self.allocator, .{ .label = label_copy, .edit = edit });
         self.cursor += 1;
+    }
+
+    fn restoreModel(self: *SceneHistory, document: *SceneDocument, bytes: []const u8) !void {
+        var decoded = try model_io.decode(self.allocator, bytes, self.definitions);
+        errdefer decoded.deinit();
+        document.models.deinit();
+        document.models = decoded;
+    }
+
+    /// Record a parametric model document edit as one undoable snapshot. The caller mutated
+    /// `document.models`; this validates the resulting bytes and stores before/after snapshots.
+    pub fn recordModelEdit(
+        self: *SceneHistory,
+        document: *SceneDocument,
+        definitions: []const model.Definition,
+        label: []const u8,
+        before: []const u8,
+        after: []const u8,
+    ) !bool {
+        if (std.mem.eql(u8, before, after)) return false;
+        self.definitions = definitions;
+        const before_copy = try self.allocator.dupe(u8, before);
+        errdefer self.allocator.free(before_copy);
+        const after_copy = try self.allocator.dupe(u8, after);
+        errdefer self.allocator.free(after_copy);
+        try self.restoreModel(document, after);
+        self.append(label, .{ .set_model = .{ .before = before_copy, .after = after_copy } }) catch |err| {
+            self.restoreModel(document, before) catch {};
+            return err;
+        };
+        return true;
     }
 
     pub fn setNodeName(self: *SceneHistory, document: *SceneDocument, id: Id, name: []const u8) HistoryError!bool {
@@ -512,6 +566,7 @@ pub const SceneHistory = struct {
                 }
             },
             .set_reference => |entry| try document.setReference(if (entry.before) |value| value.view() else null),
+            .set_model => |entry| try self.restoreModel(document, entry.before),
             .add_node => |entry| {
                 const index = document.nodeIndex(entry.node.node.id) orelse return error.NodeNotFound;
                 _ = document.removeNodeAt(index);
@@ -542,6 +597,7 @@ pub const SceneHistory = struct {
                 }
             },
             .set_reference => |entry| try document.setReference(if (entry.after) |value| value.view() else null),
+            .set_model => |entry| try self.restoreModel(document, entry.after),
             .add_node => |entry| try document.insertNode(entry.index, entry.node.node),
             .remove_node => |entry| _ = document.removeNode(entry.root),
         }
