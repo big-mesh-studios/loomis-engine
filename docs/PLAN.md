@@ -352,6 +352,12 @@ Both editor targets, docking/panels, scene and definition trees, inspector with 
 overridden states, viewport picking/gizmos, override creation, camera management, undo/redo,
 save/load, play-in-editor, basic Luau editor, and generated API information.
 
+UI model preference: **use retained-mode UI for the level editor**, with event-driven redraws
+and no continuous render loop while the editor is idle, to keep CPU/GPU activity and battery
+use low. Immediate-mode UI is acceptable—and often a good fit—for running games. This affects
+the toolkit evaluation in Phase 0: an immediate-only toolkit needs a retained wrapper or
+should be replaced for the editor chrome, while game UI can use an immediate path.
+
 **Gate:** a user can build, customize, save, and run the shed and tile scenes without
 editing files by hand.
 

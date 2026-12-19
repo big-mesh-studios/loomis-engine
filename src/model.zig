@@ -155,6 +155,9 @@ pub const Definition = struct {
     name: []const u8,
     specs: []const ParamSpec,
     generate: GenerateFn,
+    /// Bump when generator output semantics change for otherwise identical inputs, so
+    /// expansion caches do not reuse output produced by the previous implementation.
+    version: u32 = 1,
 };
 
 pub fn findDefinition(definitions: []const Definition, name: []const u8) ?*const Definition {
@@ -449,6 +452,199 @@ pub const Document = struct {
     }
 };
 
+pub const CacheStats = struct {
+    generated_hits: usize = 0,
+    generated_misses: usize = 0,
+};
+
+/// Caches generated base trees per document instance. Cache identity covers the definition
+/// name/version, all parameter values, and all domain edit layers. Overrides, visibility,
+/// removals, and authored added children are applied during resolution and therefore do not
+/// invalidate generation.
+pub const ExpansionCache = struct {
+    const Entry = struct {
+        fingerprint: [16]u8 = @splat(0),
+        arena: std.heap.ArenaAllocator = undefined,
+        generated: GeneratedNode = undefined,
+        initialized: bool = false,
+    };
+
+    allocator: Allocator,
+    entries: std.AutoHashMapUnmanaged([16]u8, *Entry) = .empty,
+    stats: CacheStats = .{},
+
+    pub fn init(allocator: Allocator) ExpansionCache {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *ExpansionCache) void {
+        var iterator = self.entries.valueIterator();
+        while (iterator.next()) |entry_ptr| {
+            const entry = entry_ptr.*;
+            entry.arena.deinit();
+            self.allocator.destroy(entry);
+        }
+        self.entries.deinit(self.allocator);
+        self.* = undefined;
+    }
+
+    pub fn resetStats(self: *ExpansionCache) void {
+        self.stats = .{};
+    }
+
+    pub fn expand(
+        self: *ExpansionCache,
+        backing_allocator: Allocator,
+        document: *const Document,
+        definitions: []const Definition,
+    ) !ResolvedScene {
+        return expandInternal(backing_allocator, document, definitions, self);
+    }
+
+    fn generatedRoot(
+        self: *ExpansionCache,
+        instance: *const Instance,
+        definition: *const Definition,
+    ) !*const GeneratedNode {
+        const fingerprint = fingerprintInstance(instance, definition);
+        const existing = self.entries.get(instance.id.bytes);
+        if (existing) |entry| {
+            if (entry.initialized) {
+                if (std.mem.eql(u8, &entry.fingerprint, &fingerprint)) {
+                    self.stats.generated_hits += 1;
+                    return &entry.generated;
+                }
+            }
+        }
+
+        var entry: *Entry = undefined;
+        if (existing) |found| {
+            entry = found;
+            if (entry.initialized) _ = entry.arena.reset(.retain_capacity);
+            entry.initialized = false;
+        } else {
+            entry = try self.allocator.create(Entry);
+            entry.* = .{ .arena = std.heap.ArenaAllocator.init(self.allocator) };
+            errdefer {
+                entry.arena.deinit();
+                self.allocator.destroy(entry);
+            }
+            try self.entries.put(self.allocator, instance.id.bytes, entry);
+        }
+
+        const params = Params{
+            .specs = definition.specs,
+            .values = instance.values,
+            .edit_layers = instance.edit_layers.items,
+        };
+        const generated = try definition.generate(entry.arena.allocator(), params);
+        entry.generated = generated;
+        entry.fingerprint = fingerprint;
+        entry.initialized = true;
+        self.stats.generated_misses += 1;
+        return &entry.generated;
+    }
+};
+
+fn hashSlice(hasher: *std.crypto.hash.Blake3, bytes: []const u8) void {
+    const length: u64 = @intCast(bytes.len);
+    hasher.update(std.mem.asBytes(&length));
+    hasher.update(bytes);
+}
+
+fn hashValue(hasher: *std.crypto.hash.Blake3, value: Value) void {
+    switch (value) {
+        .f32 => |number| {
+            hasher.update(&[_]u8{0});
+            hasher.update(std.mem.asBytes(&number));
+        },
+        .f64 => |number| {
+            hasher.update(&[_]u8{1});
+            hasher.update(std.mem.asBytes(&number));
+        },
+        .i64 => |number| {
+            hasher.update(&[_]u8{2});
+            hasher.update(std.mem.asBytes(&number));
+        },
+        .u64 => |number| {
+            hasher.update(&[_]u8{3});
+            hasher.update(std.mem.asBytes(&number));
+        },
+        .boolean => |flag| {
+            hasher.update(&[_]u8{4});
+            hasher.update(&[_]u8{@intFromBool(flag)});
+        },
+        .bytes => |bytes| {
+            hasher.update(&[_]u8{5});
+            hashSlice(hasher, bytes);
+        },
+    }
+}
+
+fn hashDomainEdit(hasher: *std.crypto.hash.Blake3, edit: DomainEdit) void {
+    switch (edit) {
+        .height_delta => |delta| {
+            hasher.update(&[_]u8{1});
+            hasher.update(std.mem.asBytes(&delta));
+        },
+        .tile_paint => |paint| {
+            hasher.update(&[_]u8{2});
+            hasher.update(std.mem.asBytes(&paint));
+        },
+        .voxel_change => |change| {
+            hasher.update(&[_]u8{3});
+            hasher.update(std.mem.asBytes(&change));
+        },
+        .sdf_edit => |sdf| {
+            hasher.update(&[_]u8{4});
+            hasher.update(&[_]u8{@backingInt(sdf.operation)});
+            switch (sdf.primitive) {
+                .sphere => |sphere| {
+                    hasher.update(&[_]u8{1});
+                    hasher.update(std.mem.asBytes(&sphere));
+                },
+                .box => |box| {
+                    hasher.update(&[_]u8{2});
+                    hasher.update(std.mem.asBytes(&box));
+                },
+            }
+        },
+    }
+}
+
+fn fingerprintInstance(instance: *const Instance, definition: *const Definition) [16]u8 {
+    var hasher = std.crypto.hash.Blake3.init(.{});
+    hashSlice(&hasher, definition.name);
+    hasher.update(std.mem.asBytes(&definition.version));
+    const value_count: u64 = instance.values.len;
+    hasher.update(std.mem.asBytes(&value_count));
+    for (instance.values) |value| switch (value) {
+        .float => |number| {
+            hasher.update(&[_]u8{1});
+            hasher.update(std.mem.asBytes(&number));
+        },
+        .int => |number| {
+            hasher.update(&[_]u8{2});
+            hasher.update(std.mem.asBytes(&number));
+        },
+        .boolean => |flag| {
+            hasher.update(&[_]u8{3});
+            hasher.update(&[_]u8{@intFromBool(flag)});
+        },
+    };
+    const layer_count: u64 = instance.edit_layers.items.len;
+    hasher.update(std.mem.asBytes(&layer_count));
+    for (instance.edit_layers.items) |layer| {
+        hashSlice(&hasher, layer.name);
+        const edit_count: u64 = layer.edits.items.len;
+        hasher.update(std.mem.asBytes(&edit_count));
+        for (layer.edits.items) |edit| hashDomainEdit(&hasher, edit);
+    }
+    var digest: [32]u8 = undefined;
+    hasher.final(&digest);
+    return digest[0..16].*;
+}
+
 fn findSpec(specs: []const ParamSpec, name: []const u8) ?usize {
     for (specs, 0..) |spec, index| {
         if (std.mem.eql(u8, spec.name, name)) return index;
@@ -572,11 +768,20 @@ const BuildContext = struct {
 };
 
 /// Expand every instance into a fresh resolved scene. The result is deterministic for the
-/// same document/definitions; no ECS or renderer state is consulted.
+/// same document/definitions; no ECS or renderer state is consulted. Generators always run.
 pub fn expand(
     backing_allocator: Allocator,
     document: *const Document,
     definitions: []const Definition,
+) !ResolvedScene {
+    return expandInternal(backing_allocator, document, definitions, null);
+}
+
+fn expandInternal(
+    backing_allocator: Allocator,
+    document: *const Document,
+    definitions: []const Definition,
+    cache: ?*ExpansionCache,
 ) !ResolvedScene {
     var arena = std.heap.ArenaAllocator.init(backing_allocator);
     errdefer arena.deinit();
@@ -587,19 +792,25 @@ pub fn expand(
 
     for (document.instances.items) |*instance| {
         const definition = findDefinition(definitions, instance.definition_name) orelse return error.UnknownDefinition;
-        const params = Params{
-            .specs = definition.specs,
-            .values = instance.values,
-            .edit_layers = instance.edit_layers.items,
+        const generated: *const GeneratedNode = if (cache) |expansion_cache|
+            try expansion_cache.generatedRoot(instance, definition)
+        else blk: {
+            const params = Params{
+                .specs = definition.specs,
+                .values = instance.values,
+                .edit_layers = instance.edit_layers.items,
+            };
+            const slot = try allocator.create(GeneratedNode);
+            slot.* = try definition.generate(allocator, params);
+            break :blk slot;
         };
-        const generated = try definition.generate(allocator, params);
 
         var context = BuildContext{
             .allocator = allocator,
             .definitions = definitions,
             .instance = instance,
         };
-        try emitGenerated(&context, &generated, "", null, false, true, 0);
+        try emitGenerated(&context, generated, "", null, false, true, 0);
         for (instance.additions.items) |*added| {
             try emitAddedChild(&context, added);
         }
@@ -1338,4 +1549,134 @@ test "terrain height edits persist across procedural parameter changes and layer
     var fourth = try expand(testing.allocator, &document, &terrain_definitions);
     defer fourth.deinit();
     try testing.expectEqual(@as(f32, 5.0), componentField(&fourth, terrain_id, "cell_1_1", "test.TerrainCell", "height").?.f32);
+}
+
+var cache_test_generator_calls: usize = 0;
+
+fn cachedGenerator(allocator: Allocator, params: Params) anyerror!GeneratedNode {
+    cache_test_generator_calls += 1;
+    const base: f32 = @floatCast(params.float("amplitude"));
+    const value = edits_mod.applyHeightEdits(base, params.domainEdits("tune"), 0, 0);
+    const fields = try allocator.dupe(FieldValue, &.{
+        .{ .name = "value", .value = .{ .f32 = value } },
+    });
+    const components = try allocator.dupe(GeneratedComponent, &.{
+        .{ .name = "test.CacheValue", .fields = fields },
+    });
+    const child = GeneratedNode{ .key = "body", .components = components };
+    const children = try allocator.dupe(GeneratedNode, &.{child});
+    return .{ .key = "", .children = children };
+}
+
+const cached_specs = [_]ParamSpec{
+    .{ .name = "amplitude", .kind = .float, .default = .{ .float = 2.0 } },
+};
+const cached_definition = Definition{
+    .name = "cached-thing",
+    .specs = &cached_specs,
+    .generate = cachedGenerator,
+};
+const cached_definitions = [_]Definition{cached_definition};
+
+fn valueEql(a: Value, b: Value) bool {
+    if (a.kind() != b.kind()) return false;
+    return switch (a) {
+        .f32 => |number| b.f32 == number,
+        .f64 => |number| b.f64 == number,
+        .i64 => |number| b.i64 == number,
+        .u64 => |number| b.u64 == number,
+        .boolean => |flag| b.boolean == flag,
+        .bytes => |bytes| std.mem.eql(u8, bytes, b.bytes),
+    };
+}
+
+fn resolvedScenesEqual(a: *const ResolvedScene, b: *const ResolvedScene) bool {
+    if (a.nodes.len != b.nodes.len or a.diagnostics.len != b.diagnostics.len) return false;
+    for (a.nodes, b.nodes) |first, second| {
+        if (!first.id.eql(second.id)) return false;
+        if (!first.instance_id.eql(second.instance_id)) return false;
+        if ((first.parent == null) != (second.parent == null)) return false;
+        if (first.parent != null and !first.parent.?.eql(second.parent.?)) return false;
+        if (!std.mem.eql(u8, first.path, second.path)) return false;
+        if (!std.mem.eql(u8, first.material, second.material)) return false;
+        if (first.visible != second.visible or first.removed != second.removed) return false;
+        if (!std.meta.eql(first.local, second.local)) return false;
+        if (!std.meta.eql(first.overridden, second.overridden)) return false;
+        if (first.components.len != second.components.len) return false;
+        for (first.components, second.components) |first_component, second_component| {
+            if (!std.mem.eql(u8, first_component.name, second_component.name)) return false;
+            if (first_component.fields.len != second_component.fields.len) return false;
+            for (first_component.fields, second_component.fields) |first_field, second_field| {
+                if (!std.mem.eql(u8, first_field.name, second_field.name)) return false;
+                if (!valueEql(first_field.value, second_field.value)) return false;
+            }
+        }
+    }
+    for (a.diagnostics, b.diagnostics) |first, second| {
+        if (first.kind != second.kind or !first.instance_id.eql(second.instance_id)) return false;
+        if (!std.mem.eql(u8, first.path, second.path)) return false;
+    }
+    return true;
+}
+
+test "expansion cache reuses generation, invalidates on inputs, and always equals cold expansion" {
+    cache_test_generator_calls = 0;
+    const thing_id = Id.fromWords(909, 1010);
+    var document = Document.init(testing.allocator);
+    defer document.deinit();
+    try document.addInstance(thing_id, &cached_definition, &.{});
+
+    var cache = ExpansionCache.init(testing.allocator);
+    defer cache.deinit();
+
+    var first = try cache.expand(testing.allocator, &document, &cached_definitions);
+    defer first.deinit();
+    try testing.expectEqual(@as(usize, 1), cache_test_generator_calls);
+    try testing.expectEqual(@as(usize, 1), cache.stats.generated_misses);
+    try testing.expectEqual(@as(usize, 0), cache.stats.generated_hits);
+    try testing.expectEqual(@as(f32, 2.0), componentField(&first, thing_id, "body", "test.CacheValue", "value").?.f32);
+
+    // Unchanged document: no generator call. Overrides do not invalidate generation.
+    try document.setFieldOverride(thing_id, "body", "test.CacheValue", "value", .{ .f32 = 99.0 });
+    var overridden = try cache.expand(testing.allocator, &document, &cached_definitions);
+    defer overridden.deinit();
+    try testing.expectEqual(@as(usize, 1), cache_test_generator_calls);
+    try testing.expectEqual(@as(usize, 1), cache.stats.generated_hits);
+    try testing.expectEqual(@as(f32, 99.0), componentField(&overridden, thing_id, "body", "test.CacheValue", "value").?.f32);
+
+    var cold_overridden = try expand(testing.allocator, &document, &cached_definitions);
+    defer cold_overridden.deinit();
+    try testing.expect(resolvedScenesEqual(&overridden, &cold_overridden));
+
+    // A parameter change invalidates only this instance's generated root.
+    _ = try document.setOverride(thing_id, "body", .{ .fields = &.{} });
+    try document.setParam(thing_id, &cached_definition, "amplitude", .{ .float = 4.0 });
+    var param_changed = try cache.expand(testing.allocator, &document, &cached_definitions);
+    defer param_changed.deinit();
+    // The previous cold control also ran the generator once (call 2), so this cache miss is
+    // call 3.
+    try testing.expectEqual(@as(usize, 3), cache_test_generator_calls);
+    try testing.expectEqual(@as(usize, 2), cache.stats.generated_misses);
+    try testing.expectEqual(@as(f32, 4.0), componentField(&param_changed, thing_id, "body", "test.CacheValue", "value").?.f32);
+
+    // Domain edits participate in the cache key.
+    try document.addDomainEdit(thing_id, "tune", .{ .height_delta = .{ .x = 0, .z = 0, .delta = 1.5 } });
+    var edit_changed = try cache.expand(testing.allocator, &document, &cached_definitions);
+    defer edit_changed.deinit();
+    try testing.expectEqual(@as(usize, 4), cache_test_generator_calls);
+    try testing.expectEqual(@as(f32, 5.5), componentField(&edit_changed, thing_id, "body", "test.CacheValue", "value").?.f32);
+
+    var cold_edit = try expand(testing.allocator, &document, &cached_definitions);
+    defer cold_edit.deinit();
+    try testing.expectEqual(@as(usize, 5), cache_test_generator_calls);
+    try testing.expect(resolvedScenesEqual(&edit_changed, &cold_edit));
+
+    // Returning to the previous parameter value still misses because the last cached input
+    // was the edited document; correctness is preserved and cold equivalence holds.
+    try document.setParam(thing_id, &cached_definition, "amplitude", .{ .float = 2.0 });
+    var combined = try cache.expand(testing.allocator, &document, &cached_definitions);
+    defer combined.deinit();
+    var cold_combined = try expand(testing.allocator, &document, &cached_definitions);
+    defer cold_combined.deinit();
+    try testing.expect(resolvedScenesEqual(&combined, &cold_combined));
 }
