@@ -278,10 +278,11 @@ dependencies. Record ADRs for RHI baseline, UI approach, scripting host, and was
 Progress (2026-12-19): Zig 0.17.1 is pinned; the shared no-DOM UI app runs through WebGL2 and
 SDL3 + OpenGL 3.3; basic ASCII text entry, caret editing, hit testing, and layout work on
 both hosts; ADR 0003 records the in-house RHI decision; footprint and build measurements are
-in `docs/measurements/2026-12-19-phase0-platform.md`. The native Luau 0.751 direct-binding
-coroutine probe runs (`spikes/luau/`). Still open for this phase: the browser Luau VM build,
-the dvui/UI-toolkit evaluation behind a Loomis facade, and automated input coverage on the
-native host.
+in `docs/measurements/2026-12-19-phase0-platform.md`. The Luau 0.751 direct-binding coroutine
+probe runs natively and as a wasm module in headless Chromium (`spikes/luau/`). Still open for
+this phase: the dvui/UI-toolkit evaluation behind a Loomis facade, automated input coverage
+on the native host, and integrating the Emscripten-built Luau module with the Zig host/module
+instead of the probe's generated ES glue.
 
 **Gate:** the same minimal app runs natively and in a browser, and expensive unknowns have
 measured answers.

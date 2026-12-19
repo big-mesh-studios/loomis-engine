@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Loomis Luau wasm probe</title>
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <pre id="result">running</pre>
+    <script type="module">
+      import createLuauProbe from "./build_wasm/luau_probe.mjs";
+
+      const result = document.getElementById("result");
+      try {
+        const module = await createLuauProbe();
+        const yieldedPtr = module._malloc(8);
+        const finishedPtr = module._malloc(8);
+        const errorPtr = module._malloc(256);
+        const status = module._loomis_luau_coroutine_probe(21, yieldedPtr, finishedPtr, errorPtr, 256);
+        const yielded = module.HEAPF64[yieldedPtr >> 3];
+        const finished = module.HEAPF64[finishedPtr >> 3];
+        module._free(yieldedPtr);
+        module._free(finishedPtr);
+        module._free(errorPtr);
+        if (status !== 0) throw new Error(`probe status ${status}`);
+        result.textContent = `status=${status} yielded=${yielded} finished=${finished}`;
+      } catch (error) {
+        result.textContent = `error: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    </script>
+  </body>
+</html>

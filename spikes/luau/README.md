@@ -39,8 +39,32 @@ Expected output:
 luau native probe: input=21 yielded=42 finished=42.5
 ```
 
+## Browser/wasm probe
+
+Luau 0.751 is also built as Emscripten static libraries and linked with the same C++ bridge into
+an ES module plus wasm binary. Values still cross directly as numbers and linear-memory
+pointers; there is no JSON bridge.
+
+```sh
+# Build Luau's wasm static libraries once with emcmake (see build_wasm.sh header).
+spikes/luau/build_wasm.sh /path/to/luau-wasm-build /path/to/em++
+node spikes/luau/wasm_test.mjs
+```
+
+Expected:
+
+```text
+luau wasm probe: input=21 yielded=42 finished=42.5
+```
+
+For a browser check, serve `spikes/luau/` and open `web_test.html`; it runs the same probe
+through the generated ES module. In Phase 0 this was verified in Node and headless Chromium.
+The wasm probe is 697 KiB; the Emscripten glue is separate and is not part of the Zig platform
+host yet.
+
 ## Not yet covered
 
-The browser/wasm VM build, lifetime-preserving script instances, engine component bindings,
-hot reload, and time/instruction guards. The next scripting slice wraps this bridge in a
-persistent context API and adds the wasm build path.
+Lifetime-preserving script instances, engine component bindings, hot reload, time/instruction
+guards, and integrating the Luau wasm module with the Zig engine module/host. The next
+scripting slice wraps this bridge in a persistent context API and replaces the probe-specific
+Emscripten glue with the engine's chosen wasm integration.

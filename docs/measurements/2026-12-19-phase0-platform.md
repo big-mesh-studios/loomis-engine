@@ -17,6 +17,10 @@ automated native check under Xvfb. No Vulkan context was created or required.
 | Zig 0.17.1 archive | 55 MiB |
 | Repository `.zig-cache` after core + web + native builds | 296 MiB |
 
+Luau wasm artifacts: the probe module (`luau_probe.wasm`) is 697 KiB and its generated ES glue
+is 16 KiB. The native Luau probe executable linked against the Luau 0.751 static libraries is
+about 5.0 MiB. Luau was compiled outside the repo with Emscripten 3.1.74 for the wasm probe.
+
 The wasm gzip figure is dominated by mostly-zero static buffers and compresses unusually
 well. It is still the actual transfer size of the spike module. The cache includes Zig's
 build-runner compilation and a debug native build as well as the final release artifacts; it

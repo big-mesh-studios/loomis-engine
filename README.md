@@ -46,7 +46,7 @@ On this machine the pinned toolchain was installed outside the repository at
 - `src/scene.zig` — reconciliation of resolved nodes into ECS entities with change-aware writes.
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.
-- `spikes/luau/` — Phase 0 native Luau direct-binding coroutine probe (browser VM build pending).
+- `spikes/luau/` — Phase 0 Luau direct-binding coroutine probe, natively and in wasm/browser.
 - `docs/PLAN.md` — agreed architecture and phased gates.
 - `docs/adr/` — decisions that affect formats or public contracts.
 - `docs/measurements/` — Phase 0 footprint and spike measurements.
