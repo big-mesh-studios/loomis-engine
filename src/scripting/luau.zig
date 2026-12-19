@@ -62,6 +62,7 @@ extern fn loomis_luau_context_dispatch_event(
     text_length: usize,
 ) c_int;
 extern fn loomis_luau_context_set_budget(context: *Context, check_budget: c_int, time_budget_seconds: f64) void;
+extern fn loomis_luau_context_set_memory_budget(context: *Context, budget_bytes: f64) void;
 extern fn loomis_luau_context_destroy(context: *Context) void;
 
 pub fn create(host: *const Host, name: []const u8, source: []const u8, error_buffer: []u8) ?*Context {
@@ -79,6 +80,11 @@ pub fn create(host: *const Host, name: []const u8, source: []const u8, error_buf
 /// Configure per-entry safeguards. Zero disables either budget; negative values are treated as 0.
 pub fn setBudget(context: *Context, check_budget: c_int, time_budget_seconds: f64) void {
     loomis_luau_context_set_budget(context, check_budget, time_budget_seconds);
+}
+
+/// Optional per-VM memory budget in bytes. Zero or negative disables the limit.
+pub fn setMemoryBudget(context: *Context, budget_bytes: f64) void {
+    loomis_luau_context_set_memory_budget(context, budget_bytes);
 }
 
 /// Returns true when the lifecycle call succeeded.

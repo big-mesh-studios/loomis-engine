@@ -389,6 +389,10 @@
       if (luau && context) luau._loomis_luau_context_set_budget(context, checkBudget, timeBudget);
     },
 
+    loomis_luau_context_set_memory_budget(context, budgetBytes) {
+      if (luau && context) luau._loomis_luau_context_set_memory_budget(context, budgetBytes);
+    },
+
     loomis_luau_context_destroy(context) {
       if (luau && context) luau._loomis_luau_context_destroy(context);
     },
@@ -828,9 +832,12 @@
   if ("ResizeObserver" in window) new ResizeObserver(resize).observe(canvas);
 
   let lastFrameTime = 0;
+  let fixedDeltaSeconds = null;
   function frame(now) {
     if (!lastFrameTime) lastFrameTime = now;
-    const deltaSeconds = Math.min(Math.max((now - lastFrameTime) / 1000, 0), 0.05);
+    const deltaSeconds = fixedDeltaSeconds !== null
+      ? fixedDeltaSeconds
+      : Math.min(Math.max((now - lastFrameTime) / 1000, 0), 0.05);
     lastFrameTime = now;
     if (wasm) wasm.loomis_frame(deltaSeconds);
     requestAnimationFrame(frame);
@@ -972,6 +979,17 @@
       wasm.loomis_free(packPointer, packBytes.length);
       canvas.focus();
       startScriptHotReload();
+      const params = new URLSearchParams(window.location.search);
+      const fixedStep = Number(params.get("fixedStep"));
+      const fixedFrames = Number(params.get("fixedFrames"));
+      if (params.get("fixedStep") !== null && Number.isFinite(fixedStep) && fixedStep > 0) {
+        if (params.get("fixedFrames") !== null && Number.isFinite(fixedFrames) && fixedFrames > 0) {
+          const count = Math.min(100000, Math.floor(fixedFrames));
+          for (let index = 0; index < count; index += 1) wasm.loomis_frame(fixedStep);
+          return;
+        }
+        fixedDeltaSeconds = fixedStep;
+      }
       requestAnimationFrame(frame);
     } catch (error) {
       fatal(error instanceof Error ? error.stack || error.message : String(error));

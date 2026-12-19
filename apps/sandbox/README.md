@@ -28,7 +28,8 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
   `on_start(entity)`, `on_frame(dt)` (once per script context per frame), `update(entity, dt)`
   (per script entity), and `on_destroy(entity)`. The HUD shows `/ LUAU` when script contexts are
   active.
-- Hot reload: native builds poll `scripts/player.luau`; browser builds poll
+- Hot reload: native builds poll every packed script in the project `scripts/` directory (all
+  script components reload together while entity IDs/components survive); browser builds poll
   `scripts/<name>.luau` for every packed script (relative to the page, or override the folder
   with `?scriptBase=...`; add `?hot=0` to disable). The browser host polls with `no-store` every
   500 ms and quietly disables watching if the script files are unavailable. Successful reloads
@@ -52,6 +53,17 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
   consistent post-command state. Reads and queries during the update see pre-command state;
   populated components are written with follow-up `set_field`/`set_vector`/position calls.
   Typings are generated from `src/scripting/typings.zig`.
+- Per-entity script instances: each entity with a script component runs in its own Luau VM, so
+  module locals, coroutines, subscriptions, and timers are isolated per entity. `on_start` and
+  `on_destroy` run for the entity; `update(entity, dt)` runs per frame; `on_frame(dt)` runs once
+  per script instance.
+- Script safeguards: each context has default guards of 100,000 VM safepoints, 100 ms wall time
+  per callback entry, and a 16 MiB memory budget. `Runtime.setScriptBudget(checks, seconds)` and
+  `Runtime.setScriptMemoryBudget(bytes)` configure them (zero disables a limit). Violations log
+  tracebacks/budget diagnostics and leave the world running.
+- Deterministic fixed-step replay: append `?fixedStep=0.0166666667&fixedFrames=120` to the
+  browser URL (or pass `--fixed-step=... --fixed-frames=...` to the native host) to run a fixed
+  schedule; `tests/luau/fixed_step_parity.luau` verifies native/browser agreement.
 - Scheduling and events: `loomis.time()` and `loomis.dt()` expose simulation time.
   `loomis.start(fn, ...)` launches a host-resumed coroutine; `loomis.wait(seconds)` yields it
   until a future frame, `loomis.after(seconds, fn)` runs a callback once, `loomis.every(seconds,

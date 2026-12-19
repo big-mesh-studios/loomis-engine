@@ -63,6 +63,36 @@ struct LoomisCoroutineEntry {
     bool cancelled;
 };
 
+struct LoomisAllocator {
+    size_t used = 0;
+    size_t peak = 0;
+    size_t limit = 16 * 1024 * 1024;
+    bool exceeded = false;
+};
+
+static void* loomis_lua_alloc(void* userdata, void* pointer, size_t old_size, size_t new_size) {
+    LoomisAllocator* allocator = static_cast<LoomisAllocator*>(userdata);
+    if (!allocator) return nullptr;
+    if (new_size == 0) {
+        if (pointer) {
+            std::free(pointer);
+            allocator->used = allocator->used >= old_size ? allocator->used - old_size : 0;
+        }
+        return nullptr;
+    }
+    const size_t base = pointer && allocator->used >= old_size ? allocator->used - old_size : (pointer ? 0 : allocator->used);
+    if (allocator->limit > 0 && (new_size > allocator->limit || base > allocator->limit - new_size)) {
+        allocator->exceeded = true;
+        return nullptr;
+    }
+    void* result = std::realloc(pointer, new_size);
+    if (result) {
+        allocator->used = base + new_size;
+        if (allocator->used > allocator->peak) allocator->peak = allocator->used;
+    }
+    return result;
+}
+
 typedef struct LoomisLuauContext {
     lua_State* state;
     LoomisScriptHost host;
@@ -80,6 +110,7 @@ typedef struct LoomisLuauContext {
     int guard_depth;
     int guard_checks;
     double guard_deadline;
+    LoomisAllocator allocator;
     std::vector<LoomisEventSubscription> subscriptions;
     std::vector<LoomisCoroutineEntry> coroutines;
 } LoomisLuauContext;
@@ -118,6 +149,7 @@ static void begin_guard(LoomisLuauContext* context) {
     if (!context) return;
     if (context->guard_depth == 0) {
         context->guard_checks = 0;
+        context->allocator.exceeded = false;
         context->guard_deadline =
             context->time_budget > 0.0 ? lua_clock() + context->time_budget : 0.0;
     }
@@ -557,7 +589,24 @@ static void log_lua_error(LoomisLuauContext* context, const char* prefix, lua_St
     if (!message) message = "non-string Luau error";
     std::string output = prefix;
     output += ": ";
-    output += message;
+    if (context->allocator.exceeded) {
+        char budget_message[160];
+        std::snprintf(
+            budget_message,
+            sizeof(budget_message),
+            "script memory budget exceeded (limit=%zu bytes, peak=%zu bytes)",
+            context->allocator.limit,
+            context->allocator.peak);
+        output += budget_message;
+        if (std::strstr(message, "memory") == nullptr) {
+            output += " [";
+            output += message;
+            output += "]";
+        }
+        context->allocator.exceeded = false;
+    } else {
+        output += message;
+    }
     context->host.log_message(context->host.userdata, output.c_str());
 }
 
@@ -724,8 +773,9 @@ void* loomis_luau_context_create(
     context->guard_depth = 0;
     context->guard_checks = 0;
     context->guard_deadline = 0.0;
+    context->allocator = LoomisAllocator{};
 
-    context->state = luaL_newstate();
+    context->state = lua_newstate(loomis_lua_alloc, &context->allocator);
     if (!context->state) {
         set_error(error, error_capacity, "could not create Luau state");
         delete context;
@@ -1033,6 +1083,18 @@ int loomis_luau_context_dispatch_event(
         ++called;
     }
     return called;
+}
+
+void loomis_luau_context_set_memory_budget(void* opaque_context, double budget_bytes) {
+    LoomisLuauContext* context = static_cast<LoomisLuauContext*>(opaque_context);
+    if (!context) return;
+    if (std::isfinite(budget_bytes) && budget_bytes > 0.0) {
+        const double capped = budget_bytes > 1.0e12 ? 1.0e12 : budget_bytes;
+        context->allocator.limit = static_cast<size_t>(capped);
+    } else {
+        context->allocator.limit = 0; // unlimited
+    }
+    context->allocator.exceeded = false;
 }
 
 void loomis_luau_context_set_budget(void* opaque_context, int check_budget, double time_budget) {

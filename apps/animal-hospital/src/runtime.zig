@@ -25,6 +25,7 @@ const TextureHandle = types.TextureHandle;
 const script_command_capacity = 4096;
 const script_owned_capacity = 1024;
 const script_slot_limit = 8;
+const script_instance_limit = 64;
 const mesh_slot_limit = 32;
 const mesh_name_capacity = 40;
 
@@ -104,6 +105,12 @@ const ScriptCommand = union(enum) {
 
 const ScriptSlot = struct {
     name: [32]u8 = @splat(0),
+    source: []u8 = &.{},
+};
+
+const ScriptInstance = struct {
+    entity: Entity,
+    script_id: u32,
     context: *luau.Context,
 };
 
@@ -197,6 +204,8 @@ pub const Runtime = struct {
     blip_sound: u32 = 0,
     scripts: [script_slot_limit]ScriptSlot = undefined,
     script_count: usize = 0,
+    script_instances: [script_instance_limit]ScriptInstance = undefined,
+    script_instance_count: usize = 0,
     meshes: [mesh_slot_limit]MeshSlot = undefined,
     mesh_count: usize = 0,
     script_commands: [script_command_capacity]ScriptCommand = undefined,
@@ -205,6 +214,7 @@ pub const Runtime = struct {
     script_owned_count: usize = 0,
     script_check_budget: i32 = 100_000,
     script_time_budget_seconds: f64 = 0.1,
+    script_memory_budget_bytes: f64 = 16 * 1024 * 1024,
     ui: render.ui.UiRenderer = undefined,
     initialized: bool = false,
 
@@ -237,11 +247,8 @@ pub const Runtime = struct {
 
         for (loaded_pack.scripts.items) |script_asset| {
             if (self.script_count >= self.scripts.len) break;
-            const host = scriptHost(self);
-            var error_buffer: [512]u8 = @splat(0);
-            const context = luau.create(&host, script_asset.name, script_asset.source, &error_buffer) orelse continue;
-            luau.setBudget(context, self.script_check_budget, self.script_time_budget_seconds);
-            var slot = ScriptSlot{ .context = context };
+            const source = allocator.dupe(u8, script_asset.source) catch continue;
+            var slot = ScriptSlot{ .source = source };
             const name_length = @min(script_asset.name.len, slot.name.len);
             @memcpy(slot.name[0..name_length], script_asset.name[0..name_length]);
             self.scripts[self.script_count] = slot;
@@ -285,7 +292,7 @@ pub const Runtime = struct {
         self.schedule = ecs.Schedule.init(allocator, &self.world);
         try self.schedule.add("player_3d", systemPlayer, .{});
 
-        self.startScripts();
+        self.syncScripts();
         self.applyScriptCommands();
         self.initialized = true;
     }
@@ -338,65 +345,172 @@ pub const Runtime = struct {
         return null;
     }
 
+    fn configureContext(self: *Runtime, context: *luau.Context) void {
+        luau.setBudget(context, self.script_check_budget, self.script_time_budget_seconds);
+        luau.setMemoryBudget(context, self.script_memory_budget_bytes);
+    }
+
+    fn createScriptContext(self: *Runtime, name: []const u8, source: []const u8) ?*luau.Context {
+        const host = scriptHost(self);
+        var error_buffer: [512]u8 = @splat(0);
+        const context = luau.create(&host, name, source, &error_buffer) orelse return null;
+        self.configureContext(context);
+        return context;
+    }
+
     fn attachScript(self: *Runtime, entity: Entity, name: []const u8) void {
         const index = self.scriptSlotIndex(name) orelse return;
         self.world.set(entity, ScriptComponent{ .script_id = @intCast(index + 1) }) catch {};
     }
 
-    fn contextForEntity(self: *Runtime, entity: Entity) ?*luau.Context {
-        const component = self.world.get(entity, ScriptComponent) orelse return null;
-        if (component.script_id == 0 or component.script_id > self.script_count) return null;
-        return self.scripts[component.script_id - 1].context;
+    fn instanceIndexForEntity(self: *Runtime, entity: Entity) ?usize {
+        for (self.script_instances[0..self.script_instance_count], 0..) |instance, index| {
+            if (instance.entity.eql(entity)) return index;
+        }
+        return null;
     }
 
-    fn startScripts(self: *Runtime) void {
+    fn contextForEntity(self: *Runtime, entity: Entity) ?*luau.Context {
+        const index = self.instanceIndexForEntity(entity) orelse return null;
+        return self.script_instances[index].context;
+    }
+
+    fn removeInstanceAt(self: *Runtime, index: usize) void {
+        if (index >= self.script_instance_count) return;
+        luau.destroy(self.script_instances[index].context);
+        self.script_instances[index] = self.script_instances[self.script_instance_count - 1];
+        self.script_instance_count -= 1;
+    }
+
+    fn removeInstanceForEntity(self: *Runtime, entity: Entity) void {
+        if (self.instanceIndexForEntity(entity)) |index| self.removeInstanceAt(index);
+    }
+
+    fn syncScripts(self: *Runtime) void {
+        var index: usize = 0;
+        while (index < self.script_instance_count) {
+            if (!self.world.isAlive(self.script_instances[index].entity)) {
+                self.removeInstanceAt(index);
+            } else {
+                index += 1;
+            }
+        }
         var query = self.world.query(.{ScriptComponent}, .{}) catch return;
         while (query.next()) |item| {
-            if (self.contextForEntity(item.entity)) |context| _ = luau.start(context, item.entity.toBits());
+            const component = item.values[0];
+            if (component.script_id == 0 or component.script_id > self.script_count) continue;
+            if (self.instanceIndexForEntity(item.entity) != null) continue;
+            if (self.script_instance_count >= self.script_instances.len) break;
+            const definition = &self.scripts[component.script_id - 1];
+            const context = self.createScriptContext(
+                std.mem.sliceTo(&definition.name, 0),
+                definition.source,
+            ) orelse continue;
+            self.script_instances[self.script_instance_count] = .{
+                .entity = item.entity,
+                .script_id = component.script_id,
+                .context = context,
+            };
+            self.script_instance_count += 1;
+            _ = luau.start(context, item.entity.toBits());
         }
     }
 
     fn updateScripts(self: *Runtime, dt: f32) void {
-        for (self.scripts[0..self.script_count]) |slot| _ = luau.frame(slot.context, dt);
-        var query = self.world.query(.{ScriptComponent}, .{}) catch return;
-        while (query.next()) |item| {
-            if (self.contextForEntity(item.entity)) |context| _ = luau.update(context, item.entity.toBits(), dt);
+        for (self.script_instances[0..self.script_instance_count]) |instance| {
+            _ = luau.frame(instance.context, dt);
+            _ = luau.update(instance.context, instance.entity.toBits(), dt);
         }
     }
 
+    fn advanceScripts(self: *Runtime, dt: f32) void {
+        for (self.script_instances[0..self.script_instance_count]) |instance| {
+            _ = luau.advance(instance.context, dt);
+        }
+    }
+
+    /// Validate and swap the named script for every attached entity, preserving entity handles.
     pub fn reloadScript(self: *Runtime, name: []const u8, source: []const u8) bool {
         if (source.len == 0) return false;
-        const index = self.scriptSlotIndex(name) orelse return false;
-        const host = scriptHost(self);
-        var error_buffer: [512]u8 = @splat(0);
-        const new_context = luau.create(&host, name, source, &error_buffer) orelse return false;
-        luau.setBudget(new_context, self.script_check_budget, self.script_time_budget_seconds);
+        const definition_index = self.scriptSlotIndex(name) orelse return false;
+        const script_id: u32 = @intCast(definition_index + 1);
+
+        var target_entities: [script_instance_limit]Entity = undefined;
+        var target_count: usize = 0;
+        for (self.script_instances[0..self.script_instance_count]) |instance| {
+            if (instance.script_id == script_id and target_count < target_entities.len) {
+                target_entities[target_count] = instance.entity;
+                target_count += 1;
+            }
+        }
+        var new_contexts: [script_instance_limit]*luau.Context = undefined;
+        var new_context_count: usize = 0;
+        if (target_count == 0) {
+            const probe = self.createScriptContext(name, source) orelse return false;
+            luau.destroy(probe);
+        } else {
+            for (target_entities[0..target_count]) |_| {
+                const context = self.createScriptContext(name, source) orelse {
+                    for (new_contexts[0..new_context_count]) |created| luau.destroy(created);
+                    return false;
+                };
+                new_contexts[new_context_count] = context;
+                new_context_count += 1;
+            }
+        }
+        const new_definition_source = std.heap.page_allocator.dupe(u8, source) catch {
+            for (new_contexts[0..new_context_count]) |created| luau.destroy(created);
+            return false;
+        };
 
         self.script_command_count = 0;
         for (self.script_owned[0..self.script_owned_count]) |entity| {
-            if (self.world.isAlive(entity)) self.world.despawn(entity) catch {};
+            if (self.world.isAlive(entity)) {
+                self.removeInstanceForEntity(entity);
+                self.world.despawn(entity) catch {};
+            }
         }
         self.script_owned_count = 0;
         self.resetHud();
 
-        luau.destroy(self.scripts[index].context);
-        self.scripts[index].context = new_context;
-
-        const script_id: u32 = @intCast(index + 1);
-        var attached: [64]Entity = undefined;
-        var attached_count: usize = 0;
-        if (self.world.query(.{ScriptComponent}, .{})) |query_value| {
-            var query = query_value;
-            while (query.next()) |item| {
-                if (item.values[0].script_id == script_id and attached_count < attached.len) {
-                    attached[attached_count] = item.entity;
-                    attached_count += 1;
-                }
+        for (target_entities[0..target_count], 0..) |entity, index| {
+            if (self.instanceIndexForEntity(entity)) |instance_index| {
+                luau.destroy(self.script_instances[instance_index].context);
+                self.script_instances[instance_index].context = new_contexts[index];
+                _ = luau.start(new_contexts[index], entity.toBits());
+            } else {
+                luau.destroy(new_contexts[index]);
             }
-        } else |_| {}
-        for (attached[0..attached_count]) |entity| _ = luau.start(new_context, entity.toBits());
+        }
+        if (self.scripts[definition_index].source.len > 0) {
+            std.heap.page_allocator.free(self.scripts[definition_index].source);
+        }
+        self.scripts[definition_index].source = new_definition_source;
         self.applyScriptCommands();
         return true;
+    }
+
+    /// Configure per-entry runaway-loop guards for all script instances and future contexts.
+    pub fn setScriptBudget(self: *Runtime, check_budget: i32, time_budget_seconds: f64) void {
+        self.script_check_budget = @max(check_budget, 0);
+        self.script_time_budget_seconds = if (std.math.isFinite(time_budget_seconds) and time_budget_seconds > 0)
+            time_budget_seconds
+        else
+            0;
+        for (self.script_instances[0..self.script_instance_count]) |instance| {
+            luau.setBudget(instance.context, self.script_check_budget, self.script_time_budget_seconds);
+        }
+    }
+
+    /// Configure the per-VM memory limit in bytes for all instances and future contexts.
+    pub fn setScriptMemoryBudget(self: *Runtime, budget_bytes: f64) void {
+        self.script_memory_budget_bytes = if (std.math.isFinite(budget_bytes) and budget_bytes > 0)
+            budget_bytes
+        else
+            0;
+        for (self.script_instances[0..self.script_instance_count]) |instance| {
+            luau.setMemoryBudget(instance.context, self.script_memory_budget_bytes);
+        }
     }
 
     fn resetHud(self: *Runtime) void {
@@ -450,6 +564,8 @@ pub const Runtime = struct {
                 .despawn => |bits| {
                     const entity = Entity.fromBits(bits);
                     if (self.world.isAlive(entity)) {
+                        if (self.contextForEntity(entity)) |context| _ = luau.destroyEntity(context, entity.toBits());
+                        self.removeInstanceForEntity(entity);
                         self.world.despawn(entity) catch {};
                     } else if (self.world.isReserved(entity)) {
                         self.world.cancelReserved(entity) catch {};
@@ -831,7 +947,8 @@ pub const Runtime = struct {
             time.delta_seconds = dt;
             time.elapsed_seconds += dt;
         }
-        for (self.scripts[0..self.script_count]) |slot| _ = luau.advance(slot.context, dt);
+        self.syncScripts();
+        self.advanceScripts(dt);
         self.schedule.run() catch return;
         updateCamera(&self.world, self.camera_entity);
         self.updateScripts(dt);

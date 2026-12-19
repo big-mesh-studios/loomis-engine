@@ -44,7 +44,6 @@ pub fn main(init: std.process.Init) !void {
     const pack_path: []const u8 = if (args.len >= 2) args[1] else "zig-out/animal-hospital-project/animal_hospital.pack";
     const pack_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, pack_path, arena, .limited(16 * 1024 * 1024));
     const script_path: []const u8 = if (args.len >= 3) args[2] else "apps/animal-hospital/project/scripts/main.luau";
-    const script_source = try std.Io.Dir.cwd().readFileAlloc(init.io, script_path, arena, .limited(1024 * 1024));
 
     try require(sdl.SDL_Init(sdl.SDL_INIT_VIDEO), "SDL_Init");
     defer sdl.SDL_Quit();
@@ -87,8 +86,44 @@ pub fn main(init: std.process.Init) !void {
     var runtime: runtime_mod.Runtime = undefined;
     try runtime.init(pixel_width, pixel_height, pack_bytes);
     const script_allocator = std.heap.page_allocator;
-    var current_script = try script_allocator.dupe(u8, script_source);
-    defer script_allocator.free(current_script);
+    const ScriptWatch = struct {
+        name: [32]u8 = @splat(0),
+        path: []u8 = &.{},
+        current: []u8 = &.{},
+    };
+    var watches: [8]ScriptWatch = undefined;
+    var watch_count: usize = 0;
+    const scripts_dir = std.fs.path.dirname(script_path) orelse ".";
+    for (0..runtime.scriptCount()) |index| {
+        if (watch_count >= watches.len) break;
+        const name = runtime.scriptName(@intCast(index)) orelse continue;
+        var watch = ScriptWatch{};
+        const length = @min(name.len, watch.name.len - 1);
+        @memcpy(watch.name[0..length], name[0..length]);
+        const file_name = std.fmt.allocPrint(script_allocator, "{s}.luau", .{name}) catch continue;
+        defer script_allocator.free(file_name);
+        watch.path = std.fs.path.join(script_allocator, &.{ scripts_dir, file_name }) catch continue;
+        watch.current = std.Io.Dir.cwd().readFileAlloc(init.io, watch.path, script_allocator, .limited(1024 * 1024)) catch try script_allocator.dupe(u8, "");
+        watches[watch_count] = watch;
+        watch_count += 1;
+    }
+
+    var fixed_step: ?f32 = null;
+    var fixed_frames: ?u32 = null;
+    for (args[1..]) |argument| {
+        if (std.mem.startsWith(u8, argument, "--fixed-step=")) {
+            fixed_step = std.fmt.parseFloat(f32, argument[13..]) catch null;
+        } else if (std.mem.startsWith(u8, argument, "--fixed-frames=")) {
+            fixed_frames = std.fmt.parseInt(u32, argument[15..], 10) catch null;
+        }
+    }
+    if (fixed_step) |step| {
+        if (fixed_frames) |frames| {
+            var frame_index: u32 = 0;
+            while (frame_index < frames) : (frame_index += 1) runtime.frame(step);
+            return;
+        }
+    }
 
     var running = true;
     var event: sdl.SDL_Event = undefined;
@@ -131,16 +166,19 @@ pub fn main(init: std.process.Init) !void {
         const now = sdl.SDL_GetTicks();
         if (now - last_script_check >= 500) {
             last_script_check = now;
-            if (std.Io.Dir.cwd().readFileAlloc(init.io, script_path, script_allocator, .limited(1024 * 1024))) |new_script| {
-                if (!std.mem.eql(u8, new_script, current_script) and runtime.reloadScript("main", new_script)) {
-                    script_allocator.free(current_script);
-                    current_script = new_script;
-                } else {
-                    script_allocator.free(new_script);
-                }
-            } else |_| {}
+            for (watches[0..watch_count]) |*watch| {
+                if (std.Io.Dir.cwd().readFileAlloc(init.io, watch.path, script_allocator, .limited(1024 * 1024))) |new_source| {
+                    if (!std.mem.eql(u8, new_source, watch.current)) {
+                        _ = runtime.reloadScript(std.mem.sliceTo(&watch.name, 0), new_source);
+                        script_allocator.free(watch.current);
+                        watch.current = new_source;
+                    } else {
+                        script_allocator.free(new_source);
+                    }
+                } else |_| {}
+            }
         }
-        const delta_seconds: f32 = @as(f32, @floatFromInt(now - previous_ticks)) / 1000.0;
+        const delta_seconds: f32 = fixed_step orelse @as(f32, @floatFromInt(now - previous_ticks)) / 1000.0;
         previous_ticks = now;
         runtime.frame(delta_seconds);
         _ = sdl.SDL_GL_SwapWindow(window);

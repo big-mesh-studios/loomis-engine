@@ -19,10 +19,10 @@ this slice ports its existing intake loop:
 - `A` / `D` — strafe left / right
 - `Left` / `Right` arrows — turn
 - `E`, `Space`, `Enter`, or left click — interact with the nearest prompt target
-- Hot reload: save `project/scripts/main.luau` (native polls it; browser polls
-  `scripts/main.luau` in the served output, or point `?scriptBase=...` at the project
-  scripts folder). A successful reload rebuilds script-owned entities and restarts the round
-  while keeping the player/camera identity.
+- Hot reload: save `project/scripts/main.luau` (native polls the project `scripts/` directory;
+  browser polls `scripts/main.luau` in the served output, or point `?scriptBase=...` at the
+  project scripts folder). A successful reload rebuilds script-owned entities and restarts the
+  round while keeping the player/camera identity; compile failures keep the previous VM.
 
 ## Project layout
 

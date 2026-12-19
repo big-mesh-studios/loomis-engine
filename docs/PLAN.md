@@ -471,7 +471,19 @@ centerlines, chairs/beds/counter placement, first-person movement/collision, and
 flow (patient journey coroutine, camera→forms→computer→printer→label handoff, room walk,
 HUD prompts/panels/photo card, native/browser hot reload). Its SDF shapes and `.sdfmod`
 models are placeholder OBJ/boxes pending Phase 5 editor polish and Phase 6 SDF loading.
-Still open: memory budgets and richer script-component state per entity.
+Each entity carrying `ScriptComponent` now gets its own script VM instance (module locals,
+coroutines, timers, and event subscriptions are per entity; `on_frame(dt)` runs per instance and
+`update(entity, dt)` still receives the entity handle). Reloading a named script validates and
+swaps every attached instance atomically while preserving entities/components in the sandbox
+runtime; the Animal Hospital runtime still resets script-owned level/round entities by design.
+Each VM has an optional memory budget (default 16 MiB), configurable from the host runtime and
+reported as `script memory budget exceeded` on allocation failure. Native hot reload now polls
+all packed script files in the script directory, matching the browser watcher. The fixed-step
+gate is demonstrated by `tests/luau/fixed_step_parity.luau`: with 120 frames at
+`dt=0.0166666667`, native and browser both produce
+`PARITY step=120 digest=1830214158 events=3025 coro=1 pos=1.25,2.50,-3.75 alive=true`.
+Project-level `require` module loading and state-preserving script reload hooks remain optional
+follow-ups (the Animal Hospital actions/navigation data are inline).
 
 Scripting API direction: the general Luau ECS API is the foundation; sandbox-oriented helpers
 such as `move_player`/`orbit_camera` are thin conveniences over it. Named entity lookup, transform
@@ -490,9 +502,10 @@ compatibility with the SpaceScape guest library is not required). That target wi
 needed ECS query/command surface, script components, timers/coroutines, audio, UI, and interaction
 with level/world content.
 
-**Gate:** sample game logic runs in Luau through the direct bindings without JSON; accidental
-runaway loops can be interrupted; fixed-step results repeat and match across targets for the
-supported feature set.
+**Gate met:** sample game logic runs in Luau through the direct bindings without JSON
+(`apps/sandbox` and `apps/animal-hospital`); accidental runaway loops are interrupted by
+safepoint/time budgets; and the fixed-step parity probe produces identical results natively and
+in the browser for the supported feature set.
 
 ### Phase 5 — Editor MVP
 
