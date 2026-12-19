@@ -26,9 +26,17 @@ const RemoveOp = struct {
     component: ComponentId,
 };
 
+const ParentOp = struct {
+    child: Entity,
+    parent: Entity,
+};
+
 const Op = union(enum) {
     spawn: Entity,
     despawn: Entity,
+    despawn_recursive: Entity,
+    set_parent: ParentOp,
+    clear_parent: Entity,
     set: SetOp,
     remove: RemoveOp,
 };
@@ -69,6 +77,18 @@ pub const Commands = struct {
 
     pub fn despawn(self: *Commands, entity: Entity) Error!void {
         try self.ops.append(self.allocator, .{ .despawn = entity });
+    }
+
+    pub fn despawnRecursive(self: *Commands, entity: Entity) Error!void {
+        try self.ops.append(self.allocator, .{ .despawn_recursive = entity });
+    }
+
+    pub fn setParent(self: *Commands, child: Entity, parent: Entity) Error!void {
+        try self.ops.append(self.allocator, .{ .set_parent = .{ .child = child, .parent = parent } });
+    }
+
+    pub fn clearParent(self: *Commands, child: Entity) Error!void {
+        try self.ops.append(self.allocator, .{ .clear_parent = child });
     }
 
     /// Queue an upsert of a plain-data component. The value is copied now; the caller may
@@ -123,6 +143,9 @@ pub const Commands = struct {
                     break :blk {};
                 },
                 .despawn => |entity| self.world.despawn(entity),
+                .despawn_recursive => |entity| self.world.despawnRecursive(entity),
+                .set_parent => |parent_op| self.world.setParent(parent_op.child, parent_op.parent),
+                .clear_parent => |entity| self.world.clearParent(entity),
                 .set => |set_op| self.world.setWithId(
                     set_op.target,
                     set_op.component,
@@ -289,4 +312,28 @@ test "apply failure cancels later reservations and clears the queue" {
     try commands.set(retry, Position{ .x = 4, .y = 4 });
     try commands.apply();
     try testing.expect(world.isAlive(retry));
+}
+
+test "commands apply hierarchy and recursive despawn at the safe point" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    const root = try world.spawn();
+    const child = try world.spawn();
+    const grandchild = try world.spawn();
+
+    var commands = Commands.init(testing.allocator, &world);
+    defer commands.deinit();
+    try commands.setParent(child, root);
+    try commands.setParent(grandchild, child);
+    try testing.expect(world.parentOf(child) == null);
+    try commands.apply();
+    try testing.expect(world.parentOf(grandchild).?.eql(child));
+
+    try commands.despawnRecursive(child);
+    try testing.expect(world.isAlive(child));
+    try commands.apply();
+    try testing.expect(world.isAlive(root));
+    try testing.expect(!world.isAlive(child));
+    try testing.expect(!world.isAlive(grandchild));
+    try testing.expectEqual(@as(usize, 0), world.childrenOf(root).len);
 }

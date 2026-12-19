@@ -16,6 +16,8 @@ const std = @import("std");
 const Entity = @import("entity.zig").Entity;
 const component = @import("component.zig");
 const resource = @import("resource.zig");
+const hierarchy_mod = @import("hierarchy.zig");
+const Hierarchy = hierarchy_mod.Hierarchy;
 const ComponentId = component.ComponentId;
 const ComponentMeta = component.ComponentMeta;
 const FieldMeta = component.FieldMeta;
@@ -39,6 +41,7 @@ pub const Error = error{
     ComponentNotPresent,
     FieldNotFound,
     FieldTypeMismatch,
+    HierarchyCycle,
     ComponentNameInUse,
     TypeAlreadyRegistered,
     UnsupportedComponent,
@@ -230,6 +233,7 @@ pub const World = struct {
     entity_slots: ArrayList(EntitySlot) = .empty,
     free_indices: ArrayList(u32) = .empty,
     resources: Resources,
+    hierarchy: Hierarchy = .{},
 
     pub fn init(allocator: Allocator) World {
         return .{
@@ -247,6 +251,7 @@ pub const World = struct {
         self.entity_slots.deinit(self.allocator);
         self.free_indices.deinit(self.allocator);
         self.resources.deinit();
+        self.hierarchy.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -377,8 +382,9 @@ pub const World = struct {
 
     pub fn despawn(self: *World, entity: Entity) Error!void {
         if (!self.isAlive(entity)) return error.EntityDead;
-        // Allocate before touching columns so an OOM cannot leave a half-despawned entity.
+        // Allocate before touching state so an OOM cannot leave a half-despawned entity.
         try self.free_indices.ensureUnusedCapacity(self.allocator, 1);
+        self.hierarchy.onDespawn(self.allocator, entity);
 
         for (self.columns.items) |*col| {
             _ = col.remove(entity.index, null);
@@ -409,6 +415,57 @@ pub const World = struct {
             if (slot.alive) count += 1;
         }
         return count;
+    }
+
+    /// Parent `child` under `parent`. Reparenting detaches from the old parent. Cycles are
+    /// rejected, including attaching an entity to itself or to one of its descendants.
+    pub fn setParent(self: *World, child: Entity, parent: Entity) Error!void {
+        if (!self.isAlive(child) or !self.isAlive(parent)) return error.EntityDead;
+        if (child.eql(parent) or self.hierarchy.isInSubtree(parent, child)) {
+            return error.HierarchyCycle;
+        }
+        try self.hierarchy.attach(self.allocator, child, parent);
+    }
+
+    pub fn clearParent(self: *World, child: Entity) Error!void {
+        if (!self.isAlive(child)) return error.EntityDead;
+        self.hierarchy.detach(self.allocator, child);
+    }
+
+    pub fn parentOf(self: *const World, child: Entity) ?Entity {
+        if (!self.isAlive(child)) return null;
+        const parent = self.hierarchy.parentOf(child) orelse return null;
+        if (!self.isAlive(parent)) return null;
+        return parent;
+    }
+
+    /// Borrowed child slice. Do not hold it across hierarchy or entity mutations.
+    pub fn childrenOf(self: *const World, parent: Entity) []const Entity {
+        if (!self.isAlive(parent)) return &.{};
+        return self.hierarchy.childrenOf(parent);
+    }
+
+    /// Despawn an entity and every descendant. Children are removed before their parents so
+    /// each entity's hierarchy state is valid while it is despawned.
+    pub fn despawnRecursive(self: *World, root: Entity) Error!void {
+        if (!self.isAlive(root)) return error.EntityDead;
+        var order: ArrayList(Entity) = .empty;
+        defer order.deinit(self.allocator);
+
+        try order.append(self.allocator, root);
+        var cursor: usize = 0;
+        while (cursor < order.items.len) : (cursor += 1) {
+            for (self.hierarchy.childrenOf(order.items[cursor])) |child| {
+                if (self.isAlive(child)) try order.append(self.allocator, child);
+            }
+        }
+
+        var index = order.items.len;
+        while (index > 0) {
+            index -= 1;
+            const entity = order.items[index];
+            if (self.isAlive(entity)) try self.despawn(entity);
+        }
     }
 
     /// Replace or add a component from raw storage. Typed callers normally use `set`.
@@ -872,3 +929,62 @@ test "reflected fields expose scalar and composite values and mark changes" {
 }
 
 const Component = component;
+
+test "hierarchy reparents, detects cycles, and detaches on despawn" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    const root = try world.spawn();
+    const a = try world.spawn();
+    const b = try world.spawn();
+    const c = try world.spawn();
+
+    try world.setParent(a, root);
+    try world.setParent(b, a);
+    try testing.expect(world.parentOf(a).?.eql(root));
+    try testing.expectEqual(@as(usize, 1), world.childrenOf(root).len);
+    try testing.expectEqual(@as(usize, 1), world.childrenOf(a).len);
+
+    try testing.expectError(error.HierarchyCycle, world.setParent(root, b));
+    try testing.expectError(error.HierarchyCycle, world.setParent(a, a));
+    try world.setParent(c, a);
+    try testing.expectEqual(@as(usize, 2), world.childrenOf(a).len);
+
+    // Reparenting removes the old link.
+    try world.setParent(c, root);
+    try testing.expectEqual(@as(usize, 1), world.childrenOf(a).len);
+    try testing.expectEqual(@as(usize, 2), world.childrenOf(root).len);
+    try testing.expect(world.parentOf(c).?.eql(root));
+
+    // Despawning a middle node makes its children roots and removes it from its parent.
+    try world.despawn(a);
+    try testing.expect(world.parentOf(b) == null);
+    try testing.expect(world.parentOf(a) == null);
+    try testing.expectEqual(@as(usize, 1), world.childrenOf(root).len);
+
+    try world.clearParent(c);
+    try testing.expect(world.parentOf(c) == null);
+    try testing.expectEqual(@as(usize, 0), world.childrenOf(root).len);
+}
+
+test "recursive despawn removes descendants before their parents" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    const root = try world.spawn();
+    const child = try world.spawn();
+    const grandchild = try world.spawn();
+    const other = try world.spawn();
+    try world.setParent(child, root);
+    try world.setParent(grandchild, child);
+    try world.setParent(other, root);
+
+    try world.despawnRecursive(child);
+    try testing.expect(world.isAlive(root));
+    try testing.expect(world.isAlive(other));
+    try testing.expect(!world.isAlive(child));
+    try testing.expect(!world.isAlive(grandchild));
+    try testing.expectEqual(@as(usize, 1), world.childrenOf(root).len);
+
+    try world.setParent(other, root);
+    try world.despawnRecursive(root);
+    try testing.expectEqual(@as(usize, 0), world.entityCount());
+}
