@@ -104,10 +104,25 @@ pub const Runtime = struct {
 
         try self.renderer.init();
         self.scene_renderer = scene.SceneRenderer.init(allocator, &self.renderer, &self.assets);
-        self.tile_atlas = try self.createTileAtlas();
-        const cube_mesh = try self.assets.addMesh(&self.renderer, render.mesh.cube());
-        const plane_mesh = try self.assets.addMesh(&self.renderer, render.mesh.plane());
-        const pyramid_mesh = try self.assets.addMesh(&self.renderer, render.mesh.pyramid());
+
+        // Author a cooked pack, encode and decode it, then upload only the decoded assets.
+        // This exercises the runtime pack path rather than constructing GPU resources directly.
+        var authored_pack = loomis.assets.AssetPack.init(allocator);
+        defer authored_pack.deinit();
+        try addSandboxAssets(&authored_pack);
+        const pack_bytes = try authored_pack.encode(allocator);
+        defer allocator.free(pack_bytes);
+        var loaded_pack = try loomis.assets.AssetPack.decode(allocator, pack_bytes);
+        defer loaded_pack.deinit();
+
+        const atlas_asset = loaded_pack.findTexture("sandbox/tiles").?;
+        self.tile_atlas = try self.renderer.createTextureRgba(atlas_asset.width, atlas_asset.height, atlas_asset.rgba);
+        const cube_asset = loaded_pack.findMesh("builtin/cube").?;
+        const plane_asset = loaded_pack.findMesh("builtin/plane").?;
+        const pyramid_asset = loaded_pack.findMesh("builtin/pyramid").?;
+        const cube_mesh = try self.assets.addMesh(&self.renderer, .{ .vertices = cube_asset.vertices, .indices = cube_asset.indices });
+        const plane_mesh = try self.assets.addMesh(&self.renderer, .{ .vertices = plane_asset.vertices, .indices = plane_asset.indices });
+        const pyramid_mesh = try self.assets.addMesh(&self.renderer, .{ .vertices = pyramid_asset.vertices, .indices = pyramid_asset.indices });
 
         self.camera2d = try self.world.spawn();
         try self.world.set(self.camera2d, comp.Camera2D{
@@ -267,31 +282,34 @@ pub const Runtime = struct {
     fn selectCamera(self: *Runtime, camera: Entity) void {
         if (self.world.resourceMut(ViewState) catch null) |view| view.active_camera = camera;
     }
+};
 
-    fn createTileAtlas(self: *Runtime) !TextureHandle {
-        var pixels: [atlas_tile * 4 * atlas_tile * 4]u8 = undefined;
-        const palette = [4][3]u8{
-            .{ 86, 170, 96 }, // grass
-            .{ 155, 112, 76 }, // dirt
-            .{ 68, 132, 190 }, // water
-            .{ 126, 132, 148 }, // stone
-        };
-        for (0..4) |tile| {
-            const base = palette[tile];
-            for (0..atlas_tile) |y| {
-                for (0..atlas_tile) |x| {
-                    const checker = ((x / 8) + (y / 8)) & 1;
-                    const noise: i32 = @as(i32, @intCast((x * 17 + y * 29 + tile * 7) % 9)) - 4;
-                    const shade: i32 = @as(i32, if (checker == 0) 10 else -4) + noise;
-                    const px = tile * atlas_tile + x;
-                    const offset = (y * atlas_tile * 4 + px) * 4;
-                    pixels[offset] = @intCast(std.math.clamp(@as(i32, base[0]) + shade, 0, 255));
-                    pixels[offset + 1] = @intCast(std.math.clamp(@as(i32, base[1]) + shade, 0, 255));
-                    pixels[offset + 2] = @intCast(std.math.clamp(@as(i32, base[2]) + shade, 0, 255));
-                    pixels[offset + 3] = 255;
-                }
+fn addSandboxAssets(pack: *loomis.assets.AssetPack) !void {
+    var pixels: [atlas_tile * 4 * atlas_tile * 4]u8 = undefined;
+    const palette = [4][3]u8{
+        .{ 86, 170, 96 },
+        .{ 155, 112, 76 },
+        .{ 68, 132, 190 },
+        .{ 126, 132, 148 },
+    };
+    for (0..4) |tile| {
+        const base = palette[tile];
+        for (0..atlas_tile) |y| {
+            for (0..atlas_tile) |x| {
+                const checker = ((x / 8) + (y / 8)) & 1;
+                const noise: i32 = @as(i32, @intCast((x * 17 + y * 29 + tile * 7) % 9)) - 4;
+                const shade: i32 = @as(i32, if (checker == 0) 10 else -4) + noise;
+                const px = tile * atlas_tile + x;
+                const offset = (y * atlas_tile * 4 + px) * 4;
+                pixels[offset] = @intCast(std.math.clamp(@as(i32, base[0]) + shade, 0, 255));
+                pixels[offset + 1] = @intCast(std.math.clamp(@as(i32, base[1]) + shade, 0, 255));
+                pixels[offset + 2] = @intCast(std.math.clamp(@as(i32, base[2]) + shade, 0, 255));
+                pixels[offset + 3] = 255;
             }
         }
-        return self.renderer.createTextureRgba(atlas_tile * 4, atlas_tile, &pixels);
     }
-};
+    try pack.addTexture("sandbox/tiles", atlas_tile * 4, atlas_tile, &pixels);
+    try pack.addMesh("builtin/cube", render.mesh.cube());
+    try pack.addMesh("builtin/plane", render.mesh.plane());
+    try pack.addMesh("builtin/pyramid", render.mesh.pyramid());
+}

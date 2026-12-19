@@ -37,9 +37,11 @@ table into the engine platform layer is a cleanup for the next Phase 3 slice.
   Scale is an optional separate `Scale3D` component. Shear can later follow the same pattern.
 - The browser host renders without DOM widgets; the native host uses SDL3 for windowing,
   input, and the OpenGL 3.3 context. No Vulkan context is required.
+- Runtime startup authors a cooked asset pack containing the tile atlas and cube/plane/pyramid
+  meshes, encodes/decodes it, then uploads only the decoded assets to the GPU.
 
 ## Not in this slice yet
 
-Asset import and runtime packs, audio, text/UI rendering in the engine, textured/skinned mesh
+Source-file asset import and on-disk/network pack delivery, audio, text/UI rendering in the engine, textured/skinned mesh
 materials, shadows, frustum culling, sprite/tile batching optimisation, voxel and SDF chunk
 meshing, and the dual-grid tile representation. Those arrive in subsequent Phase 3/6 slices.
