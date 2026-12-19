@@ -787,6 +787,16 @@ export fn loomis_editor_debug_status_length() u32 {
     return @intCast(runtime.debugStatus().len);
 }
 
+export fn loomis_editor_debug_profiler_pointer() u32 {
+    if (!initialized) return 0;
+    return @intCast(@intFromPtr(runtime.debugProfilerText().ptr));
+}
+
+export fn loomis_editor_debug_profiler_length() u32 {
+    if (!initialized) return 0;
+    return @intCast(runtime.debugProfilerText().len);
+}
+
 export fn loomis_editor_debug_scene_count() i32 {
     if (!initialized) return 0;
     return runtime.debugSceneCount();

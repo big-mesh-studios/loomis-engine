@@ -464,6 +464,10 @@
       withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_set_status(buffer, len));
     },
 
+    loomis_ui_set_profiler(pointer, length) {
+      withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_set_profiler(buffer, len));
+    },
+
     loomis_ui_set_layout(tool, gizmo, panel, mobilePanel, drawerOpen, mobile) {
       rml._loomis_ui_set_layout(tool, gizmo, panel, mobilePanel, drawerOpen, mobile);
     },
@@ -2938,6 +2942,10 @@
         wasm.loomis_editor_debug_status_pointer(),
         wasm.loomis_editor_debug_status_length(),
       );
+      const profilerText = readEngineStringAt(
+        wasm.loomis_editor_debug_profiler_pointer(),
+        wasm.loomis_editor_debug_profiler_length(),
+      );
       const scriptCount = wasm.loomis_editor_debug_script_count();
       const scriptInfos = [];
       for (let index = 0; index < scriptCount; index += 1) {
@@ -2963,6 +2971,7 @@
         canUndo: wasm.loomis_editor_debug_can_undo() !== 0,
         meshesDrawn: wasm.loomis_editor_debug_meshes_drawn(),
         status: statusText,
+        profiler: profilerText,
         scenes: wasm.loomis_editor_debug_scene_count(),
         activeScene: wasm.loomis_editor_debug_active_scene(),
         scripts: scriptCount,

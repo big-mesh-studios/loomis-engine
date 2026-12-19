@@ -23,6 +23,7 @@ const mesh_data = render.mesh;
 const types = render.types;
 const math = render.math;
 const ppm = loomis.assets.ppm;
+const gltf_asset = loomis.assets.gltf;
 const obj_asset = loomis.assets.obj;
 const stl_asset = loomis.assets.stl;
 const three_mf_asset = loomis.assets.three_mf;
@@ -164,6 +165,7 @@ extern fn loomis_ui_add_model_param(name: [*]const u8, name_len: c_int, kind: c_
 extern fn loomis_ui_commit_model_params() void;
 extern fn loomis_ui_set_terrain(visible: c_int, amplitude: f64, frequency: f64, base_height: f64, seed: f64, view_radius: f64, chunk_size: f64, edit_x: f64, edit_z: f64, edit_delta: f64) void;
 extern fn loomis_ui_set_tilemap(visible: c_int, dual_grid: f64, tile_size: f64, atlas_cols: f64, atlas_rows: f64) void;
+extern fn loomis_ui_set_profiler(text: [*]const u8, length: usize) void;
 extern fn loomis_ui_set_voxel(
     visible: c_int,
     shape: f64,
@@ -408,6 +410,18 @@ fn parseMeshParts(
     } else if (std.mem.endsWith(u8, path, ".stl") or std.mem.endsWith(u8, path, ".STL")) {
         const mesh = try stl_asset.parse(allocator, bytes);
         try parts.append(allocator, .{ .name = base_name, .data = mesh.data() });
+    } else if (std.mem.endsWith(u8, path, ".gltf") or std.mem.endsWith(u8, path, ".GLTF") or
+        std.mem.endsWith(u8, path, ".glb") or std.mem.endsWith(u8, path, ".GLB"))
+    {
+        const model_gltf = try gltf_asset.parse(allocator, bytes);
+        if (model_gltf.parts.len == 1) {
+            try parts.append(allocator, .{ .name = base_name, .data = model_gltf.parts[0].data() });
+        } else {
+            for (model_gltf.parts) |part| {
+                const part_name = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ base_name, part.name });
+                try parts.append(allocator, .{ .name = part_name, .data = part.data() });
+            }
+        }
     } else {
         const mesh = try obj_asset.parse(allocator, bytes);
         try parts.append(allocator, .{ .name = base_name, .data = mesh.data() });
@@ -628,6 +642,12 @@ pub const Runtime = struct {
     width: i32 = 1100,
     height: i32 = 700,
     dp_ratio: f32 = 1.0,
+    profile_text: [384]u8 = undefined,
+    profile_len: usize = 0,
+    profile_frame_ms: f32 = 0,
+    profile_avg_ms: f32 = 0,
+    profile_peak_ms: f32 = 0,
+    profile_frames: u64 = 0,
     initialized: bool = false,
     redraw_requested: bool = true,
     ui_model_dirty: bool = true,
@@ -1472,6 +1492,7 @@ pub const Runtime = struct {
 
     pub fn frame(self: *Runtime, dt: f32) bool {
         if (!self.initialized) return false;
+        const frame_start_ns: i96 = if (self.process_io orelse self.io) |io| std.Io.Clock.awake.now(io).nanoseconds else 0;
         const clamped_dt = std.math.clamp(dt, 0.0, 0.05);
         self.processUiCommands();
         if (self.state.playing) self.scripts.frame(clamped_dt);
@@ -1487,10 +1508,54 @@ pub const Runtime = struct {
             self.ui_model_dirty = false;
         }
         self.renderViewport();
+        self.updateProfiler(frame_start_ns, clamped_dt);
         loomis_ui_invalidate();
         _ = loomis_ui_frame();
         self.redraw_requested = false;
         return self.state.playing;
+    }
+
+    fn updateProfiler(self: *Runtime, frame_start_ns: i96, dt: f32) void {
+        var frame_ms: f32 = 0;
+        if (self.process_io orelse self.io) |io| {
+            const elapsed = std.Io.Clock.awake.now(io).nanoseconds - frame_start_ns;
+            frame_ms = @floatCast(@as(f64, @floatFromInt(elapsed)) / 1_000_000.0);
+        } else if (dt > 0) {
+            frame_ms = dt * 1000.0;
+        }
+        self.profile_frames += 1;
+        self.profile_frame_ms = frame_ms;
+        if (self.profile_frames == 1) {
+            self.profile_avg_ms = frame_ms;
+            self.profile_peak_ms = frame_ms;
+        } else {
+            self.profile_avg_ms = self.profile_avg_ms * 0.9 + frame_ms * 0.1;
+            self.profile_peak_ms = @max(self.profile_peak_ms, frame_ms);
+        }
+        const stats = self.scene_renderer.stats;
+        const text = std.fmt.bufPrint(&self.profile_text, "frame {d:.1}ms avg {d:.1} peak {d:.1} | draws {d} meshes {d}/{d} tiles {d} | terrain {d}/{d} tris {d} builds {d} | sdf {d}/{d} tris {d} builds {d} | voxel {d}/{d} tris {d} builds {d}", .{
+            self.profile_frame_ms,
+            self.profile_avg_ms,
+            self.profile_peak_ms,
+            stats.draw_calls,
+            stats.meshes_drawn,
+            stats.meshes_culled,
+            stats.tiles_drawn,
+            stats.terrain_chunks_drawn,
+            stats.terrain_chunks_resident,
+            stats.terrain_triangles,
+            @min(self.scene_renderer.terrain.stats.mesh_builds, std.math.maxInt(u64)),
+            stats.sdf_chunks_drawn,
+            stats.sdf_chunks_resident,
+            stats.sdf_triangles,
+            @min(self.scene_renderer.sdf.stats.mesh_builds, std.math.maxInt(u64)),
+            stats.voxel_chunks_drawn,
+            stats.voxel_chunks_resident,
+            stats.voxel_triangles,
+            @min(self.scene_renderer.voxel.stats.mesh_builds, std.math.maxInt(u64)),
+        }) catch self.profile_text[0..];
+        self.profile_len = text.len;
+        loomis_ui_set_profiler(text.ptr, text.len);
     }
 
     fn processUiCommands(self: *Runtime) void {
@@ -4185,6 +4250,10 @@ pub const Runtime = struct {
 
     pub fn debugTilesDrawn(self: *const Runtime) i32 {
         return @intCast(self.scene_renderer.stats.tiles_drawn);
+    }
+
+    pub fn debugProfilerText(self: *const Runtime) []const u8 {
+        return self.profile_text[0..self.profile_len];
     }
 
     pub fn debugSwitchScene(self: *Runtime, index: i32) void {

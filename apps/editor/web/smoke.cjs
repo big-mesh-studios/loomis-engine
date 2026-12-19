@@ -92,8 +92,9 @@ class Cdp {
       awaitPromise: true,
     });
     if (result.exceptionDetails) {
+      const detail = result.exceptionDetails.exception && result.exceptionDetails.exception.description;
       throw new Error(
-        `evaluate failed: ${result.exceptionDetails.text || JSON.stringify(result.exceptionDetails)}`,
+        `evaluate failed: ${detail || result.exceptionDetails.text || JSON.stringify(result.exceptionDetails)}`,
       );
     }
     return result.result.value;
@@ -1472,6 +1473,8 @@ async function connectPage(wsUrl) {
       })})`,
     );
 
+    current = await state();
+    check(current && current.profiler.includes("draws") && current.profiler.includes("frame"), `profiler overlay reports frame and draw stats (${current ? current.profiler : "null"})`);
     await clickId("btn-add-tilemap");
     let tilemapAdded = false;
     {

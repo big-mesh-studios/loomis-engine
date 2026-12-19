@@ -726,6 +726,11 @@ body.mobile .bar { margin-bottom: 16dp; }
               <button id="btn-reset-layout">Reset Panels</button>
             </div>
           </div>
+          <div class="bar">
+            <span class="bar-label">PROFILER</span>
+            <div id="profiler-stats" class="log-line">Profiler idle</div>
+            <div class="muted">CPU frame time plus draw calls, mesh culling, and chunk job/build counts for the active preview/play world.</div>
+          </div>
           <div class="hint">Drag the colored gizmo handles to move, rotate, or scale the selected node. Right-drag the viewport to orbit, middle-drag to pan, wheel to zoom. Scene edits are command-driven and undoable.</div>
         </div>
 
@@ -1357,6 +1362,7 @@ struct UiState {
 };
 
 UiState g_ui;
+std::string g_profiler_text = "Profiler idle";
 
 void LoomisSystemInterface::SetClipboardText(const Rml::String& text) {
     clipboard = text;
@@ -2879,6 +2885,11 @@ void loomis_ui_set_tilemap(int visible, double dual_grid, double tile_size, doub
     g_ui.tilemap_tile_size = tile_size;
     g_ui.tilemap_atlas_cols = atlas_cols;
     g_ui.tilemap_atlas_rows = atlas_rows;
+}
+
+void loomis_ui_set_profiler(const char* text, int length) {
+    g_profiler_text.assign(text ? text : "", text ? static_cast<size_t>(length) : 0);
+    if (Rml::Element* element = byId("profiler-stats")) element->SetInnerRML(escapeRml(g_profiler_text));
 }
 
 void loomis_ui_set_selection(

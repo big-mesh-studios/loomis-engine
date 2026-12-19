@@ -54,6 +54,11 @@ facade on both native and browser targets.
   inspector fields. Run `loomis_editor_native --benchmark [project]` to print settle, average,
   p95, and max frame timings against native load/frame budgets (build with `-Doptimize=ReleaseFast`
   for the release budgets).
+- **glTF/GLB import + profiler**: manifest mesh entries accept self-contained `.gltf`/`.glb`
+  files (embedded base64 or GLB binary buffers, node transforms, materials, multi-part meshes)
+  alongside OBJ/STL/3MF; `apps/editor/project_world/scenes/gltf.scene` demonstrates the imported
+  pyramid mesh. Tools → Profiler reports CPU frame average/peak, draw calls, mesh culling, tiles,
+  and terrain/SDF/voxel chunk/triangle/build counts each frame.
 - **Retained RmlUi chrome** (`src/editor_ui.cpp`): scene graph, definition list, inspector,
   tools/gizmo/camera controls, reference panel, multi-scene File panel (open scene, new scene,
   save, save all), Scripts panel, and the viewport-first mobile Menu drawer. Widgets only queue

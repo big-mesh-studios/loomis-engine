@@ -52,6 +52,7 @@ pub const project = struct {
 };
 pub const assets = struct {
     pub const AssetPack = @import("assets/pack.zig").AssetPack;
+    pub const gltf = @import("assets/gltf.zig");
     pub const obj = @import("assets/obj.zig");
     pub const ppm = @import("assets/ppm.zig");
     pub const stl = @import("assets/stl.zig");
@@ -101,6 +102,7 @@ test {
     _ = @import("scripting/events.zig");
     _ = @import("scripting/typings.zig");
     _ = @import("assets/pack.zig");
+    _ = @import("assets/gltf.zig");
     _ = @import("assets/obj.zig");
     _ = @import("assets/ppm.zig");
     _ = @import("assets/stl.zig");

@@ -310,6 +310,15 @@ fn runBenchmark(runtime: *runtime_mod.Runtime, io: std.Io) !void {
         }
     }
 
+    if (runtime.debugSceneCount() > 2) {
+        runtime.debugSwitchScene(2);
+        _ = runtime.frame(0);
+        _ = runtime.frame(0);
+        const meshes = runtime.debugMeshesDrawn();
+        try smokeExpect(meshes > 0, "bench: glTF scene renders imported mesh");
+        std.debug.print("BENCH native gltf_scene meshes_drawn={d}\n", .{meshes});
+    }
+
     const total_ms = benchElapsedMs(overall_start, benchNowNs(io));
     std.debug.print("BENCH native total_ms={d:.1}\n", .{total_ms});
 }
@@ -815,6 +824,8 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
     try smokeExpect(!runtime.debugVoxelBusy(), "smoke: voxel rebuild settles");
     try smokeExpect(runtime.debugVoxelMeshBuilds() > voxel_builds_before, "smoke: voxel parameter edit rebuilds resident chunks");
     try smokeExpect(runtime.debugVoxelChunksDrawn() > 0, "smoke: rebuilt voxel still renders");
+
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugProfilerText(), "draws") != null, "smoke: profiler overlay reports frame and draw stats");
 
     // Tilemap creation + dual-grid inspector workflow.
     try smokeClickId(runtime, "btn-add-tilemap");

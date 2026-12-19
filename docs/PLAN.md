@@ -737,6 +737,21 @@ modern native GPU backend, stronger lighting/materials, collision and character 
 basic animation, profiling tools, and migration/versioning rules. Mesh auto-slicing can be
 added here once mesh rendering workloads justify it.
 
+Phase 7 progress (2026-12-19): asset import foundation and profiling tooling first slice.
+Added `src/assets/gltf.zig` glTF 2.0/GLB importer: embedded base64 or GLB binary buffers,
+position/normal/uv/color/index accessors (float and normalized integer components), indexed or
+non-indexed triangle primitives, node TRS/matrix scene traversal with position/normal transforms,
+material baseColorFactor, and multiple mesh/node parts. External `.bin` URIs and non-triangle
+primitive modes are rejected with explicit errors. The editor mesh pipeline now accepts
+`.gltf`/`.GLTF` and `.glb`/`.GLB` alongside OBJ/STL/3MF (including hot reload), and
+`apps/editor/project_world` includes `assets/gltf_pyramid.gltf` plus `scenes/gltf.scene`
+(verified by the native benchmark rendering the imported mesh). Added a Profiler readout in the
+Tools panel fed by a new `loomis_ui_set_profiler` facade: CPU frame time average/peak, draw calls,
+drawn/culled meshes, tile count, and terrain/SDF/voxel chunk/triangle/build counters, exposed in
+native/browser smoke checks and browser state. Remaining Phase 7 work: PNG/audio/font cooking,
+cooked pack project integration and incremental cache, stronger lighting/materials, collision
+queries, animation, modern native backend, and migration rules.
+
 **Gate:** projects cook and package reproducibly; a modern native backend and WebGL2 web
 target run the same content; compatibility tests cover released file formats.
 
