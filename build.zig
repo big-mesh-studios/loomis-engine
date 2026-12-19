@@ -123,7 +123,8 @@ pub fn build(b: *std.Build) void {
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/web/index.html"), .prefix, "sandbox-web/index.html").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("platform/web/host.js"), .prefix, "sandbox-web/host.js").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(cooked_pack, .prefix, "sandbox-web/sandbox.pack").step);
-    sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/project/scripts/player.luau"), .prefix, "sandbox-web/player.luau").step);
+    sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/project/scripts/player.luau"), .prefix, "sandbox-web/scripts/player.luau").step);
+    sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/project/scripts/bobber.luau"), .prefix, "sandbox-web/scripts/bobber.luau").step);
 
     // Optional browser Luau VM module (Emscripten). Without the options the host uses its
     // no-op stub and the shared runtime falls back to built-in player/camera systems.

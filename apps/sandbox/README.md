@@ -28,9 +28,14 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
   `on_start(entity)`, `on_frame(dt)` (once per script context per frame), `update(entity, dt)`
   (per script entity), and `on_destroy(entity)`. The HUD shows `/ LUAU` when script contexts are
   active.
-- Native hot reload polls `scripts/player.luau` and replaces the named `player` context only when
-  the new source compiles. Browser builds without the optional Luau VM module still fall back to
-  built-in player/camera systems.
+- Hot reload: native builds poll `scripts/player.luau`; browser builds poll
+  `scripts/<name>.luau` for every packed script (relative to the page, or override the folder
+  with `?scriptBase=...`; add `?hot=0` to disable). The browser host polls with `no-store` every
+  500 ms and quietly disables watching if the script files are unavailable. Successful reloads
+  replace only the named VM context, keep existing entities/components, and re-run `on_start`
+  for entities using that script while preserving their handles. Failed compiles log the error
+  and keep the previous context running until the file changes to valid source. Browser builds
+  without the optional Luau VM module still fall back to built-in player/camera systems.
 - The direct Luau API now includes `loomis.find(name)`, `get/set_position2d`, `get/set_position3d`,
   and `play_sound(0, volume, loop)` over named entities (`player`, `camera_2d`, `camera_3d`,
   `gem_0..2`, `ground`, `object_0..3`), generic reflected scalar fields via
@@ -83,11 +88,16 @@ zig build sandbox-cook
 
 # Browser (with Luau VM; omit the optional flags to build the built-in-system fallback).
 # The wasm Luau static libraries must be compiled with -fexceptions so errors/pcall work.
+# This also installs project scripts under zig-out/sandbox-web/scripts/ for hot reload.
 zig build sandbox-web -Demxx=$HOME/emsdk/upstream/emscripten/em++ \
   -Dluau-prefix=$HOME/.local/share/luau/0.751 \
   -Dluau-wasm-lib=$HOME/.local/share/luau/0.751-wasm/lib
 python3 -m http.server 8767 --bind 127.0.0.1 --directory zig-out/sandbox-web
 # open http://127.0.0.1:8767/index.html and press 1 / 2
+# Edit zig-out/sandbox-web/scripts/player.luau to see browser hot reload.
+# Or serve the repo root and point at the authored scripts:
+#   python3 -m http.server 8767 --bind 127.0.0.1
+#   open http://127.0.0.1:8767/zig-out/sandbox-web/index.html?scriptBase=../../apps/sandbox/project/scripts/
 
 # Native (default pack path: zig-out/sandbox-project/sandbox.pack)
 zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3 -Dluau-prefix=$HOME/.local/share/luau/0.751

@@ -161,6 +161,24 @@ export fn loomis_script_is_alive(entity: f64) u32 {
     return @intFromBool(runtime.scriptIsAlive(entity));
 }
 
+export fn loomis_script_count() u32 {
+    return runtime.scriptCount();
+}
+
+export fn loomis_script_name_pointer(index: u32) u32 {
+    const name = runtime.scriptName(index) orelse return 0;
+    return @intCast(@intFromPtr(name.ptr));
+}
+
+export fn loomis_script_name_length(index: u32) u32 {
+    const name = runtime.scriptName(index) orelse return 0;
+    return @intCast(name.len);
+}
+
+export fn loomis_reload_script(name: [*]const u8, name_length: usize, source: [*]const u8, source_length: usize) u32 {
+    return @intFromBool(runtime.reloadScript(name[0..name_length], source[0..source_length]));
+}
+
 export fn loomis_script_despawn(entity: f64) u32 {
     return @intFromBool(runtime.scriptDespawn(entity));
 }

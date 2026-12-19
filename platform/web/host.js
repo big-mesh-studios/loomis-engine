@@ -801,6 +801,101 @@
     requestAnimationFrame(frame);
   }
 
+  function wasmScriptNames() {
+    if (!wasm) return [];
+    const count = wasm.loomis_script_count();
+    const names = [];
+    for (let index = 0; index < count; index += 1) {
+      const pointer = wasm.loomis_script_name_pointer(index);
+      const length = wasm.loomis_script_name_length(index);
+      if (!pointer || !length) continue;
+      names.push(decoder.decode(new Uint8Array(memory.buffer, pointer, length)));
+    }
+    return names;
+  }
+
+  function reloadWasmScript(name, source) {
+    if (!wasm) return false;
+    const nameBytes = encoder.encode(name);
+    const sourceBytes = encoder.encode(source);
+    const nameSize = Math.max(nameBytes.length, 1);
+    const sourceSize = Math.max(sourceBytes.length, 1);
+    const namePointer = wasm.loomis_alloc(nameSize);
+    const sourcePointer = wasm.loomis_alloc(sourceSize);
+    if (!namePointer || !sourcePointer) {
+      if (namePointer) wasm.loomis_free(namePointer, nameSize);
+      if (sourcePointer) wasm.loomis_free(sourcePointer, sourceSize);
+      return false;
+    }
+    if (nameBytes.length > 0) new Uint8Array(memory.buffer, namePointer, nameBytes.length).set(nameBytes);
+    if (sourceBytes.length > 0) new Uint8Array(memory.buffer, sourcePointer, sourceBytes.length).set(sourceBytes);
+    const result = wasm.loomis_reload_script(
+      namePointer,
+      nameBytes.length,
+      sourcePointer,
+      sourceBytes.length,
+    );
+    wasm.loomis_free(namePointer, nameSize);
+    wasm.loomis_free(sourcePointer, sourceSize);
+    return result !== 0;
+  }
+
+  async function startScriptHotReload() {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("hot") === "0") return;
+    const baseParameter = params.get("scriptBase") || "./scripts/";
+    const baseUrl = new URL(
+      baseParameter.endsWith("/") ? baseParameter : `${baseParameter}/`,
+      window.location.href,
+    );
+    const scriptUrl = (name) => {
+      const encodedName = name.split("/").map(encodeURIComponent).join("/");
+      const url = new URL(`${encodedName}.luau`, baseUrl);
+      url.searchParams.set("t", String(Date.now()));
+      return url;
+    };
+    const fetchSource = async (name) => {
+      try {
+        const response = await fetch(scriptUrl(name), { cache: "no-store" });
+        if (!response.ok) return null;
+        return await response.text();
+      } catch {
+        return null;
+      }
+    };
+
+    const watched = new Map();
+    for (const name of wasmScriptNames()) {
+      const source = await fetchSource(name);
+      if (source !== null) watched.set(name, source);
+    }
+    if (watched.size === 0) return;
+
+    let polling = false;
+    const poll = async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        for (const [name, previousSource] of watched) {
+          const source = await fetchSource(name);
+          if (source === null || source.length === 0 || source === previousSource) continue;
+          if (reloadWasmScript(name, source)) {
+            watched.set(name, source);
+            console.info(`[loomis] hot reloaded scripts/${name}.luau`);
+          } else {
+            // Keep the previous VM running and only retry after the file changes again.
+            watched.set(name, source);
+            console.warn(`[loomis] scripts/${name}.luau reload failed; keeping previous context`);
+          }
+        }
+      } finally {
+        polling = false;
+      }
+      setTimeout(poll, 500);
+    };
+    setTimeout(poll, 500);
+  }
+
   async function start() {
     resize();
     gl = canvas.getContext("webgl2", {
@@ -841,6 +936,7 @@
       wasm.loomis_init_with_pack(canvas.width, canvas.height, packPointer, packBytes.length);
       wasm.loomis_free(packPointer, packBytes.length);
       canvas.focus();
+      startScriptHotReload();
       requestAnimationFrame(frame);
     } catch (error) {
       fatal(error instanceof Error ? error.stack || error.message : String(error));

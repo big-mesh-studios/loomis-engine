@@ -32,8 +32,9 @@ zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3 -Dluau-prefix=$HOME/.local/
 The native hosts additionally need SDL3 3.4.x and an OpenGL 3.3 driver. No Vulkan context is
 required. The browser Luau static libraries must be compiled with `-fexceptions` (and the bridge
 is compiled with the same flag) so Luau runtime errors and `pcall` are catchable in wasm; see
-`spikes/luau/build_wasm.sh`. See [`apps/sandbox/README.md`](apps/sandbox/README.md) for controls
-and scope.
+`spikes/luau/build_wasm.sh`. Both sandbox hosts support script hot reload (the browser polls
+the project's served `scripts/<name>.luau` files and keeps the previous VM on compile errors).
+See [`apps/sandbox/README.md`](apps/sandbox/README.md) for controls, hot-reload URLs, and scope.
 
 See [`spikes/platform/README.md`](spikes/platform/README.md) for running both hosts and the
 optional browser interaction smoke test.

@@ -1104,7 +1104,8 @@ pub const Runtime = struct {
         }
     }
 
-    /// Replace a named script's context only when the new source compiles.
+    /// Replace a named script's context only when the new source compiles. Entities using the
+    /// script keep their handles/components and get `on_start` again on the fresh context.
     pub fn reloadScript(self: *Runtime, name: []const u8, source: []const u8) bool {
         if (source.len == 0) return false;
         const index = self.scriptSlotIndex(name) orelse return false;
@@ -1114,7 +1115,32 @@ pub const Runtime = struct {
         luau.setBudget(new_context, self.script_check_budget, self.script_time_budget_seconds);
         luau.destroy(self.scripts[index].context);
         self.scripts[index].context = new_context;
+
+        const script_id: u32 = @intCast(index + 1);
+        var attached: [256]Entity = undefined;
+        var attached_count: usize = 0;
+        if (self.world.query(.{ScriptComponent}, .{})) |query_value| {
+            var query = query_value;
+            while (query.next()) |item| {
+                if (item.values[0].script_id == script_id and attached_count < attached.len) {
+                    attached[attached_count] = item.entity;
+                    attached_count += 1;
+                }
+            }
+        } else |_| {}
+        for (attached[0..attached_count]) |entity| {
+            _ = luau.start(new_context, entity.toBits());
+        }
         return true;
+    }
+
+    pub fn scriptCount(self: *const Runtime) u32 {
+        return @intCast(self.script_count);
+    }
+
+    pub fn scriptName(self: *const Runtime, index: u32) ?[]const u8 {
+        if (index >= self.script_count) return null;
+        return std.mem.sliceTo(&self.scripts[index].name, 0);
     }
 
     /// Configure per-entry runaway-loop guards for all project scripts (and future reloads).

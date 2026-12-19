@@ -461,8 +461,12 @@ so runtime errors are catchable instead of escaping the wasm VM. Each top-level 
 optional runaway-loop safeguards (default 100,000 VM safepoints and 100 ms wall time, configurable
 through the host runtime; zero disables either) that raise catchable errors and reset on the next
 entry. Lifecycle, coroutine, and event-handler failures report bounded tracebacks using the
-actual script asset name while the runtime continues running. Still open: memory budgets,
-browser file-watch hot reload, and richer script-component state per entity.
+actual script asset name while the runtime continues running. Native and browser hot reload
+replace only the named script context when new source compiles, preserve entity identity and
+components, and re-run `on_start` for attached entities; the browser host polls each packed
+script file (`scripts/<name>.luau`, optionally redirected with `?scriptBase=` and disabled with
+`?hot=0`) and keeps the previous context on compile failure. Still open: memory budgets and
+richer script-component state per entity.
 
 Scripting API direction: the general Luau ECS API is the foundation; sandbox-oriented helpers
 such as `move_player`/`orbit_camera` are thin conveniences over it. Named entity lookup, transform
