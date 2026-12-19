@@ -118,9 +118,9 @@ and script + texture hot reload on both targets.
 Remaining polish deferred to a later phase: DPR/IME/clipboard handling, virtualized/drop-target
 docking beyond the current fixed desktop panels + mobile drawer, browser project
 save/download/upload persistence beyond the in-memory session, native `xdg-open` integration
-tests with an actual IDE, and nested/advanced `.lmdef` generator features. Planned platform
-follow-ups: a native Android editor target (GLES3 RHI + SDL3 Android packaging + touch/DPR/IME)
-a GitHub Actions workflow that publishes the browser editor to GitHub Pages on pushes to
-main, and folder-backed browser projects using the File System Access API (directory picker,
+tests with an actual IDE, and nested/advanced `.lmdef` generator features. Planned web/platform
+follow-ups: folder-backed browser projects using the File System Access API (directory picker,
 writes through directory handles, and handle polling for hot reload, with fallback when the API
-is unavailable).
+is unavailable) and a GitHub Actions workflow that publishes the browser editor to GitHub Pages
+on pushes to main. A native Android editor target (GLES3 RHI + SDL3 Android packaging +
+touch/DPR/IME) is parked behind the web workflow and world-geometry work.
