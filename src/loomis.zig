@@ -27,6 +27,8 @@ pub const history = @import("history.zig");
 pub const edits = @import("edits.zig");
 pub const assets = struct {
     pub const AssetPack = @import("assets/pack.zig").AssetPack;
+    pub const obj = @import("assets/obj.zig");
+    pub const ppm = @import("assets/ppm.zig");
 };
 pub const render = struct {
     pub const math = @import("render/math.zig");
@@ -53,6 +55,8 @@ test {
     _ = @import("history.zig");
     _ = @import("edits.zig");
     _ = @import("assets/pack.zig");
+    _ = @import("assets/obj.zig");
+    _ = @import("assets/ppm.zig");
     _ = @import("render/math.zig");
     _ = @import("render/rhi.zig");
     _ = @import("render/components.zig");

@@ -42,6 +42,6 @@ table into the engine platform layer is a cleanup for the next Phase 3 slice.
 
 ## Not in this slice yet
 
-Source-file asset import and on-disk/network pack delivery, audio, text/UI rendering in the engine, textured/skinned mesh
+On-disk/network pack delivery into the sandbox (the source cooker builds packs; the sandbox still authors and decodes its pack in memory), audio, text/UI rendering in the engine, textured/skinned mesh
 materials, shadows, frustum culling, sprite/tile batching optimisation, voxel and SDF chunk
 meshing, and the dual-grid tile representation. Those arrive in subsequent Phase 3/6 slices.

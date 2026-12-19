@@ -52,6 +52,20 @@ pub fn build(b: *std.Build) void {
     web_step.dependOn(&b.addInstallFileWithDir(b.path("spikes/platform/web/index.html"), .prefix, "web/index.html").step);
     web_step.dependOn(&b.addInstallFileWithDir(b.path("spikes/platform/web/host.js"), .prefix, "web/host.js").step);
 
+    // Source asset cooker: native CLI that imports OBJ/PPM files into a runtime pack.
+    const assetc_module = b.createModule(.{
+        .root_source_file = b.path("tools/assetc.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    assetc_module.addImport("loomis", loomis);
+    const assetc_exe = b.addExecutable(.{
+        .name = "loomis-assetc",
+        .root_module = assetc_module,
+    });
+    const assetc_step = b.step("assetc", "Build the Loomis source asset cooker");
+    assetc_step.dependOn(&b.addInstallArtifact(assetc_exe, .{}).step);
+
     // Phase 3 sandbox: the engine world runs in wasm, with the host supplying WebGL2.
     const engine_web = b.createModule(.{
         .root_source_file = b.path("src/loomis.zig"),
