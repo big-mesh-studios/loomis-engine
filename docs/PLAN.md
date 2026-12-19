@@ -292,9 +292,11 @@ measured answers.
 Math, IDs, component registry/reflection, ECS storage, commands, schedules, change ticks,
 events, hierarchy, serialization/versioning, snapshotting, and undoable document commands.
 
-Progress: IDs, ECS storage, commands, resources, schedules, change ticks, and event channels
-are implemented and tested. Still open: hierarchy, field-level reflection, serialization,
-snapshotting, undo commands, and the iteration benchmark.
+Progress: IDs, ECS storage, commands, resources, schedules, change ticks, event channels,
+field reflection, hierarchy (including recursive despawn and command support), deterministic
+component/hierarchy snapshots, and semantic model-edit undo/redo are implemented and tested.
+Still open: resource capture in snapshots, a save/load document format, replay equivalence
+tests, and the iteration benchmark baseline.
 
 **Gate:** deterministic replay, snapshot round trips, and changed-component queries pass;
 ECS iteration has a benchmark baseline.
@@ -305,11 +307,12 @@ Model definitions, instances, stable addresses, parameter evaluation, override r
 orphan diagnostics, added children, bake, incremental output-to-ECS reconciliation, and
 the sparse-edit contract. Build a diagnostic harness rather than the full editor.
 
-Progress: first slice in `src/model.zig` and `src/scene.zig`: typed scalar parameters, generated
-trees, semantic paths, absolute overrides, removal, orphan diagnostics, resolved node IDs, and
-change-aware ECS reconciliation. Still open: nested instances, added children, partial
-component overrides, incremental caching, domain edit layers, persistence/undo, and the
-shed/landscape demonstration harness.
+Progress: `src/model.zig`, `src/scene.zig`, and `src/history.zig` now cover typed scalar
+parameters, generated trees, semantic paths, absolute overrides, removal, orphan diagnostics,
+nested model instances, authored added children, resolved node IDs, change-aware ECS
+reconciliation, and undo/redo of parameter and override edits. Still open: partial
+component/field overrides through ECS reflection, incremental caching, domain edit layers,
+document persistence, and the shed/landscape demonstration harness.
 
 **Gate:** changing shed width or roof pitch preserves a customized door and nested instance;
 a terrain noise change preserves a carved tunnel and flattened pad; nested instances,
@@ -322,6 +325,10 @@ RHI and initial GL/WebGL2 backend, 2D sprite/tile renderer, basic 3D mesh render
 and layers, input, minimal audio, asset loading, cooked runtime packs, and Luau-free sample
 logic.
 
+Progress: only the Phase 0 platform spike exists (shared canvas UI over WebGL2 and SDL3 +
+OpenGL). The engine RHI, world/runtime loop, 2D/3D renderers, cameras/layers, assets, and sample
+worlds have not been started yet.
+
 **Gate:** a small tile game and walkable 3D scene run on desktop and in the browser, with 2D
 and 3D cameras coexisting and selectable.
 
@@ -330,6 +337,10 @@ and 3D cameras coexisting and selectable.
 Direct typed bindings, world mutation at defined schedule points, generated bindings,
 coroutine scheduling, optional runaway-loop guards, errors, hot reload, and browser/native
 parity.
+
+Progress: direct numeric bindings and host-resumed coroutines are proven natively and in a
+wasm browser probe (`spikes/luau/`). A persistent engine script context, component API,
+scheduling integration, hot reload, and guard instrumentation are not started.
 
 **Gate:** sample game logic runs in Luau through the direct bindings without JSON; accidental
 runaway loops can be interrupted; fixed-step results repeat and match across targets for the

@@ -36,14 +36,17 @@ On this machine the pinned toolchain was installed outside the repository at
 
 - `src/core/id.zig` — persistent 128-bit IDs, hex encoding, namespaced derivation.
 - `src/ecs/entity.zig` — runtime entity handles with generations.
-- `src/ecs/component.zig` — component IDs, schema metadata, and the plain-data rule.
+- `src/ecs/component.zig` — component IDs, field reflection metadata, typed values, and the plain-data rule.
 - `src/ecs/resource.zig` — world-level plain-data singletons with change timestamps.
-- `src/ecs/world.zig` — sparse-set storage, change ticks, queries, lifecycle, and resources.
-- `src/ecs/commands.zig` — deferred spawn/despawn/set/remove over reserved entities.
+- `src/ecs/world.zig` — sparse-set storage, change ticks, queries, lifecycle, hierarchy, and reflected field access.
+- `src/ecs/hierarchy.zig` — parent/child relations, reparenting, cycle checks, and despawn cleanup.
+- `src/ecs/commands.zig` — deferred spawn/despawn/set/remove and hierarchy operations over reserved entities.
 - `src/ecs/schedule.zig` — deterministic, explicitly ordered system execution.
 - `src/ecs/events.zig` — double-buffered typed event channels.
-- `src/model.zig` — parametric document, typed parameters, stable paths, override replay, and resolved scenes.
+- `src/ecs/snapshot.zig` — deterministic binary snapshots of slots, components, hierarchy, and tick.
+- `src/model.zig` — parametric documents, stable paths, override replay, nested instances, and added children.
 - `src/scene.zig` — reconciliation of resolved nodes into ECS entities with change-aware writes.
+- `src/history.zig` — undo/redo over semantic parameter and override edits.
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.
 - `spikes/luau/` — Phase 0 Luau direct-binding coroutine probe, natively and in wasm/browser.
