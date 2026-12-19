@@ -18,6 +18,7 @@ pub const ecs = struct {
     pub const AddOptions = @import("ecs/schedule.zig").AddOptions;
 };
 pub const Id = @import("core/id.zig").Id;
+pub const model = @import("model.zig");
 
 test {
     _ = @import("core/id.zig");
@@ -27,4 +28,5 @@ test {
     _ = @import("ecs/world.zig");
     _ = @import("ecs/commands.zig");
     _ = @import("ecs/schedule.zig");
+    _ = @import("model.zig");
 }

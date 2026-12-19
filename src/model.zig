@@ -1,0 +1,680 @@
+//! Parametric model documents and expansion.
+//!
+//! The document is authored state. Expanding an instance calls its generator with parameter
+//! values and then replays stored overrides over the generated tree. Overrides target stable
+//! semantic paths and are retained when their target disappears, so a later parameter change
+//! that brings the target back also brings the user's customization back.
+//!
+//! This first slice handles generated nodes, typed scalar parameters, absolute field
+//! overrides, removal, visibility, and orphan diagnostics. Nested instances, added children,
+//! partial component reflection, and reconciliation into ECS build on this contract.
+
+const std = @import("std");
+const Id = @import("core/id.zig").Id;
+
+const Allocator = std.mem.Allocator;
+
+pub const ParamValue = union(enum) {
+    float: f64,
+    int: i64,
+    boolean: bool,
+
+    pub fn asFloat(self: ParamValue) f64 {
+        return switch (self) {
+            .float => |value| value,
+            .int => |value| @floatFromInt(value),
+            .boolean => |value| if (value) 1.0 else 0.0,
+        };
+    }
+
+    pub fn eql(self: ParamValue, other: ParamValue) bool {
+        return switch (self) {
+            .float => |value| other == .float and other.float == value,
+            .int => |value| other == .int and other.int == value,
+            .boolean => |value| other == .boolean and other.boolean == value,
+        };
+    }
+};
+
+pub const ParamKind = enum {
+    float,
+    int,
+    boolean,
+};
+
+pub const ParamSpec = struct {
+    name: []const u8,
+    kind: ParamKind,
+    default: ParamValue,
+};
+
+pub const ParamAssignment = struct {
+    name: []const u8,
+    value: ParamValue,
+};
+
+pub const Params = struct {
+    specs: []const ParamSpec,
+    values: []const ParamValue,
+
+    pub fn get(self: Params, name: []const u8) ?ParamValue {
+        for (self.specs, 0..) |spec, index| {
+            if (std.mem.eql(u8, spec.name, name)) return self.values[index];
+        }
+        return null;
+    }
+
+    pub fn float(self: Params, name: []const u8) f64 {
+        return (self.get(name) orelse return 0.0).asFloat();
+    }
+
+    pub fn int(self: Params, name: []const u8) i64 {
+        const value = self.get(name) orelse return 0;
+        return switch (value) {
+            .int => |number| number,
+            .float => |number| @intFromFloat(number),
+            .boolean => |flag| if (flag) 1 else 0,
+        };
+    }
+
+    pub fn boolean(self: Params, name: []const u8) bool {
+        const value = self.get(name) orelse return false;
+        return switch (value) {
+            .boolean => |flag| flag,
+            .int => |number| number != 0,
+            .float => |number| number != 0,
+        };
+    }
+};
+
+pub const Transform = struct {
+    position: [3]f32 = .{ 0, 0, 0 },
+    rotation_degrees: [3]f32 = .{ 0, 0, 0 },
+    scale: [3]f32 = .{ 1, 1, 1 },
+
+    pub fn eql(self: Transform, other: Transform) bool {
+        return std.mem.eql(f32, &self.position, &other.position) and
+            std.mem.eql(f32, &self.rotation_degrees, &other.rotation_degrees) and
+            std.mem.eql(f32, &self.scale, &other.scale);
+    }
+};
+
+/// A node returned by a generator. `key` is a semantic segment ("door", "walls/front" is
+/// represented as nested keys "walls" then "front"), never an array position. The root node
+/// uses an empty key.
+pub const GeneratedNode = struct {
+    key: []const u8,
+    local: Transform = .{},
+    material: []const u8 = "default",
+    visible: bool = true,
+    children: []const GeneratedNode = &.{},
+};
+
+pub const GenerateFn = *const fn (Allocator, Params) anyerror!GeneratedNode;
+
+pub const Definition = struct {
+    name: []const u8,
+    specs: []const ParamSpec,
+    generate: GenerateFn,
+};
+
+pub fn findDefinition(definitions: []const Definition, name: []const u8) ?*const Definition {
+    for (definitions) |*definition| {
+        if (std.mem.eql(u8, definition.name, name)) return definition;
+    }
+    return null;
+}
+
+/// Absolute overrides for one stable node path. Missing fields keep their generated values.
+/// `removed` suppresses the node and its descendants; the override stays stored.
+pub const NodeOverride = struct {
+    local: ?Transform = null,
+    material: ?[]const u8 = null,
+    visible: ?bool = null,
+    removed: bool = false,
+};
+
+const Instance = struct {
+    id: Id,
+    definition_name: []const u8,
+    values: []ParamValue,
+    overrides: std.StringHashMapUnmanaged(NodeOverride) = .empty,
+};
+
+pub const DocumentError = error{
+    OutOfMemory,
+    InstanceAlreadyExists,
+    InstanceNotFound,
+    UnknownParameter,
+    InvalidParameterType,
+    InvalidOverride,
+};
+
+/// Authored project data. It owns all values, override keys, and copied strings in an arena.
+/// Expansion never mutates the document.
+pub const Document = struct {
+    arena: std.heap.ArenaAllocator,
+    instances: std.ArrayListUnmanaged(Instance) = .empty,
+
+    pub fn init(backing_allocator: Allocator) Document {
+        return .{ .arena = std.heap.ArenaAllocator.init(backing_allocator) };
+    }
+
+    pub fn deinit(self: *Document) void {
+        self.arena.deinit();
+        self.* = undefined;
+    }
+
+    pub fn addInstance(
+        self: *Document,
+        id: Id,
+        definition: *const Definition,
+        assignments: []const ParamAssignment,
+    ) DocumentError!void {
+        const allocator = self.arena.allocator();
+        if (self.findInstanceMut(id) != null) return error.InstanceAlreadyExists;
+
+        const values = try allocator.alloc(ParamValue, definition.specs.len);
+        for (definition.specs, 0..) |spec, index| values[index] = spec.default;
+        for (assignments) |assignment| {
+            const index = findSpec(definition.specs, assignment.name) orelse return error.UnknownParameter;
+            if (!valueMatchesKind(definition.specs[index].kind, assignment.value)) return error.InvalidParameterType;
+            values[index] = assignment.value;
+        }
+
+        try self.instances.append(allocator, .{
+            .id = id,
+            .definition_name = definition.name,
+            .values = values,
+        });
+    }
+
+    pub fn setParam(
+        self: *Document,
+        instance_id: Id,
+        definition: *const Definition,
+        name: []const u8,
+        value: ParamValue,
+    ) DocumentError!void {
+        const instance = self.findInstanceMut(instance_id) orelse return error.InstanceNotFound;
+        const index = findSpec(definition.specs, name) orelse return error.UnknownParameter;
+        if (!valueMatchesKind(definition.specs[index].kind, value)) return error.InvalidParameterType;
+        instance.values[index] = value;
+    }
+
+    /// Store or replace an absolute override. Strings are copied into the document.
+    pub fn setOverride(
+        self: *Document,
+        instance_id: Id,
+        path: []const u8,
+        override: NodeOverride,
+    ) DocumentError!void {
+        const allocator = self.arena.allocator();
+        const instance = self.findInstanceMut(instance_id) orelse return error.InstanceNotFound;
+        if (path.len != 0 and (path[0] == '/' or path[path.len - 1] == '/' or std.mem.indexOf(u8, path, "//") != null)) {
+            return error.InvalidOverride;
+        }
+
+        var copied = override;
+        if (override.material) |material| copied.material = try allocator.dupe(u8, material);
+
+        if (instance.overrides.getPtr(path)) |existing| {
+            existing.* = copied;
+            return;
+        }
+        const key = try allocator.dupe(u8, path);
+        try instance.overrides.put(allocator, key, copied);
+    }
+
+    pub fn clearOverride(self: *Document, instance_id: Id, path: []const u8) DocumentError!bool {
+        const instance = self.findInstanceMut(instance_id) orelse return error.InstanceNotFound;
+        return instance.overrides.remove(path);
+    }
+
+    pub fn getOverride(self: *const Document, instance_id: Id, path: []const u8) ?NodeOverride {
+        const instance = self.findInstanceConst(instance_id) orelse return null;
+        return instance.overrides.get(path);
+    }
+
+    pub fn param(self: *const Document, instance_id: Id, definition: *const Definition, name: []const u8) ?ParamValue {
+        const instance = self.findInstanceConst(instance_id) orelse return null;
+        const index = findSpec(definition.specs, name) orelse return null;
+        return instance.values[index];
+    }
+
+    fn findInstanceMut(self: *Document, id: Id) ?*Instance {
+        for (self.instances.items) |*entry| {
+            if (entry.id.eql(id)) return entry;
+        }
+        return null;
+    }
+
+    fn findInstanceConst(self: *const Document, id: Id) ?*const Instance {
+        for (self.instances.items) |*entry| {
+            if (entry.id.eql(id)) return entry;
+        }
+        return null;
+    }
+};
+
+fn findSpec(specs: []const ParamSpec, name: []const u8) ?usize {
+    for (specs, 0..) |spec, index| {
+        if (std.mem.eql(u8, spec.name, name)) return index;
+    }
+    return null;
+}
+
+fn valueMatchesKind(kind: ParamKind, value: ParamValue) bool {
+    return switch (kind) {
+        .float => value == .float,
+        .int => value == .int,
+        .boolean => value == .boolean,
+    };
+}
+
+pub const OverriddenMask = packed struct {
+    transform: bool = false,
+    material: bool = false,
+    visible: bool = false,
+};
+
+pub const ResolvedNode = struct {
+    /// Persistent identity derived from the instance ID and semantic path.
+    id: Id,
+    instance_id: Id,
+    parent: ?Id,
+    path: []const u8,
+    local: Transform,
+    material: []const u8,
+    visible: bool,
+    /// True when this node or an ancestor was suppressed by an override.
+    removed: bool,
+    overridden: OverriddenMask,
+};
+
+pub const DiagnosticKind = enum {
+    orphaned_override,
+};
+
+pub const Diagnostic = struct {
+    instance_id: Id,
+    path: []const u8,
+    kind: DiagnosticKind,
+};
+
+/// Expansion output. The arena owns every path, material string, node, and diagnostic.
+pub const ResolvedScene = struct {
+    arena: std.heap.ArenaAllocator,
+    nodes: []const ResolvedNode,
+    diagnostics: []const Diagnostic,
+
+    pub fn deinit(self: *ResolvedScene) void {
+        self.arena.deinit();
+        self.* = undefined;
+    }
+
+    pub fn find(self: *const ResolvedScene, instance_id: Id, path: []const u8) ?*const ResolvedNode {
+        for (self.nodes) |*node| {
+            if (node.instance_id.eql(instance_id) and std.mem.eql(u8, node.path, path)) return node;
+        }
+        return null;
+    }
+
+    pub fn activeCount(self: *const ResolvedScene) usize {
+        var count: usize = 0;
+        for (self.nodes) |node| {
+            if (!node.removed) count += 1;
+        }
+        return count;
+    }
+};
+
+const BuildContext = struct {
+    allocator: Allocator,
+    instance: *const Instance,
+    override_consumed: std.StringHashMapUnmanaged(void) = .empty,
+    nodes: std.ArrayListUnmanaged(ResolvedNode) = .empty,
+    diagnostics: std.ArrayListUnmanaged(Diagnostic) = .empty,
+};
+
+/// Expand every instance into a fresh resolved scene. The result is deterministic for the
+/// same document/definitions; no ECS or renderer state is consulted.
+pub fn expand(
+    backing_allocator: Allocator,
+    document: *const Document,
+    definitions: []const Definition,
+) !ResolvedScene {
+    var arena = std.heap.ArenaAllocator.init(backing_allocator);
+    errdefer arena.deinit();
+    const allocator = arena.allocator();
+
+    var nodes: std.ArrayListUnmanaged(ResolvedNode) = .empty;
+    var diagnostics: std.ArrayListUnmanaged(Diagnostic) = .empty;
+
+    for (document.instances.items) |*instance| {
+        const definition = findDefinition(definitions, instance.definition_name) orelse return error.UnknownDefinition;
+        const params = Params{ .specs = definition.specs, .values = instance.values };
+        const generated = try definition.generate(allocator, params);
+
+        var context = BuildContext{
+            .allocator = allocator,
+            .instance = instance,
+        };
+        try emitGenerated(&context, &generated, "", null, false, true);
+        try nodes.appendSlice(allocator, context.nodes.items);
+
+        // Any stored override that never matched a generated path is retained in the
+        // document but reported here. This includes paths inside a removed subtree because
+        // those nodes are still traversed and marked removed.
+        var iterator = instance.overrides.iterator();
+        while (iterator.next()) |entry| {
+            if (!context.override_consumed.contains(entry.key_ptr.*)) {
+                const path = try allocator.dupe(u8, entry.key_ptr.*);
+                try diagnostics.append(allocator, .{
+                    .instance_id = instance.id,
+                    .path = path,
+                    .kind = .orphaned_override,
+                });
+            }
+        }
+    }
+
+    return .{
+        .arena = arena,
+        .nodes = try allocator.dupe(ResolvedNode, nodes.items),
+        .diagnostics = try allocator.dupe(Diagnostic, diagnostics.items),
+    };
+}
+
+fn emitGenerated(
+    context: *BuildContext,
+    generated: *const GeneratedNode,
+    parent_path: []const u8,
+    parent_id: ?Id,
+    removed_by_ancestor: bool,
+    is_root: bool,
+) !void {
+    const allocator = context.allocator;
+    const path = if (is_root)
+        try allocator.dupe(u8, "")
+    else blk: {
+        if (generated.key.len == 0 or std.mem.indexOfScalar(u8, generated.key, '/') != null) {
+            return error.InvalidNodeKey;
+        }
+        break :blk if (parent_path.len == 0)
+            try allocator.dupe(u8, generated.key)
+        else
+            try std.fmt.allocPrint(allocator, "{s}/{s}", .{ parent_path, generated.key });
+    };
+
+    const node_id = Id.derive(context.instance.id, path);
+    var local = generated.local;
+    var material = generated.material;
+    var visible = generated.visible;
+    var removed = removed_by_ancestor;
+    var overridden: OverriddenMask = .{};
+
+    if (context.instance.overrides.getPtr(path)) |override| {
+        try context.override_consumed.put(allocator, overrideKeyFor(context.instance, path) orelse path, {});
+        if (override.local) |value| {
+            local = value;
+            overridden.transform = true;
+        }
+        if (override.material) |value| {
+            material = value;
+            overridden.material = true;
+        }
+        if (override.visible) |value| {
+            visible = value;
+            overridden.visible = true;
+        }
+        removed = removed or override.removed;
+    }
+    if (removed) visible = false;
+
+    try context.nodes.append(allocator, .{
+        .id = node_id,
+        .instance_id = context.instance.id,
+        .parent = parent_id,
+        .path = path,
+        .local = local,
+        .material = try allocator.dupe(u8, material),
+        .visible = visible,
+        .removed = removed,
+        .overridden = overridden,
+    });
+
+    for (generated.children) |*child| {
+        try emitGenerated(context, child, path, node_id, removed, false);
+    }
+}
+
+/// Find the storage key owned by the document's override map so consumed keys compare by
+/// pointer/content with the map iterator keys.
+fn overrideKeyFor(instance: *const Instance, path: []const u8) ?[]const u8 {
+    var iterator = instance.overrides.iterator();
+    while (iterator.next()) |entry| {
+        if (std.mem.eql(u8, entry.key_ptr.*, path)) return entry.key_ptr.*;
+    }
+    return null;
+}
+
+const testing = std.testing;
+
+const shed_specs = [_]ParamSpec{
+    .{ .name = "width", .kind = .float, .default = .{ .float = 4.0 } },
+    .{ .name = "depth", .kind = .float, .default = .{ .float = 3.0 } },
+    .{ .name = "height", .kind = .float, .default = .{ .float = 2.5 } },
+    .{ .name = "roof_pitch", .kind = .float, .default = .{ .float = 25.0 } },
+    .{ .name = "door", .kind = .boolean, .default = .{ .boolean = true } },
+    .{ .name = "door_offset", .kind = .float, .default = .{ .float = 0.0 } },
+};
+
+fn shedGenerator(allocator: Allocator, params: Params) anyerror!GeneratedNode {
+    const width: f32 = @floatCast(params.float("width"));
+    const depth: f32 = @floatCast(params.float("depth"));
+    const height: f32 = @floatCast(params.float("height"));
+    const pitch: f32 = @floatCast(params.float("roof_pitch"));
+    const door_offset: f32 = @floatCast(params.float("door_offset"));
+
+    const floor = GeneratedNode{
+        .key = "floor",
+        .local = .{ .scale = .{ width, 0.1, depth } },
+        .material = "concrete",
+    };
+    const front = GeneratedNode{
+        .key = "front",
+        .local = .{ .position = .{ 0, height * 0.5, depth * 0.5 } },
+        .material = "siding",
+    };
+    const back = GeneratedNode{
+        .key = "back",
+        .local = .{ .position = .{ 0, height * 0.5, -depth * 0.5 } },
+        .material = "siding",
+    };
+    const left = GeneratedNode{
+        .key = "left",
+        .local = .{ .position = .{ -width * 0.5, height * 0.5, 0 } },
+        .material = "siding",
+    };
+    const right = GeneratedNode{
+        .key = "right",
+        .local = .{ .position = .{ width * 0.5, height * 0.5, 0 } },
+        .material = "siding",
+    };
+
+    const walls_children = try allocator.dupe(GeneratedNode, &.{ front, back, left, right });
+    var walls = GeneratedNode{
+        .key = "walls",
+        .children = walls_children,
+    };
+    const roof = GeneratedNode{
+        .key = "roof",
+        .local = .{ .position = .{ 0, height, 0 }, .rotation_degrees = .{ pitch, 0, 0 } },
+        .material = "roof",
+    };
+
+    if (params.boolean("door")) {
+        const door = GeneratedNode{
+            .key = "door",
+            .local = .{ .position = .{ door_offset, height * 0.4, depth * 0.5 } },
+            .material = "oak",
+        };
+        const door_nodes = try allocator.dupe(GeneratedNode, &.{door});
+        // A generated tree is immutable after generation; patching the front child through
+        // a rebuilt array keeps the code straightforward for this demonstration generator.
+        const rebuilt = try allocator.dupe(GeneratedNode, walls_children);
+        rebuilt[0].children = door_nodes;
+        walls.children = rebuilt;
+    }
+
+    const root_children = try allocator.dupe(GeneratedNode, &.{ floor, walls, roof });
+    return .{ .key = "", .children = root_children };
+}
+
+const shed_definition = Definition{
+    .name = "shed",
+    .specs = &shed_specs,
+    .generate = shedGenerator,
+};
+const demo_definitions = [_]Definition{shed_definition};
+
+test "parameter changes regenerate geometry while absolute child overrides survive" {
+    const shed_id = Id.fromWords(10, 20);
+    var document = Document.init(testing.allocator);
+    defer document.deinit();
+    try document.addInstance(shed_id, &shed_definition, &.{
+        .{ .name = "door", .value = .{ .boolean = true } },
+    });
+
+    const custom_door = Transform{
+        .position = .{ 0.75, 1.1, 1.9 },
+        .rotation_degrees = .{ 0, 12, 0 },
+        .scale = .{ 1.1, 1.2, 1.0 },
+    };
+    try document.setOverride(shed_id, "walls/front/door", .{
+        .local = custom_door,
+        .material = "painted-red",
+    });
+
+    var first = try expand(testing.allocator, &document, &demo_definitions);
+    defer first.deinit();
+    const first_door = first.find(shed_id, "walls/front/door").?;
+    try testing.expectEqualStrings("painted-red", first_door.material);
+    try testing.expect(first_door.local.eql(custom_door));
+    try testing.expect(first_door.overridden.transform);
+    try testing.expect(first_door.overridden.material);
+    const first_floor = first.find(shed_id, "floor").?;
+    try testing.expectEqual(@as(f32, 4.0), first_floor.local.scale[0]);
+
+    // Parent parameters change: generated floor/walls move, but the door keeps the
+    // absolute override instead of being reset or rebased.
+    try document.setParam(shed_id, &shed_definition, "width", .{ .float = 9.0 });
+    try document.setParam(shed_id, &shed_definition, "depth", .{ .float = 5.0 });
+    try document.setParam(shed_id, &shed_definition, "roof_pitch", .{ .float = 40.0 });
+    try document.setParam(shed_id, &shed_definition, "door_offset", .{ .float = -0.5 });
+
+    var second = try expand(testing.allocator, &document, &demo_definitions);
+    defer second.deinit();
+    const second_door = second.find(shed_id, "walls/front/door").?;
+    const second_floor = second.find(shed_id, "floor").?;
+    const second_roof = second.find(shed_id, "roof").?;
+    const second_front = second.find(shed_id, "walls/front").?;
+
+    try testing.expectEqualStrings("painted-red", second_door.material);
+    try testing.expect(second_door.local.eql(custom_door));
+    try testing.expectEqual(@as(f32, 9.0), second_floor.local.scale[0]);
+    try testing.expectEqual(@as(f32, 40.0), second_roof.local.rotation_degrees[0]);
+    try testing.expectEqual(@as(f32, 2.5), second_front.local.position[2]);
+    try testing.expectEqual(@as(usize, 0), second.diagnostics.len);
+    // Generated node identity is stable across regeneration.
+    try testing.expect(second_door.id.eql(first_door.id));
+}
+
+test "overrides are retained when a target disappears and become active again" {
+    const shed_id = Id.fromWords(30, 40);
+    var document = Document.init(testing.allocator);
+    defer document.deinit();
+    try document.addInstance(shed_id, &shed_definition, &.{});
+    try document.setOverride(shed_id, "walls/front/door", .{ .material = "brass", .visible = false });
+
+    try document.setParam(shed_id, &shed_definition, "door", .{ .boolean = false });
+    var without_door = try expand(testing.allocator, &document, &demo_definitions);
+    defer without_door.deinit();
+
+    try testing.expect(without_door.find(shed_id, "walls/front/door") == null);
+    try testing.expectEqual(@as(usize, 1), without_door.diagnostics.len);
+    try testing.expectEqual(DiagnosticKind.orphaned_override, without_door.diagnostics[0].kind);
+    try testing.expectEqualStrings("walls/front/door", without_door.diagnostics[0].path);
+    // The document still holds the override while the target is missing.
+    try testing.expectEqualStrings("brass", document.getOverride(shed_id, "walls/front/door").?.material.?);
+
+    try document.setParam(shed_id, &shed_definition, "door", .{ .boolean = true });
+    var with_door = try expand(testing.allocator, &document, &demo_definitions);
+    defer with_door.deinit();
+    const door = with_door.find(shed_id, "walls/front/door").?;
+    try testing.expectEqualStrings("brass", door.material);
+    try testing.expect(door.overridden.visible);
+    try testing.expect(!door.visible);
+    try testing.expectEqual(@as(usize, 0), with_door.diagnostics.len);
+}
+
+test "removal suppresses descendants while keeping their overrides consumed" {
+    const shed_id = Id.fromWords(50, 60);
+    var document = Document.init(testing.allocator);
+    defer document.deinit();
+    try document.addInstance(shed_id, &shed_definition, &.{});
+    try document.setOverride(shed_id, "walls/front", .{ .removed = true });
+    try document.setOverride(shed_id, "walls/front/door", .{ .material = "glass" });
+    try document.setOverride(shed_id, "walls/front/missing", .{ .material = "orphan" });
+
+    var scene = try expand(testing.allocator, &document, &demo_definitions);
+    defer scene.deinit();
+
+    const front = scene.find(shed_id, "walls/front").?;
+    const door = scene.find(shed_id, "walls/front/door").?;
+    const back = scene.find(shed_id, "walls/back").?;
+    try testing.expect(front.removed);
+    try testing.expect(!front.visible);
+    try testing.expect(door.removed);
+    try testing.expect(!door.visible);
+    try testing.expectEqualStrings("glass", door.material);
+    try testing.expect(!back.removed);
+    try testing.expect(back.visible);
+    try testing.expectEqual(@as(usize, 1), scene.diagnostics.len);
+    try testing.expectEqualStrings("walls/front/missing", scene.diagnostics[0].path);
+}
+
+test "resolved identities and hierarchy come from instance ID and semantic path" {
+    const shed_a = Id.fromWords(70, 80);
+    const shed_b = Id.fromWords(70, 81);
+    var document = Document.init(testing.allocator);
+    defer document.deinit();
+    try document.addInstance(shed_a, &shed_definition, &.{});
+    try document.addInstance(shed_b, &shed_definition, &.{});
+
+    var scene = try expand(testing.allocator, &document, &demo_definitions);
+    defer scene.deinit();
+
+    const a_door = scene.find(shed_a, "walls/front/door").?;
+    const b_door = scene.find(shed_b, "walls/front/door").?;
+    const a_front = scene.find(shed_a, "walls/front").?;
+    try testing.expect(!a_door.id.eql(b_door.id));
+    try testing.expectEqual(a_front.id, a_door.parent.?);
+    try testing.expect(a_door.id.eql(Id.derive(shed_a, "walls/front/door")));
+    try testing.expectEqual(@as(usize, 18), scene.activeCount());
+}
+
+test "document validates parameter names, types, duplicate instances, and override paths" {
+    const shed_id = Id.fromWords(90, 100);
+    var document = Document.init(testing.allocator);
+    defer document.deinit();
+    try document.addInstance(shed_id, &shed_definition, &.{});
+    try testing.expectError(error.InstanceAlreadyExists, document.addInstance(shed_id, &shed_definition, &.{}));
+    try testing.expectError(error.UnknownParameter, document.setParam(shed_id, &shed_definition, "nope", .{ .float = 1 }));
+    try testing.expectError(error.InvalidParameterType, document.setParam(shed_id, &shed_definition, "width", .{ .boolean = true }));
+    try testing.expectError(error.InvalidOverride, document.setOverride(shed_id, "walls//door", .{ .removed = true }));
+    try testing.expectError(error.InvalidOverride, document.setOverride(shed_id, "/floor", .{ .removed = true }));
+    try testing.expectError(error.InstanceNotFound, document.setOverride(Id.zero, "floor", .{}));
+    try testing.expect(try document.clearOverride(shed_id, "missing") == false);
+}
