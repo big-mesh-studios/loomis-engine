@@ -24,7 +24,10 @@ fn setGlAttribute(attribute: sdl.SDL_GLAttr, value: i32) !void {
 }
 
 pub fn main(init: std.process.Init) !void {
-    _ = init;
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    const pack_path: []const u8 = if (args.len >= 2) args[1] else "zig-out/sandbox-project/sandbox.pack";
+    const pack_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, pack_path, arena, .limited(16 * 1024 * 1024));
 
     try require(sdl.SDL_Init(sdl.SDL_INIT_VIDEO), "SDL_Init");
     defer sdl.SDL_Quit();
@@ -64,7 +67,7 @@ pub fn main(init: std.process.Init) !void {
     );
 
     var runtime: runtime_mod.Runtime = undefined;
-    try runtime.init(pixel_width, pixel_height);
+    try runtime.init(pixel_width, pixel_height, pack_bytes);
 
     var running = true;
     var event: sdl.SDL_Event = undefined;

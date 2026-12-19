@@ -1,0 +1,142 @@
+//! Project manifest (`loomis.project`) parsing and serialization.
+//!
+//! The manifest is a small line-oriented text file so it stays friendly to version control and
+//! external tools. Asset entries map a runtime/pack name to a source file relative to the
+//! project folder.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const ArrayList = std.ArrayList;
+
+pub const format_version = "1";
+
+pub const SourceAsset = struct {
+    name: []const u8,
+    path: []const u8,
+};
+
+pub const Project = struct {
+    arena: std.heap.ArenaAllocator,
+    name: []const u8 = "",
+    scenes: ArrayList([]const u8) = .empty,
+    scripts: ArrayList([]const u8) = .empty,
+    textures: ArrayList(SourceAsset) = .empty,
+    meshes: ArrayList(SourceAsset) = .empty,
+
+    pub fn init(backing: Allocator) Project {
+        return .{ .arena = std.heap.ArenaAllocator.init(backing) };
+    }
+
+    pub fn deinit(self: *Project) void {
+        self.arena.deinit();
+        self.* = undefined;
+    }
+
+    pub fn parse(backing: Allocator, bytes: []const u8) !Project {
+        var project = Project.init(backing);
+        errdefer project.deinit();
+        var saw_header = false;
+
+        var lines = std.mem.splitScalar(u8, bytes, '\n');
+        while (lines.next()) |raw_line| {
+            const comment = std.mem.indexOfScalar(u8, raw_line, '#') orelse raw_line.len;
+            const line = std.mem.trim(u8, raw_line[0..comment], " \t\r");
+            if (line.len == 0) continue;
+            const equals = std.mem.indexOfScalar(u8, line, '=') orelse return error.InvalidProjectLine;
+            const key = std.mem.trim(u8, line[0..equals], " \t");
+            const value = std.mem.trim(u8, line[equals + 1 ..], " \t");
+            if (value.len == 0) return error.InvalidProjectLine;
+
+            if (std.mem.eql(u8, key, "loomis_project")) {
+                if (!std.mem.eql(u8, value, format_version)) return error.UnsupportedProjectVersion;
+                saw_header = true;
+            } else if (std.mem.eql(u8, key, "name")) {
+                project.name = try project.arena.allocator().dupe(u8, value);
+            } else if (std.mem.eql(u8, key, "scene")) {
+                try project.scenes.append(project.arena.allocator(), try project.arena.allocator().dupe(u8, value));
+            } else if (std.mem.eql(u8, key, "script")) {
+                try project.scripts.append(project.arena.allocator(), try project.arena.allocator().dupe(u8, value));
+            } else if (std.mem.eql(u8, key, "texture") or std.mem.eql(u8, key, "mesh")) {
+                const inner_equals = std.mem.indexOfScalar(u8, value, '=') orelse return error.InvalidAssetEntry;
+                const name = std.mem.trim(u8, value[0..inner_equals], " \t");
+                const path = std.mem.trim(u8, value[inner_equals + 1 ..], " \t");
+                if (name.len == 0 or path.len == 0) return error.InvalidAssetEntry;
+                const entry = SourceAsset{
+                    .name = try project.arena.allocator().dupe(u8, name),
+                    .path = try project.arena.allocator().dupe(u8, path),
+                };
+                const list = if (std.mem.eql(u8, key, "texture")) &project.textures else &project.meshes;
+                for (list.items) |existing| {
+                    if (std.mem.eql(u8, existing.name, name)) return error.DuplicateAssetName;
+                }
+                try list.append(project.arena.allocator(), entry);
+            } else {
+                return error.UnknownProjectKey;
+            }
+        }
+        if (!saw_header) return error.MissingProjectHeader;
+        return project;
+    }
+
+    pub fn encode(self: *const Project, allocator: Allocator) ![]u8 {
+        var output: ArrayList(u8) = .empty;
+        errdefer output.deinit(allocator);
+        try output.appendSlice(allocator, "loomis_project = " ++ format_version ++ "\n");
+        if (self.name.len != 0) try output.print(allocator, "name = {s}\n", .{self.name});
+        for (self.scenes.items) |path| try output.print(allocator, "scene = {s}\n", .{path});
+        for (self.scripts.items) |path| try output.print(allocator, "script = {s}\n", .{path});
+        for (self.textures.items) |asset| try output.print(allocator, "texture = {s} = {s}\n", .{ asset.name, asset.path });
+        for (self.meshes.items) |asset| try output.print(allocator, "mesh = {s} = {s}\n", .{ asset.name, asset.path });
+        return output.toOwnedSlice(allocator);
+    }
+
+    pub fn findTexture(self: *const Project, name: []const u8) ?*const SourceAsset {
+        for (self.textures.items) |*asset| if (std.mem.eql(u8, asset.name, name)) return asset;
+        return null;
+    }
+
+    pub fn findMesh(self: *const Project, name: []const u8) ?*const SourceAsset {
+        for (self.meshes.items) |*asset| if (std.mem.eql(u8, asset.name, name)) return asset;
+        return null;
+    }
+};
+
+const testing = std.testing;
+
+test "project manifest parses, encodes, and finds assets" {
+    const source =
+        \\# sample project
+        \\loomis_project = 1
+        \\name = Sandbox
+        \\scene = scenes/main.scene
+        \\script = scripts/player.luau
+        \\texture = tiles = assets/tiles.ppm
+        \\texture = font = assets/font.pgm
+        \\mesh = cube = assets/cube.obj
+    ;
+    var project = try Project.parse(testing.allocator, source);
+    defer project.deinit();
+    try testing.expectEqualStrings("Sandbox", project.name);
+    try testing.expectEqual(@as(usize, 1), project.scenes.items.len);
+    try testing.expectEqualStrings("scripts/player.luau", project.scripts.items[0]);
+    try testing.expectEqualStrings("assets/font.pgm", project.findTexture("font").?.path);
+    try testing.expectEqualStrings("assets/cube.obj", project.findMesh("cube").?.path);
+    try testing.expect(project.findTexture("missing") == null);
+
+    const encoded = try project.encode(testing.allocator);
+    defer testing.allocator.free(encoded);
+    var reparsed = try Project.parse(testing.allocator, encoded);
+    defer reparsed.deinit();
+    const encoded_again = try reparsed.encode(testing.allocator);
+    defer testing.allocator.free(encoded_again);
+    try testing.expectEqualSlices(u8, encoded, encoded_again);
+}
+
+test "project manifest rejects malformed or conflicting entries" {
+    try testing.expectError(error.MissingProjectHeader, Project.parse(testing.allocator, "name = X\n"));
+    try testing.expectError(error.UnsupportedProjectVersion, Project.parse(testing.allocator, "loomis_project = 2\n"));
+    try testing.expectError(error.InvalidProjectLine, Project.parse(testing.allocator, "loomis_project = 1\nbroken\n"));
+    try testing.expectError(error.InvalidAssetEntry, Project.parse(testing.allocator, "loomis_project = 1\ntexture = missing_separator\n"));
+    try testing.expectError(error.DuplicateAssetName, Project.parse(testing.allocator, "loomis_project = 1\ntexture = a = x.ppm\ntexture = a = y.ppm\n"));
+    try testing.expectError(error.UnknownProjectKey, Project.parse(testing.allocator, "loomis_project = 1\nmystery = 1\n"));
+}

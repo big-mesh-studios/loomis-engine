@@ -16,14 +16,19 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
 ## Build and run
 
 ```sh
+# Cook only
+zig build sandbox-cook
+
 # Browser
 zig build sandbox-web
 python3 -m http.server 8767 --bind 127.0.0.1 --directory zig-out/sandbox-web
 # open http://127.0.0.1:8767/index.html and press 1 / 2
 
-# Native
+# Native (default pack path: zig-out/sandbox-project/sandbox.pack)
 zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3
 ./zig-out/loomis_sandbox_native
+# or pass an alternate pack file:
+./zig-out/loomis_sandbox_native path/to/another.pack
 ```
 
 The host shims are still separate from the Phase 0 spike hosts; promoting their common GL
@@ -39,12 +44,14 @@ table into the engine platform layer is a cleanup for the next Phase 3 slice.
   Scale is an optional separate `Scale3D` component. Shear can later follow the same pattern.
 - The browser host renders without DOM widgets; the native host uses SDL3 for windowing,
   input, and the OpenGL 3.3 context. No Vulkan context is required.
-- Runtime startup authors a cooked asset pack containing the tile atlas, font atlas, and
-  cube/plane/pyramid meshes, encodes/decodes it, then uploads only the decoded assets to the GPU.
+- `project/loomis.project` is the authored project folder. `zig build sandbox-cook` (also a
+  dependency of both sandbox builds) cooks its PPM/PGM/OBJ sources through `loomis-assetc` into
+  a runtime pack. Native reads the pack file from disk; the browser fetches `sandbox.pack` and
+  passes the bytes into wasm. Runtime startup decodes that pack and uploads its assets.
 
 ## Not in this slice yet
 
-On-disk/network pack delivery into the sandbox (the source cooker builds packs; the sandbox still
-authors and decodes its pack in memory), audio, a reusable retained/in-game UI and richer text
-layout, textured/skinned mesh materials, shadows, frustum culling, sprite/tile batching
-optimisation, voxel and SDF chunk meshing, and the dual-grid tile representation. Those arrive in subsequent Phase 3/6 slices.
+Streamed/chunked pack delivery and runtime file watching, scene documents in the project
+manifest, audio, a reusable retained/in-game UI and richer text layout, textured/skinned mesh
+materials, shadows, frustum culling, sprite/tile batching optimisation, voxel and SDF chunk
+meshing, and the dual-grid tile representation. Those arrive in subsequent Phase 3/6 slices.

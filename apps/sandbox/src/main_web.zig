@@ -1,11 +1,23 @@
 //! Browser entry points for the Phase 3 sandbox.
 
+const std = @import("std");
 const runtime_mod = @import("runtime.zig");
 
 var runtime: runtime_mod.Runtime = undefined;
 
-export fn loomis_init(width: i32, height: i32) void {
-    runtime.init(width, height) catch {};
+/// Allocate host-provided pack bytes in wasm memory. Returns the wasm pointer as u32, or 0.
+export fn loomis_alloc(size: u32) u32 {
+    const memory = std.heap.page_allocator.alloc(u8, size) catch return 0;
+    return @intCast(@intFromPtr(memory.ptr));
+}
+
+export fn loomis_free(pointer: u32, size: u32) void {
+    const memory: [*]u8 = @ptrFromInt(pointer);
+    std.heap.page_allocator.free(memory[0..size]);
+}
+
+export fn loomis_init_with_pack(width: i32, height: i32, package: [*]const u8, package_length: usize) void {
+    runtime.init(width, height, package[0..package_length]) catch {};
 }
 
 export fn loomis_resize(width: i32, height: i32) void {
@@ -21,7 +33,6 @@ export fn loomis_char_input(code_point: u32) void {
 }
 
 export fn loomis_special_key(code: u32) void {
-    // Enter also toggles the active camera; arrows/backspace are unused by the sandbox.
     if (code == 4) runtime.charInput(' ');
 }
 

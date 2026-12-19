@@ -362,13 +362,20 @@
     try {
       const response = await fetch("./loomis_sandbox.wasm");
       if (!response.ok) throw new Error(`wasm request failed: ${response.status}`);
+      const packResponse = await fetch("./sandbox.pack");
+      if (!packResponse.ok) throw new Error(`pack request failed: ${packResponse.status}`);
+      const packBytes = new Uint8Array(await packResponse.arrayBuffer());
       const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {
         env: imports,
       });
       wasm = instance.exports;
       memory = wasm.memory;
       if (!memory) throw new Error("wasm module did not export memory");
-      wasm.loomis_init(canvas.width, canvas.height);
+      const packPointer = wasm.loomis_alloc(packBytes.length);
+      if (!packPointer) throw new Error("could not allocate wasm pack buffer");
+      new Uint8Array(memory.buffer, packPointer, packBytes.length).set(packBytes);
+      wasm.loomis_init_with_pack(canvas.width, canvas.height, packPointer, packBytes.length);
+      wasm.loomis_free(packPointer, packBytes.length);
       canvas.focus();
       requestAnimationFrame(frame);
     } catch (error) {

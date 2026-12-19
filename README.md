@@ -56,7 +56,9 @@ On this machine the pinned toolchain was installed outside the repository at
 - `src/history.zig` — undo/redo over semantic parameter, override, and field edits.
 - `src/render/` — math (column-major matrices, quaternions), RHI, mesh data, font atlas, overlay UI, render components, and ECS scene renderer.
 - `src/assets/` — runtime asset packs, Wavefront OBJ mesh import, and binary PPM texture import.
-- `tools/assetc.zig` — native source-asset cooker (`texture:name=file.ppm`, `mesh:name=file.obj`).
+- `src/project/manifest.zig` — `loomis.project` manifest parsing/serialization.
+- `tools/assetc.zig` — native source-asset cooker (`cook <project-dir> <out.pack>` or raw asset specs).
+- `apps/sandbox/project/` — checked-in sample project with manifest, scripts directory, and PPM/PGM/OBJ sources.
 - `apps/sandbox/` — Phase 3 running world with 2D/3D camera switching on web and native.
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.

@@ -66,6 +66,15 @@ pub fn build(b: *std.Build) void {
     const assetc_step = b.step("assetc", "Build the Loomis source asset cooker");
     assetc_step.dependOn(&b.addInstallArtifact(assetc_exe, .{}).step);
 
+    // Cook the checked-in sandbox project into a runtime pack. The same bytes are copied to
+    // both host outputs and can be regenerated with `zig build sandbox-cook`.
+    const run_cook = b.addRunArtifact(assetc_exe);
+    run_cook.addArgs(&.{ "cook", "apps/sandbox/project" });
+    const cooked_pack = run_cook.addOutputFileArg("sandbox.pack");
+    const sandbox_cook_step = b.step("sandbox-cook", "Cook apps/sandbox/project into a runtime pack");
+    sandbox_cook_step.dependOn(&run_cook.step);
+    sandbox_cook_step.dependOn(&b.addInstallFileWithDir(cooked_pack, .prefix, "sandbox-project/sandbox.pack").step);
+
     // Phase 3 sandbox: the engine world runs in wasm, with the host supplying WebGL2.
     const engine_web = b.createModule(.{
         .root_source_file = b.path("src/loomis.zig"),
@@ -90,6 +99,7 @@ pub fn build(b: *std.Build) void {
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(sandbox_web_exe.getEmittedBin(), .prefix, "sandbox-web/loomis_sandbox.wasm").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/web/index.html"), .prefix, "sandbox-web/index.html").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/web/host.js"), .prefix, "sandbox-web/host.js").step);
+    sandbox_web_step.dependOn(&b.addInstallFileWithDir(cooked_pack, .prefix, "sandbox-web/sandbox.pack").step);
 
     // Native host: SDL3 provides the window, GL context, and input events. Point
     // `-Dsdl3-prefix=` at an SDL3 install prefix containing include/ and lib/.
@@ -142,6 +152,7 @@ pub fn build(b: *std.Build) void {
             .dest_dir = .{ .override = .prefix },
         });
         sandbox_native_step.dependOn(&install_sandbox_native.step);
+        sandbox_native_step.dependOn(&b.addInstallFileWithDir(cooked_pack, .prefix, "sandbox-project/sandbox.pack").step);
     } else {
         native_step.dependOn(&b.addFail(
             "the native spike needs an SDL3 prefix: zig build native -Dsdl3-prefix=/path/to/sdl3",

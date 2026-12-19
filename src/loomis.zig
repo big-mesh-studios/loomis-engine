@@ -25,6 +25,7 @@ pub const model_io = @import("model_io.zig");
 pub const scene = @import("scene.zig");
 pub const history = @import("history.zig");
 pub const edits = @import("edits.zig");
+pub const project = @import("project/manifest.zig");
 pub const assets = struct {
     pub const AssetPack = @import("assets/pack.zig").AssetPack;
     pub const obj = @import("assets/obj.zig");
@@ -59,6 +60,7 @@ test {
     _ = @import("assets/pack.zig");
     _ = @import("assets/obj.zig");
     _ = @import("assets/ppm.zig");
+    _ = @import("project/manifest.zig");
     _ = @import("render/math.zig");
     _ = @import("render/rhi.zig");
     _ = @import("render/components.zig");

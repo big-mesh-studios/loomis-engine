@@ -84,7 +84,7 @@ pub const Runtime = struct {
     initialized: bool = false,
     map_tiles: [map_width * map_height]u32 = undefined,
 
-    pub fn init(self: *Runtime, width: i32, height: i32) !void {
+    pub fn init(self: *Runtime, width: i32, height: i32, pack_bytes: []const u8) !void {
         const allocator = std.heap.page_allocator;
         self.* = .{
             .world = World.init(allocator),
@@ -107,24 +107,18 @@ pub const Runtime = struct {
         try self.renderer.init();
         self.scene_renderer = scene.SceneRenderer.init(allocator, &self.renderer, &self.assets);
 
-        // Author a cooked pack, encode and decode it, then upload only the decoded assets.
-        // This exercises the runtime pack path rather than constructing GPU resources directly.
-        var authored_pack = loomis.assets.AssetPack.init(allocator);
-        defer authored_pack.deinit();
-        try addSandboxAssets(&authored_pack);
-        const pack_bytes = try authored_pack.encode(allocator);
-        defer allocator.free(pack_bytes);
+        // Decode the cooked project pack supplied by the host, then upload its assets.
         var loaded_pack = try loomis.assets.AssetPack.decode(allocator, pack_bytes);
         defer loaded_pack.deinit();
 
-        const atlas_asset = loaded_pack.findTexture("sandbox/tiles").?;
+        const atlas_asset = loaded_pack.findTexture("tiles").?;
         self.tile_atlas = try self.renderer.createTextureRgba(atlas_asset.width, atlas_asset.height, atlas_asset.rgba);
-        const font_asset = loaded_pack.findTexture("ui/font").?;
+        const font_asset = loaded_pack.findTexture("font").?;
         self.font_texture = try self.renderer.createTextureRgba(font_asset.width, font_asset.height, font_asset.rgba);
         self.ui = render.ui.UiRenderer.init(allocator, &self.renderer, self.font_texture);
-        const cube_asset = loaded_pack.findMesh("builtin/cube").?;
-        const plane_asset = loaded_pack.findMesh("builtin/plane").?;
-        const pyramid_asset = loaded_pack.findMesh("builtin/pyramid").?;
+        const cube_asset = loaded_pack.findMesh("cube").?;
+        const plane_asset = loaded_pack.findMesh("plane").?;
+        const pyramid_asset = loaded_pack.findMesh("pyramid").?;
         const cube_mesh = try self.assets.addMesh(&self.renderer, .{ .vertices = cube_asset.vertices, .indices = cube_asset.indices });
         const plane_mesh = try self.assets.addMesh(&self.renderer, .{ .vertices = plane_asset.vertices, .indices = plane_asset.indices });
         const pyramid_mesh = try self.assets.addMesh(&self.renderer, .{ .vertices = pyramid_asset.vertices, .indices = pyramid_asset.indices });
@@ -295,34 +289,3 @@ pub const Runtime = struct {
         if (self.world.resourceMut(ViewState) catch null) |view| view.active_camera = camera;
     }
 };
-
-fn addSandboxAssets(pack: *loomis.assets.AssetPack) !void {
-    var pixels: [atlas_tile * 4 * atlas_tile * 4]u8 = undefined;
-    const palette = [4][3]u8{
-        .{ 86, 170, 96 },
-        .{ 155, 112, 76 },
-        .{ 68, 132, 190 },
-        .{ 126, 132, 148 },
-    };
-    for (0..4) |tile| {
-        const base = palette[tile];
-        for (0..atlas_tile) |y| {
-            for (0..atlas_tile) |x| {
-                const checker = ((x / 8) + (y / 8)) & 1;
-                const noise: i32 = @as(i32, @intCast((x * 17 + y * 29 + tile * 7) % 9)) - 4;
-                const shade: i32 = @as(i32, if (checker == 0) 10 else -4) + noise;
-                const px = tile * atlas_tile + x;
-                const offset = (y * atlas_tile * 4 + px) * 4;
-                pixels[offset] = @intCast(std.math.clamp(@as(i32, base[0]) + shade, 0, 255));
-                pixels[offset + 1] = @intCast(std.math.clamp(@as(i32, base[1]) + shade, 0, 255));
-                pixels[offset + 2] = @intCast(std.math.clamp(@as(i32, base[2]) + shade, 0, 255));
-                pixels[offset + 3] = 255;
-            }
-        }
-    }
-    try pack.addTexture("sandbox/tiles", atlas_tile * 4, atlas_tile, &pixels);
-    try pack.addTexture("ui/font", render.font.atlas_width, render.font.atlas_height, &render.font.atlas_pixels);
-    try pack.addMesh("builtin/cube", render.mesh.cube());
-    try pack.addMesh("builtin/plane", render.mesh.plane());
-    try pack.addMesh("builtin/pyramid", render.mesh.pyramid());
-}
