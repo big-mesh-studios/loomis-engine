@@ -276,6 +276,8 @@ pub const Runtime = struct {
     script_count: usize = 0,
     script_commands: [256]ScriptCommand = undefined,
     script_command_count: usize = 0,
+    script_check_budget: i32 = 100_000,
+    script_time_budget_seconds: f64 = 0.1,
     ui: render.ui.UiRenderer = undefined,
     initialized: bool = false,
     map_tiles: [map_width * map_height]u32 = undefined,
@@ -320,7 +322,8 @@ pub const Runtime = struct {
             if (self.script_count >= self.scripts.len) break;
             const host = scriptHost(self);
             var error_buffer: [512]u8 = @splat(0);
-            const context = luau.create(&host, script_asset.source, &error_buffer) orelse continue;
+            const context = luau.create(&host, script_asset.name, script_asset.source, &error_buffer) orelse continue;
+            luau.setBudget(context, self.script_check_budget, self.script_time_budget_seconds);
             var slot = ScriptSlot{ .context = context };
             const name_length = @min(script_asset.name.len, slot.name.len);
             @memcpy(slot.name[0..name_length], script_asset.name[0..name_length]);
@@ -1107,10 +1110,23 @@ pub const Runtime = struct {
         const index = self.scriptSlotIndex(name) orelse return false;
         const host = scriptHost(self);
         var error_buffer: [512]u8 = @splat(0);
-        const new_context = luau.create(&host, source, &error_buffer) orelse return false;
+        const new_context = luau.create(&host, name, source, &error_buffer) orelse return false;
+        luau.setBudget(new_context, self.script_check_budget, self.script_time_budget_seconds);
         luau.destroy(self.scripts[index].context);
         self.scripts[index].context = new_context;
         return true;
+    }
+
+    /// Configure per-entry runaway-loop guards for all project scripts (and future reloads).
+    pub fn setScriptBudget(self: *Runtime, check_budget: i32, time_budget_seconds: f64) void {
+        self.script_check_budget = @max(check_budget, 0);
+        self.script_time_budget_seconds = if (std.math.isFinite(time_budget_seconds) and time_budget_seconds > 0)
+            time_budget_seconds
+        else
+            0;
+        for (self.scripts[0..self.script_count]) |slot| {
+            luau.setBudget(slot.context, self.script_check_budget, self.script_time_budget_seconds);
+        }
     }
 
     pub fn clearKeys(self: *Runtime) void {

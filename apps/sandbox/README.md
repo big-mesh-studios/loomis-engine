@@ -56,6 +56,13 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
   after script updates, handlers receive the event payload, and handler emissions are queued for
   the next frame. Gameplay collection emits `collected` (points number) and `game_won` (no
   payload) for scripts to observe.
+- Runaway-loop guards: each script entry (lifecycle callback, event handler, or coroutine resume)
+  is bounded by default to 100,000 VM safepoints and 100 ms wall time. Exceeding either raises a
+  catchable script error containing a traceback with the real script name (for example
+  `player.luau` or `bobber.luau`); the failed entry is aborted while the runtime keeps going and
+  guards reset for the next entry. `Runtime.setScriptBudget(checks, seconds)` configures the
+  budgets for all loaded contexts and future hot reloads; zero disables either limit. Browser
+  and native hosts log these diagnostics without killing the app.
 - Mesh entries in `loomis.project` accept cook-time import options for models authored in other
   units or at the wrong size: `mesh = crate = assets/crate.stl | scale = 0.001` bakes a uniform
   factor into positions, and `mesh = hero = assets/hero.obj | fit = 1.75` scales the longest

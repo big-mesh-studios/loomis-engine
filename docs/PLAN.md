@@ -457,9 +457,12 @@ still flush mutations through the shared command buffer. Named script events (`e
 `off`) carry optional number/boolean/string payloads through a frame-scoped queue; handlers run
 at the event safe point after script updates, engine systems emit `collected`/`game_won`, and
 handler emissions wait for the next frame. Browser Luau libraries are built with `-fexceptions`
-so runtime errors are catchable instead of escaping the wasm VM. Still open: instruction/time
-budgets and stack-safe error diagnostics, browser file-watch hot reload, and richer
-script-component state per entity.
+so runtime errors are catchable instead of escaping the wasm VM. Each top-level script entry has
+optional runaway-loop safeguards (default 100,000 VM safepoints and 100 ms wall time, configurable
+through the host runtime; zero disables either) that raise catchable errors and reset on the next
+entry. Lifecycle, coroutine, and event-handler failures report bounded tracebacks using the
+actual script asset name while the runtime continues running. Still open: memory budgets,
+browser file-watch hot reload, and richer script-component state per entity.
 
 Scripting API direction: the general Luau ECS API is the foundation; sandbox-oriented helpers
 such as `move_player`/`orbit_camera` are thin conveniences over it. Named entity lookup, transform
@@ -467,9 +470,10 @@ access, sound playback, generic scalar component-field reads/writes through ECS 
 (`get_field`/`set_field`), composite float fields via reflected `get_vector`/`set_vector`,
 multi-component queries, and a frame-scoped deferred command buffer (`spawn` with reserved
 handles, zero-initialised `insert`, `remove`, `despawn`, field/vector/position/scale writes;
-`is_alive`) are the first general pieces. Host-resumed coroutines, frame timers, and named
-frame-scoped script events are layered on those primitives. All script mutations flush in order
-at one safe point before rendering. Import-time mesh `scale`/`fit` options in `loomis.project`
+`is_alive`) are the first general pieces. Host-resumed coroutines, frame timers, named
+frame-scoped script events, and optional per-entry safepoint/wall-time runaway-loop guards with
+traceback diagnostics are layered on those primitives. All script mutations flush in order at
+one safe point before rendering. Import-time mesh `scale`/`fit` options in `loomis.project`
 handle models authored in unsuitable units, while runtime `Scale3D` remains an optional
 component for per-instance or scripted sizing. A concrete target for this phase and the
 editor ramp-up is recreating the `spacescape` `animal-hospital` game using Loomis's own API (API

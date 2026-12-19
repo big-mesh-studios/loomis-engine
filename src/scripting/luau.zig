@@ -36,6 +36,8 @@ pub const Context = opaque {};
 
 extern fn loomis_luau_context_create(
     host: *const Host,
+    name: [*]const u8,
+    name_length: usize,
     source: [*]const u8,
     length: usize,
     error_buffer: [*]u8,
@@ -56,10 +58,24 @@ extern fn loomis_luau_context_dispatch_event(
     text: [*]const u8,
     text_length: usize,
 ) c_int;
+extern fn loomis_luau_context_set_budget(context: *Context, check_budget: c_int, time_budget_seconds: f64) void;
 extern fn loomis_luau_context_destroy(context: *Context) void;
 
-pub fn create(host: *const Host, source: []const u8, error_buffer: []u8) ?*Context {
-    return loomis_luau_context_create(host, source.ptr, source.len, error_buffer.ptr, error_buffer.len);
+pub fn create(host: *const Host, name: []const u8, source: []const u8, error_buffer: []u8) ?*Context {
+    return loomis_luau_context_create(
+        host,
+        name.ptr,
+        name.len,
+        source.ptr,
+        source.len,
+        error_buffer.ptr,
+        error_buffer.len,
+    );
+}
+
+/// Configure per-entry safeguards. Zero disables either budget; negative values are treated as 0.
+pub fn setBudget(context: *Context, check_budget: c_int, time_budget_seconds: f64) void {
+    loomis_luau_context_set_budget(context, check_budget, time_budget_seconds);
 }
 
 /// Returns true when the lifecycle call succeeded.

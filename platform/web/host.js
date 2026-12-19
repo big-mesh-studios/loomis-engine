@@ -294,18 +294,37 @@
 
     // Typed proxy to the Emscripten-build Luau VM module. Engine callbacks call back into
     // exported Zig functions directly with numbers; no JSON is involved.
-    loomis_luau_context_create(_hostPointer, sourcePointer, sourceLength, _errorPointer, _errorCapacity) {
+    loomis_luau_context_create(_hostPointer, namePointer, nameLength, sourcePointer, sourceLength, _errorPointer, _errorCapacity) {
       if (!luau) return 0;
+      const name = nameLength > 0 ? new Uint8Array(memory.buffer, namePointer, nameLength) : new Uint8Array(0);
       const source = new Uint8Array(memory.buffer, sourcePointer, sourceLength);
+      const nameInLuau = luau._malloc(nameLength + 1);
       const sourceInLuau = luau._malloc(sourceLength);
       const errorInLuau = luau._malloc(512);
+      if (!nameInLuau || !sourceInLuau || !errorInLuau) {
+        if (nameInLuau) luau._free(nameInLuau);
+        if (sourceInLuau) luau._free(sourceInLuau);
+        if (errorInLuau) luau._free(errorInLuau);
+        return 0;
+      }
+      if (nameLength > 0) luau.HEAPU8.set(name, nameInLuau);
+      luau.HEAPU8[nameInLuau + nameLength] = 0;
       luau.HEAPU8.set(source, sourceInLuau);
       let context = 0;
       try {
-        context = luau._loomis_luau_context_create(luauHostPointer, sourceInLuau, sourceLength, errorInLuau, 512);
+        context = luau._loomis_luau_context_create(
+          luauHostPointer,
+          nameInLuau,
+          nameLength,
+          sourceInLuau,
+          sourceLength,
+          errorInLuau,
+          512,
+        );
       } catch (error) {
         console.warn("[loomis luau] create threw", error, error && error.stack);
       }
+      luau._free(nameInLuau);
       luau._free(sourceInLuau);
       if (!context) {
         let end = errorInLuau;
@@ -364,6 +383,10 @@
       luau._free(nameInLuau);
       luau._free(textInLuau);
       return result;
+    },
+
+    loomis_luau_context_set_budget(context, checkBudget, timeBudget) {
+      if (luau && context) luau._loomis_luau_context_set_budget(context, checkBudget, timeBudget);
     },
 
     loomis_luau_context_destroy(context) {
