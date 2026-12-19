@@ -1,7 +1,7 @@
 //! Source asset cooker for the first runtime pack format.
 //!
 //! Usage:
-//!   assetc <output.pack> [texture:<name>=<path.ppm|pgm>] [mesh:<name>=<path.obj|stl|3mf>] ...
+//!   assetc <output.pack> [texture:<name>=<path.ppm|pgm>] [mesh:<name>=<path.obj|stl|3mf>] [sound:<name>=<path.ogg>] ...
 //!   assetc cook <project-dir> <output.pack>
 //!
 //! The second form reads `<project-dir>/loomis.project` and cooks every declared texture and
@@ -13,9 +13,29 @@ const loomis = @import("loomis");
 
 const max_source_bytes = 64 * 1024 * 1024;
 
+extern fn stb_vorbis_decode_memory(
+    memory: [*]const u8,
+    length: c_int,
+    channels: *c_int,
+    sample_rate: *c_int,
+    output: *?[*]i16,
+) c_int;
+
+fn addSoundSource(pack: *loomis.assets.AssetPack, name: []const u8, source: []const u8) !void {
+    if (source.len > std.math.maxInt(c_int)) return error.OggTooLarge;
+    var channels: c_int = 0;
+    var sample_rate: c_int = 0;
+    var output: ?[*]i16 = null;
+    const sample_count = stb_vorbis_decode_memory(source.ptr, @intCast(source.len), &channels, &sample_rate, &output);
+    if (sample_count <= 0 or output == null or channels <= 0 or sample_rate <= 0) return error.OggDecodeFailed;
+    defer std.c.free(@ptrCast(output.?));
+    const pcm = output.?[0..@intCast(sample_count)];
+    try pack.addAudio(name, @intCast(sample_rate), @intCast(channels), pcm);
+}
+
 fn usage() void {
     std.debug.print(
-        "usage: assetc <output.pack> [texture:<name>=<path.ppm|pgm>] [mesh:<name>=<path.obj|stl|3mf>] ...\n" ++
+        "usage: assetc <output.pack> [texture:<name>=<path.ppm|pgm>] [mesh:<name>=<path.obj|stl|3mf>] [sound:<name>=<path.ogg>] ...\n" ++
             "       assetc cook <project-dir> <output.pack>\n",
         .{},
     );
@@ -67,6 +87,11 @@ fn cookProject(init: std.process.Init, arena: std.mem.Allocator, pack: *loomis.a
         const source = try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(max_source_bytes));
         try addMeshSource(pack, arena, asset.name, source, asset.path);
     }
+    for (project.sounds.items) |asset| {
+        const path = try std.fs.path.join(arena, &.{ project_dir, asset.path });
+        const source = try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(max_source_bytes));
+        try addSoundSource(pack, asset.name, source);
+    }
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -109,6 +134,8 @@ pub fn main(init: std.process.Init) !void {
             try pack.addTexture(name, image.width, image.height, image.rgba);
         } else if (std.mem.eql(u8, kind, "mesh")) {
             try addMeshSource(&pack, arena, name, source, path);
+        } else if (std.mem.eql(u8, kind, "sound")) {
+            try addSoundSource(&pack, name, source);
         } else {
             return error.UnknownAssetKind;
         }
@@ -120,10 +147,11 @@ pub fn main(init: std.process.Init) !void {
         .sub_path = output_path,
         .data = bytes,
     });
-    std.debug.print("assetc: wrote {s} ({d} bytes, {d} textures, {d} meshes)\n", .{
+    std.debug.print("assetc: wrote {s} ({d} bytes, {d} textures, {d} meshes, {d} sounds)\n", .{
         output_path,
         bytes.len,
         pack.textures.items.len,
         pack.meshes.items.len,
+        pack.audios.items.len,
     });
 }

@@ -15,6 +15,9 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
   systems in a schedule, and render extraction reads the active camera entity from a resource.
 - A small screen-space overlay draws a panel, the active domain title, and control hints using
   the font atlas loaded from the runtime pack and the same RHI batch path as the scene.
+- `assets/blip.ogg` is decoded at cook time into PCM in the pack. Camera switches play the
+  sound through SDL3 audio natively or WebAudio in the browser; missing native audio devices
+  leave the app running silently.
 
 ## Build and run
 
@@ -55,6 +58,6 @@ table into the engine platform layer is a cleanup for the next Phase 3 slice.
 ## Not in this slice yet
 
 Streamed/chunked pack delivery and runtime file watching, scene documents in the project
-manifest, audio, a reusable retained/in-game UI and richer text layout, textured/skinned mesh
-materials, shadows, frustum culling, sprite/tile batching optimisation, voxel and SDF chunk
-meshing, and the dual-grid tile representation. Those arrive in subsequent Phase 3/6 slices.
+manifest, OGG streaming/music control, native voice mixing, a reusable retained/in-game UI and
+richer text layout, textured/skinned mesh materials, shadows, sprite/tile batching optimisation,
+voxel and SDF chunk meshing, and the dual-grid tile representation. Those arrive in subsequent Phase 3/6 slices.

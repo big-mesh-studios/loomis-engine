@@ -6,3 +6,4 @@ texture = font = assets/font.pgm
 mesh = cube = assets/cube.obj
 mesh = plane = assets/plane.obj
 mesh = pyramid = assets/pyramid.obj
+sound = blip = assets/blip.ogg

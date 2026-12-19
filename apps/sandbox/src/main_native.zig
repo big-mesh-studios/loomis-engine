@@ -4,6 +4,7 @@ const std = @import("std");
 const sdl = @import("sdl3");
 const runtime_mod = @import("runtime.zig");
 const native_gl = @import("native_gl.zig");
+const native_audio = @import("native_audio.zig");
 
 fn printSdlError(context: []const u8) void {
     std.debug.print("loomis: {s}: {s}\n", .{ context, std.mem.span(sdl.SDL_GetError()) });
@@ -72,6 +73,7 @@ pub fn main(init: std.process.Init) !void {
     _ = sdl.SDL_GL_SetSwapInterval(1);
 
     native_gl.load() catch return error.GlLoadFailed;
+    native_audio.init();
 
     var pixel_width: c_int = 0;
     var pixel_height: c_int = 0;

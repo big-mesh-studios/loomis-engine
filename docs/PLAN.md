@@ -407,12 +407,14 @@ path with depth testing, general indexed mesh upload/draw (`MeshData`, built-in 
 pyramid), material tint/texture, directional lighting with ambient fill, a deterministic mesh/
 texture asset-pack format, ECS animation systems, held-key input resources, a 2D player with
 tile collision, an orbit/zoom 3D camera, frustum culling for 3D meshes, camera-bounds culling
-for 2D tiles/sprites, and per-frame render statistics. It runs in WebGL2 (headless Chromium) and
+for 2D tiles/sprites, per-frame render statistics, and OGG Vorbis sound sources cooked to PCM
+and played through SDL3 audio / WebAudio. It runs in WebGL2 (headless Chromium) and
 natively through SDL3 + OpenGL 3.3. Source OBJ/PPM importers and a native `loomis-assetc`
 pack-file cooker and a basic font/rect screen overlay are in place. A checked-in `loomis.project`
 plus cook step now delivers a cooked pack file to both native (disk) and web (fetch) sandbox
-starts. Remaining: streamed/chunked pack delivery and file watching, audio, culling and batching,
-richer game UI, voxel/SDF chunk renderers, and native/web host consolidation.
+starts. OGG cook-time decode and one-shot/loop audio playback are in place. Remaining:
+streamed/chunked pack delivery and file watching, host-wrapper consolidation, richer game UI,
+sprite/tile batching, voxel/SDF chunk renderers, and later direct native modeller formats.
 
 **Gate:** a small tile game and walkable 3D scene run on desktop and in the browser, with 2D
 and 3D cameras coexisting and selectable.

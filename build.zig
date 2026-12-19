@@ -59,6 +59,11 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     assetc_module.addImport("loomis", loomis);
+    assetc_module.link_libc = true;
+    assetc_module.addCSourceFile(.{
+        .file = b.path("third_party/stb_vorbis.c"),
+        .flags = &.{},
+    });
     const assetc_exe = b.addExecutable(.{
         .name = "loomis-assetc",
         .root_module = assetc_module,
@@ -141,6 +146,7 @@ pub fn build(b: *std.Build) void {
         });
         sandbox_native_module.addImport("loomis", loomis);
         sandbox_native_module.addImport("sdl3", sdl_translate.createModule());
+        sandbox_native_module.link_libc = true;
         sandbox_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
         sandbox_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
         sandbox_native_module.linkSystemLibrary("SDL3", .{});

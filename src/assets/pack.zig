@@ -13,7 +13,7 @@ const ArrayList = std.ArrayList;
 const Vertex = types.Vertex;
 
 pub const magic = "LMPACK01";
-pub const format_version: u32 = 1;
+pub const format_version: u32 = 2;
 
 pub const TextureAsset = struct {
     name: []const u8,
@@ -27,6 +27,14 @@ pub const MeshAsset = struct {
     name: []const u8,
     vertices: []const Vertex,
     indices: []const u32,
+};
+
+pub const AudioAsset = struct {
+    name: []const u8,
+    sample_rate: u32,
+    channels: u32,
+    /// Interleaved signed 16-bit PCM samples (frames * channels entries).
+    pcm: []const i16,
 };
 
 const Writer = struct {
@@ -115,6 +123,7 @@ pub const AssetPack = struct {
     arena: std.heap.ArenaAllocator,
     textures: ArrayList(TextureAsset) = .empty,
     meshes: ArrayList(MeshAsset) = .empty,
+    audios: ArrayList(AudioAsset) = .empty,
 
     pub fn init(backing_allocator: Allocator) AssetPack {
         return .{ .arena = std.heap.ArenaAllocator.init(backing_allocator) };
@@ -165,6 +174,24 @@ pub const AssetPack = struct {
         return null;
     }
 
+    pub fn addAudio(self: *AssetPack, name: []const u8, sample_rate: u32, channels: u32, pcm: []const i16) !void {
+        if (channels == 0 or channels > 2 or sample_rate == 0 or pcm.len % channels != 0) return error.InvalidAudioData;
+        const allocator = self.arena.allocator();
+        try self.audios.append(allocator, .{
+            .name = try allocator.dupe(u8, name),
+            .sample_rate = sample_rate,
+            .channels = channels,
+            .pcm = try allocator.dupe(i16, pcm),
+        });
+    }
+
+    pub fn findAudio(self: *const AssetPack, name: []const u8) ?*const AudioAsset {
+        for (self.audios.items) |*audio| {
+            if (std.mem.eql(u8, audio.name, name)) return audio;
+        }
+        return null;
+    }
+
     pub fn encode(self: *const AssetPack, allocator: Allocator) ![]u8 {
         var writer: Writer = .{ .allocator = allocator };
         errdefer writer.deinit();
@@ -188,6 +215,19 @@ pub const AssetPack = struct {
             for (mesh.vertices) |vertex| try writer.writeVertex(vertex);
             try writer.writeU32(@intCast(mesh.indices.len));
             for (mesh.indices) |index| try writer.writeU32(index);
+        }
+
+        try writer.writeU32(@intCast(self.audios.items.len));
+        for (self.audios.items) |audio| {
+            try writer.writeString(audio.name);
+            try writer.writeU32(audio.sample_rate);
+            try writer.writeU32(audio.channels);
+            try writer.writeU32(@intCast(audio.pcm.len));
+            for (audio.pcm) |sample| {
+                var buffer: [2]u8 = undefined;
+                std.mem.writeInt(u16, &buffer, @bitCast(sample), .little);
+                try writer.raw(&buffer);
+            }
         }
 
         return writer.finish();
@@ -239,6 +279,29 @@ pub const AssetPack = struct {
             });
         }
 
+        const audio_count = try reader.readU32();
+        if (audio_count > bytes.len) return error.CorruptAssetPack;
+        for (0..audio_count) |_| {
+            const name = try reader.readString();
+            const sample_rate = try reader.readU32();
+            const channels = try reader.readU32();
+            if (channels == 0 or channels > 2 or sample_rate == 0) return error.CorruptAssetPack;
+            const sample_count = try reader.readU32();
+            if (sample_count % channels != 0) return error.CorruptAssetPack;
+            const pcm = try allocator.alloc(i16, sample_count);
+            for (pcm) |*sample| {
+                var buffer: [2]u8 = undefined;
+                @memcpy(&buffer, try reader.take(2));
+                sample.* = @bitCast(std.mem.readInt(u16, &buffer, .little));
+            }
+            try pack.audios.append(allocator, .{
+                .name = try allocator.dupe(u8, name),
+                .sample_rate = sample_rate,
+                .channels = channels,
+                .pcm = pcm,
+            });
+        }
+
         if (reader.cursor != reader.bytes.len) return error.CorruptAssetPack;
         return pack;
     }
@@ -253,6 +316,8 @@ test "asset pack round trips meshes and textures byte-stably" {
     try pack.addTexture("atlas", 2, 1, &rgba);
     try pack.addMesh("cube", mesh_mod.cube());
     try pack.addMesh("pyramid", mesh_mod.pyramid());
+    const pcm = [_]i16{ 0, 1000, -1000, 2000 };
+    try pack.addAudio("blip", 44100, 2, &pcm);
 
     const encoded = try pack.encode(testing.allocator);
     defer testing.allocator.free(encoded);
@@ -270,6 +335,9 @@ test "asset pack round trips meshes and textures byte-stably" {
     try testing.expectEqual(@as(usize, 36), cube.indices.len);
     try testing.expectEqual(@as(f32, 1), cube.vertices[0].position[0]);
     try testing.expect(decoded.findMesh("missing") == null);
+    try testing.expectEqualSlices(i16, &pcm, decoded.findAudio("blip").?.pcm);
+    try testing.expectEqual(@as(u32, 44100), decoded.findAudio("blip").?.sample_rate);
+    try testing.expectError(error.InvalidAudioData, pack.addAudio("bad", 0, 2, &pcm));
     try testing.expectError(error.InvalidTextureData, pack.addTexture("bad", 2, 2, &rgba));
 }
 

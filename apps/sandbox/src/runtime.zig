@@ -175,6 +175,7 @@ pub const Runtime = struct {
     camera3d: Entity = Entity.null_entity,
     tile_atlas: TextureHandle = .{},
     font_texture: TextureHandle = .{},
+    blip_sound: u32 = 0,
     ui: render.ui.UiRenderer = undefined,
     initialized: bool = false,
     map_tiles: [map_width * map_height]u32 = undefined,
@@ -221,6 +222,9 @@ pub const Runtime = struct {
         const cube_mesh = try self.assets.addMesh(&self.renderer, .{ .vertices = cube_asset.vertices, .indices = cube_asset.indices });
         const plane_mesh = try self.assets.addMesh(&self.renderer, .{ .vertices = plane_asset.vertices, .indices = plane_asset.indices });
         const pyramid_mesh = try self.assets.addMesh(&self.renderer, .{ .vertices = pyramid_asset.vertices, .indices = pyramid_asset.indices });
+        if (loaded_pack.findAudio("blip")) |audio| {
+            self.blip_sound = loomis.audio.upload(audio.pcm, audio.sample_rate, audio.channels);
+        }
 
         self.camera2d = try self.world.spawn();
         try self.world.set(self.camera2d, comp.Camera2D{
@@ -382,12 +386,23 @@ pub const Runtime = struct {
 
     pub fn charInput(self: *Runtime, code_point: u32) void {
         if (!self.initialized) return;
-        if (code_point == '1') self.selectCamera(self.camera2d);
-        if (code_point == '2') self.selectCamera(self.camera3d);
+        if (code_point == '1') {
+            self.selectCamera(self.camera2d);
+            self.playBlip();
+        }
+        if (code_point == '2') {
+            self.selectCamera(self.camera3d);
+            self.playBlip();
+        }
         if (code_point == ' ' or code_point == '\t') {
             const view = self.world.resource(ViewState) orelse return;
             self.selectCamera(if (view.active_camera.eql(self.camera2d)) self.camera3d else self.camera2d);
+            self.playBlip();
         }
+    }
+
+    fn playBlip(self: *Runtime) void {
+        loomis.audio.play(self.blip_sound, 0.35, false);
     }
 
     pub fn keyEvent(self: *Runtime, code: u32, down: bool) void {

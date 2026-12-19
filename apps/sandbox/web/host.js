@@ -23,6 +23,9 @@
   const buffers = new Map();
   const textures = new Map();
   const uniformLocations = new Map();
+  const audioBuffers = new Map();
+  let nextAudioHandle = 1;
+  let audioContext = null;
   let nextHandle = 1;
 
   function own(table, object) {
@@ -250,6 +253,40 @@
 
     loomis_gl_draw_elements_triangles(count) {
       gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
+    },
+
+    loomis_audio_upload(sampleRate, channels, pointer, frameCount) {
+      const samples = new Int16Array(memory.buffer, pointer, frameCount * channels);
+      const buffer = new AudioBuffer({
+        length: frameCount,
+        sampleRate,
+        numberOfChannels: channels,
+      });
+      for (let channel = 0; channel < channels; channel += 1) {
+        const destination = buffer.getChannelData(channel);
+        for (let frame = 0; frame < frameCount; frame += 1) {
+          destination[frame] = samples[frame * channels + channel] / 32768;
+        }
+      }
+      const handle = nextAudioHandle++;
+      audioBuffers.set(handle, buffer);
+      return handle;
+    },
+
+    loomis_audio_play(handle, volume, loop) {
+      const buffer = audioBuffers.get(handle);
+      if (!buffer) return;
+      const Context = window.AudioContext || window.webkitAudioContext;
+      if (!Context) return;
+      if (!audioContext) audioContext = new Context();
+      if (audioContext.state === "suspended") audioContext.resume().catch(() => {});
+      const source = audioContext.createBufferSource();
+      source.buffer = buffer;
+      source.loop = loop !== 0;
+      const gain = audioContext.createGain();
+      gain.gain.value = Math.max(0, volume);
+      source.connect(gain).connect(audioContext.destination);
+      source.start();
     },
   };
 

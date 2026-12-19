@@ -22,6 +22,7 @@ pub const Project = struct {
     scripts: ArrayList([]const u8) = .empty,
     textures: ArrayList(SourceAsset) = .empty,
     meshes: ArrayList(SourceAsset) = .empty,
+    sounds: ArrayList(SourceAsset) = .empty,
 
     pub fn init(backing: Allocator) Project {
         return .{ .arena = std.heap.ArenaAllocator.init(backing) };
@@ -56,7 +57,7 @@ pub const Project = struct {
                 try project.scenes.append(project.arena.allocator(), try project.arena.allocator().dupe(u8, value));
             } else if (std.mem.eql(u8, key, "script")) {
                 try project.scripts.append(project.arena.allocator(), try project.arena.allocator().dupe(u8, value));
-            } else if (std.mem.eql(u8, key, "texture") or std.mem.eql(u8, key, "mesh")) {
+            } else if (std.mem.eql(u8, key, "texture") or std.mem.eql(u8, key, "mesh") or std.mem.eql(u8, key, "sound")) {
                 const inner_equals = std.mem.indexOfScalar(u8, value, '=') orelse return error.InvalidAssetEntry;
                 const name = std.mem.trim(u8, value[0..inner_equals], " \t");
                 const path = std.mem.trim(u8, value[inner_equals + 1 ..], " \t");
@@ -65,7 +66,12 @@ pub const Project = struct {
                     .name = try project.arena.allocator().dupe(u8, name),
                     .path = try project.arena.allocator().dupe(u8, path),
                 };
-                const list = if (std.mem.eql(u8, key, "texture")) &project.textures else &project.meshes;
+                const list = if (std.mem.eql(u8, key, "texture"))
+                    &project.textures
+                else if (std.mem.eql(u8, key, "mesh"))
+                    &project.meshes
+                else
+                    &project.sounds;
                 for (list.items) |existing| {
                     if (std.mem.eql(u8, existing.name, name)) return error.DuplicateAssetName;
                 }
@@ -87,6 +93,7 @@ pub const Project = struct {
         for (self.scripts.items) |path| try output.print(allocator, "script = {s}\n", .{path});
         for (self.textures.items) |asset| try output.print(allocator, "texture = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.meshes.items) |asset| try output.print(allocator, "mesh = {s} = {s}\n", .{ asset.name, asset.path });
+        for (self.sounds.items) |asset| try output.print(allocator, "sound = {s} = {s}\n", .{ asset.name, asset.path });
         return output.toOwnedSlice(allocator);
     }
 
@@ -97,6 +104,11 @@ pub const Project = struct {
 
     pub fn findMesh(self: *const Project, name: []const u8) ?*const SourceAsset {
         for (self.meshes.items) |*asset| if (std.mem.eql(u8, asset.name, name)) return asset;
+        return null;
+    }
+
+    pub fn findSound(self: *const Project, name: []const u8) ?*const SourceAsset {
+        for (self.sounds.items) |*asset| if (std.mem.eql(u8, asset.name, name)) return asset;
         return null;
     }
 };
@@ -113,6 +125,7 @@ test "project manifest parses, encodes, and finds assets" {
         \\texture = tiles = assets/tiles.ppm
         \\texture = font = assets/font.pgm
         \\mesh = cube = assets/cube.obj
+        \\sound = blip = assets/blip.ogg
     ;
     var project = try Project.parse(testing.allocator, source);
     defer project.deinit();
@@ -121,6 +134,7 @@ test "project manifest parses, encodes, and finds assets" {
     try testing.expectEqualStrings("scripts/player.luau", project.scripts.items[0]);
     try testing.expectEqualStrings("assets/font.pgm", project.findTexture("font").?.path);
     try testing.expectEqualStrings("assets/cube.obj", project.findMesh("cube").?.path);
+    try testing.expectEqualStrings("assets/blip.ogg", project.findSound("blip").?.path);
     try testing.expect(project.findTexture("missing") == null);
 
     const encoded = try project.encode(testing.allocator);
