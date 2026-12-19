@@ -235,19 +235,59 @@ input, resizing, files, clipboard, storage, audio, and workers.
 The editor is command-driven so undo/redo and panel synchronization do not depend on widget
 state. Core views:
 
-- Project/assets, scene tree, viewport, inspector, console, history, script editor.
+- Project/assets, scene tree, viewport, inspector, console, history, and a script-file panel.
 - Clear separation between a **definition tree** and an **instance tree**.
 - Resolved values alongside override badges; direct viewport edits create overrides.
 - Camera creation, selection, preview, layers, and drag/drop into the scene.
 - A "play here" launch that creates the separate runtime world.
+- Script files are opened in the user's external IDE; the engine provides file selection,
+  generated API typings, diagnostics, reload state, and launch/reveal-in-IDE actions rather
+  than an integrated code editor.
 
 Do not write a general-purpose UI toolkit first. Evaluate **dvui** (Zig 0.17, SDL3, web,
 docking) behind a Loomis UI facade. Adopt base widgets if RHI and input integration work on
-both targets; keep tree views, inspectors, docking policy, gizmos, and the code editor as
-editor-owned controls. A custom draw-list renderer remains the fallback.
+both targets; keep tree views, inspectors, docking policy, and gizmos as editor-owned
+controls. A custom draw-list renderer remains the fallback.
 
 Canvas text needs careful selection, clipboard, and browser IME handling. Screen-reader
 accessibility needs an optional semantic bridge later. Both are real editor work.
+
+## Project folder and external scripts
+
+A Loomis game is an ordinary project folder that the user can open in any IDE and version
+control normally. Loomis owns level/scene editing, model-node setup, asset cooking, project
+settings, play mode, and runtime. Scripts are plain Luau files edited outside the engine.
+
+```text
+my-game/
+  loomis.project          project manifest and settings
+  scenes/                 authored scene/level documents
+  models/                 parametric model definitions/instances and edit layers
+  scripts/                user Luau code, edited in the IDE of choice
+  assets/                 source assets and meta files
+  .loomis/                generated caches, cooked packs, generated Luau typings (ignored)
+```
+
+- The engine exposes stable scene/node IDs and component APIs to scripts; it does not make
+  scripts depend on generated runtime entity handles. Script files are associated with
+  components through project data, so renaming a script file or moving it is an explicit
+  project operation.
+- The engine should generate Luau API/type definitions into `.loomis/generated/` for external
+  language servers such as LuaLS. The IDE remains responsible for editing, completion, source
+  control, and language-server hosting; Loomis may add a diagnostics/problems panel and an
+  optional editor-open command, but no integrated code editor is required.
+- `.loomis/` is disposable and regenerated from sources plus the cook step. Runtime packs and
+  bytecode live there or in a build output, never as the authored project of record.
+- Native opens a project folder directly. Browser builds need a host bridge: File System Access
+  API where available, an imported folder/zip, or a development server serving the project.
+  This platform difference stays behind the host layer.
+- File watching and reload matter in both modes: script edits from the external IDE and asset
+  edits trigger recompilation/cook and, in play mode, script/asset hot reload at safe points.
+
+Phase 3 implication: the next asset/project slice adds a project manifest plus loader/cook
+pipeline that produces runtime packs. The current asset pack is an output format, not the
+project format. Phase 4 maps script components and generated bindings onto project scripts;
+Phase 5 removes the integrated code editor from scope and focuses on level/node authoring.
 
 ## Build, assets, and disk usage
 
@@ -349,8 +389,9 @@ and 3D cameras coexisting and selectable.
 ### Phase 4 — Luau gameplay runtime
 
 Direct typed bindings, world mutation at defined schedule points, generated bindings,
-coroutine scheduling, optional runaway-loop guards, errors, hot reload, and browser/native
-parity.
+script components mapped to project-folder Luau files, generated IDE typings, coroutine
+scheduling, optional runaway-loop guards, errors, file-watch hot reload, and browser/native
+parity. Editing and language-server UI stay in the user's external IDE.
 
 Progress: direct numeric bindings and host-resumed coroutines are proven natively and in a
 wasm browser probe (`spikes/luau/`). A persistent engine script context, component API,
@@ -364,7 +405,8 @@ supported feature set.
 
 Both editor targets, docking/panels, scene and definition trees, inspector with resolved and
 overridden states, viewport picking/gizmos, override creation, camera management, undo/redo,
-save/load, play-in-editor, basic Luau editor, and generated API information.
+project save/load, play-in-editor, script-file panel, external-IDE launch, generated API
+information/typings, diagnostics, and hot reload. No integrated Luau text editor is required.
 
 UI model preference: **use retained-mode UI for the level editor**, with event-driven redraws
 and no continuous render loop while the editor is idle, to keep CPU/GPU activity and battery
@@ -381,8 +423,9 @@ libraries fail the retained/input/renderer integration requirements. The editor'
 state, command model, undo integration, and redraw scheduling stay Loomis-owned so the UI
 library remains replaceable.
 
-**Gate:** a user can build, customize, save, and run the shed and tile scenes without
-editing files by hand.
+**Gate:** a user can build, customize, save, and run the shed and tile scenes in Loomis,
+edit the associated Luau scripts in an external IDE with generated typings, and see script
+and asset changes reload without hand-editing project files outside the IDE.
 
 ### Phase 6 — World geometry
 
