@@ -108,6 +108,9 @@ pub const TilemapRenderer = struct {
     atlas_columns: u32 = 4,
     atlas_rows: u32 = 1,
     tile_size: f32 = 1.0,
+    /// When non-zero, tilemap entries are corner samples on a dual grid and sprites are picked
+    /// from the 16-tile atlas mask formed by the four corner samples around each cell.
+    dual_grid: u32 = 0,
 };
 
 /// One-based handle into RenderAssets' GPU mesh table.
@@ -141,12 +144,14 @@ pub const Terrain3D = extern struct {
 pub const Sdf3D = extern struct {
     base_shape: u32 = 1,
     base_size: f32 = 2.0,
+    base_secondary: f32 = 1.0,
     base_x: f32 = 0.0,
     base_y: f32 = 2.0,
     base_z: f32 = 0.0,
     operand_shape: u32 = 0,
     operand_op: u32 = 1,
     operand_size: f32 = 1.25,
+    operand_secondary: f32 = 0.35,
     operand_x: f32 = 0.8,
     operand_y: f32 = 2.6,
     operand_z: f32 = 0.8,

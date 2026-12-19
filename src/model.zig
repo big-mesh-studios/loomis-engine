@@ -622,6 +622,18 @@ fn hashDomainEdit(hasher: *std.crypto.hash.Blake3, edit: DomainEdit) void {
                     hasher.update(&[_]u8{2});
                     hasher.update(std.mem.asBytes(&box));
                 },
+                .cylinder => |cylinder| {
+                    hasher.update(&[_]u8{3});
+                    hasher.update(std.mem.asBytes(&cylinder));
+                },
+                .capsule => |capsule| {
+                    hasher.update(&[_]u8{4});
+                    hasher.update(std.mem.asBytes(&capsule));
+                },
+                .torus => |torus| {
+                    hasher.update(&[_]u8{5});
+                    hasher.update(std.mem.asBytes(&torus));
+                },
             }
         },
     }

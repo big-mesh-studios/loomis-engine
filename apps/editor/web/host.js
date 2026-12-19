@@ -490,6 +490,8 @@
       viewRadius,
       chunkCells,
       sharpEdges,
+      baseSecondary,
+      operandSecondary,
     ) {
       rml._loomis_ui_set_sdf(
         visible,
@@ -508,6 +510,8 @@
         viewRadius,
         chunkCells,
         sharpEdges,
+        baseSecondary,
+        operandSecondary,
       );
     },
 

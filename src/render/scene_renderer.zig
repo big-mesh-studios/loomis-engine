@@ -100,6 +100,23 @@ pub const RenderAssets = struct {
     }
 };
 
+/// Corner occupancy mask for a dual-grid tilemap cell. Bits: 0 = (x,y), 1 = (x+1,y),
+/// 2 = (x,y+1), 3 = (x+1,y+1). Out-of-bounds samples are empty.
+pub fn dualGridMask(tiles: []const u32, width: usize, height: usize, x: usize, y: usize) u8 {
+    const at = struct {
+        fn sample(data: []const u32, w: usize, h: usize, sx: usize, sy: usize) bool {
+            if (sx >= w or sy >= h) return false;
+            return data[sy * w + sx] != 0;
+        }
+    }.sample;
+    var mask: u8 = 0;
+    if (at(tiles, width, height, x, y)) mask |= 1;
+    if (at(tiles, width, height, x + 1, y)) mask |= 2;
+    if (at(tiles, width, height, x, y + 1)) mask |= 4;
+    if (at(tiles, width, height, x + 1, y + 1)) mask |= 8;
+    return mask;
+}
+
 pub fn camera2DViewProjection(camera: components.Camera2D, aspect: f32) math.Mat4 {
     const half_width = camera.half_height * aspect;
     return math.ortho(
@@ -308,7 +325,10 @@ pub const SceneRenderer = struct {
             const end_y = @min(tilemap.height, @as(usize, @intCast(@max(0, @as(i32, @intFromFloat(@ceil(bounds.max_y / tile_size)))))));
             for (start_y..@max(start_y, end_y)) |y| {
                 for (start_x..@max(start_x, end_x)) |x| {
-                    const tile = tilemap.tiles[y * tilemap.width + x];
+                    const tile: u32 = if (map_renderer.dual_grid != 0)
+                        @as(u32, dualGridMask(tilemap.tiles, tilemap.width, tilemap.height, x, y))
+                    else
+                        tilemap.tiles[y * tilemap.width + x];
                     if (tile == 0) continue;
                     self.stats.tiles_drawn += 1;
                     const atlas_index = tile - 1;
@@ -497,6 +517,26 @@ test "2d and 3d camera projections differ by domain" {
     try testing.expectApproxEqAbs(@as(f32, 0), clip[0], 0.0001);
     try testing.expectApproxEqAbs(@as(f32, 0), clip[1], 0.0001);
     try testing.expect(clip[2] > 0);
+}
+
+test "dual-grid tilemaps derive 16-tile corner masks and skip empty cells" {
+    const empty = [_]u32{ 0, 0, 0, 0 };
+    try testing.expectEqual(@as(u8, 0), dualGridMask(&empty, 2, 2, 0, 0));
+    const full = [_]u32{ 1, 2, 3, 4 };
+    try testing.expectEqual(@as(u8, 15), dualGridMask(&full, 2, 2, 0, 0));
+    const bl = [_]u32{ 9, 0, 0, 0 };
+    try testing.expectEqual(@as(u8, 1), dualGridMask(&bl, 2, 2, 0, 0));
+    const br = [_]u32{ 0, 1, 0, 0 };
+    try testing.expectEqual(@as(u8, 2), dualGridMask(&br, 2, 2, 0, 0));
+    const tl = [_]u32{ 0, 0, 1, 0 };
+    try testing.expectEqual(@as(u8, 4), dualGridMask(&tl, 2, 2, 0, 0));
+    const tr = [_]u32{ 0, 0, 0, 1 };
+    try testing.expectEqual(@as(u8, 8), dualGridMask(&tr, 2, 2, 0, 0));
+    // Out-of-bounds samples are empty; a lone sample on the right edge still contributes
+    // to the cell to its left.
+    const edge = [_]u32{ 0, 1, 0, 0 };
+    try testing.expectEqual(@as(u8, 2), dualGridMask(&edge, 2, 2, 0, 0));
+    try testing.expectEqual(@as(u8, 0), dualGridMask(&edge, 2, 2, 1, 1));
 }
 
 test "render assets assign one-based tilemap handles" {

@@ -97,7 +97,7 @@ pub const TerrainRenderer = struct {
     pub fn deinit(self: *TerrainRenderer) void {
         for (self.instances.items) |*instance| destroyInstance(instance, self.allocator, self.renderer);
         self.instances.deinit(self.allocator);
-        for (self.ready_buffer.items) |*ready| ready.mesh.deinit(self.allocator);
+        for (self.ready_buffer.items) |*ready| ready.mesh.deinit(ready.allocator);
         self.ready_buffer.deinit(self.allocator);
         self.scratch_keys.deinit(self.allocator);
         self.* = undefined;
@@ -160,7 +160,7 @@ pub const TerrainRenderer = struct {
                 const params = paramsFromComponent(component);
                 self.instances.append(self.allocator, .{
                     .entity = entity,
-                    .stream = terrain.TerrainStream.init(self.allocator, params),
+                    .stream = terrain.TerrainStream.initPreferred(self.allocator, params),
                 }) catch continue;
                 instance = &self.instances.items[self.instances.items.len - 1];
             }
@@ -191,15 +191,15 @@ pub const TerrainRenderer = struct {
             instance.stream.takeReadyMeshes(params.max_uploads, &self.ready_buffer);
             for (self.ready_buffer.items) |*ready| {
                 const live_generation = instance.stream.slotGeneration(ready.coord) orelse {
-                    ready.mesh.deinit(self.allocator);
+                    ready.mesh.deinit(ready.allocator);
                     continue;
                 };
                 if (ready.generation != live_generation) {
-                    ready.mesh.deinit(self.allocator);
+                    ready.mesh.deinit(ready.allocator);
                     continue;
                 }
                 const gpu = self.renderer.createMesh(&ready.mesh.data()) catch {
-                    ready.mesh.deinit(self.allocator);
+                    ready.mesh.deinit(ready.allocator);
                     instance.stream.requeue(ready.coord);
                     continue;
                 };
@@ -221,7 +221,7 @@ pub const TerrainRenderer = struct {
                     };
                 }
                 self.stats.uploads += 1;
-                ready.mesh.deinit(self.allocator);
+                ready.mesh.deinit(ready.allocator);
             }
             self.ready_buffer.clearRetainingCapacity();
 

@@ -73,15 +73,12 @@ pub const Params = struct {
 };
 
 fn primitiveEql(a: edits_mod.SdfPrimitive, b: edits_mod.SdfPrimitive) bool {
-    return switch (a) {
-        .sphere => |sa| switch (b) {
-            .sphere => |sb| std.meta.eql(sa, sb),
-            .box => false,
-        },
-        .box => |ba| switch (b) {
-            .box => |bb| std.meta.eql(ba, bb),
-            .sphere => false,
-        },
+    return std.meta.activeTag(a) == std.meta.activeTag(b) and switch (a) {
+        .sphere => std.meta.eql(a.sphere, b.sphere),
+        .box => std.meta.eql(a.box, b.box),
+        .cylinder => std.meta.eql(a.cylinder, b.cylinder),
+        .capsule => std.meta.eql(a.capsule, b.capsule),
+        .torus => std.meta.eql(a.torus, b.torus),
     };
 }
 
@@ -94,6 +91,34 @@ pub fn primitiveBounds(primitive: edits_mod.SdfPrimitive) struct { min: [3]f32, 
         .box => |box| .{
             .min = .{ box.center[0] - box.half_extents[0], box.center[1] - box.half_extents[1], box.center[2] - box.half_extents[2] },
             .max = .{ box.center[0] + box.half_extents[0], box.center[1] + box.half_extents[1], box.center[2] + box.half_extents[2] },
+        },
+        .cylinder => |cylinder| .{
+            .min = .{ cylinder.center[0] - cylinder.radius, cylinder.center[1] - cylinder.half_height, cylinder.center[2] - cylinder.radius },
+            .max = .{ cylinder.center[0] + cylinder.radius, cylinder.center[1] + cylinder.half_height, cylinder.center[2] + cylinder.radius },
+        },
+        .capsule => |capsule| .{
+            .min = .{
+                @min(capsule.a[0], capsule.b[0]) - capsule.radius,
+                @min(capsule.a[1], capsule.b[1]) - capsule.radius,
+                @min(capsule.a[2], capsule.b[2]) - capsule.radius,
+            },
+            .max = .{
+                @max(capsule.a[0], capsule.b[0]) + capsule.radius,
+                @max(capsule.a[1], capsule.b[1]) + capsule.radius,
+                @max(capsule.a[2], capsule.b[2]) + capsule.radius,
+            },
+        },
+        .torus => |torus| .{
+            .min = .{
+                torus.center[0] - torus.major_radius - torus.minor_radius,
+                torus.center[1] - torus.minor_radius,
+                torus.center[2] - torus.major_radius - torus.minor_radius,
+            },
+            .max = .{
+                torus.center[0] + torus.major_radius + torus.minor_radius,
+                torus.center[1] + torus.minor_radius,
+                torus.center[2] + torus.major_radius + torus.minor_radius,
+            },
         },
     };
 }
@@ -665,6 +690,23 @@ test "sdf field combines base primitive, CSG operations, and anchored sparse edi
     try testing.expect(resized.distanceAt(.{ 0.8, 2.6, 0.8 }) > 0);
     const normal = resized.normalAt(.{ 4.0, 2.0, 0.0 });
     try testing.expectApproxEqAbs(@as(f32, 1.0), @sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]), 0.001);
+}
+
+test "sdf extra primitives report signed distance and gradient on both sides" {
+    const primitives = [_]edits_mod.SdfPrimitive{
+        .{ .cylinder = .{ .center = .{ 0, 2, 0 }, .radius = 1.0, .half_height = 2.0 } },
+        .{ .capsule = .{ .a = .{ 0, 0, 0 }, .b = .{ 0, 4, 0 }, .radius = 0.75 } },
+        .{ .torus = .{ .center = .{ 0, 2, 0 }, .major_radius = 2.0, .minor_radius = 0.5 } },
+    };
+    const inside = [3][3]f32{ .{ 0, 2, 0 }, .{ 0, 2, 0 }, .{ 2, 2, 0 } };
+    const outside = [3][3]f32{ .{ 1.5, 2, 0 }, .{ 1.5, 2, 0 }, .{ 0, 2, 0 } };
+    for (primitives, 0..) |primitive, index| {
+        try testing.expect(primitive.distance(inside[index]) < 0.0);
+        try testing.expect(primitive.distance(outside[index]) > 0.0);
+        const gradient = primitive.gradient(inside[index]);
+        const length = @sqrt(gradient[0] * gradient[0] + gradient[1] * gradient[1] + gradient[2] * gradient[2]);
+        try testing.expectApproxEqAbs(@as(f32, 1.0), length, 0.01);
+    }
 }
 
 test "sdf chunk mesh has real geometry and sharp-edge mode adds split normals" {

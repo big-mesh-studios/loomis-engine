@@ -704,9 +704,12 @@ editing. The voxel slice is implemented in `src/world/voxel.zig` and
 `src/render/voxel_renderer.zig`: `render.Voxel3D` entities stream bounded greedy-meshed voxel
 chunks with a one-voxel padding ring for face culling, anchored inline `VoxelChange` sparse
 edits, coarse-cell overlap across finer neighbours, distance LOD, generation cancellation,
-upload budgets, GPU mesh eviction, and editor `+ Voxel` creation/field editing. Remaining
-Phase 6 geometry: dual-grid tilemaps, terrain height edits, additional SDF primitives, and the
-native worker-thread scheduler.
+upload budgets, GPU mesh eviction, and editor `+ Voxel` creation/field editing. Phase 6 geometry
+now also includes cylinder/capsule/torus SDF primitives with editor secondary-dimension fields,
+anchored inline terrain height edits (`HeightDelta` smooth bumps), dual-grid tilemap corner-mask
+rendering behind `TilemapRenderer.dual_grid`, and `src/world/jobs.zig` native worker-thread
+chunk jobs with a synchronous wasm fallback (terrain streams submit/collect tasks through it,
+while SDF/voxel streams share the cooperative budgeted path).
 
 **Gate:** representative voxel and SDF scenes from the references run, remain editable
 while procedural parameters change, and meet measured frame/load budgets on both targets.

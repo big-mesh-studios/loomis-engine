@@ -48,6 +48,21 @@ pub const SdfPrimitive = union(enum) {
         center: [3]f32,
         half_extents: [3]f32,
     },
+    cylinder: struct {
+        center: [3]f32,
+        radius: f32,
+        half_height: f32,
+    },
+    capsule: struct {
+        a: [3]f32,
+        b: [3]f32,
+        radius: f32,
+    },
+    torus: struct {
+        center: [3]f32,
+        major_radius: f32,
+        minor_radius: f32,
+    },
 
     pub fn distance(self: SdfPrimitive, point: [3]f32) f32 {
         return switch (self) {
@@ -69,6 +84,33 @@ pub const SdfPrimitive = union(enum) {
                 }
                 const outside = @sqrt(outside_squared);
                 break :blk outside + @min(largest_face_distance, 0.0);
+            },
+            .cylinder => |cylinder| blk: {
+                const dx = point[0] - cylinder.center[0];
+                const dz = point[2] - cylinder.center[2];
+                const radial = @sqrt(dx * dx + dz * dz) - cylinder.radius;
+                const vertical = @abs(point[1] - cylinder.center[1]) - cylinder.half_height;
+                const qx = @max(radial, 0.0);
+                const qy = @max(vertical, 0.0);
+                break :blk @sqrt(qx * qx + qy * qy) + @min(@max(radial, vertical), 0.0);
+            },
+            .capsule => |capsule| blk: {
+                const ab = [3]f32{ capsule.b[0] - capsule.a[0], capsule.b[1] - capsule.a[1], capsule.b[2] - capsule.a[2] };
+                const ap = [3]f32{ point[0] - capsule.a[0], point[1] - capsule.a[1], point[2] - capsule.a[2] };
+                const length_squared = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+                const t = if (length_squared > 0.0000001) std.math.clamp((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / length_squared, 0.0, 1.0) else 0.0;
+                const closest = [3]f32{ capsule.a[0] + ab[0] * t, capsule.a[1] + ab[1] * t, capsule.a[2] + ab[2] * t };
+                const dx = point[0] - closest[0];
+                const dy = point[1] - closest[1];
+                const dz = point[2] - closest[2];
+                break :blk @sqrt(dx * dx + dy * dy + dz * dz) - capsule.radius;
+            },
+            .torus => |torus| blk: {
+                const dx = point[0] - torus.center[0];
+                const dy = point[1] - torus.center[1];
+                const dz = point[2] - torus.center[2];
+                const radial = @sqrt(dx * dx + dz * dz) - torus.major_radius;
+                break :blk @sqrt(radial * radial + dy * dy) - torus.minor_radius;
             },
         };
     }
@@ -114,6 +156,50 @@ pub const SdfPrimitive = union(enum) {
                 const delta = point[best_axis] - box.center[best_axis];
                 grad[best_axis] = if (delta >= 0) 1 else -1;
                 break :blk grad;
+            },
+            .cylinder => |cylinder| blk: {
+                const dx = point[0] - cylinder.center[0];
+                const dy = point[1] - cylinder.center[1];
+                const dz = point[2] - cylinder.center[2];
+                const r = @sqrt(dx * dx + dz * dz);
+                const radial = r - cylinder.radius;
+                const vertical = @abs(dy) - cylinder.half_height;
+                if (radial > 0 and vertical > 0) {
+                    const length = @sqrt(radial * radial + vertical * vertical);
+                    const radial_scale = if (r > 0.000001) radial / (length * r) else 0.0;
+                    break :blk .{ dx * radial_scale, @as(f32, if (dy >= 0) 1 else -1) * vertical / length, dz * radial_scale };
+                }
+                if (radial >= vertical) {
+                    break :blk if (r > 0.000001) .{ dx / r, 0, dz / r } else .{ 1, 0, 0 };
+                }
+                break :blk .{ 0, if (dy >= 0) 1 else -1, 0 };
+            },
+            .capsule => |capsule| blk: {
+                const ab = [3]f32{ capsule.b[0] - capsule.a[0], capsule.b[1] - capsule.a[1], capsule.b[2] - capsule.a[2] };
+                const ap = [3]f32{ point[0] - capsule.a[0], point[1] - capsule.a[1], point[2] - capsule.a[2] };
+                const length_squared = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+                const t = if (length_squared > 0.0000001) std.math.clamp((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / length_squared, 0.0, 1.0) else 0.0;
+                const delta = [3]f32{
+                    point[0] - (capsule.a[0] + ab[0] * t),
+                    point[1] - (capsule.a[1] + ab[1] * t),
+                    point[2] - (capsule.a[2] + ab[2] * t),
+                };
+                const length = @sqrt(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]);
+                if (!(length > 0.000001)) return .{ 0, 1, 0 };
+                break :blk .{ delta[0] / length, delta[1] / length, delta[2] / length };
+            },
+            .torus => |torus| blk: {
+                const dx = point[0] - torus.center[0];
+                const dy = point[1] - torus.center[1];
+                const dz = point[2] - torus.center[2];
+                const r = @sqrt(dx * dx + dz * dz);
+                const radial = r - torus.major_radius;
+                const length = @sqrt(radial * radial + dy * dy);
+                if (!(length > 0.000001)) {
+                    break :blk if (r > 0.000001) .{ dx / r, 0, dz / r } else .{ 1, 0, 0 };
+                }
+                const radial_scale = if (r > 0.000001) radial / (length * r) else 0.0;
+                break :blk .{ dx * radial_scale, dy / length, dz * radial_scale };
             },
         };
     }

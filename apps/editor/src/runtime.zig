@@ -180,6 +180,8 @@ extern fn loomis_ui_set_sdf(
     view_radius: f64,
     chunk_cells: f64,
     sharp_edges: f64,
+    base_secondary: f64,
+    operand_secondary: f64,
 ) void;
 extern fn loomis_ui_set_script_details(
     name: [*]const u8,
@@ -2322,12 +2324,14 @@ pub const Runtime = struct {
         var fields = [_]model.FieldValue{
             .{ .name = "base_shape", .value = .{ .u64 = defaults.base_shape } },
             .{ .name = "base_size", .value = .{ .f32 = defaults.base_size } },
+            .{ .name = "base_secondary", .value = .{ .f32 = defaults.base_secondary } },
             .{ .name = "base_x", .value = .{ .f32 = defaults.base_x } },
             .{ .name = "base_y", .value = .{ .f32 = defaults.base_y } },
             .{ .name = "base_z", .value = .{ .f32 = defaults.base_z } },
             .{ .name = "operand_shape", .value = .{ .u64 = defaults.operand_shape } },
             .{ .name = "operand_op", .value = .{ .u64 = defaults.operand_op } },
             .{ .name = "operand_size", .value = .{ .f32 = defaults.operand_size } },
+            .{ .name = "operand_secondary", .value = .{ .f32 = defaults.operand_secondary } },
             .{ .name = "operand_x", .value = .{ .f32 = defaults.operand_x } },
             .{ .name = "operand_y", .value = .{ .f32 = defaults.operand_y } },
             .{ .name = "operand_z", .value = .{ .f32 = defaults.operand_z } },
@@ -2393,10 +2397,12 @@ pub const Runtime = struct {
             12 => "view_radius",
             13 => "chunk_cells",
             14 => "sharp_edges",
+            15 => "base_secondary",
+            16 => "operand_secondary",
             else => return,
         };
         const value: ecs.Value = switch (field) {
-            1, 2, 3, 4, 7, 8, 9, 10, 11 => blk: {
+            1, 2, 3, 4, 7, 8, 9, 10, 11, 15, 16 => blk: {
                 const parsed = std.fmt.parseFloat(f64, text) catch {
                     self.setStatusFmt("Invalid number for sdf.{s}: {s}", .{ field_name, text });
                     return;
@@ -2406,9 +2412,9 @@ pub const Runtime = struct {
                     return;
                 }
                 const clamped: f32 = switch (field) {
-                    1 => @floatCast(std.math.clamp(parsed, 0.1, 64.0)),
+                    1, 7 => @floatCast(std.math.clamp(parsed, 0.1, 64.0)),
                     2, 3, 4, 8, 9, 10 => @floatCast(std.math.clamp(parsed, -512.0, 512.0)),
-                    7 => @floatCast(std.math.clamp(parsed, 0.05, 64.0)),
+                    15, 16 => @floatCast(std.math.clamp(parsed, 0.05, 64.0)),
                     11 => @floatCast(std.math.clamp(parsed, 0.05, 4.0)),
                     else => 0,
                 };
@@ -2419,14 +2425,14 @@ pub const Runtime = struct {
                     self.setStatusFmt("Invalid integer for sdf.base_shape: {s}", .{text});
                     return;
                 };
-                break :blk .{ .u64 = std.math.clamp(parsed, 0, 1) };
+                break :blk .{ .u64 = std.math.clamp(parsed, 0, 4) };
             },
             5 => blk: {
                 const parsed = std.fmt.parseInt(u64, text, 10) catch {
                     self.setStatusFmt("Invalid integer for sdf.operand_shape: {s}", .{text});
                     return;
                 };
-                break :blk .{ .u64 = std.math.clamp(parsed, 0, 2) };
+                break :blk .{ .u64 = std.math.clamp(parsed, 0, 4) };
             },
             6 => blk: {
                 const parsed = std.fmt.parseInt(u64, text, 10) catch {
@@ -2471,7 +2477,7 @@ pub const Runtime = struct {
     fn syncSdfUi(self: *Runtime) void {
         const defaults = comp.Sdf3D{};
         const node = self.state.selectedNode() orelse {
-            loomis_ui_set_sdf(0, 1, defaults.base_size, defaults.base_x, defaults.base_y, defaults.base_z, 0, defaults.operand_op, defaults.operand_size, defaults.operand_x, defaults.operand_y, defaults.operand_z, defaults.cell_size, defaults.view_radius, defaults.chunk_cells, defaults.sharp_edges);
+            loomis_ui_set_sdf(0, 1, defaults.base_size, defaults.base_x, defaults.base_y, defaults.base_z, 0, defaults.operand_op, defaults.operand_size, defaults.operand_x, defaults.operand_y, defaults.operand_z, defaults.cell_size, defaults.view_radius, defaults.chunk_cells, defaults.sharp_edges, defaults.base_secondary, defaults.operand_secondary);
             return;
         };
         var found = false;
@@ -2481,12 +2487,14 @@ pub const Runtime = struct {
             found = true;
             if (fieldNumber(component.fields, "base_shape")) |value| params.base_shape = @intFromFloat(@max(value, 0.0));
             if (fieldNumber(component.fields, "base_size")) |value| params.base_size = @floatCast(value);
+            if (fieldNumber(component.fields, "base_secondary")) |value| params.base_secondary = @floatCast(value);
             if (fieldNumber(component.fields, "base_x")) |value| params.base_x = @floatCast(value);
             if (fieldNumber(component.fields, "base_y")) |value| params.base_y = @floatCast(value);
             if (fieldNumber(component.fields, "base_z")) |value| params.base_z = @floatCast(value);
             if (fieldNumber(component.fields, "operand_shape")) |value| params.operand_shape = @intFromFloat(@max(value, 0.0));
             if (fieldNumber(component.fields, "operand_op")) |value| params.operand_op = @intFromFloat(@max(value, 0.0));
             if (fieldNumber(component.fields, "operand_size")) |value| params.operand_size = @floatCast(value);
+            if (fieldNumber(component.fields, "operand_secondary")) |value| params.operand_secondary = @floatCast(value);
             if (fieldNumber(component.fields, "operand_x")) |value| params.operand_x = @floatCast(value);
             if (fieldNumber(component.fields, "operand_y")) |value| params.operand_y = @floatCast(value);
             if (fieldNumber(component.fields, "operand_z")) |value| params.operand_z = @floatCast(value);
@@ -2497,7 +2505,7 @@ pub const Runtime = struct {
             break;
         }
         if (!found) {
-            loomis_ui_set_sdf(0, 1, defaults.base_size, defaults.base_x, defaults.base_y, defaults.base_z, 0, defaults.operand_op, defaults.operand_size, defaults.operand_x, defaults.operand_y, defaults.operand_z, defaults.cell_size, defaults.view_radius, defaults.chunk_cells, defaults.sharp_edges);
+            loomis_ui_set_sdf(0, 1, defaults.base_size, defaults.base_x, defaults.base_y, defaults.base_z, 0, defaults.operand_op, defaults.operand_size, defaults.operand_x, defaults.operand_y, defaults.operand_z, defaults.cell_size, defaults.view_radius, defaults.chunk_cells, defaults.sharp_edges, defaults.base_secondary, defaults.operand_secondary);
             return;
         }
         loomis_ui_set_sdf(
@@ -2517,6 +2525,8 @@ pub const Runtime = struct {
             @floatFromInt(params.view_radius),
             @floatFromInt(params.chunk_cells),
             @floatFromInt(params.sharp_edges),
+            params.base_secondary,
+            params.operand_secondary,
         );
     }
 

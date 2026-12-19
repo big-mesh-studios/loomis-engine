@@ -51,21 +51,30 @@ fn finiteOr(value: f32, fallback: f32) f32 {
     return if (std.math.isFinite(value)) value else fallback;
 }
 
-fn primitiveFromFields(shape: u32, size: f32, center: [3]f32) edits_mod.SdfPrimitive {
-    if (shape == 0) {
-        return .{ .sphere = .{ .center = center, .radius = size } };
-    }
-    return .{ .box = .{ .center = center, .half_extents = .{ size, size, size } } };
+fn primitiveFromFields(shape: u32, size: f32, secondary: f32, center: [3]f32) edits_mod.SdfPrimitive {
+    return switch (shape) {
+        0 => .{ .sphere = .{ .center = center, .radius = size } },
+        2 => .{ .cylinder = .{ .center = center, .radius = size, .half_height = secondary } },
+        3 => .{ .capsule = .{
+            .a = .{ center[0], center[1] - secondary, center[2] },
+            .b = .{ center[0], center[1] + secondary, center[2] },
+            .radius = size,
+        } },
+        4 => .{ .torus = .{ .center = center, .major_radius = size, .minor_radius = secondary } },
+        else => .{ .box = .{ .center = center, .half_extents = .{ size, size, size } } },
+    };
 }
 
 fn paramsFromComponent(component: components.Sdf3D) sdf.Params {
     const defaults = components.Sdf3D{};
     const base_size = std.math.clamp(finiteOr(component.base_size, defaults.base_size), 0.1, 64.0);
+    const base_secondary = std.math.clamp(finiteOr(component.base_secondary, defaults.base_secondary), 0.05, 64.0);
     const cell_size = std.math.clamp(finiteOr(component.cell_size, defaults.cell_size), 0.05, 4.0);
     var params = sdf.Params{
         .base = primitiveFromFields(
             component.base_shape,
             base_size,
+            base_secondary,
             .{
                 std.math.clamp(finiteOr(component.base_x, defaults.base_x), -512, 512),
                 std.math.clamp(finiteOr(component.base_y, defaults.base_y), -512, 512),
@@ -84,11 +93,13 @@ fn paramsFromComponent(component: components.Sdf3D) sdf.Params {
     };
     const coarse_lod: i32 = @intCast(std.math.clamp(component.lod_coarse, 0, 16));
     params.lod_coarse = @max(params.lod_full, coarse_lod);
-    if (component.operand_shape <= 1) {
+    if (component.operand_shape <= 4) {
         const operand_size = std.math.clamp(finiteOr(component.operand_size, defaults.operand_size), 0.05, 64.0);
+        const operand_secondary = std.math.clamp(finiteOr(component.operand_secondary, defaults.operand_secondary), 0.05, 64.0);
         const primitive = primitiveFromFields(
             component.operand_shape,
             operand_size,
+            operand_secondary,
             .{
                 std.math.clamp(finiteOr(component.operand_x, defaults.operand_x), -512, 512),
                 std.math.clamp(finiteOr(component.operand_y, defaults.operand_y), -512, 512),

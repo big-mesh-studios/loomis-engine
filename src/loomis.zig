@@ -62,6 +62,7 @@ pub const world = struct {
     pub const surface_nets = @import("world/surface_nets.zig");
     pub const sdf = @import("world/sdf.zig");
     pub const voxel = @import("world/voxel.zig");
+    pub const jobs = @import("world/jobs.zig");
 };
 pub const render = struct {
     pub const math = @import("render/math.zig");
@@ -110,6 +111,7 @@ test {
     _ = @import("world/surface_nets.zig");
     _ = @import("world/sdf.zig");
     _ = @import("world/voxel.zig");
+    _ = @import("world/jobs.zig");
     _ = @import("render/math.zig");
     _ = @import("render/rhi.zig");
     _ = @import("render/components.zig");

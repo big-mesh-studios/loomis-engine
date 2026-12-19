@@ -786,12 +786,16 @@ body.mobile .bar { margin-bottom: 16dp; }
           <div id="pane-sdf" class="bar hidden">
             <span class="bar-label">SDF COMPONENT</span>
             <div class="field-row">
-              <span class="field-label">Base (0s/1b)</span>
+              <span class="field-label">Base (0s/1b/2cyl/3cap/4tor)</span>
               <input id="inp-sdf-base-shape" type="text" class="field-input" value="1"/>
             </div>
             <div class="field-row">
               <span class="field-label">Base Size</span>
               <input id="inp-sdf-base-size" type="text" class="field-input" value="2.00"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Base Secondary</span>
+              <input id="inp-sdf-base-secondary" type="text" class="field-input" value="1.00"/>
             </div>
             <div class="field-row">
               <span class="field-label">Base X / Y / Z</span>
@@ -802,7 +806,7 @@ body.mobile .bar { margin-bottom: 16dp; }
               </div>
             </div>
             <div class="field-row">
-              <span class="field-label">Op Shape (0s/1b/2-) </span>
+              <span class="field-label">Op Shape (0-4/-)</span>
               <input id="inp-sdf-operand-shape" type="text" class="field-input" value="0"/>
             </div>
             <div class="field-row">
@@ -812,6 +816,10 @@ body.mobile .bar { margin-bottom: 16dp; }
             <div class="field-row">
               <span class="field-label">Op Size</span>
               <input id="inp-sdf-operand-size" type="text" class="field-input" value="1.25"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Op Secondary</span>
+              <input id="inp-sdf-operand-secondary" type="text" class="field-input" value="0.35"/>
             </div>
             <div class="field-row">
               <span class="field-label">Op X / Y / Z</span>
@@ -1190,12 +1198,14 @@ struct UiState {
     bool has_sdf = false;
     double sdf_base_shape = 1.0;
     double sdf_base_size = 2.0;
+    double sdf_base_secondary = 1.0;
     double sdf_base_x = 0.0;
     double sdf_base_y = 2.0;
     double sdf_base_z = 0.0;
     double sdf_operand_shape = 0.0;
     double sdf_operand_op = 1.0;
     double sdf_operand_size = 1.25;
+    double sdf_operand_secondary = 0.35;
     double sdf_operand_x = 0.8;
     double sdf_operand_y = 2.6;
     double sdf_operand_z = 0.8;
@@ -1944,12 +1954,14 @@ void applyModelToUi() {
     if (Rml::Element* pane = byId("pane-sdf")) pane->SetClass("hidden", !g_ui.has_sdf);
     setInputValue("inp-sdf-base-shape", formatNumber(g_ui.sdf_base_shape, 0));
     setInputValue("inp-sdf-base-size", formatNumber(g_ui.sdf_base_size, 2));
+    setInputValue("inp-sdf-base-secondary", formatNumber(g_ui.sdf_base_secondary, 2));
     setInputValue("inp-sdf-base-x", formatNumber(g_ui.sdf_base_x, 2));
     setInputValue("inp-sdf-base-y", formatNumber(g_ui.sdf_base_y, 2));
     setInputValue("inp-sdf-base-z", formatNumber(g_ui.sdf_base_z, 2));
     setInputValue("inp-sdf-operand-shape", formatNumber(g_ui.sdf_operand_shape, 0));
     setInputValue("inp-sdf-operand-op", formatNumber(g_ui.sdf_operand_op, 0));
     setInputValue("inp-sdf-operand-size", formatNumber(g_ui.sdf_operand_size, 2));
+    setInputValue("inp-sdf-operand-secondary", formatNumber(g_ui.sdf_operand_secondary, 2));
     setInputValue("inp-sdf-operand-x", formatNumber(g_ui.sdf_operand_x, 2));
     setInputValue("inp-sdf-operand-y", formatNumber(g_ui.sdf_operand_y, 2));
     setInputValue("inp-sdf-operand-z", formatNumber(g_ui.sdf_operand_z, 2));
@@ -2128,6 +2140,7 @@ void bindListeners() {
     for (const auto& entry : std::initializer_list<std::pair<const char*, int>>{
              {"inp-sdf-base-shape", 0},
              {"inp-sdf-base-size", 1},
+             {"inp-sdf-base-secondary", 15},
              {"inp-sdf-base-x", 2},
              {"inp-sdf-base-y", 3},
              {"inp-sdf-base-z", 4},
@@ -2141,6 +2154,7 @@ void bindListeners() {
              {"inp-sdf-radius", 12},
              {"inp-sdf-chunk-cells", 13},
              {"inp-sdf-sharp", 14},
+             {"inp-sdf-operand-secondary", 16},
          }) {
         const char* id = entry.first;
         const int field = entry.second;
@@ -2653,16 +2667,19 @@ void loomis_ui_set_sdf(
     double base_shape, double base_size, double base_x, double base_y, double base_z,
     double operand_shape, double operand_op, double operand_size,
     double operand_x, double operand_y, double operand_z,
-    double cell_size, double view_radius, double chunk_cells, double sharp_edges) {
+    double cell_size, double view_radius, double chunk_cells, double sharp_edges,
+    double base_secondary, double operand_secondary) {
     g_ui.has_sdf = visible != 0;
     g_ui.sdf_base_shape = base_shape;
     g_ui.sdf_base_size = base_size;
+    g_ui.sdf_base_secondary = base_secondary;
     g_ui.sdf_base_x = base_x;
     g_ui.sdf_base_y = base_y;
     g_ui.sdf_base_z = base_z;
     g_ui.sdf_operand_shape = operand_shape;
     g_ui.sdf_operand_op = operand_op;
     g_ui.sdf_operand_size = operand_size;
+    g_ui.sdf_operand_secondary = operand_secondary;
     g_ui.sdf_operand_x = operand_x;
     g_ui.sdf_operand_y = operand_y;
     g_ui.sdf_operand_z = operand_z;

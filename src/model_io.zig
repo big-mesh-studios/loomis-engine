@@ -188,6 +188,24 @@ const Writer = struct {
                         for (box.center) |value| try self.writeF32(value);
                         for (box.half_extents) |value| try self.writeF32(value);
                     },
+                    .cylinder => |cylinder| {
+                        try self.writeU8(2);
+                        for (cylinder.center) |value| try self.writeF32(value);
+                        try self.writeF32(cylinder.radius);
+                        try self.writeF32(cylinder.half_height);
+                    },
+                    .capsule => |capsule| {
+                        try self.writeU8(3);
+                        for (capsule.a) |value| try self.writeF32(value);
+                        for (capsule.b) |value| try self.writeF32(value);
+                        try self.writeF32(capsule.radius);
+                    },
+                    .torus => |torus| {
+                        try self.writeU8(4);
+                        for (torus.center) |value| try self.writeF32(value);
+                        try self.writeF32(torus.major_radius);
+                        try self.writeF32(torus.minor_radius);
+                    },
                 }
             },
         }
@@ -358,6 +376,23 @@ const Reader = struct {
                         for (&center) |*value| value.* = try self.readF32();
                         for (&extents) |*value| value.* = try self.readF32();
                         break :blk2 .{ .box = .{ .center = center, .half_extents = extents } };
+                    },
+                    2 => blk2: {
+                        var center: [3]f32 = undefined;
+                        for (&center) |*value| value.* = try self.readF32();
+                        break :blk2 .{ .cylinder = .{ .center = center, .radius = try self.readF32(), .half_height = try self.readF32() } };
+                    },
+                    3 => blk2: {
+                        var a: [3]f32 = undefined;
+                        var b: [3]f32 = undefined;
+                        for (&a) |*value| value.* = try self.readF32();
+                        for (&b) |*value| value.* = try self.readF32();
+                        break :blk2 .{ .capsule = .{ .a = a, .b = b, .radius = try self.readF32() } };
+                    },
+                    4 => blk2: {
+                        var center: [3]f32 = undefined;
+                        for (&center) |*value| value.* = try self.readF32();
+                        break :blk2 .{ .torus = .{ .center = center, .major_radius = try self.readF32(), .minor_radius = try self.readF32() } };
                     },
                     else => return error.CorruptDocument,
                 };

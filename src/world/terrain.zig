@@ -17,6 +17,8 @@ const std = @import("std");
 const math = @import("../render/math.zig");
 const types = @import("../render/types.zig");
 const mesh_data = @import("../render/mesh.zig");
+const edits_mod = @import("../edits.zig");
+const jobs = @import("jobs.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -25,6 +27,8 @@ const Color = types.Color;
 
 pub const lod_count: usize = 3;
 pub const lod_strides = [_]u32{ 1, 2, 4 };
+
+pub const max_inline_height_edits = 4;
 
 pub const Params = struct {
     seed: u64 = 1337,
@@ -38,8 +42,24 @@ pub const Params = struct {
     lod_coarse: i32 = 3,
     max_mesh_jobs: u32 = 2,
     max_uploads: u32 = 2,
+    edit_count: u8 = 0,
+    height_edits: [max_inline_height_edits]edits_mod.HeightDelta = .{ undefined, undefined, undefined, undefined },
+
+    pub fn appendHeightEdit(self: *Params, edit: edits_mod.HeightDelta) void {
+        if (self.edit_count >= max_inline_height_edits) return;
+        self.height_edits[self.edit_count] = edit;
+        self.edit_count += 1;
+    }
+
+    pub fn activeHeightEdits(self: *const Params) []const edits_mod.HeightDelta {
+        return self.height_edits[0..@min(@as(usize, self.edit_count), max_inline_height_edits)];
+    }
 
     pub fn eql(self: Params, other: Params) bool {
+        if (self.edit_count != other.edit_count) return false;
+        for (self.activeHeightEdits(), other.activeHeightEdits()) |a, b| {
+            if (!std.meta.eql(a, b)) return false;
+        }
         return self.seed == other.seed and
             self.amplitude == other.amplitude and
             self.frequency == other.frequency and
@@ -155,7 +175,22 @@ pub const Field = struct {
         const ridge = @max(0.0, 1.0 - @abs(self.fbm(fx * 0.55 + 17.3, fz * 0.55 - 9.2, seed ^ 0x9E3779B97F4A7C15)));
         const range = std.math.clamp(self.fbm(fx * 0.25 - 33.1, fz * 0.25 + 21.7, seed ^ 0xD1B54A32D192ED03), -1.0, 1.0);
         const shape = base * 0.65 + ridge * range * 0.85;
-        return p.base_height + p.amplitude * shape;
+        var height = p.base_height + p.amplitude * shape;
+        // Sparse height edits are anchored in generator/world cell space, independent of the
+        // noise parameters. A smooth unit-cell bump avoids hard steps at cell boundaries while
+        // preserving the full delta at the edited cell center.
+        for (p.activeHeightEdits()) |edit| {
+            const center_x = @as(f32, @floatFromInt(edit.x)) + 0.5;
+            const center_z = @as(f32, @floatFromInt(edit.z)) + 0.5;
+            const dx = x - center_x;
+            const dz = z - center_z;
+            const distance_squared = dx * dx + dz * dz;
+            if (distance_squared >= 1.0) continue;
+            const t = 1.0 - @sqrt(distance_squared);
+            const weight = t * t * (3.0 - 2.0 * t);
+            height += edit.delta * weight;
+        }
+        return height;
     }
 
     pub fn normalAt(self: Field, x: f32, z: f32) [3]f32 {
@@ -407,6 +442,9 @@ pub const ReadyMesh = struct {
     lod: u8,
     generation: u32,
     mesh: ChunkMesh,
+    /// Allocator the chunk mesh's slices were allocated with (cooperative stream allocator or
+    /// the worker-safe page allocator when threaded).
+    allocator: Allocator,
 };
 
 const Slot = struct {
@@ -416,6 +454,7 @@ const Slot = struct {
     ready_mesh: ?ChunkMesh = null,
     completed_lod: ?u8 = null,
     completed_generation: u32 = 0,
+    in_flight_generation: u32 = 0,
 };
 
 const Job = struct {
@@ -423,6 +462,35 @@ const Job = struct {
     lod: u8,
     generation: u32,
 };
+
+const WorkerTask = struct {
+    coord: ChunkCoord,
+    lod: u8,
+    generation: u32,
+    params: Params,
+};
+
+const WorkerResult = struct {
+    coord: ChunkCoord,
+    lod: u8,
+    generation: u32,
+    mesh: ?ChunkMesh = null,
+};
+
+fn runWorkerTask(task: WorkerTask) WorkerResult {
+    const field = Field.init(task.params);
+    const mesh = buildChunkMesh(std.heap.page_allocator, field, task.coord, task.lod) catch return .{
+        .coord = task.coord,
+        .lod = task.lod,
+        .generation = task.generation,
+    };
+    return .{
+        .coord = task.coord,
+        .lod = task.lod,
+        .generation = task.generation,
+        .mesh = mesh,
+    };
+}
 
 pub const StreamStats = struct {
     resident: u32 = 0,
@@ -437,12 +505,15 @@ pub const StreamStats = struct {
 
 pub const TerrainStream = struct {
     allocator: Allocator,
+    mesh_allocator: Allocator,
     params: Params,
     field: Field,
     focus: ChunkCoord = .{ .x = 0, .z = 0 },
     slots: std.AutoHashMapUnmanaged(u64, Slot) = .empty,
     queue: ArrayList(Job) = .empty,
     scratch_keys: ArrayList(u64) = .empty,
+    pending_results: ArrayList(WorkerResult) = .empty,
+    pool: ?*jobs.ThreadPool(WorkerTask, WorkerResult) = null,
     stats: StreamStats = .{},
     has_focus: bool = false,
     window_dirty: bool = true,
@@ -450,15 +521,48 @@ pub const TerrainStream = struct {
     pub fn init(allocator: Allocator, params: Params) TerrainStream {
         return .{
             .allocator = allocator,
+            .mesh_allocator = allocator,
             .params = params,
             .field = Field.init(params),
         };
     }
 
+    pub fn initThreaded(allocator: Allocator, params: Params, worker_count: u32) !TerrainStream {
+        var stream = init(allocator, params);
+        if (comptime jobs.worker_threads_supported) {
+            if (worker_count > 0) {
+                const pool = try jobs.ThreadPool(WorkerTask, WorkerResult).init(std.heap.page_allocator, runWorkerTask, worker_count);
+                stream.pool = pool;
+                stream.mesh_allocator = std.heap.page_allocator;
+            }
+        }
+        return stream;
+    }
+
+    /// Prefer native worker threads when available; falls back to the cooperative stream on
+    /// wasm/single-threaded targets or if worker startup fails.
+    pub fn initPreferred(allocator: Allocator, params: Params) TerrainStream {
+        if (comptime jobs.worker_threads_supported) {
+            if (initThreaded(allocator, params, 2)) |stream| return stream else |_| {}
+        }
+        return init(allocator, params);
+    }
+
     pub fn deinit(self: *TerrainStream) void {
+        if (self.pool) |pool| {
+            pool.shutdownAndJoin();
+            self.pending_results.clearRetainingCapacity();
+            pool.takeCompleted(self.allocator, &self.pending_results);
+            for (self.pending_results.items) |*result| {
+                if (result.mesh) |*mesh| mesh.deinit(self.mesh_allocator);
+            }
+            self.pending_results.deinit(self.allocator);
+            pool.deinit();
+            self.pool = null;
+        }
         var iterator = self.slots.valueIterator();
         while (iterator.next()) |slot| {
-            if (slot.ready_mesh) |*mesh| mesh.deinit(self.allocator);
+            if (slot.ready_mesh) |*mesh| mesh.deinit(self.mesh_allocator);
         }
         self.slots.deinit(self.allocator);
         self.queue.deinit(self.allocator);
@@ -476,13 +580,14 @@ pub const TerrainStream = struct {
         var iterator = self.slots.valueIterator();
         while (iterator.next()) |slot| {
             if (slot.ready_mesh) |*mesh| {
-                mesh.deinit(self.allocator);
+                mesh.deinit(self.mesh_allocator);
                 slot.ready_mesh = null;
             }
             slot.generation +%= 1;
             if (slot.generation == 0) slot.generation = 1;
             slot.completed_lod = null;
             slot.completed_generation = 0;
+            slot.in_flight_generation = 0;
             if (self.has_focus) slot.target_lod = lodAt(slot.coord, self.focus, self.params);
         }
         self.enqueueMissing();
@@ -509,7 +614,7 @@ pub const TerrainStream = struct {
         for (self.scratch_keys.items) |key| {
             if (self.slots.fetchRemove(key)) |removed| {
                 var slot = removed.value;
-                if (slot.ready_mesh) |*mesh| mesh.deinit(self.allocator);
+                if (slot.ready_mesh) |*mesh| mesh.deinit(self.mesh_allocator);
                 self.stats.evicted += 1;
             }
         }
@@ -527,7 +632,7 @@ pub const TerrainStream = struct {
                 if (self.slots.getPtr(key)) |slot| {
                     if (slot.target_lod != wanted_lod) {
                         if (slot.ready_mesh) |*mesh| {
-                            mesh.deinit(self.allocator);
+                            mesh.deinit(self.mesh_allocator);
                             slot.ready_mesh = null;
                         }
                         slot.generation +%= 1;
@@ -535,10 +640,11 @@ pub const TerrainStream = struct {
                         slot.target_lod = wanted_lod;
                         slot.completed_lod = null;
                         slot.completed_generation = 0;
+                        slot.in_flight_generation = 0;
                         self.queue.append(self.allocator, .{ .coord = coord, .lod = wanted_lod, .generation = slot.generation }) catch {};
                     } else if (slot.completed_generation != slot.generation or slot.completed_lod == null) {
                         // A pending or failed job still needs a queue entry (normally already queued).
-                        if (!self.isQueued(coord, slot.generation)) {
+                        if (slot.in_flight_generation != slot.generation and !self.isQueued(coord, slot.generation)) {
                             self.queue.append(self.allocator, .{ .coord = coord, .lod = wanted_lod, .generation = slot.generation }) catch {};
                         }
                     }
@@ -566,6 +672,7 @@ pub const TerrainStream = struct {
         var iterator = self.slots.valueIterator();
         while (iterator.next()) |slot| {
             if (slot.completed_generation == slot.generation and slot.completed_lod != null) continue;
+            if (slot.in_flight_generation == slot.generation) continue;
             if (!self.isQueued(slot.coord, slot.generation)) {
                 self.queue.append(self.allocator, .{ .coord = slot.coord, .lod = slot.target_lod, .generation = slot.generation }) catch {};
             }
@@ -587,10 +694,84 @@ pub const TerrainStream = struct {
         std.mem.sort(Job, self.queue.items, Context{ .focus = self.focus }, Context.lessThan);
     }
 
-    /// Cooperative job execution. Runs at most `max_jobs` valid mesh builds (stale jobs are
-    /// dropped without counting toward the budget). The larger budgets are intentionally
-    /// bounded so streaming never stalls a frame; runtime keeps drawing while `busy()` is true.
+    fn collectThreadResults(self: *TerrainStream) void {
+        const pool = self.pool orelse return;
+        self.pending_results.clearRetainingCapacity();
+        pool.takeCompleted(self.allocator, &self.pending_results);
+        for (self.pending_results.items) |*result| {
+            if (result.mesh) |mesh_value| {
+                var mesh = mesh_value;
+                result.mesh = null;
+                self.stats.mesh_builds += 1;
+                const slot = self.slots.getPtr(packCoord(result.coord));
+                if (slot == null) {
+                    mesh.deinit(self.mesh_allocator);
+                    self.stats.cancelled_jobs += 1;
+                    continue;
+                }
+                const live = slot.?;
+                if (live.generation != result.generation or live.target_lod != result.lod) {
+                    mesh.deinit(self.mesh_allocator);
+                    self.stats.cancelled_jobs += 1;
+                    continue;
+                }
+                live.in_flight_generation = 0;
+                if (live.ready_mesh) |*old| old.deinit(self.mesh_allocator);
+                live.ready_mesh = mesh;
+                live.completed_lod = result.lod;
+                live.completed_generation = result.generation;
+            } else {
+                self.stats.cancelled_jobs += 1;
+                const slot = self.slots.getPtr(packCoord(result.coord));
+                if (slot) |live| {
+                    if (live.generation == result.generation) {
+                        live.in_flight_generation = 0;
+                        if (!self.isQueued(live.coord, live.generation)) {
+                            self.queue.append(self.allocator, .{ .coord = live.coord, .lod = live.target_lod, .generation = live.generation }) catch {};
+                        }
+                    }
+                }
+            }
+        }
+        self.pending_results.clearRetainingCapacity();
+    }
+
+    /// Cooperative job execution on the main thread, or bounded task submission/collection when
+    /// a native worker pool is attached. Stale generations are dropped without rebuilding.
     pub fn processJobs(self: *TerrainStream, max_jobs: u32) u32 {
+        if (self.pool) |pool| {
+            self.collectThreadResults();
+            var budget = max_jobs;
+            var submitted: u32 = 0;
+            while (budget > 0 and self.queue.items.len > 0) {
+                const job = self.queue.pop().?;
+                const key = packCoord(job.coord);
+                const slot = self.slots.getPtr(key) orelse {
+                    self.stats.cancelled_jobs += 1;
+                    continue;
+                };
+                if (slot.generation != job.generation or slot.target_lod != job.lod) {
+                    self.stats.cancelled_jobs += 1;
+                    continue;
+                }
+                if (slot.in_flight_generation == slot.generation) continue;
+                slot.in_flight_generation = slot.generation;
+                pool.submit(.{
+                    .coord = job.coord,
+                    .lod = job.lod,
+                    .generation = job.generation,
+                    .params = self.params,
+                }) catch {
+                    slot.in_flight_generation = 0;
+                    self.stats.cancelled_jobs += 1;
+                    continue;
+                };
+                budget -= 1;
+                submitted += 1;
+            }
+            self.updateStats();
+            return submitted;
+        }
         var budget = max_jobs;
         while (budget > 0 and self.queue.items.len > 0) {
             const job = self.queue.pop().?;
@@ -607,7 +788,7 @@ pub const TerrainStream = struct {
                 self.stats.cancelled_jobs += 1;
                 continue;
             };
-            if (slot.ready_mesh) |*old| old.deinit(self.allocator);
+            if (slot.ready_mesh) |*old| old.deinit(self.mesh_allocator);
             slot.ready_mesh = mesh;
             slot.completed_lod = job.lod;
             slot.completed_generation = job.generation;
@@ -620,6 +801,7 @@ pub const TerrainStream = struct {
 
     /// Transfers up to `max_meshes` completed CPU meshes to the renderer for GPU upload.
     pub fn takeReadyMeshes(self: *TerrainStream, max_meshes: u32, out: *ArrayList(ReadyMesh)) void {
+        if (self.pool != null) self.collectThreadResults();
         const Context = struct {
             focus: ChunkCoord,
             fn lessThan(context: @This(), a: u64, b: u64) bool {
@@ -648,9 +830,10 @@ pub const TerrainStream = struct {
                 .lod = mesh.lod,
                 .generation = slot.generation,
                 .mesh = mesh,
+                .allocator = self.mesh_allocator,
             }) catch {
                 var owned = mesh;
-                owned.deinit(self.allocator);
+                owned.deinit(self.mesh_allocator);
                 continue;
             };
             self.stats.uploads_taken += 1;
@@ -664,13 +847,14 @@ pub const TerrainStream = struct {
     pub fn requeue(self: *TerrainStream, coord: ChunkCoord) void {
         const slot = self.slots.getPtr(packCoord(coord)) orelse return;
         if (slot.ready_mesh) |*mesh| {
-            mesh.deinit(self.allocator);
+            mesh.deinit(self.mesh_allocator);
             slot.ready_mesh = null;
         }
         slot.generation +%= 1;
         if (slot.generation == 0) slot.generation = 1;
         slot.completed_lod = null;
         slot.completed_generation = 0;
+        slot.in_flight_generation = 0;
         if (!self.isQueued(coord, slot.generation)) {
             self.queue.append(self.allocator, .{ .coord = coord, .lod = slot.target_lod, .generation = slot.generation }) catch {};
         }
@@ -693,6 +877,9 @@ pub const TerrainStream = struct {
     }
 
     pub fn busy(self: *const TerrainStream) bool {
+        if (self.pool) |pool| {
+            if (@constCast(pool).hasOutstanding()) return true;
+        }
         if (self.queue.items.len > 0) return true;
         var iterator = self.slots.valueIterator();
         while (iterator.next()) |slot| {
@@ -718,6 +905,25 @@ pub const TerrainStream = struct {
 };
 
 const testing = std.testing;
+
+test "terrain sparse height edits stay anchored when noise parameters change" {
+    var params = Params{ .seed = 9, .amplitude = 6.0, .frequency = 0.03, .base_height = 1.0 };
+    params.appendHeightEdit(.{ .x = 3, .z = -2, .delta = 4.0 });
+    const field = Field.init(params);
+    const center = [2]f32{ 3.5, -1.5 };
+    const bumped = field.heightAt(center[0], center[1]);
+    const without = Field.init(.{ .seed = 9, .amplitude = 6.0, .frequency = 0.03, .base_height = 1.0 });
+    try testing.expectApproxEqAbs(without.heightAt(center[0], center[1]) + 4.0, bumped, 0.0001);
+    // Just outside the unit-cell radius the edit contributes nothing.
+    try testing.expectApproxEqAbs(without.heightAt(5.0, -1.5), field.heightAt(5.0, -1.5), 0.0001);
+
+    var changed = params;
+    changed.amplitude = 11.0;
+    changed.frequency = 0.05;
+    const changed_field = Field.init(changed);
+    const changed_without = Field.init(.{ .seed = 9, .amplitude = 11.0, .frequency = 0.05, .base_height = 1.0 });
+    try testing.expectApproxEqAbs(changed_without.heightAt(center[0], center[1]) + 4.0, changed_field.heightAt(center[0], center[1]), 0.0001);
+}
 
 test "terrain field is deterministic and bounded, with working normal directions" {
     const params = Params{ .seed = 42, .amplitude = 5.0, .frequency = 0.04, .base_height = 1.5 };
@@ -778,7 +984,7 @@ test "terrain stream fills a window, refills changed LODs, and budgets jobs and 
     try testing.expect(stream.busy());
     var ready: ArrayList(ReadyMesh) = .empty;
     defer {
-        for (ready.items) |*entry| entry.mesh.deinit(testing.allocator);
+        for (ready.items) |*entry| entry.mesh.deinit(entry.allocator);
         ready.deinit(testing.allocator);
     }
     var built_before: u64 = 0;
@@ -786,7 +992,7 @@ test "terrain stream fills a window, refills changed LODs, and budgets jobs and 
     while (stream.busy() and idle_frames < 200) : (idle_frames += 1) {
         _ = stream.processJobs(1);
         stream.takeReadyMeshes(1, &ready);
-        for (ready.items) |*entry| entry.mesh.deinit(testing.allocator);
+        for (ready.items) |*entry| entry.mesh.deinit(entry.allocator);
         ready.clearRetainingCapacity();
         built_before = stream.stats.mesh_builds;
     }
@@ -801,12 +1007,52 @@ test "terrain stream fills a window, refills changed LODs, and budgets jobs and 
     while (stream.busy() and rebuilt < 200) : (rebuilt += 1) {
         _ = stream.processJobs(2);
         stream.takeReadyMeshes(2, &ready);
-        for (ready.items) |*entry| entry.mesh.deinit(testing.allocator);
+        for (ready.items) |*entry| entry.mesh.deinit(entry.allocator);
         ready.clearRetainingCapacity();
     }
     try testing.expect(!stream.busy());
     try testing.expect(stream.stats.mesh_builds >= 26);
     try testing.expect(stream.stats.evicted >= 13);
+}
+
+test "terrain threaded stream builds and rebuilds chunks with the native worker pool" {
+    if (!jobs.worker_threads_supported) return;
+    const params = Params{ .view_radius = 1, .lod_full = 1, .lod_coarse = 1, .segments = 8 };
+    var stream = try TerrainStream.initThreaded(testing.allocator, params, 2);
+    defer stream.deinit();
+    stream.update(0, 0);
+    var ready: ArrayList(ReadyMesh) = .empty;
+    defer {
+        for (ready.items) |*entry| entry.mesh.deinit(entry.allocator);
+        ready.deinit(testing.allocator);
+    }
+    _ = stream.processJobs(2);
+    var frames: usize = 0;
+    while (stream.busy() and frames < 200000) : (frames += 1) {
+        _ = stream.processJobs(2);
+        stream.takeReadyMeshes(2, &ready);
+        for (ready.items) |*entry| entry.mesh.deinit(entry.allocator);
+        ready.clearRetainingCapacity();
+        std.Thread.yield() catch {};
+    }
+    try testing.expect(!stream.busy());
+    try testing.expectEqual(@as(u32, 5), stream.slots.count());
+    try testing.expectEqual(@as(u64, 5), stream.stats.mesh_builds);
+
+    const before = stream.stats.mesh_builds;
+    var changed = params;
+    changed.amplitude = 9.0;
+    stream.setParams(changed);
+    frames = 0;
+    while (stream.busy() and frames < 200000) : (frames += 1) {
+        _ = stream.processJobs(2);
+        stream.takeReadyMeshes(2, &ready);
+        for (ready.items) |*entry| entry.mesh.deinit(entry.allocator);
+        ready.clearRetainingCapacity();
+        std.Thread.yield() catch {};
+    }
+    try testing.expect(!stream.busy());
+    try testing.expect(stream.stats.mesh_builds >= before + 5);
 }
 
 test "terrain stream job generations cancel stale work on parameter change" {
@@ -820,7 +1066,7 @@ test "terrain stream job generations cancel stale work on parameter change" {
     try testing.expect(stream.busy());
     var ready: ArrayList(ReadyMesh) = .empty;
     defer {
-        for (ready.items) |*entry| entry.mesh.deinit(testing.allocator);
+        for (ready.items) |*entry| entry.mesh.deinit(entry.allocator);
         ready.deinit(testing.allocator);
     }
     var frames: usize = 0;
@@ -829,7 +1075,7 @@ test "terrain stream job generations cancel stale work on parameter change" {
         stream.takeReadyMeshes(2, &ready);
         for (ready.items) |*entry| {
             try testing.expectApproxEqAbs(changed.amplitude, stream.field.params.amplitude, 0.001);
-            entry.mesh.deinit(testing.allocator);
+            entry.mesh.deinit(entry.allocator);
         }
         ready.clearRetainingCapacity();
     }
