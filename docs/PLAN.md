@@ -157,8 +157,10 @@ Above it:
 - Render targets for minimaps, previews, and split views.
 
 **2D and 3D are separate render domains.** 2D uses `Transform2D`; 3D is right-handed, Y-up
-`Transform3D` with metres as the base unit. A `Camera2D` selects 2D layers and a `Camera3D`
-selects 3D layers. Sprites in a 3D world use a separate 3D sprite/billboard component.
+`Transform3D` with metres as the base unit. Runtime 3D orientation is stored as a quaternion;
+Euler angles are an authoring/editor representation converted to and from the quaternion at
+the UI boundary. A `Camera2D` selects 2D layers and a `Camera3D` selects 3D layers. Sprites in
+a 3D world use a separate 3D sprite/billboard component.
 
 Choosing the active camera is a viewport/runtime setting, not an operation that deletes or
 hides other nodes. Objects outside a camera's layers still exist and simulate. The editor
