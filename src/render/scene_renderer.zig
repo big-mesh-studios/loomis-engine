@@ -194,13 +194,32 @@ pub const SceneRenderer = struct {
         width: i32,
         height: i32,
     ) !void {
+        return self.renderCameraRegion(world, camera_entity, width, height, 0, 0, width, height, null);
+    }
+
+    /// Render one camera into a sub-rectangle of the frame. `region_*` are top-left pixel
+    /// coordinates; `clear_override` can replace the camera background clear colour.
+    pub fn renderCameraRegion(
+        self: *SceneRenderer,
+        world: *const World,
+        camera_entity: Entity,
+        width: i32,
+        height: i32,
+        region_x: i32,
+        region_y: i32,
+        region_width: i32,
+        region_height: i32,
+        clear_override: ?types.Color,
+    ) !void {
         self.stats = .{};
-        const aspect = @as(f32, @floatFromInt(@max(width, 1))) / @as(f32, @floatFromInt(@max(height, 1)));
+        const safe_width = @max(region_width, 1);
+        const safe_height = @max(region_height, 1);
+        const aspect = @as(f32, @floatFromInt(safe_width)) / @as(f32, @floatFromInt(safe_height));
         if (world.get(camera_entity, components.Camera2D)) |camera| {
-            self.renderer.beginFrame(width, height, camera.background);
+            self.renderer.beginFrameRegion(width, height, region_x, region_y, safe_width, safe_height, clear_override orelse camera.background);
             try self.render2D(world, camera.*, aspect);
         } else if (world.get(camera_entity, components.Camera3D)) |camera| {
-            self.renderer.beginFrame(width, height, camera.background);
+            self.renderer.beginFrameRegion(width, height, region_x, region_y, safe_width, safe_height, clear_override orelse camera.background);
             try self.render3D(world, camera.*, aspect);
         } else {
             return error.EntityIsNotACamera;

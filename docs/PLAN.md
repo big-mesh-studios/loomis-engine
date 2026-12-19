@@ -590,6 +590,24 @@ retained widgets/layout/text. The spike also records the editor interaction dire
   must share the GL/WebGL2 context; the spike's direct RmlUi GL3 renderer is evaluation-only and
   the production facade needs an RHI-backed render interface plus DPR/IME/clipboard handling.
 
+Editor shell progress (2026-12-19): `apps/editor/` now wires `EditorState`, `ProjectSession`,
+`PlaySession`, the RHI scene renderer, and the RmlUi facade into one shared runtime with native
+SDL3/OpenGL and browser WebGL2 hosts. `RHI.beginFrameRegion`/`SceneRenderer.renderCameraRegion`
+render the real preview or forked-play world only into the measured viewport pane, while RmlUi
+draws transparent retained chrome over the same frame. On the web, one canvas WebGL2 context is
+created by the minimal JS host and reused by the Emscripten RmlUi module; the freestanding Zig
+wasm forwards facade calls across memories, with lightweight `loomis_gl_*` glue as on the
+existing sandbox. The scene graph is built from the live authored document, inspector edits
+submit commands through Zig history, reference-image state drives an editor-only chrome overlay,
+and Save writes the encoded document through the project session (in-memory on web, disk on
+native). Redraws are event-driven in edit mode (verified idle-frame counts) and continuous only
+in play mode; the mobile layout stays viewport-first behind the Menu drawer. Both native
+(`--smoke`) and browser (`apps/editor/web/smoke.cjs`) smoke tests pass, covering selection,
+rename, transform edits, undo/redo, add/delete, save, play/stop, RHI mesh draw counts, and
+mobile drawer interaction. Known follow-ups before the Phase 5 gate: interactive gizmo handle
+projection/dragging, actual reference-image bitmap loading, virtualized/docking tree panels,
+wiring the Luau script binder/asset cooking into editor play mode, and DPR/IME/clipboard polish.
+
 **Gate:** a user can build, customize, save, and run the shed and tile scenes in Loomis,
 edit the associated Luau scripts in an external IDE with generated typings, and see script
 and asset changes reload without hand-editing project files outside the IDE.

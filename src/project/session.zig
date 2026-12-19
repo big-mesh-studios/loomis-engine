@@ -187,6 +187,28 @@ pub const ProjectSession = struct {
         entry.dirty = true;
     }
 
+    pub fn markSceneClean(self: *ProjectSession, index: usize) SessionError!void {
+        const entry = self.sceneEntry(index) orelse return error.SceneIndexOutOfBounds;
+        entry.dirty = false;
+    }
+
+    pub fn setProjectDirectory(self: *ProjectSession, directory: []const u8) !void {
+        if (self.project_dir) |existing| self.allocator.free(existing);
+        self.project_dir = try self.allocator.dupe(u8, directory);
+    }
+
+    /// Replace an authored scene document from encoded scene bytes (used by the editor after
+    /// state edits) and mark that scene dirty.
+    pub fn replaceSceneBytes(self: *ProjectSession, index: usize, bytes: []const u8) !void {
+        if (index >= self.scenes.items.len) return error.SceneIndexOutOfBounds;
+        var document = try scene_document.decode(self.allocator, bytes, self.definitions);
+        errdefer document.deinit();
+        const entry = &self.scenes.items[index];
+        entry.document.deinit();
+        entry.document = document;
+        entry.dirty = true;
+    }
+
     pub fn markManifestDirty(self: *ProjectSession) void {
         self.manifest_dirty = true;
     }

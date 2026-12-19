@@ -76,6 +76,10 @@
       gl.viewport(0, 0, width, height);
     },
 
+    loomis_gl_set_viewport(x, y, width, height) {
+      gl.viewport(x, y, width, height);
+    },
+
     loomis_gl_create_shader(kind) {
       const shader = gl.createShader(kind === 0 ? gl.VERTEX_SHADER : gl.FRAGMENT_SHADER);
       if (!shader) throw new Error(`could not create shader for kind ${kind}`);

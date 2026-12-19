@@ -12,6 +12,7 @@ pub const ShaderKind = enum(u32) {
 
 extern fn loomis_gl_clear(r: f32, g: f32, b: f32, a: f32) void;
 extern fn loomis_gl_viewport(width: i32, height: i32) void;
+extern fn loomis_gl_set_viewport(x: i32, y: i32, width: i32, height: i32) void;
 
 extern fn loomis_gl_create_shader(kind: ShaderKind) u32;
 extern fn loomis_gl_shader_source(shader: u32, source: [*]const u8, len: usize) void;
@@ -65,6 +66,10 @@ pub fn clear(r: f32, g: f32, b: f32, a: f32) void {
 
 pub fn viewport(width: i32, height: i32) void {
     loomis_gl_viewport(width, height);
+}
+
+pub fn setViewport(x: i32, y: i32, width: i32, height: i32) void {
+    loomis_gl_set_viewport(x, y, width, height);
 }
 
 pub fn createShader(kind: ShaderKind) u32 {

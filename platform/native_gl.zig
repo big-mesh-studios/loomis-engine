@@ -177,6 +177,10 @@ export fn loomis_gl_viewport(width: i32, height: i32) callconv(.c) void {
     functions.viewport(0, 0, width, height);
 }
 
+export fn loomis_gl_set_viewport(x: i32, y: i32, width: i32, height: i32) callconv(.c) void {
+    functions.viewport(x, y, width, height);
+}
+
 export fn loomis_gl_create_shader(kind: u32) callconv(.c) u32 {
     return functions.create_shader(if (kind == 0) gl_vertex_shader else gl_fragment_shader);
 }

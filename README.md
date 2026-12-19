@@ -3,12 +3,13 @@
 Loomis is a Zig game engine for 2D and 3D games, with a tree-and-parameters editor over an
 ECS runtime. The architecture and delivery plan are in [`docs/PLAN.md`](docs/PLAN.md).
 
-The repository has reached the Phase 3 sandbox gate. It contains the core runtime (persistent IDs, a
-schema-backed deterministic ECS, hierarchy, snapshots, commands, schedules, events), the
-parametric model/override layer with domain edits, caching, persistence, and reconciliation, and
-a first running engine sandbox: an ECS world with a 2D tilemap/sprite camera and a 3D cube
-camera running through both WebGL2 and SDL3 + OpenGL. The editor and asset pipeline have not
-been started.
+The repository has reached the Phase 4 proof-project gate and has a first Phase 5 editor shell.
+It contains the core runtime (persistent IDs, a schema-backed deterministic ECS, hierarchy,
+snapshots, commands, schedules, events), the parametric model/override layer with domain edits,
+caching, persistence, and reconciliation, the sandbox and Animal Hospital proof projects, and
+`apps/editor`: a Loomis-owned editor runtime with an authored scene tree/inspector, preview and
+forked play worlds, and a real RHI viewport under retained RmlUi 6.3 chrome on native SDL3/OpenGL
+and browser WebGL2.
 
 ## Toolchain
 
@@ -27,6 +28,22 @@ Build and run the Phase 3 sandbox:
 zig build sandbox-web -Demxx=$HOME/emsdk/upstream/emscripten/em++ \
   -Dluau-prefix=$HOME/.local/share/luau/0.751 -Dluau-wasm-lib=$HOME/.local/share/luau/0.751-wasm/lib
 zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3 -Dluau-prefix=$HOME/.local/share/luau/0.751
+```
+
+Build and run the Phase 5 editor shell:
+
+```sh
+zig build editor-native \
+  -Dsdl3-prefix=/tmp/opencode/deps/sdl3 \
+  -Drmlui-prefix=$HOME/.local/share/rmlui/6.3
+./zig-out/loomis_editor_native
+xvfb-run -a ./zig-out/loomis_editor_native --smoke
+
+zig build editor-web \
+  -Demxx=$HOME/emsdk/upstream/emscripten/em++ \
+  -Drmlui-wasm-prefix=$HOME/.local/share/rmlui/6.3-wasm
+python3 -m http.server 8787 --bind 127.0.0.1 --directory zig-out/editor-web
+LOOMIS_URL=http://127.0.0.1:8787/index.html node apps/editor/web/smoke.cjs
 ```
 
 The native hosts additionally need SDL3 3.4.x and an OpenGL 3.3 driver. No Vulkan context is
@@ -76,6 +93,7 @@ On this machine Zig 0.17.1 is installed under
 - `apps/sandbox/project/` — checked-in sample project with manifest, scripts directory, and PPM/PGM/OBJ sources.
 - `apps/sandbox/` — Phase 3 running world: 2D collectible tile mini-game, 3D orbitable lit scene, web/native hosts.
 - `apps/animal-hospital/` — Phase 4 proof slice: hand-editable Loomis project recreating the `animal-hospital` intake loop (wall lines, props, patient journey, HUD, hot reload).
+- `apps/editor/` — Phase 5 editor shell: shared Zig runtime over `EditorState`/`ProjectSession`/`PlaySession`, real RHI viewport, retained RmlUi 6.3 chrome, native SDL3/OpenGL and browser WebGL2 hosts, and event-driven browser smoke test.
 - `platform/` — shared web and native host bindings (WebGL2/WebAudio host script, SDL3/OpenGL/audio wrappers).
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.

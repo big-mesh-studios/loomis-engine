@@ -1,0 +1,1515 @@
+// Loomis editor retained-UI facade (RmlUi 6.3).
+//
+// Zig owns EditorState, ProjectSession, PlaySession, and the scene document. This C++ layer
+// only renders a retained RmlUi shell from model sync calls and queues user actions as
+// lightweight commands back to Zig. The engine RHI renders the real scene viewport first;
+// RmlUi renders transparent-chrome panels over it without clearing the backbuffer.
+
+#include <RmlUi/Core.h>
+#include <RmlUi/Core/Elements/ElementFormControlInput.h>
+#include <RmlUi_Renderer_GL3.h>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#include <emscripten/html5.h>
+#endif
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+const char* kDocumentRml = R"RML(<rml>
+<head>
+<title>Loomis Editor</title>
+<style>
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  font-family: LatoLatin;
+  font-size: 14px;
+  color: #e6ebf2;
+  background-color: rgba(0, 0, 0, 0);
+}
+#app {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background-color: rgba(0, 0, 0, 0);
+}
+#topbar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  padding-left: 12px;
+  padding-right: 12px;
+  gap: 10px;
+  background-color: #111827;
+  border-bottom: 1px #263143;
+  box-sizing: border-box;
+  z-index: 20;
+}
+#btn-menu { display: none; }
+#top-title {
+  font-size: 15px;
+  font-weight: bold;
+  color: #f0f5fb;
+  flex: 1;
+  white-space: nowrap;
+}
+#top-subtitle {
+  font-size: 12px;
+  color: #7f90a8;
+  white-space: nowrap;
+}
+#top-actions {
+  display: flex;
+  flex-direction: row;
+  gap: 6px;
+  flex: none;
+}
+button {
+  display: inline-block;
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 1px #30405a;
+  border-radius: 4px;
+  background-color: #182335;
+  color: #dbe4f0;
+  font-size: 13px;
+  cursor: pointer;
+  box-sizing: border-box;
+  text-align: center;
+}
+button:hover {
+  background-color: #22314a;
+  border-color: #415675;
+}
+button.selected {
+  background-color: #1d5f73;
+  border-color: #4cc2dc;
+  color: #ffffff;
+}
+button.primary {
+  background-color: #1f6f4b;
+  border-color: #38a86e;
+  color: #ffffff;
+}
+button.danger {
+  background-color: #5b2630;
+  border-color: #9a4052;
+  color: #ffffff;
+}
+button:disabled, button.disabled {
+  background-color: #131b28;
+  border-color: #1e293a;
+  color: #5d6c82;
+  cursor: default;
+}
+#workspace {
+  display: flex;
+  flex-direction: row;
+  flex: 1;
+  min-height: 0;
+  background-color: rgba(0, 0, 0, 0);
+}
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background-color: #101724;
+  box-sizing: border-box;
+}
+#scene-panel {
+  width: 240px;
+  flex: 0 0 240px;
+  border-right: 1px #263143;
+}
+#side-panel {
+  width: 340px;
+  flex: 0 0 340px;
+  border-left: 1px #263143;
+}
+#viewport {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background-color: rgba(0, 0, 0, 0);
+  overflow: hidden;
+}
+#viewport-hud {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  z-index: 1;
+}
+.pill {
+  display: inline-block;
+  padding: 4px 9px;
+  border: 1px #263143;
+  border-radius: 10px;
+  background-color: #0d1726cc;
+  color: #c0cde0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pill.accent { border-color: #2d6f83; color: #7ed7ec; }
+.pill.play { border-color: #2f8e61; color: #73dda8; }
+#viewport-footer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  background-color: #0d1420cc;
+  box-sizing: border-box;
+  z-index: 1;
+}
+#viewport-hint { color: #98abc4; font-size: 12px; }
+#reference-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 0;
+}
+#reference-overlay.visible { display: flex; }
+#reference-overlay-frame {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 46%;
+  height: 56%;
+  border: 2px #6fd0e6;
+  border-radius: 4px;
+  background-color: #57b9d133;
+  box-sizing: border-box;
+}
+#reference-overlay-label {
+  padding: 4px 10px;
+  border-radius: 4px;
+  background-color: #0d1726cc;
+  color: #c9f3ff;
+  font-size: 12px;
+}
+#gizmo-legend { color: #b8c7dc; font-size: 12px; white-space: nowrap; }
+.legend-x { color: #e0584c; }
+.legend-y { color: #6fbf4a; }
+.legend-z { color: #4a86e0; }
+.panel-head {
+  flex: none;
+  padding: 10px 12px 8px 12px;
+  font-size: 11px;
+  font-weight: bold;
+  color: #8fa2bd;
+  letter-spacing: 1px;
+  border-bottom: 1px #1d293b;
+  box-sizing: border-box;
+}
+.panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+  box-sizing: border-box;
+}
+.panel-actions {
+  display: flex;
+  flex-direction: row;
+  gap: 6px;
+  flex: none;
+  padding: 8px;
+  border-top: 1px #1d293b;
+  box-sizing: border-box;
+}
+.panel-actions button { flex: 1; }
+.tree-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  height: 30px;
+  gap: 8px;
+  padding-right: 8px;
+  margin-bottom: 2px;
+  border-radius: 4px;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.tree-row:hover { background-color: #182335; }
+.tree-row.selected { background-color: #1d4f63; }
+.indent-0 { padding-left: 6px; }
+.indent-1 { padding-left: 18px; }
+.indent-2 { padding-left: 30px; }
+.indent-3 { padding-left: 42px; }
+.indent-4 { padding-left: 54px; }
+.indent-5 { padding-left: 66px; }
+.row-icon {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  flex: none;
+  background-color: #4b5f7d;
+}
+.row-icon.group { background-color: #5a7fa8; }
+.row-icon.box { background-color: #4cb0c8; }
+.row-icon.prop { background-color: #c9a34d; }
+.row-icon.overlay { background-color: #8b7ad6; }
+.row-name {
+  flex: 1;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.row-kind {
+  font-size: 10px;
+  color: #7586a0;
+  white-space: nowrap;
+}
+.hint {
+  margin-top: 10px;
+  padding: 8px;
+  border: 1px #1d293b;
+  border-radius: 4px;
+  background-color: #0d1420;
+  color: #8496b0;
+  font-size: 12px;
+  line-height: 17px;
+}
+#side-tabs {
+  display: flex;
+  flex-direction: row;
+  gap: 4px;
+  flex: none;
+  padding: 8px;
+  border-bottom: 1px #1d293b;
+  box-sizing: border-box;
+}
+#side-tabs .tab {
+  flex: 1;
+  min-height: 32px;
+  padding: 4px 5px;
+  font-size: 12px;
+}
+.pane { display: none; }
+body.tab-tools #pane-tools { display: block; }
+body.tab-inspector #pane-inspector { display: block; }
+body.tab-reference #pane-reference { display: block; }
+body.tab-file #pane-file { display: block; }
+.bar { display: block; margin-bottom: 12px; }
+.bar-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: bold;
+  color: #8fa2bd;
+  letter-spacing: 1px;
+}
+.bar-actions {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.field-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.field-label {
+  display: block;
+  width: 66px;
+  flex: none;
+  color: #a9b8ce;
+  font-size: 12px;
+}
+.field-input {
+  display: block;
+  flex: 1;
+  width: 100%;
+  height: 34px;
+  padding: 4px 7px;
+  background-color: #0a1019;
+  border: 1px #2b3a52;
+  border-radius: 4px;
+  color: #eef2f8;
+  font-size: 14px;
+  box-sizing: border-box;
+  line-height: 22px;
+}
+.field-input:focus {
+  border-color: #4cc2dc;
+  background-color: #0d1726;
+}
+.vec-row {
+  display: flex;
+  flex-direction: row;
+  gap: 6px;
+  flex: 1;
+}
+.vec-cell {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex: 1;
+  gap: 4px;
+}
+.axis-tag {
+  width: 12px;
+  flex: none;
+  font-size: 11px;
+  font-weight: bold;
+}
+.axis-tag.x { color: #e0584c; }
+.axis-tag.y { color: #6fbf4a; }
+.axis-tag.z { color: #4a86e0; }
+.check-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  cursor: pointer;
+}
+input.checkbox {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border: 2px #6f819c;
+  border-radius: 4px;
+  background-color: #0a1019;
+  box-sizing: border-box;
+}
+input.checkbox:hover { border-color: #9be7f7; }
+input.checkbox:checked {
+  background-color: #4cc2dc;
+  border-color: #9be7f7;
+}
+input.range {
+  height: 26px;
+  padding: 0;
+  background-color: rgba(0, 0, 0, 0);
+  border-width: 0;
+  flex: 1;
+}
+input.range slidertrack {
+  height: 6px;
+  background-color: #24354d;
+  border-radius: 3px;
+}
+input.range sliderbar {
+  width: 18px;
+  background-color: #4cc2dc;
+  border-radius: 4px;
+}
+input.range sliderbar:hover { background-color: #7ed7ec; }
+scrollbarvertical { width: 8px; margin-left: 0; }
+scrollbarvertical slidertrack { background-color: #0a1019; }
+scrollbarvertical sliderbar {
+  width: 8px;
+  min-height: 24px;
+  background-color: #3c506d;
+  border-radius: 4px;
+}
+scrollbarvertical sliderbar:hover { background-color: #587293; }
+.muted {
+  color: #7f90a8;
+  font-size: 12px;
+  line-height: 17px;
+}
+.log-line {
+  margin-top: 10px;
+  padding: 8px;
+  min-height: 34px;
+  border: 1px #263143;
+  border-radius: 4px;
+  background-color: #0a1019;
+  color: #93d7a8;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+#statusbar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex: 0 0 26px;
+  height: 26px;
+  gap: 12px;
+  padding-left: 12px;
+  padding-right: 12px;
+  border-top: 1px #263143;
+  background-color: #0d1420;
+  color: #7f90a8;
+  font-size: 11px;
+  box-sizing: border-box;
+  white-space: nowrap;
+}
+#status-message { flex: 1; color: #a9b8ce; }
+#mobile-tabs {
+  display: none;
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 44px;
+  height: 52px;
+  flex-direction: row;
+  gap: 4px;
+  padding: 5px 8px;
+  background-color: #0d1420;
+  border-bottom: 1px #263143;
+  box-sizing: border-box;
+  z-index: 15;
+}
+#mobile-tabs button {
+  flex: 1;
+  min-height: 40px;
+  padding: 4px 3px;
+  font-size: 12px;
+}
+body.mobile #btn-menu { display: inline-block; }
+body.mobile .only-desktop { display: none; }
+body.mobile #topbar { padding-left: 8px; padding-right: 8px; gap: 8px; }
+body.mobile #top-title { font-size: 13px; }
+body.mobile #top-subtitle { display: none; }
+body.mobile #btn-undo, body.mobile #btn-redo { display: none; }
+body.mobile #statusbar { display: none; }
+body.mobile #scene-panel, body.mobile #side-panel {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 96px;
+  bottom: 0;
+  width: auto;
+  flex: none;
+  border-left-width: 0;
+  border-right-width: 0;
+  display: none;
+  z-index: 10;
+}
+body.mobile #side-tabs { display: none; }
+body.mobile.drawer-open #mobile-tabs { display: flex; }
+body.mobile.drawer-open.mp-scene #scene-panel { display: flex; }
+body.mobile.drawer-open.mp-tools #side-panel,
+body.mobile.drawer-open.mp-inspect #side-panel,
+body.mobile.drawer-open.mp-reference #side-panel,
+body.mobile.drawer-open.mp-file #side-panel { display: flex; }
+body.mobile .panel-body { padding: 14px; }
+body.mobile .panel-actions { padding: 10px; }
+body.mobile #workspace { flex-direction: column; }
+body.mobile #viewport-hud { left: 8px; top: 8px; gap: 6px; }
+body.mobile #viewport-footer { padding: 6px 10px; }
+body.mobile .tree-row { height: 42px; }
+body.mobile .field-input { height: 42px; font-size: 14px; }
+body.mobile button { min-height: 40px; }
+body.mobile .field-row { margin-bottom: 10px; }
+body.mobile .bar { margin-bottom: 16px; }
+</style>
+</head>
+<body id="doc">
+<div id="app">
+  <div id="topbar">
+    <button id="btn-menu">Menu</button>
+    <div id="top-title">LOOMIS EDITOR</div>
+    <div id="top-subtitle" class="only-desktop">project</div>
+    <div id="top-actions">
+      <button id="btn-undo">Undo</button>
+      <button id="btn-redo">Redo</button>
+      <button id="btn-play" class="primary">Play</button>
+    </div>
+  </div>
+
+  <div id="mobile-tabs">
+    <button id="m-tab-scene">Scene</button>
+    <button id="m-tab-tools">Tools</button>
+    <button id="m-tab-inspect">Inspect</button>
+    <button id="m-tab-reference">Ref</button>
+    <button id="m-tab-file">File</button>
+  </div>
+
+  <div id="workspace">
+    <aside id="scene-panel" class="panel">
+      <div class="panel-head">SCENE GRAPH</div>
+      <div class="panel-body">
+        <div id="scene-list"></div>
+        <div class="hint">Select a node, then edit it in Inspect or drag gizmo handles over the viewport.</div>
+      </div>
+      <div class="panel-actions">
+        <button id="btn-add-cube">+ Cube</button>
+        <button id="btn-delete-node" class="danger">Delete</button>
+      </div>
+    </aside>
+
+    <section id="viewport">
+      <div id="reference-overlay">
+        <div id="reference-overlay-frame"><span id="reference-overlay-label">REFERENCE</span></div>
+      </div>
+      <div id="viewport-hud">
+        <span id="view-mode" class="pill">EDIT MODE</span>
+        <span id="view-selected" class="pill accent">Selected: —</span>
+        <span id="view-gizmo" class="pill">Gizmo: Move</span>
+      </div>
+      <div id="viewport-footer">
+        <span id="viewport-hint">Loomis RHI viewport · retained RmlUi chrome</span>
+        <span id="gizmo-legend"><span class="legend-x">X</span> / <span class="legend-y">Y</span> / <span class="legend-z">Z</span></span>
+      </div>
+    </section>
+
+    <aside id="side-panel" class="panel">
+      <div id="side-tabs">
+        <button id="tab-tools" class="tab">Tools</button>
+        <button id="tab-inspector" class="tab selected">Inspect</button>
+        <button id="tab-reference" class="tab">Reference</button>
+        <button id="tab-file" class="tab">File</button>
+      </div>
+      <div class="panel-body">
+        <div id="pane-tools" class="pane">
+          <div class="bar">
+            <span class="bar-label">TOOL</span>
+            <div class="bar-actions">
+              <button id="tool-select" class="selected">Select</button>
+              <button id="tool-walls">Walls</button>
+              <button id="tool-prop">Prop</button>
+              <button id="tool-image">Image</button>
+            </div>
+          </div>
+          <div class="bar">
+            <span class="bar-label">GIZMO</span>
+            <div class="bar-actions">
+              <button id="gizmo-move-btn" class="selected">Move</button>
+              <button id="gizmo-rotate-btn">Rotate</button>
+              <button id="gizmo-scale-btn">Scale</button>
+              <button id="gizmo-off-btn">None</button>
+            </div>
+          </div>
+          <div class="hint">Scene edits are command-driven and undoable. The viewport is rendered by the engine RHI; this panel is retained RmlUi chrome.</div>
+        </div>
+
+        <div id="pane-inspector" class="pane">
+          <div class="bar">
+            <span class="bar-label">NODE</span>
+            <div class="field-row">
+              <span class="field-label">Name</span>
+              <input id="inp-name" type="text" class="field-input" value=""/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Script</span>
+              <input id="inp-script" type="text" class="field-input" value=""/>
+            </div>
+            <label class="check-row">
+              <input id="inp-visible" type="checkbox" checked="checked"/>
+              <span>Visible</span>
+            </label>
+          </div>
+          <div class="bar">
+            <span class="bar-label">TRANSFORM</span>
+            <div class="field-row">
+              <span class="field-label">Position</span>
+              <div class="vec-row">
+                <div class="vec-cell"><span class="axis-tag x">X</span><input id="inp-x" type="text" class="field-input" value="0.00"/></div>
+                <div class="vec-cell"><span class="axis-tag y">Y</span><input id="inp-y" type="text" class="field-input" value="0.00"/></div>
+                <div class="vec-cell"><span class="axis-tag z">Z</span><input id="inp-z" type="text" class="field-input" value="0.00"/></div>
+              </div>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Yaw (deg)</span>
+              <input id="inp-yaw" type="text" class="field-input" value="0"/>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Scale</span>
+              <div class="vec-row">
+                <div class="vec-cell"><span class="axis-tag x">X</span><input id="inp-sx" type="text" class="field-input" value="1.00"/></div>
+                <div class="vec-cell"><span class="axis-tag y">Y</span><input id="inp-sy" type="text" class="field-input" value="1.00"/></div>
+                <div class="vec-cell"><span class="axis-tag z">Z</span><input id="inp-sz" type="text" class="field-input" value="1.00"/></div>
+              </div>
+            </div>
+            <div class="bar-actions">
+              <button id="btn-apply" class="primary">Apply</button>
+              <button id="btn-reset">Reset Transform</button>
+            </div>
+          </div>
+          <div class="muted">Values are populated from the authored scene document; edits update the real runtime preview and undo history.</div>
+        </div>
+
+        <div id="pane-reference" class="pane">
+          <div class="bar">
+            <span class="bar-label">TRACING OVERLAY</span>
+            <div class="bar-actions">
+              <button id="btn-reference-choose">Choose Image</button>
+              <button id="btn-reference-clear" class="danger">Clear</button>
+            </div>
+          </div>
+          <div class="bar">
+            <div class="field-row">
+              <span class="field-label">Opacity</span>
+              <input id="inp-opacity" type="range" min="0" max="100" step="5" value="50" class="field-input"/>
+            </div>
+            <label class="check-row">
+              <input id="ref-show" type="checkbox"/>
+              <span>Show reference image</span>
+            </label>
+          </div>
+          <div class="log-line" id="ref-label">No reference image</div>
+          <div class="muted">Reference image placement is editor-only annotation stored with the scene document.</div>
+        </div>
+
+        <div id="pane-file" class="pane">
+          <div class="bar">
+            <span class="bar-label">PROJECT</span>
+            <div class="bar-actions">
+              <button id="btn-save">Save</button>
+              <button id="btn-play-here" class="primary">Play Here</button>
+            </div>
+          </div>
+          <div class="muted">Save writes the scene through the project session on desktop; web keeps the live session in memory.</div>
+          <div id="log-line" class="log-line">ready</div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <div id="statusbar">
+    <span id="status-mode">EDITING</span>
+    <span id="status-message">ready</span>
+    <span id="status-right">RmlUi 6.3</span>
+  </div>
+</div>
+</body>
+</rml>)RML";
+
+enum CommandKind {
+    NONE = 0,
+    SELECT_NODE = 1,
+    RENAME_NODE = 2,
+    SET_TRANSFORM = 3,
+    SET_SCRIPT = 4,
+    SET_VISIBLE = 5,
+    SET_TOOL = 6,
+    SET_GIZMO = 7,
+    SET_PANEL = 8,
+    SET_MOBILE_PANEL = 9,
+    TOGGLE_DRAWER = 10,
+    TOGGLE_PLAY = 11,
+    SAVE = 12,
+    UNDO = 13,
+    REDO = 14,
+    ADD_NODE = 15,
+    REMOVE_NODE = 16,
+    SET_REFERENCE_VISIBLE = 17,
+    SET_REFERENCE_OPACITY = 18,
+    CHOOSE_REFERENCE = 19,
+    CLEAR_REFERENCE = 20,
+    RESET_TRANSFORM = 21,
+};
+
+struct NodeRow {
+    std::string name;
+    int kind = 0;
+    int depth = 0;
+    bool selected = false;
+};
+
+struct Command {
+    int kind = 0;
+    int index = 0;
+    int flag = 0;
+    double values[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    std::string text;
+};
+
+class Listener : public Rml::EventListener {
+public:
+    explicit Listener(std::function<void(Rml::Event&)> callback) : callback(std::move(callback)) {}
+    void ProcessEvent(Rml::Event& event) override {
+        if (callback) callback(event);
+    }
+
+private:
+    std::function<void(Rml::Event&)> callback;
+};
+
+class LoomisSystemInterface : public Rml::SystemInterface {
+public:
+    double GetElapsedTime() override {
+        const auto now = std::chrono::steady_clock::now();
+        return std::chrono::duration<double>(now - start_time).count();
+    }
+
+    bool LogMessage(Rml::Log::Type type, const Rml::String& message) override {
+        if (type == Rml::Log::LT_ERROR || type == Rml::Log::LT_ASSERT) {
+            std::fprintf(stderr, "[editor-ui] %s\n", message.c_str());
+        } else {
+            std::printf("[editor-ui] %s\n", message.c_str());
+        }
+        return true;
+    }
+
+    void SetMouseCursor(const Rml::String&) override {}
+    void SetClipboardText(const Rml::String& text) override { clipboard = text; }
+    void GetClipboardText(Rml::String& text) override { text = clipboard; }
+    void ActivateKeyboard(Rml::Vector2f, float) override {}
+    void DeactivateKeyboard() override {}
+
+private:
+    std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
+    Rml::String clipboard;
+};
+
+struct UiState {
+    int width = 1100;
+    int height = 700;
+    bool initialized = false;
+    bool syncing = false;
+    bool dirty = true;
+
+    std::string project = "Loomis Editor";
+    std::string scene = "";
+    std::string status = "ready";
+    bool playing = false;
+    bool document_dirty = false;
+    bool can_undo = false;
+    bool can_redo = false;
+
+    std::vector<NodeRow> nodes;
+    bool has_selection = false;
+    std::string sel_name;
+    std::string sel_script;
+    double sel_x = 0, sel_y = 0, sel_z = 0, sel_yaw = 0;
+    double sel_sx = 1, sel_sy = 1, sel_sz = 1;
+    bool sel_visible = true;
+
+    std::string ref_path;
+    double ref_opacity = 0.5;
+    bool ref_visible = false;
+
+    int tool = 0;
+    int gizmo = 1;
+    int panel = 2;        // Panel enum: scene0, tools1, inspector2, reference3, file4
+    int mobile_panel = 0;
+    bool drawer_open = false;
+    bool mobile = false;
+
+    std::vector<Command> commands;
+    Command active_command;
+
+    Rml::Context* context = nullptr;
+    Rml::ElementDocument* document = nullptr;
+    std::unique_ptr<LoomisSystemInterface> system_interface;
+    std::unique_ptr<RenderInterface_GL3> render_interface;
+    std::vector<std::unique_ptr<Listener>> listeners;
+    int frame_count = 0;
+#ifdef __EMSCRIPTEN__
+    EMSCRIPTEN_WEBGL_CONTEXT_HANDLE webgl_context = 0;
+#endif
+};
+
+UiState g_ui;
+
+Rml::Element* byId(const char* id) {
+    if (!g_ui.document) return nullptr;
+    return g_ui.document->GetElementById(id);
+}
+
+Rml::ElementFormControlInput* inputById(const char* id) {
+    Rml::Element* element = byId(id);
+    if (!element) return nullptr;
+    return static_cast<Rml::ElementFormControlInput*>(element);
+}
+
+void addListenerById(const char* id, Rml::EventId event_id, std::function<void(Rml::Event&)> callback) {
+    Rml::Element* element = byId(id);
+    if (!element) {
+        std::fprintf(stderr, "[editor-ui] missing element '%s'\n", id);
+        return;
+    }
+    auto listener = std::make_unique<Listener>(std::move(callback));
+    element->AddEventListener(event_id, listener.get());
+    g_ui.listeners.push_back(std::move(listener));
+}
+
+// RmlUi text inputs emit `change` on every character insertion/deletion. Editor history is
+// semantic, so commit text/numeric fields on Enter or focus loss instead of on each keystroke.
+void addTextCommitListeners(const char* id, std::function<void()> commit) {
+    addListenerById(id, Rml::EventId::Keydown, [commit](Rml::Event& event) {
+        if (g_ui.syncing) return;
+        const int key = event.GetParameter<int>("key_identifier", 0);
+        if (key == Rml::Input::KI_RETURN || key == Rml::Input::KI_NUMPADENTER) commit();
+    });
+    addListenerById(id, Rml::EventId::Blur, [commit](Rml::Event&) {
+        if (g_ui.syncing) return;
+        commit();
+    });
+}
+
+void pushCommand(int kind, int index = 0, int flag = 0, double v0 = 0, double v1 = 0, double v2 = 0, double v3 = 0, double v4 = 0, double v5 = 0, double v6 = 0, const std::string& text = "") {
+    Command command;
+    command.kind = kind;
+    command.index = index;
+    command.flag = flag;
+    command.values[0] = v0;
+    command.values[1] = v1;
+    command.values[2] = v2;
+    command.values[3] = v3;
+    command.values[4] = v4;
+    command.values[5] = v5;
+    command.values[6] = v6;
+    command.text = text;
+    g_ui.commands.push_back(std::move(command));
+    g_ui.dirty = true;
+}
+
+std::string escapeRml(const std::string& input) {
+    std::string output;
+    output.reserve(input.size());
+    for (char character : input) {
+        switch (character) {
+        case '&': output += "&amp;"; break;
+        case '<': output += "&lt;"; break;
+        case '>': output += "&gt;"; break;
+        case '"': output += "&quot;"; break;
+        default: output.push_back(character); break;
+        }
+    }
+    return output;
+}
+
+std::string kindLabel(int kind) {
+    switch (kind) {
+    case 0: return "Group";
+    case 1: return "Mesh";
+    case 2: return "Camera2D";
+    case 3: return "Camera3D";
+    case 4: return "Script";
+    case 5: return "Model";
+    case 6: return "Ref";
+    case 7: return "Sprite";
+    case 8: return "Tilemap";
+    case 9: return "Prop";
+    default: return "Node";
+    }
+}
+
+std::string kindClass(int kind) {
+    switch (kind) {
+    case 0: return "group";
+    case 2:
+    case 3: return "overlay";
+    case 5:
+    case 6:
+    case 7: return "overlay";
+    case 1:
+    case 8:
+    case 9: return "box";
+    default: return "prop";
+    }
+}
+
+void syncNodesToDocument() {
+    Rml::Element* list = byId("scene-list");
+    if (!list) return;
+    std::string rml;
+    for (size_t index = 0; index < g_ui.nodes.size(); ++index) {
+        const NodeRow& node = g_ui.nodes[index];
+        const int depth = std::min(std::max(node.depth, 0), 5);
+        rml += "<div id=\"node-row-" + std::to_string(index) + "\" class=\"tree-row indent-" + std::to_string(depth);
+        if (node.selected) rml += " selected";
+        rml += "\"><span class=\"row-icon " + kindClass(node.kind) + "\"></span>";
+        rml += "<span class=\"row-name\">" + escapeRml(node.name) + "</span>";
+        rml += "<span class=\"row-kind\">" + kindLabel(node.kind) + "</span></div>";
+    }
+    if (rml.empty()) rml = "<div class=\"muted\">No nodes in this scene.</div>";
+    list->SetInnerRML(rml);
+    g_ui.dirty = true;
+}
+
+void setInputValue(const char* id, const std::string& value) {
+    auto* input = inputById(id);
+    if (!input) return;
+    g_ui.syncing = true;
+    input->SetValue(value);
+    g_ui.syncing = false;
+}
+
+std::string formatNumber(double value, int decimals = 2) {
+    char buffer[64];
+    std::snprintf(buffer, sizeof(buffer), "%.*f", decimals, value);
+    return std::string(buffer);
+}
+
+double readInputNumber(const char* id, double fallback) {
+    auto* input = inputById(id);
+    if (!input) return fallback;
+    const Rml::String value = input->GetValue();
+    char* end = nullptr;
+    const double parsed = std::strtod(value.c_str(), &end);
+    if (end == value.c_str() || !std::isfinite(parsed)) return fallback;
+    return parsed;
+}
+
+void queueTransformFromFields() {
+    pushCommand(
+        SET_TRANSFORM,
+        0,
+        0,
+        readInputNumber("inp-x", 0),
+        readInputNumber("inp-y", 0),
+        readInputNumber("inp-z", 0),
+        readInputNumber("inp-yaw", 0),
+        readInputNumber("inp-sx", 1),
+        readInputNumber("inp-sy", 1),
+        readInputNumber("inp-sz", 1));
+}
+
+void applyModelToUi() {
+    if (!g_ui.document) return;
+
+    if (Rml::Element* element = byId("top-title")) element->SetInnerRML(escapeRml(g_ui.project));
+    if (Rml::Element* element = byId("top-subtitle")) {
+        std::string subtitle = g_ui.scene;
+        if (g_ui.document_dirty) subtitle += "  ·  unsaved";
+        element->SetInnerRML(escapeRml(subtitle));
+    }
+    if (Rml::Element* element = byId("status-message")) element->SetInnerRML(escapeRml(g_ui.status));
+    if (Rml::Element* element = byId("log-line")) element->SetInnerRML(escapeRml(g_ui.status));
+    if (Rml::Element* element = byId("status-mode")) element->SetInnerRML(g_ui.playing ? "PLAYING" : "EDITING");
+    if (Rml::Element* element = byId("status-right")) element->SetInnerRML(g_ui.document_dirty ? "UNSAVED" : "RmlUi 6.3");
+
+    if (Rml::Element* play = byId("btn-play")) {
+        play->SetInnerRML(g_ui.playing ? "Stop" : "Play");
+        play->SetClass("primary", !g_ui.playing);
+        play->SetClass("danger", g_ui.playing);
+    }
+    if (Rml::Element* play_here = byId("btn-play-here")) {
+        play_here->SetInnerRML(g_ui.playing ? "Stop Play" : "Play Here");
+        play_here->SetClass("primary", !g_ui.playing);
+        play_here->SetClass("danger", g_ui.playing);
+    }
+    if (Rml::Element* undo = byId("btn-undo")) undo->SetClass("disabled", !g_ui.can_undo);
+    if (Rml::Element* redo = byId("btn-redo")) redo->SetClass("disabled", !g_ui.can_redo);
+
+    if (Rml::Element* mode = byId("view-mode")) {
+        mode->SetInnerRML(g_ui.playing ? "PLAY MODE" : "EDIT MODE");
+        mode->SetClass("play", g_ui.playing);
+    }
+    if (Rml::Element* selected = byId("view-selected")) {
+        selected->SetInnerRML(g_ui.has_selection ? ("Selected: " + escapeRml(g_ui.sel_name)) : "Selected: —");
+    }
+    static const char* gizmo_names[] = {"None", "Move", "Rotate", "Scale"};
+    const int gizmo_index = std::clamp(g_ui.gizmo, 0, 3);
+    if (Rml::Element* gizmo = byId("view-gizmo")) gizmo->SetInnerRML(std::string("Gizmo: ") + gizmo_names[gizmo_index]);
+    if (Rml::Element* legend = byId("gizmo-legend")) {
+        legend->SetInnerRML(std::string(gizmo_names[gizmo_index]) + "  <span class=\"legend-x\">X</span> / <span class=\"legend-y\">Y</span> / <span class=\"legend-z\">Z</span>");
+    }
+
+    if (Rml::Element* doc = g_ui.document) {
+        doc->SetClass("mobile", g_ui.mobile);
+        doc->SetClass("drawer-open", g_ui.mobile && g_ui.drawer_open);
+        const char* tabs[] = {"tools", "inspector", "reference", "file"};
+        for (const char* tab : tabs) {
+            doc->SetClass(std::string("tab-") + tab, g_ui.panel == (std::string(tab) == "tools" ? 1 : std::string(tab) == "inspector" ? 2 : std::string(tab) == "reference" ? 3 : 4));
+        }
+        const char* panels[] = {"scene", "tools", "inspect", "reference", "file"};
+        for (const char* panel_name : panels) {
+            doc->SetClass(std::string("mp-") + panel_name, g_ui.mobile_panel == (std::string(panel_name) == "scene" ? 0 : std::string(panel_name) == "tools" ? 1 : std::string(panel_name) == "inspect" ? 2 : std::string(panel_name) == "reference" ? 3 : 4));
+        }
+    }
+    if (Rml::Element* menu = byId("btn-menu")) menu->SetInnerRML(g_ui.drawer_open ? "Close" : "Menu");
+
+    auto setSelected = [](const char* id, bool selected) {
+        if (Rml::Element* element = byId(id)) element->SetClass("selected", selected);
+    };
+    setSelected("tool-select", g_ui.tool == 0);
+    setSelected("tool-walls", g_ui.tool == 1);
+    setSelected("tool-prop", g_ui.tool == 2);
+    setSelected("tool-image", g_ui.tool == 3);
+    setSelected("gizmo-move-btn", g_ui.gizmo == 1);
+    setSelected("gizmo-rotate-btn", g_ui.gizmo == 2);
+    setSelected("gizmo-scale-btn", g_ui.gizmo == 3);
+    setSelected("gizmo-off-btn", g_ui.gizmo == 0);
+    setSelected("tab-tools", g_ui.panel == 1);
+    setSelected("tab-inspector", g_ui.panel == 2);
+    setSelected("tab-reference", g_ui.panel == 3);
+    setSelected("tab-file", g_ui.panel == 4);
+    setSelected("m-tab-scene", g_ui.mobile_panel == 0);
+    setSelected("m-tab-tools", g_ui.mobile_panel == 1);
+    setSelected("m-tab-inspect", g_ui.mobile_panel == 2);
+    setSelected("m-tab-reference", g_ui.mobile_panel == 3);
+    setSelected("m-tab-file", g_ui.mobile_panel == 4);
+
+    setInputValue("inp-name", g_ui.sel_name);
+    setInputValue("inp-script", g_ui.sel_script);
+    setInputValue("inp-x", formatNumber(g_ui.sel_x));
+    setInputValue("inp-y", formatNumber(g_ui.sel_y));
+    setInputValue("inp-z", formatNumber(g_ui.sel_z));
+    setInputValue("inp-yaw", formatNumber(g_ui.sel_yaw, 1));
+    setInputValue("inp-sx", formatNumber(g_ui.sel_sx));
+    setInputValue("inp-sy", formatNumber(g_ui.sel_sy));
+    setInputValue("inp-sz", formatNumber(g_ui.sel_sz));
+    if (auto* visible = inputById("inp-visible")) {
+        g_ui.syncing = true;
+        if (Rml::Element* element = visible) {
+            if (g_ui.sel_visible) element->SetAttribute("checked", "");
+            else element->RemoveAttribute("checked");
+        }
+        g_ui.syncing = false;
+    }
+    if (auto* opacity = inputById("inp-opacity")) {
+        g_ui.syncing = true;
+        opacity->SetValue(std::to_string(static_cast<int>(std::lround(g_ui.ref_opacity * 100.0))));
+        g_ui.syncing = false;
+    }
+    if (auto* show = inputById("ref-show")) {
+        g_ui.syncing = true;
+        if (Rml::Element* element = show) {
+            if (g_ui.ref_visible) element->SetAttribute("checked", "");
+            else element->RemoveAttribute("checked");
+        }
+        g_ui.syncing = false;
+    }
+    if (Rml::Element* ref = byId("ref-label")) {
+        ref->SetInnerRML(g_ui.ref_path.empty() ? "No reference image" : escapeRml(g_ui.ref_path + "  (opacity " + formatNumber(g_ui.ref_opacity) + (g_ui.ref_visible ? ", visible)" : ", hidden)")));
+    }
+    if (Rml::Element* overlay = byId("reference-overlay")) {
+        overlay->SetClass("visible", g_ui.ref_visible && !g_ui.ref_path.empty());
+        overlay->SetProperty("opacity", formatNumber(g_ui.ref_opacity));
+    }
+    if (Rml::Element* ref_label = byId("reference-overlay-label")) {
+        ref_label->SetInnerRML(escapeRml(g_ui.ref_path.empty() ? "REFERENCE" : g_ui.ref_path));
+    }
+
+    syncNodesToDocument();
+    g_ui.dirty = true;
+}
+
+void bindListeners() {
+    addListenerById("scene-list", Rml::EventId::Click, [](Rml::Event& event) {
+        Rml::Element* current = event.GetTargetElement();
+        Rml::Element* list = byId("scene-list");
+        while (current != nullptr && current != list) {
+            const Rml::String& id = current->GetId();
+            if (id.rfind("node-row-", 0) == 0) {
+                const int index = std::atoi(id.c_str() + 9);
+                pushCommand(SELECT_NODE, index);
+                return;
+            }
+            current = current->GetParentNode();
+        }
+    });
+
+    addListenerById("btn-menu", Rml::EventId::Click, [](Rml::Event&) { pushCommand(TOGGLE_DRAWER); });
+    addListenerById("tab-tools", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_PANEL, 1); });
+    addListenerById("tab-inspector", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_PANEL, 2); });
+    addListenerById("tab-reference", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_PANEL, 3); });
+    addListenerById("tab-file", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_PANEL, 4); });
+    addListenerById("m-tab-scene", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_MOBILE_PANEL, 0); });
+    addListenerById("m-tab-tools", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_MOBILE_PANEL, 1); });
+    addListenerById("m-tab-inspect", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_MOBILE_PANEL, 2); });
+    addListenerById("m-tab-reference", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_MOBILE_PANEL, 3); });
+    addListenerById("m-tab-file", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_MOBILE_PANEL, 4); });
+
+    addListenerById("tool-select", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_TOOL, 0); });
+    addListenerById("tool-walls", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_TOOL, 1); });
+    addListenerById("tool-prop", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_TOOL, 2); });
+    addListenerById("tool-image", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_TOOL, 3); });
+    addListenerById("gizmo-move-btn", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_GIZMO, 1); });
+    addListenerById("gizmo-rotate-btn", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_GIZMO, 2); });
+    addListenerById("gizmo-scale-btn", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_GIZMO, 3); });
+    addListenerById("gizmo-off-btn", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_GIZMO, 0); });
+
+    addListenerById("btn-add-cube", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_NODE); });
+    addListenerById("btn-delete-node", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REMOVE_NODE); });
+    addListenerById("btn-apply", Rml::EventId::Click, [](Rml::Event&) { queueTransformFromFields(); });
+    addListenerById("btn-reset", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RESET_TRANSFORM); });
+    addListenerById("btn-save", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SAVE); });
+    addListenerById("btn-play", Rml::EventId::Click, [](Rml::Event&) { pushCommand(TOGGLE_PLAY); });
+    addListenerById("btn-play-here", Rml::EventId::Click, [](Rml::Event&) { pushCommand(TOGGLE_PLAY); });
+    addListenerById("btn-undo", Rml::EventId::Click, [](Rml::Event&) { pushCommand(UNDO); });
+    addListenerById("btn-redo", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REDO); });
+
+    addTextCommitListeners("inp-name", []() {
+        auto* input = inputById("inp-name");
+        if (input) pushCommand(RENAME_NODE, 0, 0, 0, 0, 0, 0, 0, 0, 0, input->GetValue().c_str());
+    });
+    addTextCommitListeners("inp-script", []() {
+        auto* input = inputById("inp-script");
+        if (input) pushCommand(SET_SCRIPT, 0, 0, 0, 0, 0, 0, 0, 0, 0, input->GetValue().c_str());
+    });
+    for (const char* id : {"inp-x", "inp-y", "inp-z", "inp-yaw", "inp-sx", "inp-sy", "inp-sz"}) {
+        addTextCommitListeners(id, []() { queueTransformFromFields(); });
+    }
+    addListenerById("inp-visible", Rml::EventId::Change, [](Rml::Event& event) {
+        if (g_ui.syncing) return;
+        const bool checked = event.GetParameter<bool>("checked", false);
+        pushCommand(SET_VISIBLE, 0, checked ? 1 : 0);
+    });
+
+    addListenerById("inp-opacity", Rml::EventId::Change, [](Rml::Event& event) {
+        if (g_ui.syncing) return;
+        const Rml::String value = event.GetParameter<Rml::String>("value", Rml::String());
+        const double parsed = std::strtod(value.c_str(), nullptr);
+        pushCommand(SET_REFERENCE_OPACITY, 0, 0, std::clamp(parsed / 100.0, 0.0, 1.0));
+    });
+    addListenerById("ref-show", Rml::EventId::Change, [](Rml::Event& event) {
+        if (g_ui.syncing) return;
+        const bool checked = event.GetParameter<bool>("checked", false);
+        pushCommand(SET_REFERENCE_VISIBLE, 0, checked ? 1 : 0);
+    });
+    addListenerById("btn-reference-choose", Rml::EventId::Click, [](Rml::Event&) { pushCommand(CHOOSE_REFERENCE); });
+    addListenerById("btn-reference-clear", Rml::EventId::Click, [](Rml::Event&) { pushCommand(CLEAR_REFERENCE); });
+}
+
+bool initializeGui(int width, int height, const char* font_path, const unsigned char* font_data, int font_length) {
+    if (g_ui.initialized) return false;
+    g_ui.width = std::max(width, 1);
+    g_ui.height = std::max(height, 1);
+
+#ifdef __EMSCRIPTEN__
+    emscripten_set_canvas_element_size("#canvas", g_ui.width, g_ui.height);
+    EmscriptenWebGLContextAttributes attributes;
+    emscripten_webgl_init_context_attributes(&attributes);
+    attributes.majorVersion = 2;
+    attributes.minorVersion = 0;
+    attributes.alpha = false;
+    attributes.depth = true;
+    attributes.stencil = true;
+    attributes.antialias = true;
+    attributes.premultipliedAlpha = false;
+    attributes.failIfMajorPerformanceCaveat = false;
+    g_ui.webgl_context = emscripten_webgl_create_context("#canvas", &attributes);
+    if (!g_ui.webgl_context) {
+        std::fprintf(stderr, "[editor-ui] could not create/attach WebGL2 context\n");
+        return false;
+    }
+    emscripten_webgl_make_context_current(g_ui.webgl_context);
+#endif
+
+    Rml::String gl_message;
+    if (!RmlGL3::Initialize(&gl_message)) {
+        std::fprintf(stderr, "[editor-ui] GL init failed: %s\n", gl_message.c_str());
+        return false;
+    }
+    g_ui.system_interface = std::make_unique<LoomisSystemInterface>();
+    g_ui.render_interface = std::make_unique<RenderInterface_GL3>();
+    if (!*g_ui.render_interface) {
+        std::fprintf(stderr, "[editor-ui] GL3 render interface failed\n");
+        return false;
+    }
+    g_ui.render_interface->SetViewport(g_ui.width, g_ui.height);
+    Rml::SetSystemInterface(g_ui.system_interface.get());
+    Rml::SetRenderInterface(g_ui.render_interface.get());
+    if (!Rml::Initialise()) return false;
+
+    bool font_loaded = false;
+    if (font_data && font_length > 0) {
+        Rml::Span<const Rml::byte> span(reinterpret_cast<const Rml::byte*>(font_data), static_cast<size_t>(font_length));
+        font_loaded = Rml::LoadFontFace(span, "LatoLatin", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Normal);
+    } else if (font_path && font_path[0]) {
+        font_loaded = Rml::LoadFontFace(font_path);
+    }
+    if (!font_loaded) {
+        std::fprintf(stderr, "[editor-ui] failed to load font\n");
+        return false;
+    }
+    g_ui.context = Rml::CreateContext("main", Rml::Vector2i(g_ui.width, g_ui.height));
+    if (!g_ui.context) return false;
+    g_ui.document = g_ui.context->LoadDocumentFromMemory(kDocumentRml, "loomis-editor.rml");
+    if (!g_ui.document) return false;
+    g_ui.document->Show();
+    bindListeners();
+    applyModelToUi();
+    g_ui.initialized = true;
+    g_ui.dirty = true;
+    return true;
+}
+
+} // namespace
+
+extern "C" {
+
+int loomis_ui_init_memory(int width, int height, const unsigned char* font_data, int font_length) {
+    return initializeGui(width, height, nullptr, font_data, font_length) ? 1 : 0;
+}
+
+int loomis_ui_init(int width, int height, const char* font_path, int font_path_length) {
+    std::string path = font_path && font_path_length > 0 ? std::string(font_path, static_cast<size_t>(font_path_length)) : std::string();
+    return initializeGui(width, height, path.c_str(), nullptr, 0) ? 1 : 0;
+}
+
+void loomis_ui_shutdown() {
+    if (!g_ui.initialized) return;
+    g_ui.document = nullptr;
+    g_ui.context = nullptr;
+    Rml::Shutdown();
+    g_ui.listeners.clear();
+    g_ui.render_interface.reset();
+    g_ui.system_interface.reset();
+    RmlGL3::Shutdown();
+#ifdef __EMSCRIPTEN__
+    if (g_ui.webgl_context) {
+        emscripten_webgl_destroy_context(g_ui.webgl_context);
+        g_ui.webgl_context = 0;
+    }
+#endif
+    g_ui.initialized = false;
+    g_ui.dirty = false;
+}
+
+void loomis_ui_resize(int width, int height) {
+    g_ui.width = std::max(width, 1);
+    g_ui.height = std::max(height, 1);
+    if (!g_ui.initialized) return;
+#ifdef __EMSCRIPTEN__
+    emscripten_set_canvas_element_size("#canvas", g_ui.width, g_ui.height);
+#endif
+    if (g_ui.context) g_ui.context->SetDimensions(Rml::Vector2i(g_ui.width, g_ui.height));
+    if (g_ui.render_interface) g_ui.render_interface->SetViewport(g_ui.width, g_ui.height);
+    g_ui.dirty = true;
+}
+
+int loomis_ui_is_dirty() { return g_ui.dirty ? 1 : 0; }
+
+void loomis_ui_invalidate() { g_ui.dirty = true; }
+
+int loomis_ui_frame() {
+    if (!g_ui.initialized || !g_ui.context || !g_ui.render_interface) return 0;
+    if (!g_ui.dirty) return 0;
+    g_ui.context->Update();
+    g_ui.render_interface->BeginFrame();
+    g_ui.context->Render();
+    g_ui.render_interface->EndFrame();
+    g_ui.dirty = false;
+    g_ui.frame_count += 1;
+    return 1;
+}
+
+void loomis_ui_pointer_move(double x, double y) {
+    if (!g_ui.context) return;
+    g_ui.context->ProcessMouseMove(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), 0);
+    g_ui.dirty = true;
+}
+
+void loomis_ui_pointer_down(double x, double y, int button) {
+    if (!g_ui.context) return;
+    g_ui.context->ProcessMouseMove(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), 0);
+    g_ui.context->ProcessMouseButtonDown(std::clamp(button, 0, 2), 0);
+    g_ui.dirty = true;
+}
+
+void loomis_ui_pointer_up(double x, double y, int button) {
+    if (!g_ui.context) return;
+    g_ui.context->ProcessMouseMove(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)), 0);
+    g_ui.context->ProcessMouseButtonUp(std::clamp(button, 0, 2), 0);
+    g_ui.dirty = true;
+}
+
+void loomis_ui_pointer_leave() {
+    if (!g_ui.context) return;
+    g_ui.context->ProcessMouseLeave();
+    g_ui.dirty = true;
+}
+
+void loomis_ui_wheel(double dx, double dy) {
+    if (!g_ui.context) return;
+    g_ui.context->ProcessMouseWheel(Rml::Vector2f(static_cast<float>(dx), static_cast<float>(dy)), 0);
+    g_ui.dirty = true;
+}
+
+void loomis_ui_key_down(int key, int modifiers) {
+    if (!g_ui.context) return;
+    static const Rml::Input::KeyIdentifier key_map[] = {
+        Rml::Input::KI_UNKNOWN,
+        Rml::Input::KI_BACK,
+        Rml::Input::KI_TAB,
+        Rml::Input::KI_RETURN,
+        Rml::Input::KI_ESCAPE,
+        Rml::Input::KI_LEFT,
+        Rml::Input::KI_RIGHT,
+        Rml::Input::KI_UP,
+        Rml::Input::KI_DOWN,
+        Rml::Input::KI_HOME,
+        Rml::Input::KI_END,
+        Rml::Input::KI_DELETE,
+    };
+    int mapped = Rml::Input::KI_UNKNOWN;
+    if (key >= 1 && key <= 11) mapped = key_map[key];
+    else if (key >= 32 && key < 58) mapped = Rml::Input::KI_A + (key - 32);
+    g_ui.context->ProcessKeyDown(static_cast<Rml::Input::KeyIdentifier>(mapped), modifiers);
+    if (mapped == Rml::Input::KI_RETURN) g_ui.context->ProcessTextInput('\n');
+    g_ui.dirty = true;
+}
+
+void loomis_ui_key_up(int key, int modifiers) {
+    if (!g_ui.context) return;
+    int mapped = Rml::Input::KI_UNKNOWN;
+    if (key == 1) mapped = Rml::Input::KI_BACK;
+    else if (key == 2) mapped = Rml::Input::KI_TAB;
+    else if (key == 3) mapped = Rml::Input::KI_RETURN;
+    else if (key == 4) mapped = Rml::Input::KI_ESCAPE;
+    else if (key == 5) mapped = Rml::Input::KI_LEFT;
+    else if (key == 6) mapped = Rml::Input::KI_RIGHT;
+    else if (key == 7) mapped = Rml::Input::KI_UP;
+    else if (key == 8) mapped = Rml::Input::KI_DOWN;
+    else if (key == 9) mapped = Rml::Input::KI_HOME;
+    else if (key == 10) mapped = Rml::Input::KI_END;
+    else if (key == 11) mapped = Rml::Input::KI_DELETE;
+    else if (key >= 32 && key < 58) mapped = Rml::Input::KI_A + (key - 32);
+    g_ui.context->ProcessKeyUp(static_cast<Rml::Input::KeyIdentifier>(mapped), modifiers);
+    g_ui.dirty = true;
+}
+
+void loomis_ui_text_input_codepoint(unsigned int codepoint) {
+    if (!g_ui.context || codepoint == 0) return;
+    g_ui.context->ProcessTextInput(static_cast<Rml::Character>(codepoint));
+    g_ui.dirty = true;
+}
+
+void loomis_ui_set_coarse_pointer(int) {}
+
+void loomis_ui_set_header(
+    const char* project, int project_length,
+    const char* scene, int scene_length,
+    int playing, int dirty, int can_undo, int can_redo) {
+    g_ui.project.assign(project ? project : "", project ? static_cast<size_t>(project_length) : 0);
+    g_ui.scene.assign(scene ? scene : "", scene ? static_cast<size_t>(scene_length) : 0);
+    g_ui.playing = playing != 0;
+    g_ui.document_dirty = dirty != 0;
+    g_ui.can_undo = can_undo != 0;
+    g_ui.can_redo = can_redo != 0;
+    applyModelToUi();
+}
+
+void loomis_ui_set_status(const char* text, int length) {
+    g_ui.status.assign(text ? text : "", text ? static_cast<size_t>(length) : 0);
+    if (Rml::Element* element = byId("status-message")) element->SetInnerRML(escapeRml(g_ui.status));
+    if (Rml::Element* element = byId("log-line")) element->SetInnerRML(escapeRml(g_ui.status));
+    g_ui.dirty = true;
+}
+
+void loomis_ui_set_layout(int tool, int gizmo, int panel, int mobile_panel, int drawer_open, int mobile) {
+    g_ui.tool = tool;
+    g_ui.gizmo = gizmo;
+    g_ui.panel = panel;
+    g_ui.mobile_panel = mobile_panel;
+    g_ui.drawer_open = drawer_open != 0;
+    g_ui.mobile = mobile != 0;
+    applyModelToUi();
+}
+
+void loomis_ui_clear_nodes() {
+    g_ui.nodes.clear();
+}
+
+void loomis_ui_add_node(const char* name, int name_length, int kind, int depth, int selected) {
+    NodeRow row;
+    row.name.assign(name ? name : "", name ? static_cast<size_t>(name_length) : 0);
+    row.kind = kind;
+    row.depth = depth;
+    row.selected = selected != 0;
+    g_ui.nodes.push_back(std::move(row));
+}
+
+void loomis_ui_commit_nodes() {
+    syncNodesToDocument();
+}
+
+void loomis_ui_set_selection(
+    const char* name, int name_length,
+    double x, double y, double z, double yaw,
+    double sx, double sy, double sz,
+    int visible,
+    const char* script, int script_length) {
+    g_ui.has_selection = name != nullptr && name_length > 0;
+    g_ui.sel_name.assign(name ? name : "", name ? static_cast<size_t>(name_length) : 0);
+    g_ui.sel_script.assign(script ? script : "", script ? static_cast<size_t>(script_length) : 0);
+    g_ui.sel_x = x;
+    g_ui.sel_y = y;
+    g_ui.sel_z = z;
+    g_ui.sel_yaw = yaw;
+    g_ui.sel_sx = sx;
+    g_ui.sel_sy = sy;
+    g_ui.sel_sz = sz;
+    g_ui.sel_visible = visible != 0;
+    applyModelToUi();
+}
+
+void loomis_ui_set_reference(const char* path, int path_length, double opacity, int visible) {
+    g_ui.ref_path.assign(path ? path : "", path ? static_cast<size_t>(path_length) : 0);
+    g_ui.ref_opacity = opacity;
+    g_ui.ref_visible = visible != 0;
+    applyModelToUi();
+}
+
+void loomis_ui_viewport_rect(int* out_x, int* out_y, int* out_width, int* out_height) {
+    if (out_x) *out_x = 0;
+    if (out_y) *out_y = 0;
+    if (out_width) *out_width = g_ui.width;
+    if (out_height) *out_height = g_ui.height;
+    if (!g_ui.context || !g_ui.document) return;
+    g_ui.context->Update();
+    Rml::Element* viewport = byId("viewport");
+    if (!viewport) return;
+    const Rml::Vector2f offset = viewport->GetAbsoluteOffset();
+    const int x = static_cast<int>(std::lround(offset.x));
+    const int y = static_cast<int>(std::lround(offset.y));
+    const int w = static_cast<int>(std::lround(viewport->GetClientWidth()));
+    const int h = static_cast<int>(std::lround(viewport->GetClientHeight()));
+    if (w <= 0 || h <= 0) return;
+    if (out_x) *out_x = x;
+    if (out_y) *out_y = y;
+    if (out_width) *out_width = w;
+    if (out_height) *out_height = h;
+}
+
+int loomis_ui_poll_command() {
+    if (g_ui.commands.empty()) return 0;
+    g_ui.active_command = std::move(g_ui.commands.front());
+    g_ui.commands.erase(g_ui.commands.begin());
+    g_ui.dirty = true;
+    return g_ui.active_command.kind;
+}
+
+int loomis_ui_command_index() { return g_ui.active_command.index; }
+int loomis_ui_command_flag() { return g_ui.active_command.flag; }
+
+double loomis_ui_command_value(int index) {
+    if (index < 0 or index >= 8) return 0;
+    return g_ui.active_command.values[index];
+}
+
+int loomis_ui_command_text_copy(char* out, int capacity) {
+    if (!out || capacity <= 0) return 0;
+    const int length = std::min(static_cast<int>(g_ui.active_command.text.size()), capacity);
+    if (length > 0) std::memcpy(out, g_ui.active_command.text.data(), static_cast<size_t>(length));
+    return length;
+}
+
+} // extern "C"

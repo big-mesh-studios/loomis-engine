@@ -178,13 +178,36 @@ pub const Renderer = struct {
         };
     }
 
-    /// Start a frame. Colour and depth are cleared once; batches choose whether depth test is
-    /// active (2D off, 3D on).
+    /// Start a full-frame pass. Colour and depth are cleared once; batches choose whether
+    /// depth test is active (2D off, 3D on).
     pub fn beginFrame(self: *Renderer, width: i32, height: i32, clear: Color) void {
+        self.beginFrameRegion(width, height, 0, 0, width, height, clear);
+    }
+
+    /// Clear the full frame, then restrict scene drawing to a top-left-origin pixel region
+    /// (used by the editor so the real viewport renders under/inside retained UI chrome).
+    pub fn beginFrameRegion(
+        self: *Renderer,
+        width: i32,
+        height: i32,
+        region_x: i32,
+        region_y: i32,
+        region_width: i32,
+        region_height: i32,
+        clear: Color,
+    ) void {
         _ = self;
-        gl.viewport(@max(width, 1), @max(height, 1));
+        const frame_width = @max(width, 1);
+        const frame_height = @max(height, 1);
+        gl.viewport(frame_width, frame_height);
         gl.clear(clear.r, clear.g, clear.b, clear.a);
         gl.clearDepth();
+        gl.setViewport(
+            region_x,
+            frame_height - (region_y + region_height),
+            @max(region_width, 1),
+            @max(region_height, 1),
+        );
     }
 
     /// Draw a CPU-built triangle batch in world space (2D or unlit use).
