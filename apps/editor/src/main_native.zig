@@ -548,17 +548,41 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
     smokeClick(runtime, later_x, later_y);
     _ = runtime.frame(0);
     try smokeExpect(runtime.debugSelectedIndex() == visible_later_index, "smoke: selecting a virtualized row works");
+
+    // Configurable external editor launch and clipboard path fallback.
+    try smokeClickId(runtime, "tab-scripts");
+    try smokeClickId(runtime, "script-row-0");
+    runtime.setExternalEditor("/bin/true {path}");
+    try smokeClickId(runtime, "btn-script-ide");
+    _ = runtime.frame(0);
+    try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Opened scripts/jelly.luau with /bin/true"), "smoke: configurable external editor launches");
+    runtime.setExternalEditor("/definitely/missing/loomis-editor");
+    try smokeClickId(runtime, "btn-script-ide");
+    _ = runtime.frame(0);
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "launch failed") != null, "smoke: missing external editor reports launch failure");
+    try smokeClickId(runtime, "btn-script-copy-path");
+    _ = runtime.frame(0);
+    try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Copied script path: scripts/jelly.luau"), "smoke: copy script path command reports status");
 }
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     var smoke = false;
+    var external_editor: ?[]const u8 = init.environ_map.get("LOOMIS_EXTERNAL_EDITOR");
     var positional: [2][]const u8 = undefined;
     var positional_count: usize = 0;
-    for (args[1..]) |argument| {
+    var argument_index: usize = 1;
+    while (argument_index < args.len) : (argument_index += 1) {
+        const argument = args[argument_index];
         if (std.mem.eql(u8, argument, "--smoke")) {
             smoke = true;
+        } else if (std.mem.eql(u8, argument, "--editor")) {
+            if (argument_index + 1 >= args.len) return error.MissingEditorCommand;
+            argument_index += 1;
+            external_editor = args[argument_index];
+        } else if (std.mem.startsWith(u8, argument, "--editor=")) {
+            external_editor = argument["--editor=".len..];
         } else if (positional_count < positional.len) {
             positional[positional_count] = argument;
             positional_count += 1;
@@ -658,6 +682,8 @@ pub fn main(init: std.process.Init) !void {
         font_bytes,
     );
     defer runtime.deinit();
+    runtime.setProcessIo(init.io);
+    runtime.setExternalEditor(external_editor);
     loomis_ui_set_native_window(@ptrCast(window));
 
     if (smoke) {

@@ -657,10 +657,21 @@ events on the browser (no visible DOM UI); RmlUi renders preedit text in its own
 Both smoke suites cover high-DPI backing/layout/pointer scaling, system clipboard round-trips,
 IME preedit/commit, and browser soft-keyboard input. Also fixed `model.Document` instances to
 own their copied `definition_name` strings so project definition hot reload can replace the
-parsed definition arena without invalidating scene documents. Remaining web/platform items are
-the Phase 5.1 polish items (virtualized/drop-target docking, nested `.lmdef`, non-Chromium
-fallback persistence, native IDE integration tests; DPR/IME also required later for Android) and
-the parked Android target.
+parsed definition arena without invalidating scene documents. Phase 5.1 workflow polish (2026-12-19): desktop panels are resizable via draggable splitters,
+the side panel docks left/right, and panel widths/docking are Loomis runtime layout state; mobile
+stays viewport-first with hidden splitters. Scene, definition, and script lists are virtualized
+with spacer-windowed rows and scroll events, keeping RmlUi element counts bounded for large
+scenes while preserving selection/click lookup. Wheel scrolling is instant so event-driven
+redraws do not leave an animation pending. The editor exposes configurable native external-editor
+launch (`--editor`, `LOOMIS_EXTERNAL_EDITOR`, `{path}` substitution, structured launch/exit error
+reporting, default `xdg-open`), `Copy Path`, and browser path-copy fallback for `Open in IDE`.
+Browsers without File System Access directory handles now persist saves/typings as a complete
+project snapshot in OPFS, reopen it on startup, import a project folder via a hidden nonvisual
+file input, and download a stored ZIP archive via the host. Both smoke suites cover splitter
+resize, side docking/reset, virtualized scrolling/selection, configurable editor launch/copy
+fallback, OPFS reopen, ZIP contents, and file import. Remaining Phase 5.1 item: nested `.lmdef`
+parents, richer template expressions, and a generic parameter inspector for arbitrary definitions
+(DPR/IME is also required later for Android); Android remains parked behind world geometry.
 
 **Gate:** a user can build, customize, save, and run the shed and tile scenes in Loomis,
 edit the associated Luau scripts in an external IDE with generated typings, and see script

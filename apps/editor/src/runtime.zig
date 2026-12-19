@@ -88,6 +88,7 @@ extern fn loomis_ui_wheel(dx: f64, dy: f64) void;
 extern fn loomis_ui_key_down(key: c_int, modifiers: c_int) void;
 extern fn loomis_ui_key_up(key: c_int, modifiers: c_int) void;
 extern fn loomis_ui_text_input_codepoint(codepoint: u32) void;
+extern fn loomis_ui_copy_clipboard(text: [*]const u8, length: c_int) c_int;
 extern fn loomis_ui_text_input_active() c_int;
 extern fn loomis_ui_ime_begin() void;
 extern fn loomis_ui_ime_update(data: [*]const u8, length: c_int) void;
@@ -169,6 +170,9 @@ extern fn loomis_ui_element_rect(id: [*]const u8, id_length: c_int, x: *i32, y: 
 extern fn loomis_ui_element_child_count(id: [*]const u8, id_length: c_int) c_int;
 extern fn loomis_host_write_file(path: [*]const u8, path_len: usize, data: [*]const u8, data_len: usize) c_int;
 extern fn loomis_host_pick_folder() c_int;
+extern fn loomis_host_pick_files() c_int;
+extern fn loomis_host_download_project() c_int;
+extern fn loomis_host_persistence_mode() c_int;
 
 const CommandKind = enum(c_int) {
     none = 0,
@@ -210,6 +214,9 @@ const CommandKind = enum(c_int) {
     connect_folder = 36,
     dock_side = 37,
     reset_panel_layout = 38,
+    import_project = 39,
+    download_project = 40,
+    copy_script_path = 41,
     _,
 };
 
@@ -456,9 +463,67 @@ fn overlayAxisColor(axis: gizmo.Axis, held: bool) types.Color {
     };
 }
 
+fn hostPersistenceMode() c_int {
+    if (comptime builtin.target.os.tag != .freestanding) return 0;
+    return loomis_host_persistence_mode();
+}
+
+fn tokenizeCommand(allocator: Allocator, command: []const u8) !std.ArrayList([]const u8) {
+    var args: std.ArrayList([]const u8) = .empty;
+    errdefer {
+        for (args.items) |item| allocator.free(item);
+        args.deinit(allocator);
+    }
+    var current: std.ArrayList(u8) = .empty;
+    defer current.deinit(allocator);
+    var quote: u8 = 0;
+    var has_token = false;
+    for (command) |character| {
+        if (quote != 0) {
+            if (character == quote) {
+                quote = 0;
+            } else {
+                try current.append(allocator, character);
+            }
+        } else if (character == '\'' or character == '"') {
+            quote = character;
+            has_token = true;
+        } else if (character == ' ' or character == '\t' or character == '\r' or character == '\n') {
+            if (has_token or current.items.len > 0) {
+                try args.append(allocator, try allocator.dupe(u8, current.items));
+                current.clearRetainingCapacity();
+                has_token = false;
+            }
+        } else {
+            try current.append(allocator, character);
+            has_token = true;
+        }
+    }
+    if (quote != 0) return error.UnterminatedQuote;
+    if (has_token or current.items.len > 0) {
+        try args.append(allocator, try allocator.dupe(u8, current.items));
+    }
+    return args;
+}
+
+fn replacePathPlaceholder(allocator: Allocator, token: []const u8, full_path: []const u8) ![]u8 {
+    const needle = "{path}";
+    var output: std.ArrayList(u8) = .empty;
+    errdefer output.deinit(allocator);
+    var index: usize = 0;
+    while (std.mem.indexOfPos(u8, token, index, needle)) |position| {
+        try output.appendSlice(allocator, token[index..position]);
+        try output.appendSlice(allocator, full_path);
+        index = position + needle.len;
+    }
+    try output.appendSlice(allocator, token[index..]);
+    return output.toOwnedSlice(allocator);
+}
+
 pub const Runtime = struct {
     allocator: Allocator,
     io: ?std.Io = null,
+    process_io: ?std.Io = null,
     project: project.session.ProjectSession,
     state: editor.state.EditorState,
     preview: project.session.PlaySession,
@@ -514,6 +579,7 @@ pub const Runtime = struct {
     right_panel_width: f32 = 340.0,
     side_dock: SideDock = .right,
     panel_drag: ?PanelDrag = null,
+    external_editor: ?[]u8 = null,
 
     fn clampDpRatio(ratio: f32) f32 {
         if (!(ratio > 0.0) or !std.math.isFinite(ratio)) return 1.0;
@@ -762,6 +828,25 @@ pub const Runtime = struct {
             self.scene_renderer.deinit();
             self.assets.deinit();
             self.initialized = false;
+        }
+        if (self.external_editor) |command| {
+            self.allocator.free(command);
+            self.external_editor = null;
+        }
+    }
+
+    pub fn setProcessIo(self: *Runtime, io: std.Io) void {
+        self.process_io = io;
+    }
+
+    pub fn setExternalEditor(self: *Runtime, command: ?[]const u8) void {
+        if (self.external_editor) |old| {
+            self.allocator.free(old);
+            self.external_editor = null;
+        }
+        if (command) |raw| {
+            const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+            if (trimmed.len > 0) self.external_editor = self.allocator.dupe(u8, trimmed) catch null;
         }
     }
 
@@ -1506,6 +1591,9 @@ pub const Runtime = struct {
             .add_camera => self.addCameraNode(),
             .use_camera => self.useSelectedCamera(),
             .connect_folder => self.connectFolder(),
+            .import_project => self.importProjectFiles(),
+            .download_project => self.downloadProject(),
+            .copy_script_path => self.copySelectedScriptPath(),
             .dock_side => {
                 self.side_dock = if (self.side_dock == .right) .left else .right;
                 self.syncPanelLayoutToUi();
@@ -1562,12 +1650,39 @@ pub const Runtime = struct {
             if (loomis_host_pick_folder() != 0) {
                 self.setStatus("Choose a project folder...");
             } else {
-                self.setStatus("Folder picker unavailable (requires Chromium secure context)");
+                self.setStatus("Folder picker unavailable (use Import Files or Download ZIP)");
             }
         } else {
             self.setStatus("Connect Folder is available in the browser editor");
         }
         self.ui_model_dirty = true;
+    }
+
+    fn importProjectFiles(self: *Runtime) void {
+        if (comptime builtin.target.os.tag == .freestanding) {
+            if (loomis_host_pick_files() != 0) {
+                self.setStatus("Choose project files to import...");
+            } else {
+                self.setStatus("Project file picker unavailable");
+            }
+        } else {
+            self.setStatus("Import Files is available in the browser editor");
+        }
+        self.ui_model_dirty = true;
+    }
+
+    fn downloadProject(self: *Runtime) void {
+        if (comptime builtin.target.os.tag != .freestanding) {
+            self.setStatus("Download ZIP is available in the browser editor");
+            return;
+        }
+        self.saveAllProject();
+        const count = loomis_host_download_project();
+        if (count > 0) {
+            self.setStatusFmt("Prepared project ZIP download ({d} files)", .{count});
+        } else {
+            self.setStatus("No project files available to download");
+        }
     }
 
     pub fn setHostStatus(self: *Runtime, message: []const u8) void {
@@ -1576,8 +1691,20 @@ pub const Runtime = struct {
     }
 
     pub fn notifyWriteResult(self: *Runtime, path: []const u8, ok: bool) void {
+        if (std.mem.startsWith(u8, self.statusSlice(), "Prepared project ZIP download")) {
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            return;
+        }
+        const mode = hostPersistenceMode();
         if (ok) {
-            self.setStatusFmt("Saved {s} to project folder", .{path});
+            if (mode == 2) {
+                self.setStatusFmt("Saved {s} to browser storage", .{path});
+            } else {
+                self.setStatusFmt("Saved {s} to project folder", .{path});
+            }
+        } else if (mode == 2) {
+            self.setStatusFmt("Browser storage save failed: {s}", .{path});
         } else {
             self.setStatusFmt("Folder save failed: {s}", .{path});
         }
@@ -1617,7 +1744,8 @@ pub const Runtime = struct {
                 return;
             };
             defer self.allocator.free(bytes);
-            if (loomis_host_write_file(entry.path.ptr, entry.path.len, bytes.ptr, bytes.len) != 0) {
+            const mode = loomis_host_write_file(entry.path.ptr, entry.path.len, bytes.ptr, bytes.len);
+            if (mode != 0) {
                 if (self.project.manifest_dirty) {
                     if (self.project.encodeManifest()) |manifest_bytes| {
                         defer self.allocator.free(manifest_bytes);
@@ -1627,7 +1755,11 @@ pub const Runtime = struct {
                     } else |_| {}
                 }
                 self.state.markSaved();
-                self.setStatusFmt("Saving {s} to project folder", .{entry.path});
+                if (mode == 2) {
+                    self.setStatusFmt("Saving {s} to browser storage", .{entry.path});
+                } else {
+                    self.setStatusFmt("Saving {s} to project folder", .{entry.path});
+                }
                 return;
             }
         }
@@ -1653,7 +1785,7 @@ pub const Runtime = struct {
                 }
             }
         } else {
-            var queued = false;
+            var queued_mode: c_int = 0;
             for (0..self.project.sceneCount()) |index| {
                 const entry = self.project.sceneEntry(index) orelse continue;
                 const bytes = self.project.encodeScene(index) catch |err| {
@@ -1661,9 +1793,10 @@ pub const Runtime = struct {
                     return;
                 };
                 defer self.allocator.free(bytes);
-                if (loomis_host_write_file(entry.path.ptr, entry.path.len, bytes.ptr, bytes.len) != 0) queued = true;
+                const mode = loomis_host_write_file(entry.path.ptr, entry.path.len, bytes.ptr, bytes.len);
+                if (mode != 0) queued_mode = mode;
             }
-            if (queued) {
+            if (queued_mode != 0) {
                 if (self.project.encodeManifest()) |manifest_bytes| {
                     defer self.allocator.free(manifest_bytes);
                     _ = loomis_host_write_file("loomis.project".ptr, "loomis.project".len, manifest_bytes.ptr, manifest_bytes.len);
@@ -1671,7 +1804,11 @@ pub const Runtime = struct {
                 for (0..self.project.sceneCount()) |index| self.project.markSceneClean(index) catch {};
                 self.project.markManifestClean();
                 self.state.markSaved();
-                self.setStatus("Saving project scenes and manifest to folder");
+                if (queued_mode == 2) {
+                    self.setStatus("Saving project scenes and manifest to browser storage");
+                } else {
+                    self.setStatus("Saving project scenes and manifest to folder");
+                }
                 return;
             }
         }
@@ -2032,32 +2169,101 @@ pub const Runtime = struct {
         _ = self.reloadScriptSource(name, source);
     }
 
+    fn copyScriptPath(self: *Runtime, path: []const u8) bool {
+        if (!self.initialized or path.len == 0) return false;
+        return loomis_ui_copy_clipboard(path.ptr, @intCast(path.len)) != 0;
+    }
+
+    fn copySelectedScriptPath(self: *Runtime) void {
+        const definition = self.scripts.definitionAt(self.selected_script) orelse {
+            self.setStatus("No script selected");
+            return;
+        };
+        if (self.copyScriptPath(definition.path)) {
+            self.setStatusFmt("Copied script path: {s}", .{definition.path});
+        } else {
+            self.setStatusFmt("Script path: {s}", .{definition.path});
+        }
+    }
+
+    fn launchExternalEditor(self: *Runtime, io: std.Io, full_path: []const u8, relative_path: []const u8) void {
+        const template = self.external_editor orelse "xdg-open";
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const allocator = arena.allocator();
+        var args = tokenizeCommand(allocator, template) catch |err| {
+            self.setStatusFmt("external editor config invalid: {s}", .{@errorName(err)});
+            return;
+        };
+        if (args.items.len == 0) {
+            self.setStatus("external editor command is empty");
+            return;
+        }
+        var substituted = false;
+        for (args.items, 0..) |argument, index| {
+            if (std.mem.indexOf(u8, argument, "{path}") != null) {
+                args.items[index] = replacePathPlaceholder(allocator, argument, full_path) catch |err| {
+                    self.setStatusFmt("external editor argument failed: {s}", .{@errorName(err)});
+                    return;
+                };
+                substituted = true;
+            }
+        }
+        if (!substituted) args.append(allocator, full_path) catch |err| {
+            self.setStatusFmt("external editor argument failed: {s}", .{@errorName(err)});
+            return;
+        };
+        const command_name = args.items[0];
+        var child = std.process.spawn(io, .{
+            .argv = args.items,
+            .stdin = .ignore,
+            .stdout = .ignore,
+            .stderr = .ignore,
+        }) catch |err| {
+            self.setStatusFmt("external editor '{s}' launch failed: {s}", .{ command_name, @errorName(err) });
+            return;
+        };
+        const term = child.wait(io) catch |err| {
+            self.setStatusFmt("external editor '{s}' wait failed: {s}", .{ command_name, @errorName(err) });
+            return;
+        };
+        if (!term.success()) {
+            switch (term) {
+                .exited => |code| self.setStatusFmt("external editor '{s}' exited with code {d}", .{ command_name, code }),
+                .signal => |signal| self.setStatusFmt("external editor '{s}' terminated by signal {d}", .{ command_name, @as(u32, @intFromEnum(signal)) }),
+                else => self.setStatusFmt("external editor '{s}' did not exit normally", .{command_name}),
+            }
+            return;
+        }
+        self.setStatusFmt("Opened {s} with {s}", .{ relative_path, command_name });
+    }
+
     fn openSelectedScriptInIde(self: *Runtime) void {
         const definition = self.scripts.definitionAt(self.selected_script) orelse {
             self.setStatus("No script selected");
             return;
         };
         if (builtin.target.os.tag != .freestanding) {
-            if (self.io) |io| {
+            if (self.process_io orelse self.io) |io| {
                 if (self.project.project_dir) |project_dir| {
                     const full_path = std.fs.path.join(self.allocator, &.{ project_dir, definition.path }) catch return;
                     defer self.allocator.free(full_path);
-                    var child = std.process.spawn(io, .{
-                        .argv = &.{ "xdg-open", full_path },
-                        .stdin = .ignore,
-                        .stdout = .ignore,
-                        .stderr = .ignore,
-                    }) catch |err| {
-                        self.setStatusFmt("external IDE launch failed: {s}", .{@errorName(err)});
-                        return;
-                    };
-                    _ = child.wait(io) catch {};
-                    self.setStatusFmt("Opened {s} in external IDE", .{definition.path});
+                    self.launchExternalEditor(io, full_path, definition.path);
                     return;
                 }
             }
+            if (self.copyScriptPath(definition.path)) {
+                self.setStatusFmt("Copied script path (no project folder): {s}", .{definition.path});
+            } else {
+                self.setStatusFmt("No project folder for script: {s}", .{definition.path});
+            }
+            return;
         }
-        self.setStatusFmt("Script path: {s}", .{definition.path});
+        if (self.copyScriptPath(definition.path)) {
+            self.setStatusFmt("Copied script path for external IDE: {s}", .{definition.path});
+        } else {
+            self.setStatusFmt("Script path: {s}", .{definition.path});
+        }
     }
 
     fn generateTypings(self: *Runtime) void {
@@ -2089,9 +2295,14 @@ pub const Runtime = struct {
         }
         if (comptime builtin.target.os.tag == .freestanding) {
             const typings_path = ".loomis/generated/loomis.d.luau";
-            if (loomis_host_write_file(typings_path.ptr, typings_path.len, bytes.ptr, bytes.len) != 0) {
+            const mode = loomis_host_write_file(typings_path.ptr, typings_path.len, bytes.ptr, bytes.len);
+            if (mode != 0) {
                 self.setTypingStatusFmt("Generated {d} bytes -> {s}", .{ bytes.len, typings_path });
-                self.setStatusFmt("Saving typings to project folder ({d} bytes)", .{bytes.len});
+                if (mode == 2) {
+                    self.setStatusFmt("Generated typings ({d} bytes) — saving to browser storage", .{bytes.len});
+                } else {
+                    self.setStatusFmt("Generated typings ({d} bytes) — saving to project folder", .{bytes.len});
+                }
                 return;
             }
         }

@@ -495,9 +495,35 @@ async function connectPage(wsUrl) {
     // Save and multi-scene switching.
     await clickId("tab-file");
     await clickId("btn-save");
-    current = await state();
+    {
+      const started = Date.now();
+      while (Date.now() - started < 3000) {
+        current = await state();
+        if (current && current.status.includes("Saved scenes/main.scene to browser storage")) break;
+        await sleep(100);
+      }
+    }
     check(!current.dirty, "save clears dirty flag");
-    check(current.status.includes("Saved scene"), `save reports session status (${current.status})`);
+    check(current.status.includes("Saved scenes/main.scene to browser storage"), `save reports browser storage persistence (${current.status})`);
+    const fallbackFiles = await cdp.evaluate(`(async () => {
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle("loomis-fallback-project");
+      const names = ["loomis.project", "scenes/main.scene", "scripts/jelly.luau", "assets/pyramid.obj"];
+      const result = {};
+      for (const name of names) {
+        const parts = name.split("/");
+        let currentDir = dir;
+        for (let i = 0; i < parts.length - 1; i += 1) currentDir = await currentDir.getDirectoryHandle(parts[i]);
+        const handle = await currentDir.getFileHandle(parts[parts.length - 1]);
+        const bytes = new Uint8Array(await (await handle.getFile()).arrayBuffer());
+        result[name] = bytes.length;
+      }
+      return result;
+    })()`);
+    check(
+      fallbackFiles["loomis.project"] > 0 && fallbackFiles["scenes/main.scene"] > 0 && fallbackFiles["scripts/jelly.luau"] > 0,
+      `fallback browser storage persists complete project snapshot (${JSON.stringify(fallbackFiles)})`,
+    );
     await clickId("scene-row-1");
     current = await state();
     check(current.activeScene === 1 && current.nodes === 5, "scene row opens second scene");
@@ -517,6 +543,26 @@ async function connectPage(wsUrl) {
     await clickId("btn-script-reload");
     current = await state();
     check(current.status.includes("Reloaded script"), `manual script reload works (${current.status})`);
+    await clickId("btn-script-copy-path");
+    await sleep(120);
+    current = await state();
+    const copiedScriptPath = await cdp.evaluate(
+      `navigator.clipboard.readText().catch((error) => "ERR:" + error.message)`,
+    );
+    check(
+      current.status.includes("Copied script path: scripts/jelly.luau") && copiedScriptPath === "scripts/jelly.luau",
+      `Copy Path copies script path to clipboard (${current.status}, ${copiedScriptPath})`,
+    );
+    await clickId("btn-script-ide");
+    await sleep(120);
+    current = await state();
+    const ideClipboard = await cdp.evaluate(
+      `navigator.clipboard.readText().catch((error) => "ERR:" + error.message)`,
+    );
+    check(
+      current.status.includes("Copied script path for external IDE: scripts/jelly.luau") && ideClipboard === "scripts/jelly.luau",
+      `browser Open in IDE falls back to copying the script path (${current.status})`,
+    );
 
     const scriptFilePath = path.resolve(servedProject, "scripts/jelly.luau");
     if (fs.existsSync(scriptFilePath)) {
@@ -1075,6 +1121,83 @@ async function connectPage(wsUrl) {
     } else {
       errors.push("scene-list rect missing for virtualization test");
     }
+
+    // Fallback persistence: OPFS reopen, Download ZIP, and Import Files.
+    const fallbackOpened = await cdp.evaluate(`window.__loomisEditor.openFallbackProject()`);
+    await sleep(280);
+    current = await state();
+    check(
+      fallbackOpened === true && current.folder === "browser storage" && current.nodes === 8 && current.scenes === 2,
+      `browser storage fallback project reopens persisted edits (${JSON.stringify({ fallbackOpened, folder: current.folder, nodes: current.nodes })})`,
+    );
+    await clickId("tab-file");
+    check(
+      (await rect("btn-import-project")) !== null && (await rect("btn-download-project")) !== null,
+      "Import Files and Download ZIP controls are present",
+    );
+    await cdp.evaluate(`(() => {
+      window.__loomisOriginalCreateObjectURL = URL.createObjectURL;
+      window.__loomisOriginalAnchorClick = HTMLAnchorElement.prototype.click;
+      window.__loomisDownload = null;
+      URL.createObjectURL = (blob) => {
+        window.__loomisDownloadBlob = blob;
+        return window.__loomisOriginalCreateObjectURL.call(URL, blob);
+      };
+      HTMLAnchorElement.prototype.click = function () {
+        window.__loomisDownload = { name: this.download, href: this.href };
+      };
+    })()`);
+    await clickId("btn-download-project");
+    await sleep(220);
+    const zipInfo = await cdp.evaluate(`(async () => {
+      const blob = window.__loomisDownloadBlob;
+      const download = window.__loomisDownload;
+      URL.createObjectURL = window.__loomisOriginalCreateObjectURL;
+      HTMLAnchorElement.prototype.click = window.__loomisOriginalAnchorClick;
+      if (!blob) return null;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const hasText = (needle) => {
+        const encoded = new TextEncoder().encode(needle);
+        outer: for (let i = 0; i + encoded.length <= bytes.length; i += 1) {
+          for (let j = 0; j < encoded.length; j += 1) {
+            if (bytes[i + j] !== encoded[j]) continue outer;
+          }
+          return true;
+        }
+        return false;
+      };
+      return {
+        name: download ? download.name : "",
+        size: bytes.length,
+        signature: bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 3 && bytes[3] === 4,
+        manifest: hasText("loomis.project"),
+        scene: hasText("scenes/main.scene"),
+        script: hasText("scripts/jelly.luau"),
+        mesh: hasText("assets/pyramid.obj"),
+      };
+    })()`);
+    check(
+      zipInfo && zipInfo.signature && zipInfo.name === "loomis-project.zip" && zipInfo.manifest && zipInfo.scene && zipInfo.script && zipInfo.mesh,
+      `Download ZIP builds a project archive (${JSON.stringify(zipInfo)})`,
+    );
+    current = await state();
+    check(current.status.includes("Prepared project ZIP download"), `Download ZIP reports archive summary (${current.status})`);
+
+    const imported = await cdp.evaluate(`(async () => {
+      const originals = window.__loomisSmokeOriginals || {};
+      const entries = {};
+      for (const [relative, bytes] of Object.entries(originals)) entries[relative] = Array.from(bytes);
+      if (!entries["loomis.project"]) return { ok: false, reason: "missing originals" };
+      const ok = await window.__loomisEditor.importProjectFiles(entries);
+      return { ok, count: Object.keys(entries).length };
+    })()`);
+    await sleep(320);
+    current = await state();
+    check(
+      imported.ok === true && current.folder === "browser storage" && current.nodes === 7 && current.scenes === 2 &&
+        current.status.includes("Opened 7 project files"),
+      `Import Files reopens a project folder in any browser (${JSON.stringify({ imported, status: current.status, nodes: current.nodes })})`,
+    );
 
     const exceptionEvents = cdp.events.filter(
       (event) =>

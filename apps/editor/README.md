@@ -29,6 +29,12 @@ facade on both native and browser targets.
   entries load P6 PPM/P5 PGM images; manifest `model` entries load project-defined `.lmdef`
   parametric generators (`param` declarations + generated node templates) alongside the built-in
   `editor-box` definition.
+- **Desktop panel layout + virtualized lists**: draggable splitters resize the scene graph and
+  side panel, the top-bar `Dock Left`/`Dock Right` button moves the side panel to either side of
+  the viewport, and `Tools → Reset Panels` restores defaults. Scene, definition, and script lists
+  are windowed/virtualized with top/bottom spacers so large scenes only instantiate visible rows
+  while preserving click handling and selected-row scrolling; mobile keeps the viewport-first
+  drawer and hides splitters.
 - **Scene + definition trees and model inspector**:
   - scene tree from the live authored document;
   - definition tree over code-registered definitions plus project `.lmdef` definitions (the demo
@@ -49,9 +55,11 @@ facade on both native and browser targets.
     world, deferred commands, events, module `require`, and per-VM budgets;
   - invalid script edits surface diagnostics in the Scripts panel while keeping the previous
     working VM active; valid edits hot reload in place preserving state on native and browser;
-  - `Generate Typings` writes `.loomis/generated/loomis.d.luau` on native and reports generated
-    bytes in the browser session; `Open in IDE` launches `xdg-open` on native and shows the
-    script path in the browser.
+  - `Generate Typings` writes `.loomis/generated/loomis.d.luau` on native and to the browser
+    fallback workspace in the browser; `Open in IDE` launches the configured external editor on
+    native (`--editor <command>` or `LOOMIS_EXTERNAL_EDITOR`, with `{path}` substitution, default
+    `xdg-open`) and copies the script path to the clipboard as its browser fallback. `Copy Path`
+    is always available. Launch/exit errors report the editor command and failure reason.
 - **Asset hot reload**: project scripts, PPM/PGM textures, manifest meshes, and `.lmdef` model
   definitions are watched (native) or polled (browser); valid changes rebind/redraw while
   editing, while invalid changes report diagnostics/status and keep the previous working data.
@@ -74,7 +82,10 @@ facade on both native and browser targets.
   System Access API (`showDirectoryPicker`) to read a real project folder, reopens the live
   editor on that project, writes Save/Save All/typings changes back through directory handles,
   remembers the handle in IndexedDB, and watches directory handles for script/model/texture/mesh
-  hot reload. Browsers without the directory picker fall back to the served/in-memory project.
+  hot reload. Browsers without the directory picker use a complete fallback workflow: Save/Save
+  All/typings writes persist the project snapshot in origin-private browser storage (OPFS) and
+  reopen it on reload, `Import Files` loads a project folder through a hidden nonvisual directory
+  input, and `Download ZIP` exports a standard stored ZIP archive of the current project.
 
 ## Build and run
 
@@ -119,7 +130,9 @@ parameters/overrides with snapshot undo, add/delete, save, multi-scene switching
 manifest OBJ mesh, scripts panel, typings, invalid/valid script hot reload, texture/model/mesh
 hot reload, Luau play-mode updates and fork discard, the mobile drawer/inspector flow, folder
 projects, high-DPI canvas/layout/pointer scaling, system clipboard copy/paste, IME
-preedit/commit, and soft-keyboard `beforeinput` editing. Screenshots are written to
+preedit/commit, soft-keyboard `beforeinput` editing, divider resizing/side docking, virtualized
+scene-list scrolling, configurable external-editor launch, browser path-copy fallback, OPFS
+fallback reopen, project ZIP download, and file import. Screenshots are written to
 `LOOMIS_SHOT_DIR`.
 
 ## Publishing to GitHub Pages
@@ -139,9 +152,9 @@ editor-only reference bitmap overlay, project/scene save + switching, play-in-ed
 module loading and state-preserving hot reload, script diagnostics/typings/external-IDE launch,
 and script + texture hot reload on both targets.
 
-Remaining polish deferred to a later phase: virtualized/drop-target docking beyond the current
-fixed desktop panels + mobile drawer, native `xdg-open` integration tests with an actual IDE,
-nested/advanced `.lmdef` generator features, and non-Chromium browser fallback persistence
-(download/upload/OPFS-backed project workflow). The browser editor is published to GitHub Pages
-by `.github/workflows/pages.yml` on pushes to main. A native Android editor target (GLES3 RHI +
-SDL3 Android packaging + touch/DPR/IME) is parked behind the world-geometry work.
+Remaining polish deferred to a later phase: drag/drop docking polish beyond splitter resizing +
+left/right side docking, nested/advanced `.lmdef` generator features (nested parents, richer
+expressions, generic parameter inspector for arbitrary definitions). The browser editor is
+published to GitHub Pages by `.github/workflows/pages.yml` on pushes to main. A native Android
+editor target (GLES3 RHI + SDL3 Android packaging + touch/DPR/IME) is parked behind the
+world-geometry work.

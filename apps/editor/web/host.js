@@ -29,6 +29,10 @@
   let storedDirectoryHandle = null;
   let httpProjectBase = null;
   let projectSnapshots = new Map();
+  let projectFileMap = new Map();
+  let fallbackDirPromise = null;
+  let fallbackInitialized = false;
+  let fallbackActive = false;
   let clipboardCache = "";
   let imeInput = null;
   let imeComposing = false;
@@ -395,6 +399,10 @@
 
     loomis_ui_text_input_codepoint(codepoint) {
       rml._loomis_ui_text_input_codepoint(codepoint);
+    },
+
+    loomis_ui_copy_clipboard(pointer, length) {
+      return withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_copy_clipboard(buffer, len));
     },
 
     loomis_ui_text_input_active() {
@@ -839,26 +847,51 @@
       if (luau && context) luau._loomis_luau_context_destroy(context);
     },
 
-    // Browser folder-backed project hooks (native hosts use disk directly).
+    // Browser project persistence hooks (native hosts use disk directly).
     loomis_host_pick_folder() {
       if (!("showDirectoryPicker" in window)) return 0;
       void pickProjectFolder();
       return 1;
     },
 
+    loomis_host_persistence_mode() {
+      return projectDirectoryHandle ? 1 : 2;
+    },
+
+    loomis_host_pick_files() {
+      if (!ready) return 0;
+      return pickProjectFiles();
+    },
+
+    loomis_host_download_project() {
+      if (!ready) return 0;
+      return downloadProjectArchive();
+    },
+
     loomis_host_write_file(pathPointer, pathLength, dataPointer, dataLength) {
-      if (!projectDirectoryHandle || !wasm) return 0;
+      if (!wasm) return 0;
       const relative = decoder.decode(bytes(pathPointer, pathLength));
       const copy = new Uint8Array(memory.buffer, dataPointer, dataLength).slice();
-      const handle = projectDirectoryHandle;
-      void writeDirectoryFile(handle, relative, copy).then(() => {
-        projectSnapshots.set(relative, copy);
-        notifyWriteResult(relative, true);
+      projectFileMap.set(relative, copy);
+      if (projectDirectoryHandle) {
+        const handle = projectDirectoryHandle;
+        void writeDirectoryFile(handle, relative, copy).then(() => {
+          projectSnapshots.set(relative, copy);
+          notifyWriteResult(relative, true);
+        }).catch((error) => {
+          console.error("[loomis] folder write failed", relative, error);
+          notifyWriteResult(relative, false);
+        });
+        return 1;
+      }
+      projectSnapshots.set(relative, copy);
+      void persistFallbackWrite(relative, copy).then((ok) => {
+        notifyWriteResult(relative, ok);
       }).catch((error) => {
-        console.error("[loomis] folder write failed", relative, error);
+        console.error("[loomis] browser storage write failed", relative, error);
         notifyWriteResult(relative, false);
       });
-      return 1;
+      return 2;
     },
 
   };
@@ -1878,62 +1911,120 @@
     for (const entry of meshEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
   }
 
+  function seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries) {
+    const next = new Map();
+    if (manifestBytes) next.set("loomis.project", new Uint8Array(manifestBytes));
+    for (const entry of sceneEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
+    for (const entry of scriptEntries || []) next.set(entry.path, new Uint8Array(entry.source));
+    for (const entry of textureEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
+    for (const entry of modelEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
+    for (const entry of meshEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
+    projectFileMap = next;
+  }
+
+  function projectDataFromFileMap(map) {
+    const manifestBytes = map.get("loomis.project");
+    if (!manifestBytes) throw new Error("missing loomis.project");
+    const manifestText = decoder.decode(manifestBytes);
+    const project = parseProjectManifest(manifestText);
+    if (project.scenes.length === 0) throw new Error("loomis.project declares no scenes");
+    const bytesFor = (relative) => map.has(relative) ? map.get(relative) : new Uint8Array(0);
+    const sceneEntries = project.scenes.map((scenePath) => ({ path: scenePath, bytes: bytesFor(scenePath) }));
+    const scriptEntries = project.scripts.map((script) => ({
+      name: script.name,
+      path: script.path,
+      source: bytesFor(script.path),
+    }));
+    const textureEntries = (project.textures || []).map((texture) => ({
+      name: texture.name,
+      path: texture.path,
+      bytes: bytesFor(texture.path),
+    }));
+    const modelEntries = (project.models || []).map((model) => ({
+      name: model.name,
+      path: model.path,
+      bytes: bytesFor(model.path),
+    }));
+    const meshEntries = (project.meshes || []).map((mesh) => ({
+      name: mesh.name,
+      path: mesh.path,
+      bytes: bytesFor(mesh.path),
+      scale: mesh.scale,
+      fit: mesh.fit,
+    }));
+    return {
+      manifestBytes,
+      manifestText,
+      project,
+      sceneEntries,
+      scriptEntries,
+      textureEntries,
+      modelEntries,
+      meshEntries,
+    };
+  }
+
+  async function readProjectDataFromDirectory(handle) {
+    const manifestBytes = await readDirectoryFile(handle, "loomis.project");
+    const map = new Map();
+    map.set("loomis.project", manifestBytes);
+    const project = parseProjectManifest(decoder.decode(manifestBytes));
+    if (project.scenes.length === 0) throw new Error("loomis.project declares no scenes");
+    const readOrEmpty = async (relative) => {
+      try {
+        return await readDirectoryFile(handle, relative);
+      } catch {
+        return new Uint8Array(0);
+      }
+    };
+    for (const scenePath of project.scenes) map.set(scenePath, await readOrEmpty(scenePath));
+    for (const script of project.scripts) map.set(script.path, await readOrEmpty(script.path));
+    for (const texture of project.textures || []) map.set(texture.path, await readOrEmpty(texture.path));
+    for (const model of project.models || []) map.set(model.path, await readOrEmpty(model.path));
+    for (const mesh of project.meshes || []) map.set(mesh.path, await readOrEmpty(mesh.path));
+    return projectDataFromFileMap(map);
+  }
+
+  function applyProjectData(data) {
+    preloadProjectData(
+      data.manifestBytes,
+      data.sceneEntries,
+      data.scriptEntries,
+      data.textureEntries,
+      data.modelEntries,
+      data.meshEntries,
+    );
+    if (!wasm.loomis_editor_reopen_project()) {
+      const message = readEngineStringAt(
+        wasm.loomis_editor_error_pointer(),
+        wasm.loomis_editor_error_length(),
+      );
+      throw new Error(message || "reopen failed");
+    }
+    scriptPaths = new Map(data.scriptEntries.map((entry) => [entry.name, entry.path]));
+    scriptRelativePaths = new Map(data.scriptEntries.map((entry) => [entry.name, entry.path]));
+    projectTextureEntries = data.textureEntries;
+    projectModelEntries = data.modelEntries;
+    projectMeshEntries = data.meshEntries;
+    seedProjectSnapshots(data.scriptEntries, data.textureEntries, data.modelEntries, data.meshEntries);
+    seedProjectFileMap(
+      data.manifestBytes,
+      data.sceneEntries,
+      data.scriptEntries,
+      data.textureEntries,
+      data.modelEntries,
+      data.meshEntries,
+    );
+  }
+
   async function connectProjectDirectory(handle) {
     if (!ready || !wasm || !handle) return false;
     try {
-      const manifestBytes = await readDirectoryFile(handle, "loomis.project");
-      const manifestText = decoder.decode(manifestBytes);
-      const project = parseProjectManifest(manifestText);
-      if (project.scenes.length === 0) throw new Error("loomis.project declares no scenes");
-      const readOrEmpty = async (relative) => {
-        try {
-          return await readDirectoryFile(handle, relative);
-        } catch {
-          return new Uint8Array(0);
-        }
-      };
-      const sceneEntries = [];
-      for (const scenePath of project.scenes) {
-        sceneEntries.push({ path: scenePath, bytes: await readOrEmpty(scenePath) });
-      }
-      const scriptEntries = [];
-      for (const script of project.scripts) {
-        scriptEntries.push({ name: script.name, path: script.path, source: await readOrEmpty(script.path) });
-      }
-      const textureEntries = [];
-      for (const texture of project.textures || []) {
-        textureEntries.push({ name: texture.name, path: texture.path, bytes: await readOrEmpty(texture.path) });
-      }
-      const modelEntries = [];
-      for (const model of project.models || []) {
-        modelEntries.push({ name: model.name, path: model.path, bytes: await readOrEmpty(model.path) });
-      }
-      const meshEntries = [];
-      for (const mesh of project.meshes || []) {
-        meshEntries.push({
-          name: mesh.name,
-          path: mesh.path,
-          bytes: await readOrEmpty(mesh.path),
-          scale: mesh.scale,
-          fit: mesh.fit,
-        });
-      }
-      preloadProjectData(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries);
-      if (!wasm.loomis_editor_reopen_project()) {
-        const message = readEngineStringAt(
-          wasm.loomis_editor_error_pointer(),
-          wasm.loomis_editor_error_length(),
-        );
-        throw new Error(message || "reopen failed");
-      }
+      const data = await readProjectDataFromDirectory(handle);
+      applyProjectData(data);
       projectDirectoryHandle = handle;
       projectDirectoryName = handle.name || "project";
-      scriptPaths = new Map(scriptEntries.map((entry) => [entry.name, entry.path]));
-      scriptRelativePaths = new Map(scriptEntries.map((entry) => [entry.name, entry.path]));
-      projectTextureEntries = textureEntries;
-      projectModelEntries = modelEntries;
-      projectMeshEntries = meshEntries;
-      seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries);
+      fallbackActive = false;
       storedDirectoryHandle = handle;
       await storeDirectoryHandle(handle);
       notifyHostStatus(`Opened folder ${projectDirectoryName}`);
@@ -1949,7 +2040,7 @@
   async function pickProjectFolder() {
     try {
       if (!("showDirectoryPicker" in window)) {
-        notifyHostStatus("File System Access API unavailable in this browser");
+        notifyHostStatus("File System Access API unavailable; use Import Files or Download ZIP");
         return;
       }
       let handle = null;
@@ -1978,9 +2069,9 @@
   }
 
   async function tryReconnectStoredFolder() {
-    if (!ready) return;
+    if (!ready) return false;
     storedDirectoryHandle = await loadStoredDirectoryHandle();
-    if (!storedDirectoryHandle) return;
+    if (!storedDirectoryHandle) return false;
     try {
       const permission = await storedDirectoryHandle.queryPermission({ mode: "readwrite" });
       if (permission === "granted") {
@@ -1988,15 +2079,281 @@
       } else {
         notifyHostStatus("Stored project folder ready — press Connect Folder to reconnect");
       }
+      return true;
     } catch {
       storedDirectoryHandle = null;
+      return false;
     }
+  }
+
+  async function clearStoredDirectoryHandle() {
+    if (!("indexedDB" in window)) return;
+    try {
+      const db = await openHandleDb();
+      await new Promise((resolve) => {
+        const tx = db.transaction("handles", "readwrite");
+        tx.objectStore("handles").delete("project");
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+
+  function getFallbackDirectory() {
+    if (!navigator.storage || !navigator.storage.getDirectory) return Promise.resolve(null);
+    if (!fallbackDirPromise) {
+      fallbackDirPromise = (async () => {
+        try {
+          const root = await navigator.storage.getDirectory();
+          return await root.getDirectoryHandle("loomis-fallback-project", { create: true });
+        } catch {
+          return null;
+        }
+      })();
+    }
+    return fallbackDirPromise;
+  }
+
+  async function resetFallbackDirectory() {
+    fallbackInitialized = false;
+    fallbackDirPromise = null;
+    if (navigator.storage && navigator.storage.getDirectory) {
+      try {
+        const root = await navigator.storage.getDirectory();
+        await root.removeEntry("loomis-fallback-project", { recursive: true });
+      } catch {
+        // Directory may not exist yet.
+      }
+    }
+    return getFallbackDirectory();
+  }
+
+  let fallbackWriteChain = Promise.resolve();
+  function persistFallbackWrite(relative, copy) {
+    const task = fallbackWriteChain.then(async () => {
+      const dir = await getFallbackDirectory();
+      if (!dir) return true;
+      if (!fallbackInitialized) {
+        for (const [path, data] of projectFileMap) {
+          await writeDirectoryFile(dir, path, data);
+        }
+        fallbackInitialized = true;
+      } else {
+        await writeDirectoryFile(dir, relative, copy);
+      }
+      return true;
+    });
+    fallbackWriteChain = task.then(() => true, () => true);
+    return task;
+  }
+
+  async function tryLoadFallbackProject() {
+    if (!ready || !wasm) return false;
+    const dir = await getFallbackDirectory();
+    if (!dir) return false;
+    let data = null;
+    try {
+      data = await readProjectDataFromDirectory(dir);
+    } catch {
+      return false;
+    }
+    if (!data) return false;
+    try {
+      applyProjectData(data);
+      projectDirectoryHandle = null;
+      projectDirectoryName = "browser storage";
+      fallbackActive = true;
+      fallbackInitialized = true;
+      notifyHostStatus(`Opened browser storage project (${projectFileMap.size} files)`);
+      requestFrame();
+      return true;
+    } catch (error) {
+      console.error("[loomis] browser storage project failed", error);
+      return false;
+    }
+  }
+
+  async function importProjectFileMap(map) {
+    const data = projectDataFromFileMap(map);
+    const dir = await resetFallbackDirectory();
+    fallbackWriteChain = Promise.resolve();
+    applyProjectData(data);
+    projectDirectoryHandle = null;
+    projectDirectoryName = "browser storage";
+    storedDirectoryHandle = null;
+    fallbackActive = true;
+    await clearStoredDirectoryHandle();
+    if (dir) {
+      for (const [path, dataBytes] of projectFileMap) {
+        await writeDirectoryFile(dir, path, dataBytes);
+      }
+      fallbackInitialized = true;
+    }
+    notifyHostStatus(`Opened ${projectFileMap.size} project files`);
+    requestFrame();
+    return true;
+  }
+
+  function pickProjectFiles() {
+    if (!ready) return 0;
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.webkitdirectory = true;
+    input.setAttribute("aria-hidden", "true");
+    input.style.display = "none";
+    input.addEventListener("change", () => {
+      const files = Array.from(input.files || []);
+      input.remove();
+      if (files.length === 0) return;
+      void (async () => {
+        try {
+          const raw = files.map((file) => ({
+            file,
+            relative: file.webkitRelativePath || file.name,
+          }));
+          const roots = new Set(raw.map((entry) => entry.relative.split("/")[0]));
+          const stripRoot = roots.size === 1 && raw.every((entry) => entry.relative.includes("/"));
+          const map = new Map();
+          for (const entry of raw) {
+            const key = stripRoot ? entry.relative.slice(entry.relative.indexOf("/") + 1) : entry.relative;
+            map.set(key, new Uint8Array(await entry.file.arrayBuffer()));
+          }
+          await importProjectFileMap(map);
+        } catch (error) {
+          console.error("[loomis] import project files failed", error);
+          notifyHostStatus(`Import failed: ${(error && error.message) || error}`);
+        }
+      })();
+    });
+    document.body.appendChild(input);
+    input.click();
+    return 1;
+  }
+
+  let crcTable = null;
+  function crc32(data) {
+    if (!crcTable) {
+      crcTable = new Uint32Array(256);
+      for (let n = 0; n < 256; n += 1) {
+        let value = n;
+        for (let k = 0; k < 8; k += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+        crcTable[n] = value >>> 0;
+      }
+    }
+    let crc = 0xffffffff;
+    for (let index = 0; index < data.length; index += 1) {
+      crc = crcTable[(crc ^ data[index]) & 0xff] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  function buildProjectZip(files) {
+    const entries = Array.from(files.entries())
+      .filter(([, data]) => data && data.length !== undefined)
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    const now = new Date();
+    const dosTime = ((now.getHours() & 0x1f) << 11) | ((now.getMinutes() & 0x3f) << 5) | ((now.getSeconds() >> 1) & 0x1f);
+    const dosDate = (((Math.max(now.getFullYear(), 1980) - 1980) & 0x7f) << 9) | (((now.getMonth() + 1) & 0x0f) << 5) | (now.getDate() & 0x1f);
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    for (const [name, rawData] of entries) {
+      const data = rawData instanceof Uint8Array ? rawData : new Uint8Array(rawData);
+      const nameBytes = encoder.encode(name);
+      const crc = crc32(data);
+      const local = new Uint8Array(30 + nameBytes.length);
+      const localView = new DataView(local.buffer);
+      localView.setUint32(0, 0x04034b50, true);
+      localView.setUint16(4, 20, true);
+      localView.setUint16(6, 0x0800, true);
+      localView.setUint16(8, 0, true);
+      localView.setUint16(10, dosTime, true);
+      localView.setUint16(12, dosDate, true);
+      localView.setUint32(14, crc, true);
+      localView.setUint32(18, data.length, true);
+      localView.setUint32(22, data.length, true);
+      localView.setUint16(26, nameBytes.length, true);
+      localView.setUint16(28, 0, true);
+      local.set(nameBytes, 30);
+      localParts.push(local, data);
+
+      const central = new Uint8Array(46 + nameBytes.length);
+      const centralView = new DataView(central.buffer);
+      centralView.setUint32(0, 0x02014b50, true);
+      centralView.setUint16(4, 20, true);
+      centralView.setUint16(6, 20, true);
+      centralView.setUint16(8, 0x0800, true);
+      centralView.setUint16(10, 0, true);
+      centralView.setUint16(12, dosTime, true);
+      centralView.setUint16(14, dosDate, true);
+      centralView.setUint32(16, crc, true);
+      centralView.setUint32(20, data.length, true);
+      centralView.setUint32(24, data.length, true);
+      centralView.setUint16(28, nameBytes.length, true);
+      centralView.setUint16(30, 0, true);
+      centralView.setUint16(32, 0, true);
+      centralView.setUint16(34, 0, true);
+      centralView.setUint16(36, 0, true);
+      centralView.setUint32(38, 0, true);
+      centralView.setUint32(42, offset, true);
+      central.set(nameBytes, 46);
+      centralParts.push(central);
+      offset += local.length + data.length;
+    }
+    const centralOffset = offset;
+    let centralSize = 0;
+    for (const part of centralParts) centralSize += part.length;
+    const eocd = new Uint8Array(22);
+    const eocdView = new DataView(eocd.buffer);
+    eocdView.setUint32(0, 0x06054b50, true);
+    eocdView.setUint16(4, 0, true);
+    eocdView.setUint16(6, 0, true);
+    eocdView.setUint16(8, entries.length, true);
+    eocdView.setUint16(10, entries.length, true);
+    eocdView.setUint32(12, centralSize, true);
+    eocdView.setUint32(16, centralOffset, true);
+    eocdView.setUint16(20, 0, true);
+    const total = offset + centralSize + eocd.length;
+    const zip = new Uint8Array(total);
+    let cursor = 0;
+    for (const part of [...localParts, ...centralParts, eocd]) {
+      zip.set(part, cursor);
+      cursor += part.length;
+    }
+    return zip;
+  }
+
+  function downloadProjectArchive() {
+    if (projectFileMap.size === 0) return 0;
+    const zip = buildProjectZip(projectFileMap);
+    const blob = new Blob([zip], { type: "application/zip" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "loomis-project.zip";
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return projectFileMap.size;
   }
 
   async function readActiveProjectFile(relative) {
     if (projectDirectoryHandle) {
       try {
         return await readDirectoryFile(projectDirectoryHandle, relative);
+      } catch {
+        return null;
+      }
+    }
+    if (fallbackActive) {
+      try {
+        const dir = await getFallbackDirectory();
+        if (dir) return await readDirectoryFile(dir, relative);
       } catch {
         return null;
       }
@@ -2270,6 +2627,7 @@
       }
       projectMeshEntries = meshEntries;
       seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries);
+      seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries);
 
       rml = await uiFactory.default({ canvas });
       const luauFactory = await import("./luau_web.mjs");
@@ -2387,7 +2745,10 @@
       watchDpr();
       canvas.focus();
       startProjectWatchers();
-      void tryReconnectStoredFolder();
+      void (async () => {
+        const hadStoredFolder = await tryReconnectStoredFolder();
+        if (!hadStoredFolder) await tryLoadFallbackProject();
+      })();
       requestFrame();
     } catch (error) {
       fatal(error instanceof Error ? error.stack || error.message : String(error));
@@ -2529,6 +2890,21 @@
       } finally {
         rml._free(pointer);
       }
+    },
+    importProjectFiles(entries) {
+      const map = new Map();
+      for (const [path, data] of Object.entries(entries || {})) {
+        if (typeof data === "string") map.set(path, encoder.encode(data));
+        else if (data instanceof Uint8Array) map.set(path, data);
+        else map.set(path, new Uint8Array(data));
+      }
+      return importProjectFileMap(map).catch((error) => {
+        console.error("[loomis] import project files failed", error);
+        return false;
+      });
+    },
+    openFallbackProject() {
+      return tryLoadFallbackProject();
     },
     gizmoArm(axis) {
       if (!ready) return null;

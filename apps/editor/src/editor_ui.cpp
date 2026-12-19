@@ -833,9 +833,11 @@ body.mobile .bar { margin-bottom: 16dp; }
             <span class="bar-label">PROJECT FOLDER (BROWSER)</span>
             <div class="bar-actions">
               <button id="btn-connect-folder">Connect Folder</button>
+              <button id="btn-import-project">Import Files</button>
+              <button id="btn-download-project">Download ZIP</button>
             </div>
           </div>
-          <div class="muted">Connect Folder opens a writable project folder through the browser File System Access API; native builds use the project path on disk. Without a folder, web keeps the live session in memory.</div>
+          <div class="muted">Connect Folder opens a writable project folder through the browser File System Access API; without it, Import Files and Download ZIP work in any browser and saves persist in browser storage. Native builds use the project path on disk.</div>
           <div id="log-line" class="log-line">ready</div>
         </div>
 
@@ -848,6 +850,7 @@ body.mobile .bar { margin-bottom: 16dp; }
             <div class="bar-actions">
               <button id="btn-script-reload">Reload</button>
               <button id="btn-script-ide">Open in IDE</button>
+              <button id="btn-script-copy-path">Copy Path</button>
               <button id="btn-generate-typings" class="primary">Generate Typings</button>
             </div>
           </div>
@@ -914,6 +917,9 @@ enum CommandKind {
     CONNECT_FOLDER = 36,
     DOCK_SIDE = 37,
     RESET_PANEL_LAYOUT = 38,
+    IMPORT_PROJECT = 39,
+    DOWNLOAD_PROJECT = 40,
+    COPY_SCRIPT_PATH = 41,
 };
 
 struct NodeRow {
@@ -1835,8 +1841,11 @@ void bindListeners() {
     addListenerById("btn-new-scene", Rml::EventId::Click, [](Rml::Event&) { pushCommand(NEW_SCENE); });
     addListenerById("btn-save-all", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SAVE_ALL); });
     addListenerById("btn-connect-folder", Rml::EventId::Click, [](Rml::Event&) { pushCommand(CONNECT_FOLDER); });
+    addListenerById("btn-import-project", Rml::EventId::Click, [](Rml::Event&) { pushCommand(IMPORT_PROJECT); });
+    addListenerById("btn-download-project", Rml::EventId::Click, [](Rml::Event&) { pushCommand(DOWNLOAD_PROJECT); });
     addListenerById("btn-script-reload", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RELOAD_SCRIPT); });
     addListenerById("btn-script-ide", Rml::EventId::Click, [](Rml::Event&) { pushCommand(OPEN_SCRIPT_IDE); });
+    addListenerById("btn-script-copy-path", Rml::EventId::Click, [](Rml::Event&) { pushCommand(COPY_SCRIPT_PATH); });
     addListenerById("btn-generate-typings", Rml::EventId::Click, [](Rml::Event&) { pushCommand(GENERATE_TYPINGS); });
     addListenerById("btn-reset-view", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RESET_CAMERA); });
     addListenerById("btn-add-camera", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_CAMERA); });
@@ -2106,6 +2115,12 @@ void loomis_ui_text_input_codepoint(unsigned int codepoint) {
 }
 
 void loomis_ui_set_coarse_pointer(int) {}
+
+int loomis_ui_copy_clipboard(const char* text, int length) {
+    if (!g_ui.initialized || !g_ui.system_interface) return 0;
+    g_ui.system_interface->SetClipboardText(Rml::String(text && length > 0 ? text : "", text && length > 0 ? static_cast<size_t>(length) : 0));
+    return 1;
+}
 
 int loomis_ui_text_input_active() {
     return g_ui.text_input_handler && g_ui.text_input_handler->activeContext() ? 1 : 0;
