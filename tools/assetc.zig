@@ -46,10 +46,34 @@ fn loadImage(arena: std.mem.Allocator, bytes: []const u8) !loomis.assets.ppm.Ima
     return loomis.assets.ppm.parse(arena, bytes);
 }
 
-fn addMeshSource(pack: *loomis.assets.AssetPack, arena: std.mem.Allocator, name: []const u8, source: []const u8, path: []const u8) !void {
+fn resolveImportFactor(options: loomis.project.MeshImportOptions, parts: []const []loomis.render.types.Vertex) !f32 {
+    if (options.fit) |target| {
+        var bounds: loomis.render.mesh.Bounds = .{};
+        for (parts) |vertices| bounds.includeMesh(vertices);
+        const extent = bounds.maxExtent();
+        if (!(extent > 0)) return error.DegenerateMeshExtent;
+        return target / extent;
+    }
+    return options.scale;
+}
+
+fn addMeshSource(
+    pack: *loomis.assets.AssetPack,
+    arena: std.mem.Allocator,
+    name: []const u8,
+    source: []const u8,
+    path: []const u8,
+    options: loomis.project.MeshImportOptions,
+) !void {
     if (std.mem.endsWith(u8, path, ".3mf") or std.mem.endsWith(u8, path, ".3MF")) {
         var model = try loomis.assets.three_mf.parse(arena, source);
         defer model.deinit(arena);
+        const parts = try arena.alloc([]loomis.render.types.Vertex, model.parts.len);
+        for (model.parts, 0..) |part, index| parts[index] = part.vertices;
+        const factor = try resolveImportFactor(options, parts);
+        if (factor != 1.0) {
+            for (model.parts) |part| loomis.render.mesh.applyUniformScale(part.vertices, factor);
+        }
         if (model.parts.len == 1) {
             try pack.addMesh(name, model.parts[0].data());
         } else {
@@ -61,10 +85,16 @@ fn addMeshSource(pack: *loomis.assets.AssetPack, arena: std.mem.Allocator, name:
     } else if (std.mem.endsWith(u8, path, ".stl") or std.mem.endsWith(u8, path, ".STL")) {
         var mesh = try loomis.assets.stl.parse(arena, source);
         defer mesh.deinit(arena);
+        const parts = [_][]loomis.render.types.Vertex{mesh.vertices};
+        const factor = try resolveImportFactor(options, &parts);
+        if (factor != 1.0) loomis.render.mesh.applyUniformScale(mesh.vertices, factor);
         try pack.addMesh(name, mesh.data());
     } else {
         var mesh = try loomis.assets.obj.parse(arena, source);
         defer mesh.deinit(arena);
+        const parts = [_][]loomis.render.types.Vertex{mesh.vertices};
+        const factor = try resolveImportFactor(options, &parts);
+        if (factor != 1.0) loomis.render.mesh.applyUniformScale(mesh.vertices, factor);
         try pack.addMesh(name, mesh.data());
     }
 }
@@ -85,7 +115,7 @@ fn cookProject(init: std.process.Init, arena: std.mem.Allocator, pack: *loomis.a
     for (project.meshes.items) |asset| {
         const path = try std.fs.path.join(arena, &.{ project_dir, asset.path });
         const source = try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(max_source_bytes));
-        try addMeshSource(pack, arena, asset.name, source, asset.path);
+        try addMeshSource(pack, arena, asset.name, source, asset.path, asset.import);
     }
     for (project.sounds.items) |asset| {
         const path = try std.fs.path.join(arena, &.{ project_dir, asset.path });
@@ -138,7 +168,7 @@ pub fn main(init: std.process.Init) !void {
             defer image.deinit(arena);
             try pack.addTexture(name, image.width, image.height, image.rgba);
         } else if (std.mem.eql(u8, kind, "mesh")) {
-            try addMeshSource(&pack, arena, name, source, path);
+            try addMeshSource(&pack, arena, name, source, path, .{});
         } else if (std.mem.eql(u8, kind, "sound")) {
             try addSoundSource(&pack, name, source);
         } else {

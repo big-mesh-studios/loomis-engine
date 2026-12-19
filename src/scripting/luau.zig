@@ -27,6 +27,8 @@ pub const Host = extern struct {
     remove: ?*const fn (?*anyopaque, f64, [*:0]const u8) callconv(.c) c_int = null,
     get_vector: ?*const fn (?*anyopaque, f64, [*:0]const u8, [*:0]const u8, [*]f64, c_int) callconv(.c) c_int = null,
     set_vector: ?*const fn (?*anyopaque, f64, [*:0]const u8, [*:0]const u8, [*]const f64, c_int) callconv(.c) c_int = null,
+    get_scale3d: ?*const fn (?*anyopaque, f64, *f64, *f64, *f64) callconv(.c) c_int = null,
+    set_scale3d: ?*const fn (?*anyopaque, f64, f64, f64, f64) callconv(.c) c_int = null,
 };
 
 pub const Context = opaque {};

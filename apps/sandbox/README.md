@@ -6,8 +6,9 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
   three cyan collectible gems, score/won state, reset, and five ambient moving sprites through
   a `Camera2D`.
 - 3D domain: indexed cube/pyramid meshes and a ground plane through an orbit/zoom `Camera3D`, using
-  quaternion transforms, optional `Scale3D`, a perspective camera, depth testing, a material
-  tint, and directional lambert lighting with ambient fill.
+  quaternion transforms, optional `Scale3D` (including script-driven scale changes), a
+  perspective camera, depth testing, a material tint, and directional lambert lighting with
+  ambient fill.
 - Keys `1` and `2` select the active 2D or 3D camera; Space or Enter toggles between them;
   Escape quits the native sandbox. In 2D, WASD moves the player (water and stone tiles block
   movement). Collect all three cyan gems to win; `R` resets the player, gems, and score.
@@ -38,11 +39,18 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
   zero-initialised component, `remove`/`despawn` queue removals, and `set_field`/position setters
   queue mutations. Composite float fields (positions, colours, sizes, rotations, UV rects) are
   read as tables via `get_vector(entity, component, field)` and queued with
-  `set_vector(entity, component, field, values)`. Commands apply in script order at the frame
-  boundary, so systems and rendering see one consistent post-command state. Reads and queries
-  during the update see pre-command state; populated components are written with follow-up
-  `set_field`/`set_vector`/position calls. Typings are generated from
-  `src/scripting/typings.zig`.
+  `set_vector(entity, component, field, values)`. The optional 3D scale component has dedicated
+  accessors: `get_scale3d(entity)` returns `x, y, z` or `nil`, and `set_scale3d(entity, s)` or
+  `set_scale3d(entity, x, y, z)` queues the write and creates `render.Scale3D` when missing.
+  Commands apply in script order at the frame boundary, so systems and rendering see one
+  consistent post-command state. Reads and queries during the update see pre-command state;
+  populated components are written with follow-up `set_field`/`set_vector`/position calls.
+  Typings are generated from `src/scripting/typings.zig`.
+- Mesh entries in `loomis.project` accept cook-time import options for models authored in other
+  units or at the wrong size: `mesh = crate = assets/crate.stl | scale = 0.001` bakes a uniform
+  factor into positions, and `mesh = hero = assets/hero.obj | fit = 1.75` scales the longest
+  bounding-box axis to the requested metre size before packing. Runtime `Scale3D` remains
+  available for per-entity adjustments.
 - Browser builds with the optional Emscripten flags load a separately compiled Luau VM module
   (`luau_web.mjs`) and drive the same `player.luau` script through JS closures that call the Zig
   engine exports directly. Without the module, the browser falls back to built-in systems.
@@ -80,7 +88,8 @@ now live under `platform/`. The Phase 0 spike keeps its historical standalone co
 - 2D and 3D are separate render domains selected by camera components and layer masks, while
   sharing one GPU submission path.
 - Runtime 3D orientation is quaternion-based; Euler angles are not stored in `Transform3D`.
-  Scale is an optional separate `Scale3D` component. Shear can later follow the same pattern.
+  Scale is an optional separate `Scale3D` component, and imported meshes can bake import-time
+  `scale`/`fit` sizing from the project manifest. Shear can later follow the same pattern.
 - The browser host renders without DOM widgets; the native host uses SDL3 for windowing,
   input, audio, and the OpenGL 3.3 context. No Vulkan context is required.
 - `project/loomis.project` is the authored project folder. `zig build sandbox-cook` (also a

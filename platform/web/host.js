@@ -543,11 +543,24 @@
       return ok;
     }, "iidiiii");
 
+    const getScale3dFunction = luau.addFunction((_userdata, entity, outX, outY, outZ) => {
+      if (!wasm) return 0;
+      const x = wasm.loomis_script_get_scale3d_x(entity);
+      if (Number.isNaN(x)) return 0;
+      luau.HEAPF64[outX >> 3] = x;
+      luau.HEAPF64[outY >> 3] = wasm.loomis_script_get_scale3d_y(entity);
+      luau.HEAPF64[outZ >> 3] = wasm.loomis_script_get_scale3d_z(entity);
+      return 1;
+    }, "iidiii");
+    const setScale3dFunction = luau.addFunction((_userdata, entity, x, y, z) => {
+      return wasm ? wasm.loomis_script_set_scale3d(entity, x, y, z) : 0;
+    }, "iidddd");
+
     // LoomisScriptHost layout: userdata, log, input_axis, move_player, orbit_camera,
     // find_entity, get/set_position2d, get/set_position3d, play_sound, get_field, set_field,
     // query_count, query_entity, despawn, is_alive, spawn, insert, remove, get_vector,
-    // set_vector (22 fields).
-    luauHostPointer = luau._malloc(88);
+    // set_vector, get_scale3d, set_scale3d (24 fields).
+    luauHostPointer = luau._malloc(96);
     const words = luauHostPointer >> 2;
     luau.HEAP32[words] = 0;
     luau.HEAP32[words + 1] = logFunction;
@@ -571,6 +584,8 @@
     luau.HEAP32[words + 19] = removeFunction;
     luau.HEAP32[words + 20] = getVectorFunction;
     luau.HEAP32[words + 21] = setVectorFunction;
+    luau.HEAP32[words + 22] = getScale3dFunction;
+    luau.HEAP32[words + 23] = setScale3dFunction;
   }
 
   function resize() {

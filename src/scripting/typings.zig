@@ -164,6 +164,22 @@ pub fn generate(allocator: Allocator) ![]u8 {
         \\---@return boolean
         \\function loomis.set_vector(entity, component, field, values) end
         \\
+        \\---Read the optional 3D scale component. Returns nil when the entity has no Scale3D.
+        \\---@param entity LoomisEntity
+        \\---@return number? x
+        \\---@return number? y
+        \\---@return number? z
+        \\function loomis.get_scale3d(entity) end
+        \\
+        \\---Queue writing the optional 3D scale component, creating it when missing.
+        \\---Pass one number for uniform scale or x, y, z for per-axis scale.
+        \\---@param entity LoomisEntity
+        \\---@param x number
+        \\---@param y? number
+        \\---@param z? number
+        \\---@return boolean
+        \\function loomis.set_scale3d(entity, x, y, z) end
+        \\
     );
     return output.toOwnedSlice(allocator);
 }
@@ -193,4 +209,6 @@ test "typing generator emits LuaLS metadata and direct API signatures" {
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.remove(entity, component) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.get_vector(entity, component, field) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_vector(entity, component, field, values) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.get_scale3d(entity) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_scale3d(entity, x, y, z) end") != null);
 }

@@ -89,6 +89,22 @@ export fn loomis_script_set3d(entity: f64, x: f64, y: f64, z: f64) u32 {
     return @intFromBool(runtime.scriptSet3D(entity, x, y, z));
 }
 
+export fn loomis_script_get_scale3d_x(entity: f64) f64 {
+    return runtime.scriptGetScale3DX(entity);
+}
+
+export fn loomis_script_get_scale3d_y(entity: f64) f64 {
+    return runtime.scriptGetScale3DY(entity);
+}
+
+export fn loomis_script_get_scale3d_z(entity: f64) f64 {
+    return runtime.scriptGetScale3DZ(entity);
+}
+
+export fn loomis_script_set_scale3d(entity: f64, x: f64, y: f64, z: f64) u32 {
+    return @intFromBool(runtime.scriptSetScale3D(entity, x, y, z));
+}
+
 export fn loomis_script_play_sound(sound: i32, volume: f64, loop: u32) void {
     runtime.scriptPlaySound(sound, volume, loop != 0);
 }

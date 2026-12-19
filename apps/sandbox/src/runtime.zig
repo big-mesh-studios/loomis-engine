@@ -80,6 +80,7 @@ const ScriptCommand = union(enum) {
     remove: struct { entity: u64, component: ComponentId },
     set_field: struct { entity: u64, component: ComponentId, field: []const u8, value: ecs.Value },
     set_vector: struct { entity: u64, component: ComponentId, field: []const u8, values: [16]f32, count: u8 },
+    set_scale3d: struct { entity: u64, x: f32, y: f32, z: f32 },
     set_position2d: struct { entity: u64, x: f32, y: f32 },
     set_position3d: struct { entity: u64, x: f32, y: f32, z: f32 },
 };
@@ -791,6 +792,16 @@ pub const Runtime = struct {
                     const bytes = std.mem.sliceAsBytes(op.values[0..op.count]);
                     self.world.setField(entity, op.component, op.field, .{ .bytes = bytes }) catch {};
                 },
+                .set_scale3d => |op| {
+                    const entity = Entity.fromBits(op.entity);
+                    if (!self.world.isAlive(entity)) continue;
+                    const value = [3]f32{ op.x, op.y, op.z };
+                    if (self.world.getMut(entity, comp.Scale3D) catch null) |scale| {
+                        scale.scale = value;
+                    } else {
+                        self.world.set(entity, comp.Scale3D{ .scale = value }) catch {};
+                    }
+                },
                 .set_position2d => |op| {
                     const entity = Entity.fromBits(op.entity);
                     if (!self.world.isAlive(entity)) continue;
@@ -806,6 +817,47 @@ pub const Runtime = struct {
             }
         }
         self.script_command_count = 0;
+    }
+
+    pub fn scriptGetScale3D(self: *Runtime, bits: f64, out_x: *f64, out_y: *f64, out_z: *f64) bool {
+        const entity = self.entityFromScript(bits) orelse return false;
+        const scale = self.world.get(entity, comp.Scale3D) orelse return false;
+        out_x.* = scale.scale[0];
+        out_y.* = scale.scale[1];
+        out_z.* = scale.scale[2];
+        return true;
+    }
+
+    pub fn scriptSetScale3D(self: *Runtime, bits: f64, x: f64, y: f64, z: f64) bool {
+        if (!std.math.isFinite(x) or !std.math.isFinite(y) or !std.math.isFinite(z)) return false;
+        const entity = self.entityForCommand(bits) orelse return false;
+        return self.queueCommand(.{ .set_scale3d = .{
+            .entity = entity.toBits(),
+            .x = @floatCast(x),
+            .y = @floatCast(y),
+            .z = @floatCast(z),
+        } });
+    }
+
+    pub fn scriptGetScale3DX(self: *Runtime, bits: f64) f64 {
+        var x: f64 = 0;
+        var y: f64 = 0;
+        var z: f64 = 0;
+        return if (self.scriptGetScale3D(bits, &x, &y, &z)) x else std.math.nan(f64);
+    }
+
+    pub fn scriptGetScale3DY(self: *Runtime, bits: f64) f64 {
+        var x: f64 = 0;
+        var y: f64 = 0;
+        var z: f64 = 0;
+        return if (self.scriptGetScale3D(bits, &x, &y, &z)) y else std.math.nan(f64);
+    }
+
+    pub fn scriptGetScale3DZ(self: *Runtime, bits: f64) f64 {
+        var x: f64 = 0;
+        var y: f64 = 0;
+        var z: f64 = 0;
+        return if (self.scriptGetScale3D(bits, &x, &y, &z)) z else std.math.nan(f64);
     }
 
     pub fn scriptGetVector(self: *Runtime, bits: f64, component_name: []const u8, field_name: []const u8, out_values: [*]f64, max_values: i32) i32 {
@@ -1132,6 +1184,8 @@ fn scriptHost(self: *Runtime) luau.Host {
         .remove = cbRemove,
         .get_vector = cbGetVector,
         .set_vector = cbSetVector,
+        .get_scale3d = cbGetScale3D,
+        .set_scale3d = cbSetScale3D,
     };
 }
 
@@ -1223,4 +1277,14 @@ fn cbGetVector(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8, fie
 fn cbSetVector(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8, field: [*:0]const u8, values: [*]const f64, count: c_int) callconv(.c) c_int {
     const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
     return @intFromBool(self.scriptSetVector(entity, std.mem.sliceTo(component, 0), std.mem.sliceTo(field, 0), values, count));
+}
+
+fn cbGetScale3D(userdata: ?*anyopaque, entity: f64, x: *f64, y: *f64, z: *f64) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return @intFromBool(self.scriptGetScale3D(entity, x, y, z));
+}
+
+fn cbSetScale3D(userdata: ?*anyopaque, entity: f64, x: f64, y: f64, z: f64) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return @intFromBool(self.scriptSetScale3D(entity, x, y, z));
 }

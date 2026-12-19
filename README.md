@@ -63,7 +63,7 @@ On this machine Zig 0.17.1 is installed under
 - `apps/sandbox/project/scripts/player.luau` — native sandbox player/camera script.
 - `third_party/stb_vorbis.c` — vendored public-domain/MIT OGG decoder used by the native cooker.
 - `src/project/manifest.zig` — `loomis.project` manifest parsing/serialization.
-- `tools/assetc.zig` — native source-asset cooker (`cook <project-dir> <out.pack>` or raw asset specs; meshes accept `.obj`, `.stl`, `.3mf`).
+- `tools/assetc.zig` — native source-asset cooker (`cook <project-dir> <out.pack>` or raw asset specs; meshes accept `.obj`, `.stl`, `.3mf`, and project mesh entries may bake `| scale = ...` or `| fit = ...` import sizing).
 - `tools/luau_types.zig` — generates LuaLS/Luau-LSP definitions for `.loomis/generated/loomis.d.luau`.
 - `apps/sandbox/project/` — checked-in sample project with manifest, scripts directory, and PPM/PGM/OBJ sources.
 - `apps/sandbox/` — Phase 3 running world: 2D collectible tile mini-game, 3D orbitable lit scene, web/native hosts.

@@ -10,9 +10,17 @@ const ArrayList = std.ArrayList;
 
 pub const format_version = "1";
 
+/// Optional mesh import transform applied by the cooker before vertices enter a pack.
+/// `scale` multiplies all positions; `fit` instead scales the longest mesh axis to that size.
+pub const MeshImportOptions = struct {
+    scale: f32 = 1.0,
+    fit: ?f32 = null,
+};
+
 pub const SourceAsset = struct {
     name: []const u8,
     path: []const u8,
+    import: MeshImportOptions = .{},
 };
 
 pub const Project = struct {
@@ -74,13 +82,33 @@ pub const Project = struct {
                     .path = try project.arena.allocator().dupe(u8, script_path),
                 });
             } else if (std.mem.eql(u8, key, "texture") or std.mem.eql(u8, key, "mesh") or std.mem.eql(u8, key, "sound")) {
-                const inner_equals = std.mem.indexOfScalar(u8, value, '=') orelse return error.InvalidAssetEntry;
-                const name = std.mem.trim(u8, value[0..inner_equals], " \t");
-                const path = std.mem.trim(u8, value[inner_equals + 1 ..], " \t");
+                const bar = std.mem.indexOfScalar(u8, value, '|');
+                const asset_value = if (bar) |index| std.mem.trim(u8, value[0..index], " \t") else value;
+                const options_text = if (bar) |index| std.mem.trim(u8, value[index + 1 ..], " \t") else null;
+                const inner_equals = std.mem.indexOfScalar(u8, asset_value, '=') orelse return error.InvalidAssetEntry;
+                const name = std.mem.trim(u8, asset_value[0..inner_equals], " \t");
+                const path = std.mem.trim(u8, asset_value[inner_equals + 1 ..], " \t");
                 if (name.len == 0 or path.len == 0) return error.InvalidAssetEntry;
+                var import_options = MeshImportOptions{};
+                if (options_text) |raw_options| {
+                    if (!std.mem.eql(u8, key, "mesh") or raw_options.len == 0) return error.InvalidAssetOption;
+                    const option_equals = std.mem.indexOfScalar(u8, raw_options, '=') orelse return error.InvalidAssetOption;
+                    const option_key = std.mem.trim(u8, raw_options[0..option_equals], " \t");
+                    const option_value = std.mem.trim(u8, raw_options[option_equals + 1 ..], " \t");
+                    const number = std.fmt.parseFloat(f32, option_value) catch return error.InvalidAssetOption;
+                    if (!std.math.isFinite(number) or number <= 0) return error.InvalidAssetOption;
+                    if (std.mem.eql(u8, option_key, "scale")) {
+                        import_options.scale = number;
+                    } else if (std.mem.eql(u8, option_key, "fit")) {
+                        import_options.fit = number;
+                    } else {
+                        return error.InvalidAssetOption;
+                    }
+                }
                 const entry = SourceAsset{
                     .name = try project.arena.allocator().dupe(u8, name),
                     .path = try project.arena.allocator().dupe(u8, path),
+                    .import = import_options,
                 };
                 const list = if (std.mem.eql(u8, key, "texture"))
                     &project.textures
@@ -108,7 +136,15 @@ pub const Project = struct {
         for (self.scenes.items) |path| try output.print(allocator, "scene = {s}\n", .{path});
         for (self.scripts.items) |script| try output.print(allocator, "script = {s} = {s}\n", .{ script.name, script.path });
         for (self.textures.items) |asset| try output.print(allocator, "texture = {s} = {s}\n", .{ asset.name, asset.path });
-        for (self.meshes.items) |asset| try output.print(allocator, "mesh = {s} = {s}\n", .{ asset.name, asset.path });
+        for (self.meshes.items) |asset| {
+            try output.print(allocator, "mesh = {s} = {s}", .{ asset.name, asset.path });
+            if (asset.import.fit) |fit| {
+                try output.print(allocator, " | fit = {d}", .{fit});
+            } else if (asset.import.scale != 1.0) {
+                try output.print(allocator, " | scale = {d}", .{asset.import.scale});
+            }
+            try output.append(allocator, '\n');
+        }
         for (self.sounds.items) |asset| try output.print(allocator, "sound = {s} = {s}\n", .{ asset.name, asset.path });
         return output.toOwnedSlice(allocator);
     }
@@ -141,6 +177,8 @@ test "project manifest parses, encodes, and finds assets" {
         \\texture = tiles = assets/tiles.ppm
         \\texture = font = assets/font.pgm
         \\mesh = cube = assets/cube.obj
+        \\mesh = crate = assets/crate.stl | scale = 0.001
+        \\mesh = hero = assets/hero.obj | fit = 1.75
         \\sound = blip = assets/blip.ogg
     ;
     var project = try Project.parse(testing.allocator, source);
@@ -151,6 +189,8 @@ test "project manifest parses, encodes, and finds assets" {
     try testing.expectEqualStrings("scripts/player.luau", project.scripts.items[0].path);
     try testing.expectEqualStrings("assets/font.pgm", project.findTexture("font").?.path);
     try testing.expectEqualStrings("assets/cube.obj", project.findMesh("cube").?.path);
+    try testing.expectEqual(@as(f32, 0.001), project.findMesh("crate").?.import.scale);
+    try testing.expectEqual(@as(?f32, 1.75), project.findMesh("hero").?.import.fit);
     try testing.expectEqualStrings("assets/blip.ogg", project.findSound("blip").?.path);
     try testing.expect(project.findTexture("missing") == null);
 
@@ -170,4 +210,7 @@ test "project manifest rejects malformed or conflicting entries" {
     try testing.expectError(error.InvalidAssetEntry, Project.parse(testing.allocator, "loomis_project = 1\ntexture = missing_separator\n"));
     try testing.expectError(error.DuplicateAssetName, Project.parse(testing.allocator, "loomis_project = 1\ntexture = a = x.ppm\ntexture = a = y.ppm\n"));
     try testing.expectError(error.UnknownProjectKey, Project.parse(testing.allocator, "loomis_project = 1\nmystery = 1\n"));
+    try testing.expectError(error.InvalidAssetOption, Project.parse(testing.allocator, "loomis_project = 1\ntexture = a = x.ppm | scale = 2\n"));
+    try testing.expectError(error.InvalidAssetOption, Project.parse(testing.allocator, "loomis_project = 1\nmesh = a = x.obj | scale = 0\n"));
+    try testing.expectError(error.InvalidAssetOption, Project.parse(testing.allocator, "loomis_project = 1\nmesh = a = x.obj | mystery = 1\n"));
 }

@@ -1,5 +1,6 @@
 //! CPU mesh data and built-in procedural meshes for the first general mesh path.
 
+const std = @import("std");
 const types = @import("types.zig");
 const Vertex = types.Vertex;
 
@@ -7,6 +8,40 @@ pub const MeshData = struct {
     vertices: []const Vertex,
     indices: []const u32,
 };
+
+/// Axis-aligned bounds used while validating and scaling imported meshes.
+pub const Bounds = struct {
+    min: [3]f32 = .{ std.math.inf(f32), std.math.inf(f32), std.math.inf(f32) },
+    max: [3]f32 = .{ -std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32) },
+
+    pub fn includePoint(self: *Bounds, point: [3]f32) void {
+        for (&self.min, &self.max, point) |*minimum, *maximum, value| {
+            minimum.* = @min(minimum.*, value);
+            maximum.* = @max(maximum.*, value);
+        }
+    }
+
+    pub fn includeMesh(self: *Bounds, vertices: []const Vertex) void {
+        for (vertices) |vertex| self.includePoint(vertex.position);
+    }
+
+    /// Longest AABB axis, or zero for empty bounds. Useful for fitting a model to a target size.
+    pub fn maxExtent(self: Bounds) f32 {
+        var extent: f32 = 0;
+        for (self.min, self.max) |minimum, maximum| {
+            extent = @max(extent, maximum - minimum);
+        }
+        return extent;
+    }
+};
+
+/// Bake a uniform import scale into a mesh. Positive uniform scale does not change normals
+/// or triangle winding, so only positions need updating.
+pub fn applyUniformScale(vertices: []Vertex, factor: f32) void {
+    for (vertices) |*vertex| {
+        for (&vertex.position) |*component| component.* *= factor;
+    }
+}
 
 fn v(position: [3]f32, normal: [3]f32) Vertex {
     return .{
@@ -100,4 +135,25 @@ pub fn plane() MeshData {
 
 pub fn pyramid() MeshData {
     return .{ .vertices = &pyramid_vertices, .indices = &pyramid_indices };
+}
+
+const testing = std.testing;
+
+test "mesh bounds and uniform import scaling" {
+    var vertices = [_]Vertex{
+        .{ .position = .{ 0, 0, 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ 0, 0 }, .color = types.white },
+        .{ .position = .{ 2, 3, 4 }, .normal = .{ 0, 0, 1 }, .uv = .{ 0, 0 }, .color = types.white },
+        .{ .position = .{ -1, 1, 2 }, .normal = .{ 0, 0, 1 }, .uv = .{ 0, 0 }, .color = types.white },
+    };
+    var bounds = Bounds{};
+    bounds.includeMesh(&vertices);
+    try testing.expectEqualSlices(f32, &.{ -1, 0, 0 }, &bounds.min);
+    try testing.expectEqualSlices(f32, &.{ 2, 3, 4 }, &bounds.max);
+    try testing.expectEqual(@as(f32, 4), bounds.maxExtent());
+
+    applyUniformScale(&vertices, 0.5);
+    try testing.expectEqualSlices(f32, &.{ 0, 0, 0 }, &vertices[0].position);
+    try testing.expectEqualSlices(f32, &.{ 1, 1.5, 2 }, &vertices[1].position);
+    try testing.expectEqualSlices(f32, &.{ -0.5, 0.5, 1 }, &vertices[2].position);
+    try testing.expectEqualSlices(f32, &.{ 0, 0, 1 }, &vertices[1].normal);
 }

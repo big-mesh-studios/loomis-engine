@@ -36,6 +36,8 @@ typedef struct LoomisScriptHost {
     int (*remove)(void* userdata, double entity, const char* component);
     int (*get_vector)(void* userdata, double entity, const char* component, const char* field, double* out_values, int max_values);
     int (*set_vector)(void* userdata, double entity, const char* component, const char* field, const double* values, int count);
+    int (*get_scale3d)(void* userdata, double entity, double* out_x, double* out_y, double* out_z);
+    int (*set_scale3d)(void* userdata, double entity, double x, double y, double z);
 } LoomisScriptHost;
 
 typedef struct LoomisLuauContext {
@@ -284,6 +286,38 @@ static int script_set_vector(lua_State* state) {
     return 1;
 }
 
+static int script_get_scale3d(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    double x = 0.0, y = 0.0, z = 0.0;
+    if (context && context->host.get_scale3d &&
+        context->host.get_scale3d(context->host.userdata, lua_tonumber(state, 1), &x, &y, &z)) {
+        lua_pushnumber(state, x);
+        lua_pushnumber(state, y);
+        lua_pushnumber(state, z);
+        return 3;
+    }
+    lua_pushnil(state);
+    return 1;
+}
+
+static int script_set_scale3d(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    int argument_count = lua_gettop(state);
+    double x = 0.0, y = 0.0, z = 0.0;
+    bool valid = argument_count == 2 || argument_count == 4;
+    if (argument_count == 2) {
+        x = y = z = lua_tonumber(state, 2);
+    } else if (argument_count == 4) {
+        x = lua_tonumber(state, 2);
+        y = lua_tonumber(state, 3);
+        z = lua_tonumber(state, 4);
+    }
+    int ok = valid && context && context->host.set_scale3d &&
+        context->host.set_scale3d(context->host.userdata, lua_tonumber(state, 1), x, y, z);
+    lua_pushboolean(state, ok);
+    return 1;
+}
+
 static void set_error(char* buffer, size_t capacity, const char* message) {
     if (!buffer || capacity == 0) return;
     const char* text = message ? message : "unknown Luau error";
@@ -341,6 +375,8 @@ void* loomis_luau_context_create(const LoomisScriptHost* host, const char* sourc
     register_function(state, context, "remove", script_remove);
     register_function(state, context, "get_vector", script_get_vector);
     register_function(state, context, "set_vector", script_set_vector);
+    register_function(state, context, "get_scale3d", script_get_scale3d);
+    register_function(state, context, "set_scale3d", script_set_scale3d);
     lua_setglobal(state, "loomis");
 
     size_t bytecode_size = 0;
