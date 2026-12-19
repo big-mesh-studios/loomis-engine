@@ -71,6 +71,7 @@ On this machine Zig 0.17.1 is installed under
 - `tools/luau_types.zig` — generates LuaLS/Luau-LSP definitions for `.loomis/generated/loomis.d.luau`.
 - `apps/sandbox/project/` — checked-in sample project with manifest, scripts directory, and PPM/PGM/OBJ sources.
 - `apps/sandbox/` — Phase 3 running world: 2D collectible tile mini-game, 3D orbitable lit scene, web/native hosts.
+- `apps/animal-hospital/` — Phase 4 proof slice: hand-editable Loomis project recreating the `animal-hospital` intake loop (wall lines, props, patient journey, HUD, hot reload).
 - `platform/` — shared web and native host bindings (WebGL2/WebAudio host script, SDL3/OpenGL/audio wrappers).
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.

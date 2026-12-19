@@ -30,6 +30,9 @@ pub const Host = extern struct {
     get_scale3d: ?*const fn (?*anyopaque, f64, *f64, *f64, *f64) callconv(.c) c_int = null,
     set_scale3d: ?*const fn (?*anyopaque, f64, f64, f64, f64) callconv(.c) c_int = null,
     emit_event: ?*const fn (?*anyopaque, [*:0]const u8, c_int, f64, c_int, ?[*:0]const u8) callconv(.c) c_int = null,
+    mesh_handle: ?*const fn (?*anyopaque, [*:0]const u8) callconv(.c) f64 = null,
+    set_hud: ?*const fn (?*anyopaque, c_int, [*:0]const u8) callconv(.c) void = null,
+    set_hud_panel: ?*const fn (?*anyopaque, [*:0]const u8, f64, f64) callconv(.c) void = null,
 };
 
 pub const Context = opaque {};

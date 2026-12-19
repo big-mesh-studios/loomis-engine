@@ -1,0 +1,14 @@
+loomis_project = 1
+name = Animal Hospital
+script = main = scripts/main.luau
+texture = font = assets/font.pgm
+mesh = cube = assets/cube.obj
+mesh = patient = assets/patient.obj
+mesh = bed = assets/bed.obj
+mesh = chair = assets/chair.obj
+mesh = computer = assets/computer.obj
+mesh = printer = assets/printer.obj
+mesh = camera = assets/camera.obj
+mesh = forms = assets/forms.obj
+mesh = label = assets/label.obj
+sound = blip = assets/blip.ogg

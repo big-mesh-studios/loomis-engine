@@ -465,8 +465,13 @@ actual script asset name while the runtime continues running. Native and browser
 replace only the named script context when new source compiles, preserve entity identity and
 components, and re-run `on_start` for attached entities; the browser host polls each packed
 script file (`scripts/<name>.luau`, optionally redirected with `?scriptBase=` and disabled with
-`?hot=0`) and keeps the previous context on compile failure. Still open: memory budgets and
-richer script-component state per entity.
+`?hot=0`) and keeps the previous context on compile failure. The Phase 4 proof target is now
+running in `apps/animal-hospital/`: a hand-editable Loomis project with the reference wall
+centerlines, chairs/beds/counter placement, first-person movement/collision, and the intake
+flow (patient journey coroutine, camera→forms→computer→printer→label handoff, room walk,
+HUD prompts/panels/photo card, native/browser hot reload). Its SDF shapes and `.sdfmod`
+models are placeholder OBJ/boxes pending Phase 5 editor polish and Phase 6 SDF loading.
+Still open: memory budgets and richer script-component state per entity.
 
 Scripting API direction: the general Luau ECS API is the foundation; sandbox-oriented helpers
 such as `move_player`/`orbit_camera` are thin conveniences over it. Named entity lookup, transform

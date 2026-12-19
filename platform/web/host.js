@@ -644,12 +644,44 @@
       wasm.loomis_free(textInEngine, textBuffer);
       return result;
     }, "iiiidii");
+    const meshHandleFunction = luau.addFunction((_userdata, namePointer) => {
+      if (!wasm || !wasm.loomis_script_mesh_handle) return 0;
+      const name = encoder.encode(readLuauCString(namePointer));
+      const size = Math.max(name.length, 1);
+      const pointer = wasm.loomis_alloc(size);
+      if (!pointer) return 0;
+      if (name.length > 0) new Uint8Array(memory.buffer, pointer, name.length).set(name);
+      const result = wasm.loomis_script_mesh_handle(pointer, name.length);
+      wasm.loomis_free(pointer, size);
+      return result;
+    }, "dii");
+    const setHudFunction = luau.addFunction((_userdata, slot, textPointer) => {
+      if (!wasm || !wasm.loomis_script_set_hud) return;
+      const text = encoder.encode(readLuauCString(textPointer));
+      const size = Math.max(text.length, 1);
+      const pointer = wasm.loomis_alloc(size);
+      if (!pointer) return;
+      if (text.length > 0) new Uint8Array(memory.buffer, pointer, text.length).set(text);
+      wasm.loomis_script_set_hud(slot, pointer, text.length);
+      wasm.loomis_free(pointer, size);
+    }, "viii");
+    const setHudPanelFunction = luau.addFunction((_userdata, labelPointer, value, max) => {
+      if (!wasm || !wasm.loomis_script_set_hud_panel) return;
+      const label = encoder.encode(readLuauCString(labelPointer));
+      const size = Math.max(label.length, 1);
+      const pointer = wasm.loomis_alloc(size);
+      if (!pointer) return;
+      if (label.length > 0) new Uint8Array(memory.buffer, pointer, label.length).set(label);
+      wasm.loomis_script_set_hud_panel(pointer, label.length, value, max);
+      wasm.loomis_free(pointer, size);
+    }, "viidd");
 
     // LoomisScriptHost layout: userdata, log, input_axis, move_player, orbit_camera,
     // find_entity, get/set_position2d, get/set_position3d, play_sound, get_field, set_field,
     // query_count, query_entity, despawn, is_alive, spawn, insert, remove, get_vector,
-    // set_vector, get_scale3d, set_scale3d, emit_event (25 fields).
-    luauHostPointer = luau._malloc(100);
+    // set_vector, get_scale3d, set_scale3d, emit_event, mesh_handle, set_hud, set_hud_panel
+    // (28 fields).
+    luauHostPointer = luau._malloc(112);
     const words = luauHostPointer >> 2;
     luau.HEAP32[words] = 0;
     luau.HEAP32[words + 1] = logFunction;
@@ -676,6 +708,9 @@
     luau.HEAP32[words + 22] = getScale3dFunction;
     luau.HEAP32[words + 23] = setScale3dFunction;
     luau.HEAP32[words + 24] = emitEventFunction;
+    luau.HEAP32[words + 25] = meshHandleFunction;
+    luau.HEAP32[words + 26] = setHudFunction;
+    luau.HEAP32[words + 27] = setHudPanelFunction;
   }
 
   function resize() {
@@ -911,9 +946,9 @@
     }
 
     try {
-      const response = await fetch("./loomis_sandbox.wasm");
+      const response = await fetch(canvas.dataset.wasm || "./loomis_sandbox.wasm");
       if (!response.ok) throw new Error(`wasm request failed: ${response.status}`);
-      const packResponse = await fetch("./sandbox.pack");
+      const packResponse = await fetch(canvas.dataset.pack || "./sandbox.pack");
       if (!packResponse.ok) throw new Error(`pack request failed: ${packResponse.status}`);
       const packBytes = new Uint8Array(await packResponse.arrayBuffer());
       try {

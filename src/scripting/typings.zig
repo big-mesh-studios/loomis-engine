@@ -235,6 +235,25 @@ pub fn generate(allocator: Allocator) ![]u8 {
         \\---@return number handle
         \\function loomis.every(seconds, callback) end
         \\
+        \\---Resolve a cooked mesh asset name to the renderer mesh handle used by
+        \\---MeshInstance3D.mesh. Returns 0 when the host has no mesh with that name.
+        \\---@param name string
+        \\---@return number
+        \\function loomis.mesh(name) end
+        \\
+        \\---Update a game HUD field: 0 prompt, 1 narration, 2 toast, 3 photo label.
+        \\---@param slot number
+        \\---@param text string
+        \\---@return boolean
+        \\function loomis.set_hud(slot, text) end
+        \\
+        \\---Update a progress panel (label, value, max). Empty label or max <= 0 hides it.
+        \\---@param label string
+        \\---@param value number
+        \\---@param max number
+        \\---@return boolean
+        \\function loomis.set_hud_panel(label, value, max) end
+        \\
     );
     return output.toOwnedSlice(allocator);
 }
@@ -277,4 +296,7 @@ test "typing generator emits LuaLS metadata and direct API signatures" {
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.wait(seconds) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.after(seconds, callback) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.every(seconds, callback) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.mesh(name) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_hud(slot, text) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_hud_panel(label, value, max) end") != null);
 }

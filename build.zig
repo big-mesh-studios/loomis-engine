@@ -92,11 +92,47 @@ pub fn build(b: *std.Build) void {
     // Cook the checked-in sandbox project into a runtime pack. The same bytes are copied to
     // both host outputs and can be regenerated with `zig build sandbox-cook`.
     const run_cook = b.addRunArtifact(assetc_exe);
-    run_cook.addArgs(&.{ "cook", "apps/sandbox/project" });
+    run_cook.addArg("cook");
+    run_cook.addDirectoryArg(b.path("apps/sandbox/project"));
+    for ([_][]const u8{
+        "loomis.project",
+        "scripts/player.luau",
+        "scripts/bobber.luau",
+        "assets/blip.ogg",
+        "assets/cube.obj",
+        "assets/font.pgm",
+        "assets/plane.obj",
+        "assets/pyramid.obj",
+        "assets/tiles.ppm",
+    }) |file| run_cook.addFileInput(b.path(b.fmt("apps/sandbox/project/{s}", .{file})));
     const cooked_pack = run_cook.addOutputFileArg("sandbox.pack");
     const sandbox_cook_step = b.step("sandbox-cook", "Cook apps/sandbox/project into a runtime pack");
     sandbox_cook_step.dependOn(&run_cook.step);
     sandbox_cook_step.dependOn(&b.addInstallFileWithDir(cooked_pack, .prefix, "sandbox-project/sandbox.pack").step);
+
+    // Cook the Animal Hospital proof project.
+    const run_cook_animal_hospital = b.addRunArtifact(assetc_exe);
+    run_cook_animal_hospital.addArg("cook");
+    run_cook_animal_hospital.addDirectoryArg(b.path("apps/animal-hospital/project"));
+    for ([_][]const u8{
+        "loomis.project",
+        "scripts/main.luau",
+        "assets/blip.ogg",
+        "assets/font.pgm",
+        "assets/cube.obj",
+        "assets/patient.obj",
+        "assets/bed.obj",
+        "assets/chair.obj",
+        "assets/computer.obj",
+        "assets/printer.obj",
+        "assets/camera.obj",
+        "assets/forms.obj",
+        "assets/label.obj",
+    }) |file| run_cook_animal_hospital.addFileInput(b.path(b.fmt("apps/animal-hospital/project/{s}", .{file})));
+    const cooked_animal_hospital_pack = run_cook_animal_hospital.addOutputFileArg("animal_hospital.pack");
+    const animal_hospital_cook_step = b.step("animal-hospital-cook", "Cook apps/animal-hospital/project into a runtime pack");
+    animal_hospital_cook_step.dependOn(&run_cook_animal_hospital.step);
+    animal_hospital_cook_step.dependOn(&b.addInstallFileWithDir(cooked_animal_hospital_pack, .prefix, "animal-hospital-project/animal_hospital.pack").step);
 
     // Phase 3 sandbox: the engine world runs in wasm, with the host supplying WebGL2.
     const engine_web = b.createModule(.{
@@ -125,6 +161,27 @@ pub fn build(b: *std.Build) void {
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(cooked_pack, .prefix, "sandbox-web/sandbox.pack").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/project/scripts/player.luau"), .prefix, "sandbox-web/scripts/player.luau").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/project/scripts/bobber.luau"), .prefix, "sandbox-web/scripts/bobber.luau").step);
+
+    // Animal Hospital proof slice: a script-driven first-person 3D world.
+    const animal_hospital_web_module = b.createModule(.{
+        .root_source_file = b.path("apps/animal-hospital/src/main_web.zig"),
+        .target = wasm_target,
+        .optimize = .ReleaseSmall,
+    });
+    animal_hospital_web_module.addImport("loomis", engine_web);
+    const animal_hospital_web_exe = b.addExecutable(.{
+        .name = "loomis_animal_hospital",
+        .root_module = animal_hospital_web_module,
+    });
+    animal_hospital_web_exe.entry = .disabled;
+    animal_hospital_web_exe.export_memory = true;
+    animal_hospital_web_exe.rdynamic = true;
+    const animal_hospital_web_step = b.step("animal-hospital-web", "Build the Animal Hospital proof slice for the browser");
+    animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(animal_hospital_web_exe.getEmittedBin(), .prefix, "animal-hospital-web/loomis_animal_hospital.wasm").step);
+    animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/animal-hospital/web/index.html"), .prefix, "animal-hospital-web/index.html").step);
+    animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("platform/web/host.js"), .prefix, "animal-hospital-web/host.js").step);
+    animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(cooked_animal_hospital_pack, .prefix, "animal-hospital-web/animal_hospital.pack").step);
+    animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/animal-hospital/project/scripts/main.luau"), .prefix, "animal-hospital-web/scripts/main.luau").step);
 
     // Optional browser Luau VM module (Emscripten). Without the options the host uses its
     // no-op stub and the shared runtime falls back to built-in player/camera systems.
@@ -155,12 +212,15 @@ pub fn build(b: *std.Build) void {
         const luau_web_module = web_luau.addOutputFileArg("luau_web.mjs");
         sandbox_web_step.dependOn(&web_luau.step);
         sandbox_web_step.dependOn(&b.addInstallFileWithDir(luau_web_module, .prefix, "sandbox-web/luau_web.mjs").step);
+        animal_hospital_web_step.dependOn(&web_luau.step);
+        animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(luau_web_module, .prefix, "animal-hospital-web/luau_web.mjs").step);
     }
 
     // Native host: SDL3 provides the window, GL context, and input events. Point
     // `-Dsdl3-prefix=` at an SDL3 install prefix containing include/ and lib/.
     const native_step = b.step("native", "Build the Phase 0 SDL3 + OpenGL spike");
     const sandbox_native_step = b.step("sandbox-native", "Build the sandbox natively with SDL3 + OpenGL + Luau");
+    const animal_hospital_native_step = b.step("animal-hospital-native", "Build the Animal Hospital proof slice natively");
     if (b.option([]const u8, "sdl3-prefix", "SDL3 install prefix containing include/ and lib/")) |prefix| {
         const native_module = b.createModule(.{
             .root_source_file = b.path("spikes/platform/src/main_native.zig"),
@@ -238,9 +298,43 @@ pub fn build(b: *std.Build) void {
             sandbox_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libstdc++.so.6" });
             sandbox_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1" });
             sandbox_native_module.linkSystemLibrary("m", .{});
+
+            const animal_hospital_native_module = b.createModule(.{
+                .root_source_file = b.path("apps/animal-hospital/src/main_native.zig"),
+                .target = target,
+                .optimize = optimize,
+            });
+            animal_hospital_native_module.addImport("loomis", loomis);
+            animal_hospital_native_module.addImport("sdl3", sdl3_module);
+            animal_hospital_native_module.addImport("native_platform", native_platform_module);
+            animal_hospital_native_module.link_libc = true;
+            animal_hospital_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
+            animal_hospital_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
+            animal_hospital_native_module.linkSystemLibrary("SDL3", .{});
+            const animal_hospital_native_exe = b.addExecutable(.{
+                .name = "loomis_animal_hospital_native",
+                .root_module = animal_hospital_native_module,
+            });
+            const install_animal_hospital_native = b.addInstallArtifact(animal_hospital_native_exe, .{
+                .dest_dir = .{ .override = .prefix },
+            });
+            animal_hospital_native_step.dependOn(&install_animal_hospital_native.step);
+            animal_hospital_native_step.dependOn(&b.addInstallFileWithDir(cooked_animal_hospital_pack, .prefix, "animal-hospital-project/animal_hospital.pack").step);
+            animal_hospital_native_module.addObjectFile(bridge_object);
+            for ([_][]const u8{ "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {
+                animal_hospital_native_module.addObjectFile(.{
+                    .cwd_relative = b.pathJoin(&.{ lp, "lib", b.fmt("libLuau.{s}.a", .{library}) }),
+                });
+            }
+            animal_hospital_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libstdc++.so.6" });
+            animal_hospital_native_module.addObjectFile(.{ .cwd_relative = "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1" });
+            animal_hospital_native_module.linkSystemLibrary("m", .{});
         } else {
             sandbox_native_step.dependOn(&b.addFail(
                 "the native sandbox needs a Luau prefix: add -Dluau-prefix=/path/to/luau-prefix",
+            ).step);
+            animal_hospital_native_step.dependOn(&b.addFail(
+                "the native animal-hospital app needs a Luau prefix: add -Dluau-prefix=/path/to/luau-prefix",
             ).step);
         }
     } else {
@@ -249,6 +343,9 @@ pub fn build(b: *std.Build) void {
         ).step);
         sandbox_native_step.dependOn(&b.addFail(
             "the native sandbox needs an SDL3 prefix: zig build sandbox-native -Dsdl3-prefix=/path/to/sdl3",
+        ).step);
+        animal_hospital_native_step.dependOn(&b.addFail(
+            "the native animal-hospital app needs an SDL3 prefix: zig build animal-hospital-native -Dsdl3-prefix=/path/to/sdl3",
         ).step);
     }
 }

@@ -43,6 +43,9 @@ typedef struct LoomisScriptHost {
     int (*get_scale3d)(void* userdata, double entity, double* out_x, double* out_y, double* out_z);
     int (*set_scale3d)(void* userdata, double entity, double x, double y, double z);
     int (*emit_event)(void* userdata, const char* name, int kind, double number, int boolean, const char* text);
+    double (*mesh_handle)(void* userdata, const char* name);
+    void (*set_hud)(void* userdata, int slot, const char* text);
+    void (*set_hud_panel)(void* userdata, const char* label, double value, double max);
 } LoomisScriptHost;
 
 struct LoomisEventSubscription {
@@ -430,6 +433,38 @@ static int script_emit(lua_State* state) {
     return 1;
 }
 
+static int script_mesh(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* name = lua_tostring(state, 1);
+    double handle = (context && context->host.mesh_handle && name)
+        ? context->host.mesh_handle(context->host.userdata, name)
+        : 0.0;
+    lua_pushnumber(state, handle);
+    return 1;
+}
+
+static int script_set_hud(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    int slot = static_cast<int>(lua_tonumber(state, 1));
+    const char* text = lua_tostring(state, 2);
+    int ok = context && context->host.set_hud && text;
+    if (ok) context->host.set_hud(context->host.userdata, slot, text);
+    lua_pushboolean(state, ok);
+    return 1;
+}
+
+static int script_set_hud_panel(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* label = lua_tostring(state, 1);
+    if (!label) label = "";
+    double value = lua_tonumber(state, 2);
+    double max = lua_tonumber(state, 3);
+    int ok = context && context->host.set_hud_panel;
+    if (ok) context->host.set_hud_panel(context->host.userdata, label, value, max);
+    lua_pushboolean(state, ok);
+    return 1;
+}
+
 static int script_on(lua_State* state) {
     LoomisLuauContext* context = context_from_upvalue(state);
     const char* name = lua_tostring(state, 1);
@@ -726,6 +761,9 @@ void* loomis_luau_context_create(
     register_function(state, context, "get_scale3d", script_get_scale3d);
     register_function(state, context, "set_scale3d", script_set_scale3d);
     register_function(state, context, "emit", script_emit);
+    register_function(state, context, "mesh", script_mesh);
+    register_function(state, context, "set_hud", script_set_hud);
+    register_function(state, context, "set_hud_panel", script_set_hud_panel);
     register_function(state, context, "on", script_on);
     register_function(state, context, "off", script_off);
     register_function(state, context, "time", script_time);
