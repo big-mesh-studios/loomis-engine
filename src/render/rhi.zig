@@ -19,9 +19,9 @@ pub const Lighting = types.Lighting;
 pub const MeshData = mesh_data.MeshData;
 pub const Mat4 = math.Mat4;
 
-const is_wasm = builtin.cpu.arch.isWasm();
+const is_gles = builtin.cpu.arch.isWasm() or builtin.target.abi.isAndroid();
 
-const shader_header = if (is_wasm)
+const shader_header = if (is_gles)
     "#version 300 es\nprecision highp float;\n"
 else
     "#version 330 core\n";

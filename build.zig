@@ -599,4 +599,36 @@ pub fn build(b: *std.Build) void {
             "the native editor needs an SDL3 prefix: zig build editor-native -Dsdl3-prefix=/path/to/sdl3 -Drmlui-prefix=/path/to/rmlui",
         ).step);
     }
+
+    // Android arm64 engine library: a static archive linked by the NDK NativeActivity host
+    // into libloomis_android.so. The C glue and APK packaging live in tools/build_android.sh.
+    const android_target = b.resolveTargetQuery(.{
+        .cpu_arch = .aarch64,
+        .os_tag = .linux,
+        .abi = .android,
+    });
+    const android_engine_loomis = b.createModule(.{
+        .root_source_file = b.path("src/loomis.zig"),
+        .target = android_target,
+        .optimize = optimize,
+        .pic = true,
+    });
+    const android_engine_module = b.createModule(.{
+        .root_source_file = b.path("platform/android/engine_main.zig"),
+        .target = android_target,
+        .optimize = optimize,
+        .pic = true,
+    });
+    android_engine_module.addImport("loomis", android_engine_loomis);
+    const android_engine_lib = b.addLibrary(.{
+        .name = "loomis_android_engine",
+        .root_module = android_engine_module,
+        .linkage = .static,
+    });
+    const android_engine_step = b.step("android-engine", "Build the arm64 Android engine static library for the NativeActivity host");
+    android_engine_step.dependOn(&b.addInstallFileWithDir(
+        android_engine_lib.getEmittedBin(),
+        .prefix,
+        "android/libloomis_android_engine.a",
+    ).step);
 }

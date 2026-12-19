@@ -750,7 +750,16 @@ Tools panel fed by a new `loomis_ui_set_profiler` facade: CPU frame time average
 drawn/culled meshes, tile count, and terrain/SDF/voxel chunk/triangle/build counters, exposed in
 native/browser smoke checks and browser state. Remaining Phase 7 work: PNG/audio/font cooking,
 cooked pack project integration and incremental cache, stronger lighting/materials, collision
-queries, animation, modern native backend, and migration rules. Second Phase 7 slice (2026-12-19):
+queries, animation, modern native backend, and migration rules. Android platform target (2026-12-19): added the first arm64 Android
+NativeActivity host (`platform/android/`) using EGL/GLES3 direct GL wrappers and a minimal
+ECS demo scene rendered through the shared RHI/SceneRenderer, an `android-engine` Zig build step
+(`zig build android-engine`) producing `libloomis_android_engine.a`, and
+`tools/build_android.sh` to link NDK native_app_glue + engine into `libloomis_android.so` and
+package/sign a debug APK (`zig-out/android/loomis-android-debug.apk`). A GitHub Actions workflow
+`.github/workflows/android.yml` installs Android SDK/build-tools/NDK on pushes to main/wip and
+uploads the APK + `.so` artifacts. This is a buildable minimal platform target; the full
+RmlUi/Luau editor Android port (touch/DPR/IME, SDL3 Android packaging) remains future work.
+Second Phase 7 slice (2026-12-19):
 added `src/assets/png.zig` (8-bit grayscale/RGB/RGBA non-interlaced PNG with zlib IDAT and all
 five scanline filters, CRC validation), `src/assets/wav.zig` (uncompressed PCM16 mono/stereo
 WAV), and `src/assets/cook.zig` helpers that cook textures (PNG/PPM/PGM), meshes

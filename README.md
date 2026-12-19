@@ -103,7 +103,11 @@ On this machine Zig 0.17.1 is installed under
 - `apps/sandbox/` — Phase 3 running world: 2D collectible tile mini-game, 3D orbitable lit scene, web/native hosts.
 - `apps/animal-hospital/` — Phase 4 proof slice: hand-editable Loomis project recreating the `animal-hospital` intake loop (wall lines, props, patient journey, HUD, hot reload).
 - `apps/editor/` — Phase 5 editor shell: shared Zig runtime over `EditorState`/`ProjectSession`/`PlaySession`, real RHI viewport, retained RmlUi 6.3 chrome, native SDL3/OpenGL and browser WebGL2 hosts, folder-backed browser projects via File System Access API, and event-driven browser smoke test.
-- `platform/` — shared web and native host bindings (WebGL2/WebAudio host script, SDL3/OpenGL/audio wrappers).
+- `platform/` — shared web and native host bindings (WebGL2/WebAudio host script, SDL3/OpenGL/audio wrappers), plus the `android/` EGL/GLES3 NativeActivity host.
+- Android: `zig build android-engine` builds the arm64 static engine library;
+  `tools/build_android.sh` links the NDK NativeActivity host and packages a signed debug APK
+  (`zig-out/android/loomis-android-debug.apk`). `.github/workflows/android.yml` builds and
+  uploads the APK + `libloomis_android.so` artifacts with the Android NDK.
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.
 - `spikes/luau/` — Phase 0 Luau direct-binding coroutine probe, natively and in wasm/browser.

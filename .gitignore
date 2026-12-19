@@ -14,3 +14,6 @@ spikes/luau/build_wasm/
 # Cooked project outputs
 .loomis/
 apps/sandbox/project/.loomis/
+
+# Android local APK staging
+android-out/
