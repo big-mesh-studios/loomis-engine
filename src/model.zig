@@ -1680,3 +1680,59 @@ test "expansion cache reuses generation, invalidates on inputs, and always equal
     defer cold_combined.deinit();
     try testing.expect(resolvedScenesEqual(&combined, &cold_combined));
 }
+
+const mixed_specs = [_]ParamSpec{
+    .{ .name = "base_tile", .kind = .int, .default = .{ .int = 1 } },
+    .{ .name = "base_distance", .kind = .float, .default = .{ .float = -1.0 } },
+};
+
+fn mixedGenerator(allocator: Allocator, params: Params) anyerror!GeneratedNode {
+    const tile_base: u32 = @intCast(params.int("base_tile"));
+    const tile = edits_mod.applyTileEdits(tile_base, params.domainEdits("tiles"), 2, 3);
+    const voxel = edits_mod.applyVoxelEdits(.{ .solid = false, .material = 0 }, params.domainEdits("voxels"), 1, 2, 3);
+    const sdf = edits_mod.applySdfEdits(@floatCast(params.float("base_distance")), params.domainEdits("shapes"), .{ 0.5, 0, 0 });
+    const fields = try allocator.dupe(FieldValue, &.{
+        .{ .name = "tile", .value = .{ .u64 = tile } },
+        .{ .name = "voxel_solid", .value = .{ .boolean = voxel.solid } },
+        .{ .name = "voxel_material", .value = .{ .u64 = voxel.material } },
+        .{ .name = "sdf", .value = .{ .f32 = sdf } },
+    });
+    const components = try allocator.dupe(GeneratedComponent, &.{
+        .{ .name = "test.Mixed", .fields = fields },
+    });
+    const child = GeneratedNode{ .key = "sample", .components = components };
+    const children = try allocator.dupe(GeneratedNode, &.{child});
+    return .{ .key = "", .children = children };
+}
+const mixed_definition = Definition{ .name = "mixed", .specs = &mixed_specs, .generate = mixedGenerator };
+const mixed_definitions = [_]Definition{mixed_definition};
+
+test "tile, voxel, and SDF layer edits reach generators and survive base parameter changes" {
+    const mixed_id = Id.fromWords(111, 222);
+    var document = Document.init(testing.allocator);
+    defer document.deinit();
+    try document.addInstance(mixed_id, &mixed_definition, &.{});
+    try document.addDomainEdit(mixed_id, "tiles", .{ .tile_paint = .{ .x = 2, .y = 3, .tile = 8 } });
+    try document.addDomainEdit(mixed_id, "voxels", .{ .voxel_change = .{ .x = 1, .y = 2, .z = 3, .solid = true, .material = 6 } });
+    try document.addDomainEdit(mixed_id, "shapes", .{ .sdf_edit = .{
+        .operation = .subtract,
+        .primitive = .{ .sphere = .{ .center = .{ 0.5, 0, 0 }, .radius = 0.25 } },
+    } });
+
+    var first = try expand(testing.allocator, &document, &mixed_definitions);
+    defer first.deinit();
+    try testing.expectEqual(@as(u64, 8), componentField(&first, mixed_id, "sample", "test.Mixed", "tile").?.u64);
+    try testing.expect(componentField(&first, mixed_id, "sample", "test.Mixed", "voxel_solid").?.boolean);
+    try testing.expectEqual(@as(u64, 6), componentField(&first, mixed_id, "sample", "test.Mixed", "voxel_material").?.u64);
+    try testing.expectEqual(@as(f32, 0.25), componentField(&first, mixed_id, "sample", "test.Mixed", "sdf").?.f32);
+
+    try document.setParam(mixed_id, &mixed_definition, "base_tile", .{ .int = 4 });
+    try document.setParam(mixed_id, &mixed_definition, "base_distance", .{ .float = -2.0 });
+    var second = try expand(testing.allocator, &document, &mixed_definitions);
+    defer second.deinit();
+    // The painted tile still overrides the new base; voxel edits still apply; the SDF
+    // subtraction of the sphere still cuts the point despite the new base distance.
+    try testing.expectEqual(@as(u64, 8), componentField(&second, mixed_id, "sample", "test.Mixed", "tile").?.u64);
+    try testing.expect(componentField(&second, mixed_id, "sample", "test.Mixed", "voxel_solid").?.boolean);
+    try testing.expectEqual(@as(f32, 0.25), componentField(&second, mixed_id, "sample", "test.Mixed", "sdf").?.f32);
+}

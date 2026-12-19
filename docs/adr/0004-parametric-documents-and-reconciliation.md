@@ -30,14 +30,16 @@ editor tree and parameters are durable project data.
 
 ## Current slice and next additions
 
-Implemented: scalar parameters, generated trees, absolute overrides, removal, orphan
-diagnostics, deterministic resolved node IDs, ECS reconciliation, and tests for override
-survival and unchanged-value writes.
+Implemented: scalar parameters, generated trees, absolute and reflected component-field
+overrides, removal, orphan diagnostics, nested instances, children added to instances,
+deterministic resolved node IDs, change-aware ECS reconciliation, undo/redo, sparse domain edit
+layers (height, tile, voxel, SDF), incremental generated-tree caching, and deterministic
+document encoding/decoding. Automated tests exercise all of these, including cold-equivalence
+checks for cached expansion.
 
-Still to add: nested model instances, children added to instances, partial component/field
-overrides through reflection, incremental generation caching, domain edit layers for
-terrain/voxels/SDFs, and persistence/undo for documents. The path-based identity and
-reconciliation contracts remain unchanged by those additions.
+Still separate: a standalone demonstration application and actual chunk generation/meshing
+from domain edits. Those consume this contract in later rendering/world-geometry work; the
+document, identity, and reconciliation contracts do not need to change for them.
 
 ## Consequences
 

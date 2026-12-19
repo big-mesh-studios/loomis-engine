@@ -44,9 +44,11 @@ On this machine the pinned toolchain was installed outside the repository at
 - `src/ecs/schedule.zig` — deterministic, explicitly ordered system execution.
 - `src/ecs/events.zig` — double-buffered typed event channels.
 - `src/ecs/snapshot.zig` — deterministic binary snapshots of slots, components, hierarchy, and tick.
-- `src/model.zig` — parametric documents, stable paths, override replay, nested instances, and added children.
-- `src/scene.zig` — reconciliation of resolved nodes into ECS entities with change-aware writes.
-- `src/history.zig` — undo/redo over semantic parameter and override edits.
+- `src/model.zig` — parametric documents, stable paths, override replay, nested instances, added children, and cached expansion.
+- `src/edits.zig` — sparse height, tile, voxel, and SDF edits applied in generator input domains.
+- `src/model_io.zig` — deterministic document save/load bytes.
+- `src/scene.zig` — reconciliation of resolved nodes and reflected components into ECS with change-aware writes.
+- `src/history.zig` — undo/redo over semantic parameter, override, and field edits.
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.
 - `spikes/luau/` — Phase 0 Luau direct-binding coroutine probe, natively and in wasm/browser.

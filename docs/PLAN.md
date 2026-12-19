@@ -307,12 +307,15 @@ Model definitions, instances, stable addresses, parameter evaluation, override r
 orphan diagnostics, added children, bake, incremental output-to-ECS reconciliation, and
 the sparse-edit contract. Build a diagnostic harness rather than the full editor.
 
-Progress: `src/model.zig`, `src/scene.zig`, and `src/history.zig` now cover typed scalar
-parameters, generated trees, semantic paths, absolute overrides, removal, orphan diagnostics,
-nested model instances, authored added children, resolved node IDs, change-aware ECS
-reconciliation, and undo/redo of parameter and override edits. Still open: partial
-component/field overrides through ECS reflection, incremental caching, domain edit layers,
-document persistence, and the shed/landscape demonstration harness.
+Progress: the core Phase 2 contract is implemented and tested. `src/model.zig`,
+`src/scene.zig`, `src/history.zig`, `src/edits.zig`, and `src/model_io.zig` cover typed scalar
+parameters, generated trees, semantic paths, absolute and reflected component-field overrides,
+removal, nested model instances, authored added children, orphan diagnostics, resolved node
+IDs, change-aware ECS reconciliation, incremental expansion caching with cold-equivalence
+tests, sparse height/tile/voxel/SDF generator-input edit layers, undo/redo, and deterministic
+document persistence. A user-facing shed/landscape demonstration app and actual chunk meshing
+are deliberately left to the renderer/world-geometry phases; the gate is currently exercised
+by automated tests rather than a standalone application.
 
 **Gate:** changing shed width or roof pitch preserves a customized door and nested instance;
 a terrain noise change preserves a carved tunnel and flattened pad; nested instances,
@@ -357,6 +360,15 @@ and no continuous render loop while the editor is idle, to keep CPU/GPU activity
 use low. Immediate-mode UI is acceptable—and often a good fit—for running games. This affects
 the toolkit evaluation in Phase 0: an immediate-only toolkit needs a retained wrapper or
 should be replaced for the editor chrome, while game UI can use an immediate path.
+
+Existing small platform-independent UI libraries are welcome where they reduce work behind a
+Loomis UI facade. Evaluate retained-mode options such as RmlUi, LVGL, or CEGUI/Crazy Eddie's
+GUI, smaller layout/text
+libraries, and immediate-mode options such as Dear ImGui/dvui for game and debug UI. Do not
+rewrite generic widgets, layout, text editing, or docking from scratch unless the available
+libraries fail the retained/input/renderer integration requirements. The editor's retained
+state, command model, undo integration, and redraw scheduling stay Loomis-owned so the UI
+library remains replaceable.
 
 **Gate:** a user can build, customize, save, and run the shed and tile scenes without
 editing files by hand.
