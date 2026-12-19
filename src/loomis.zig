@@ -34,6 +34,8 @@ pub const render = struct {
     pub const math = @import("render/math.zig");
     pub const types = @import("render/types.zig");
     pub const mesh = @import("render/mesh.zig");
+    pub const font = @import("render/font.zig");
+    pub const ui = @import("render/ui.zig");
     pub const rhi = @import("render/rhi.zig");
     pub const components = @import("render/components.zig");
     pub const scene_renderer = @import("render/scene_renderer.zig");
@@ -61,4 +63,6 @@ test {
     _ = @import("render/rhi.zig");
     _ = @import("render/components.zig");
     _ = @import("render/scene_renderer.zig");
+    _ = @import("render/font.zig");
+    _ = @import("render/ui.zig");
 }

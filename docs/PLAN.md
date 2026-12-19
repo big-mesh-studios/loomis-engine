@@ -339,8 +339,9 @@ path with depth testing, general indexed mesh upload/draw (`MeshData`, built-in 
 pyramid), material tint/texture, directional lighting with ambient fill, a deterministic mesh/
 texture asset-pack format, and ECS animation systems. It runs in WebGL2 (headless Chromium) and
 natively through SDL3 + OpenGL 3.3. Source OBJ/PPM importers and a native `loomis-assetc`
-pack-file cooker are in place; remaining: runtime pack-file/streaming delivery, audio, culling
-and batching, text/game UI, voxel/SDF chunk renderers, and native/web host consolidation.
+pack-file cooker and a basic font/rect screen overlay are in place; remaining: runtime pack-file/
+streaming delivery, audio, culling and batching, richer game UI, voxel/SDF chunk renderers, and
+native/web host consolidation.
 
 **Gate:** a small tile game and walkable 3D scene run on desktop and in the browser, with 2D
 and 3D cameras coexisting and selectable.

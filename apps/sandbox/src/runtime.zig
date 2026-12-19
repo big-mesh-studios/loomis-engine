@@ -79,6 +79,8 @@ pub const Runtime = struct {
     camera2d: Entity = Entity.null_entity,
     camera3d: Entity = Entity.null_entity,
     tile_atlas: TextureHandle = .{},
+    font_texture: TextureHandle = .{},
+    ui: render.ui.UiRenderer = undefined,
     initialized: bool = false,
     map_tiles: [map_width * map_height]u32 = undefined,
 
@@ -117,6 +119,9 @@ pub const Runtime = struct {
 
         const atlas_asset = loaded_pack.findTexture("sandbox/tiles").?;
         self.tile_atlas = try self.renderer.createTextureRgba(atlas_asset.width, atlas_asset.height, atlas_asset.rgba);
+        const font_asset = loaded_pack.findTexture("ui/font").?;
+        self.font_texture = try self.renderer.createTextureRgba(font_asset.width, font_asset.height, font_asset.rgba);
+        self.ui = render.ui.UiRenderer.init(allocator, &self.renderer, self.font_texture);
         const cube_asset = loaded_pack.findMesh("builtin/cube").?;
         const plane_asset = loaded_pack.findMesh("builtin/plane").?;
         const pyramid_asset = loaded_pack.findMesh("builtin/pyramid").?;
@@ -277,6 +282,13 @@ pub const Runtime = struct {
         self.schedule.run() catch return;
         const view = self.world.resource(ViewState) orelse return;
         self.scene_renderer.renderCamera(&self.world, view.active_camera, view.width, view.height) catch return;
+        const title = if (view.active_camera.eql(self.camera2d))
+            "LOOMIS SANDBOX / 2D TILEMAP"
+        else
+            "LOOMIS SANDBOX / 3D MESHES";
+        self.ui.drawRect(view.width, view.height, 16, 14, 560, 84, .{ .r = 0.015, .g = 0.025, .b = 0.045, .a = 0.62 });
+        self.ui.drawText(view.width, view.height, 28, 24, 2.0, title, .{ .r = 0.93, .g = 0.96, .b = 1.0, .a = 1.0 });
+        self.ui.drawText(view.width, view.height, 28, 52, 2.0, "1: 2D  2: 3D  SPACE: TOGGLE  ESC: QUIT", .{ .r = 0.60, .g = 0.72, .b = 0.86, .a = 1.0 });
     }
 
     fn selectCamera(self: *Runtime, camera: Entity) void {
@@ -309,6 +321,7 @@ fn addSandboxAssets(pack: *loomis.assets.AssetPack) !void {
         }
     }
     try pack.addTexture("sandbox/tiles", atlas_tile * 4, atlas_tile, &pixels);
+    try pack.addTexture("ui/font", render.font.atlas_width, render.font.atlas_height, &render.font.atlas_pixels);
     try pack.addMesh("builtin/cube", render.mesh.cube());
     try pack.addMesh("builtin/plane", render.mesh.plane());
     try pack.addMesh("builtin/pyramid", render.mesh.pyramid());

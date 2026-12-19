@@ -54,7 +54,7 @@ On this machine the pinned toolchain was installed outside the repository at
 - `src/model_io.zig` — deterministic document save/load bytes.
 - `src/scene.zig` — reconciliation of resolved nodes and reflected components into ECS with change-aware writes.
 - `src/history.zig` — undo/redo over semantic parameter, override, and field edits.
-- `src/render/` — math (column-major matrices, quaternions), RHI, mesh data, render components, and ECS scene renderer.
+- `src/render/` — math (column-major matrices, quaternions), RHI, mesh data, font atlas, overlay UI, render components, and ECS scene renderer.
 - `src/assets/` — runtime asset packs, Wavefront OBJ mesh import, and binary PPM texture import.
 - `tools/assetc.zig` — native source-asset cooker (`texture:name=file.ppm`, `mesh:name=file.obj`).
 - `apps/sandbox/` — Phase 3 running world with 2D/3D camera switching on web and native.
