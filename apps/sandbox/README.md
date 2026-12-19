@@ -20,12 +20,15 @@ A single ECS world rendered through the Loomis renderer on both WebGL2 and SDL3 
 - `assets/blip.ogg` is decoded at cook time into PCM in the pack. Camera switches play the
   sound through SDL3 audio natively or WebAudio in the browser; missing native audio devices
   leave the app running silently.
-- Native builds load `scripts/player.luau` into a persistent Luau VM. The script drives player
-  movement and 3D camera orbit through direct typed `loomis.*` callbacks; the HUD title shows
-  `/ LUAU` when the script context is active. Saving changes to the script file reloads it within
-  half a second on native while preserving the previous context if compilation fails. Browser
-  builds use a temporary no-op Luau stub and fall back to the built-in player/camera systems until
-  wasm VM integration lands.
+- Project scripts are cooked into the runtime pack by name. The sandbox loads `player.luau` and
+  `bobber.luau` into separate Luau contexts and attaches them through `ScriptComponent`:
+  the player entity runs the player/camera script, while the ground and 3D objects run the bobber
+  script to demonstrate multiple script instances. Script modules may define
+  `on_start(entity)`, `update(entity, dt)`, and `on_destroy(entity)`. The HUD shows `/ LUAU` when
+  script contexts are active.
+- Native hot reload polls `scripts/player.luau` and replaces the named `player` context only when
+  the new source compiles. Browser builds without the optional Luau VM module still fall back to
+  built-in player/camera systems.
 - The direct Luau API now includes `loomis.find(name)`, `get/set_position2d`, `get/set_position3d`,
   and `play_sound(0, volume, loop)` over named entities (`player`, `camera_2d`, `camera_3d`,
   `gem_0..2`, `ground`, `object_0..3`), generic reflected scalar fields via

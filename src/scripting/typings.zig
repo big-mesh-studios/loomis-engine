@@ -32,7 +32,9 @@ pub fn generate(allocator: Allocator) ![]u8 {
         \\---| 0 # blip
         \\
         \\---@class LoomisScriptModule
-        \\---@field update fun(dt: number): ()
+        \\---@field on_start? fun(entity: LoomisEntity)
+        \\---@field update? fun(entity: LoomisEntity, dt: number)
+        \\---@field on_destroy? fun(entity: LoomisEntity)
         \\
         \\---@class LoomisApi
         \\loomis = {}

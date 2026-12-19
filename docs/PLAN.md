@@ -440,9 +440,13 @@ context exists. `loomis-luau-types` generates LuaLS/Luau-LSP definitions into a 
 `.loomis/generated/loomis.d.luau`, and native save-driven hot reload replaces the VM context only
 when the new script compiles. Browser builds load a separately compiled Emscripten Luau VM
 (`luau_web.mjs`); JS closure imports call Zig engine exports directly, so the same project script
-drives player/camera behavior in WebGL2 without JSON. Still open: broader ECS/component/audio/
-project-node APIs, coroutine scheduler, guard instrumentation, browser file-watch hot reload, and
-script-component-to-file mapping.
+drives player/camera behavior in WebGL2 without JSON. Project scripts are cooked into asset packs
+by name, loaded into separate contexts, and attached to entities with `ScriptComponent`.
+Lifecycle callbacks `on_start(entity)`, `update(entity, dt)`, and `on_destroy(entity)` are wired;
+multiple script instances (`player` and `bobber` in the sandbox) run in one frame with their
+mutations still going through the shared deferred command buffer. Still open: composite/vector
+field accessors, script-specific events/timers/coroutines, guard instrumentation, browser
+file-watch hot reload, and richer script-component state per entity.
 
 Scripting API direction: the general Luau ECS API is the foundation; sandbox-oriented helpers
 such as `move_player`/`orbit_camera` are thin conveniences over it. Named entity lookup, transform

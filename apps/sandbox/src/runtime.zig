@@ -83,6 +83,16 @@ const ScriptCommand = union(enum) {
     set_position3d: struct { entity: u64, x: f32, y: f32, z: f32 },
 };
 
+pub const ScriptComponent = struct {
+    script_id: u32 = 0,
+};
+
+const script_slot_limit = 8;
+const ScriptSlot = struct {
+    name: [32]u8 = @splat(0),
+    context: *luau.Context,
+};
+
 pub const GameState = struct {
     score: u32 = 0,
     remaining: u32 = 0,
@@ -244,14 +254,15 @@ pub const Runtime = struct {
     tile_atlas: TextureHandle = .{},
     font_texture: TextureHandle = .{},
     blip_sound: u32 = 0,
-    script: ?*luau.Context = null,
+    scripts: [script_slot_limit]ScriptSlot = undefined,
+    script_count: usize = 0,
     script_commands: [256]ScriptCommand = undefined,
     script_command_count: usize = 0,
     ui: render.ui.UiRenderer = undefined,
     initialized: bool = false,
     map_tiles: [map_width * map_height]u32 = undefined,
 
-    pub fn init(self: *Runtime, width: i32, height: i32, pack_bytes: []const u8, script_source: []const u8) !void {
+    pub fn init(self: *Runtime, width: i32, height: i32, pack_bytes: []const u8) !void {
         const allocator = std.heap.page_allocator;
         self.* = .{
             .world = World.init(allocator),
@@ -272,6 +283,7 @@ pub const Runtime = struct {
         _ = try self.world.registerComponent(OrbitController, "sandbox.OrbitController");
         _ = try self.world.registerComponent(Collectible, "sandbox.Collectible");
         _ = try self.world.registerComponent(ScriptId, "sandbox.ScriptId");
+        _ = try self.world.registerComponent(ScriptComponent, "sandbox.ScriptComponent");
         _ = try self.world.registerResource(TimeState, "sandbox.Time");
         _ = try self.world.registerResource(ViewState, "sandbox.View");
         _ = try self.world.registerResource(InputState, "sandbox.Input");
@@ -284,6 +296,18 @@ pub const Runtime = struct {
         // Decode the cooked project pack supplied by the host, then upload its assets.
         var loaded_pack = try loomis.assets.AssetPack.decode(allocator, pack_bytes);
         defer loaded_pack.deinit();
+
+        for (loaded_pack.scripts.items) |script_asset| {
+            if (self.script_count >= self.scripts.len) break;
+            const host = scriptHost(self);
+            var error_buffer: [512]u8 = @splat(0);
+            const context = luau.create(&host, script_asset.source, &error_buffer) orelse continue;
+            var slot = ScriptSlot{ .context = context };
+            const name_length = @min(script_asset.name.len, slot.name.len);
+            @memcpy(slot.name[0..name_length], script_asset.name[0..name_length]);
+            self.scripts[self.script_count] = slot;
+            self.script_count += 1;
+        }
 
         const atlas_asset = loaded_pack.findTexture("tiles").?;
         self.tile_atlas = try self.renderer.createTextureRgba(atlas_asset.width, atlas_asset.height, atlas_asset.rgba);
@@ -377,6 +401,7 @@ pub const Runtime = struct {
         });
         try self.world.set(player, Player2D{});
         try self.world.set(player, makeScriptId("player"));
+        self.attachScript(player, "player");
         try self.spawnCollectible("gem_0", 5.5, 2.5);
         try self.spawnCollectible("gem_1", 8.5, 6.5);
         try self.spawnCollectible("gem_2", 11.5, 3.5);
@@ -414,6 +439,7 @@ pub const Runtime = struct {
         // Rotating 3D cubes, including one stacked above the centre.
         const ground = try self.world.spawn();
         try self.world.set(ground, makeScriptId("ground"));
+        self.attachScript(ground, "bobber");
         try self.world.set(ground, comp.Transform3D{ .position = .{ 0, 0, 0 } });
         try self.world.set(ground, comp.MeshInstance3D{
             .mesh = plane_mesh,
@@ -439,6 +465,7 @@ pub const Runtime = struct {
             const entity = try self.world.spawn();
             const object_name = try std.fmt.allocPrint(allocator, "object_{d}", .{index});
             try self.world.set(entity, makeScriptId(object_name));
+            self.attachScript(entity, "bobber");
             try self.world.set(entity, comp.Transform3D{
                 .position = cube_positions[index],
             });
@@ -457,23 +484,17 @@ pub const Runtime = struct {
             });
         }
 
-        // Native builds run project scripts through Luau. When no script context is available
-        // (the browser stub before wasm VM integration), built-in systems keep the sandbox
-        // playable with identical controls.
-        if (script_source.len != 0) {
-            const host = scriptHost(self);
-            var error_buffer: [512]u8 = @splat(0);
-            self.script = luau.create(&host, script_source, &error_buffer);
-        }
-
+        // Scripts with no available Luau VM (browser fallback stub) use built-in systems.
         self.schedule = ecs.Schedule.init(allocator, &self.world);
         try self.schedule.add("animate_2d", systemAnimate2D, .{});
         try self.schedule.add("spin_3d", systemSpin3D, .{});
         try self.schedule.add("collect", systemCollect, .{});
-        if (self.script == null) {
+        if (self.script_count == 0) {
             try self.schedule.add("player_2d", systemPlayer2D, .{});
             try self.schedule.add("orbit_3d", systemOrbit3D, .{});
         }
+        self.startScripts();
+        self.applyScriptCommands();
         self.initialized = true;
     }
 
@@ -739,6 +760,7 @@ pub const Runtime = struct {
                 .despawn => |bits| {
                     const entity = Entity.fromBits(bits);
                     if (self.world.isAlive(entity)) {
+                        if (self.contextForEntity(entity)) |context| _ = luau.destroyEntity(context, entity.toBits());
                         self.world.despawn(entity) catch {};
                     } else if (self.world.isReserved(entity)) {
                         self.world.cancelReserved(entity) catch {};
@@ -891,14 +913,47 @@ pub const Runtime = struct {
         }
     }
 
-    /// Load a new script source, replacing the active context only if compilation succeeds.
-    pub fn reloadScript(self: *Runtime, source: []const u8) bool {
+    fn scriptSlotIndex(self: *Runtime, name: []const u8) ?usize {
+        for (self.scripts[0..self.script_count], 0..) |slot, index| {
+            if (std.mem.eql(u8, std.mem.sliceTo(&slot.name, 0), name)) return index;
+        }
+        return null;
+    }
+
+    fn attachScript(self: *Runtime, entity: Entity, name: []const u8) void {
+        const index = self.scriptSlotIndex(name) orelse return;
+        self.world.set(entity, ScriptComponent{ .script_id = @intCast(index + 1) }) catch {};
+    }
+
+    fn contextForEntity(self: *Runtime, entity: Entity) ?*luau.Context {
+        const component = self.world.get(entity, ScriptComponent) orelse return null;
+        if (component.script_id == 0 or component.script_id > self.script_count) return null;
+        return self.scripts[component.script_id - 1].context;
+    }
+
+    fn startScripts(self: *Runtime) void {
+        var query = self.world.query(.{ScriptComponent}, .{}) catch return;
+        while (query.next()) |item| {
+            if (self.contextForEntity(item.entity)) |context| _ = luau.start(context, item.entity.toBits());
+        }
+    }
+
+    fn updateScripts(self: *Runtime, dt: f32) void {
+        var query = self.world.query(.{ScriptComponent}, .{}) catch return;
+        while (query.next()) |item| {
+            if (self.contextForEntity(item.entity)) |context| _ = luau.update(context, item.entity.toBits(), dt);
+        }
+    }
+
+    /// Replace a named script's context only when the new source compiles.
+    pub fn reloadScript(self: *Runtime, name: []const u8, source: []const u8) bool {
         if (source.len == 0) return false;
+        const index = self.scriptSlotIndex(name) orelse return false;
         const host = scriptHost(self);
         var error_buffer: [512]u8 = @splat(0);
         const new_context = luau.create(&host, source, &error_buffer) orelse return false;
-        if (self.script) |old_context| luau.destroy(old_context);
-        self.script = new_context;
+        luau.destroy(self.scripts[index].context);
+        self.scripts[index].context = new_context;
         return true;
     }
 
@@ -915,7 +970,7 @@ pub const Runtime = struct {
             time.elapsed_seconds += dt;
         }
         self.schedule.run() catch return;
-        if (self.script) |context| _ = luau.update(context, dt);
+        self.updateScripts(dt);
         self.applyScriptCommands();
         const view = self.world.resource(ViewState) orelse return;
         self.scene_renderer.renderCamera(&self.world, view.active_camera, view.width, view.height) catch return;
@@ -925,7 +980,7 @@ pub const Runtime = struct {
         else
             "LOOMIS SANDBOX / 3D WALKABLE VIEW";
         var title_buffer: [80]u8 = undefined;
-        const title = if (self.script != null)
+        const title = if (self.script_count > 0)
             std.fmt.bufPrint(&title_buffer, "{s} / LUAU", .{base_title}) catch base_title
         else
             base_title;

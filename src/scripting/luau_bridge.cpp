@@ -40,6 +40,8 @@ typedef struct LoomisLuauContext {
     lua_State* state;
     LoomisScriptHost host;
     int update_ref;
+    int start_ref;
+    int destroy_ref;
 } LoomisLuauContext;
 
 static LoomisLuauContext* context_from_upvalue(lua_State* state) {
@@ -261,6 +263,8 @@ void* loomis_luau_context_create(const LoomisScriptHost* host, const char* sourc
     context->state = nullptr;
     context->host = *host;
     context->update_ref = LUA_NOREF;
+    context->start_ref = LUA_NOREF;
+    context->destroy_ref = LUA_NOREF;
 
     context->state = luaL_newstate();
     if (!context->state) {
@@ -323,27 +327,72 @@ void* loomis_luau_context_create(const LoomisScriptHost* host, const char* sourc
         delete context;
         return nullptr;
     }
-    lua_getfield(state, -1, "update");
-    if (!lua_isfunction(state, -1)) {
-        set_error(error, error_capacity, "script table must define update(dt)");
+    const char* lifecycle_names[3] = { "update", "on_start", "on_destroy" };
+    int* lifecycle_refs[3] = { &context->update_ref, &context->start_ref, &context->destroy_ref };
+    const int table_index = lua_gettop(state);
+    bool has_lifecycle = false;
+    for (int i = 0; i < 3; ++i) {
+        lua_getfield(state, table_index, lifecycle_names[i]);
+        if (lua_isfunction(state, -1)) {
+            *lifecycle_refs[i] = lua_ref(state, -1);
+            has_lifecycle = true;
+        }
+        // lua_ref does not pop the value; always remove the pushed field.
+        lua_pop(state, 1);
+    }
+    if (!has_lifecycle) {
+        set_error(error, error_capacity, "script table must define update, on_start, or on_destroy");
         lua_close(state);
         delete context;
         return nullptr;
     }
-    context->update_ref = lua_ref(state, -1);
     return context;
 }
 
-int loomis_luau_context_update(void* opaque_context, double dt) {
+int loomis_luau_context_update(void* opaque_context, double entity, double dt) {
     LoomisLuauContext* context = static_cast<LoomisLuauContext*>(opaque_context);
     if (!context || !context->state) return 1;
+    if (context->update_ref == LUA_NOREF) return 0;
     lua_State* state = context->state;
     lua_getref(state, context->update_ref);
+    lua_pushnumber(state, entity);
     lua_pushnumber(state, dt);
-    if (lua_pcall(state, 1, 0, 0) != LUA_OK) {
+    if (lua_pcall(state, 2, 0, 0) != LUA_OK) {
         if (context->host.log_message) {
             const char* message = lua_tostring(state, -1);
             context->host.log_message(context->host.userdata, message ? message : "Luau update failed");
+        }
+        return 1;
+    }
+    return 0;
+}
+
+int loomis_luau_context_start(void* opaque_context, double entity) {
+    LoomisLuauContext* context = static_cast<LoomisLuauContext*>(opaque_context);
+    if (!context || !context->state || context->start_ref == LUA_NOREF) return 0;
+    lua_State* state = context->state;
+    lua_getref(state, context->start_ref);
+    lua_pushnumber(state, entity);
+    if (lua_pcall(state, 1, 0, 0) != LUA_OK) {
+        if (context->host.log_message) {
+            const char* message = lua_tostring(state, -1);
+            context->host.log_message(context->host.userdata, message ? message : "Luau on_start failed");
+        }
+        return 1;
+    }
+    return 0;
+}
+
+int loomis_luau_context_destroy_entity(void* opaque_context, double entity) {
+    LoomisLuauContext* context = static_cast<LoomisLuauContext*>(opaque_context);
+    if (!context || !context->state || context->destroy_ref == LUA_NOREF) return 0;
+    lua_State* state = context->state;
+    lua_getref(state, context->destroy_ref);
+    lua_pushnumber(state, entity);
+    if (lua_pcall(state, 1, 0, 0) != LUA_OK) {
+        if (context->host.log_message) {
+            const char* message = lua_tostring(state, -1);
+            context->host.log_message(context->host.userdata, message ? message : "Luau on_destroy failed");
         }
         return 1;
     }

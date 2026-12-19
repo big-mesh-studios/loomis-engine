@@ -92,6 +92,11 @@ fn cookProject(init: std.process.Init, arena: std.mem.Allocator, pack: *loomis.a
         const source = try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(max_source_bytes));
         try addSoundSource(pack, asset.name, source);
     }
+    for (project.scripts.items) |script| {
+        const path = try std.fs.path.join(arena, &.{ project_dir, script.path });
+        const source = try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(max_source_bytes));
+        try pack.addScript(script.name, source);
+    }
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -147,11 +152,12 @@ pub fn main(init: std.process.Init) !void {
         .sub_path = output_path,
         .data = bytes,
     });
-    std.debug.print("assetc: wrote {s} ({d} bytes, {d} textures, {d} meshes, {d} sounds)\n", .{
+    std.debug.print("assetc: wrote {s} ({d} bytes, {d} textures, {d} meshes, {d} sounds, {d} scripts)\n", .{
         output_path,
         bytes.len,
         pack.textures.items.len,
         pack.meshes.items.len,
         pack.audios.items.len,
+        pack.scripts.items.len,
     });
 }

@@ -86,7 +86,7 @@ pub fn main(init: std.process.Init) !void {
     );
 
     var runtime: runtime_mod.Runtime = undefined;
-    try runtime.init(pixel_width, pixel_height, pack_bytes, script_source);
+    try runtime.init(pixel_width, pixel_height, pack_bytes);
     const script_allocator = std.heap.page_allocator;
     var current_script = try script_allocator.dupe(u8, script_source);
     defer script_allocator.free(current_script);
@@ -133,7 +133,7 @@ pub fn main(init: std.process.Init) !void {
         if (now - last_script_check >= 500) {
             last_script_check = now;
             if (std.Io.Dir.cwd().readFileAlloc(init.io, script_path, script_allocator, .limited(1024 * 1024))) |new_script| {
-                if (!std.mem.eql(u8, new_script, current_script) and runtime.reloadScript(new_script)) {
+                if (!std.mem.eql(u8, new_script, current_script) and runtime.reloadScript("player", new_script)) {
                     script_allocator.free(current_script);
                     current_script = new_script;
                 } else {

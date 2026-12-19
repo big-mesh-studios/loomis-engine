@@ -13,7 +13,7 @@ const ArrayList = std.ArrayList;
 const Vertex = types.Vertex;
 
 pub const magic = "LMPACK01";
-pub const format_version: u32 = 2;
+pub const format_version: u32 = 3;
 
 pub const TextureAsset = struct {
     name: []const u8,
@@ -27,6 +27,11 @@ pub const MeshAsset = struct {
     name: []const u8,
     vertices: []const Vertex,
     indices: []const u32,
+};
+
+pub const ScriptAsset = struct {
+    name: []const u8,
+    source: []const u8,
 };
 
 pub const AudioAsset = struct {
@@ -124,6 +129,7 @@ pub const AssetPack = struct {
     textures: ArrayList(TextureAsset) = .empty,
     meshes: ArrayList(MeshAsset) = .empty,
     audios: ArrayList(AudioAsset) = .empty,
+    scripts: ArrayList(ScriptAsset) = .empty,
 
     pub fn init(backing_allocator: Allocator) AssetPack {
         return .{ .arena = std.heap.ArenaAllocator.init(backing_allocator) };
@@ -192,6 +198,25 @@ pub const AssetPack = struct {
         return null;
     }
 
+    pub fn addScript(self: *AssetPack, name: []const u8, source: []const u8) !void {
+        if (name.len == 0) return error.InvalidScriptData;
+        const allocator = self.arena.allocator();
+        for (self.scripts.items) |existing| {
+            if (std.mem.eql(u8, existing.name, name)) return error.DuplicateScriptName;
+        }
+        try self.scripts.append(allocator, .{
+            .name = try allocator.dupe(u8, name),
+            .source = try allocator.dupe(u8, source),
+        });
+    }
+
+    pub fn findScript(self: *const AssetPack, name: []const u8) ?*const ScriptAsset {
+        for (self.scripts.items) |*script| {
+            if (std.mem.eql(u8, script.name, name)) return script;
+        }
+        return null;
+    }
+
     pub fn encode(self: *const AssetPack, allocator: Allocator) ![]u8 {
         var writer: Writer = .{ .allocator = allocator };
         errdefer writer.deinit();
@@ -228,6 +253,12 @@ pub const AssetPack = struct {
                 std.mem.writeInt(u16, &buffer, @bitCast(sample), .little);
                 try writer.raw(&buffer);
             }
+        }
+
+        try writer.writeU32(@intCast(self.scripts.items.len));
+        for (self.scripts.items) |script| {
+            try writer.writeString(script.name);
+            try writer.writeString(script.source);
         }
 
         return writer.finish();
@@ -302,6 +333,17 @@ pub const AssetPack = struct {
             });
         }
 
+        const script_count = try reader.readU32();
+        if (script_count > bytes.len) return error.CorruptAssetPack;
+        for (0..script_count) |_| {
+            const name = try reader.readString();
+            const source = try reader.readString();
+            try pack.scripts.append(allocator, .{
+                .name = try allocator.dupe(u8, name),
+                .source = try allocator.dupe(u8, source),
+            });
+        }
+
         if (reader.cursor != reader.bytes.len) return error.CorruptAssetPack;
         return pack;
     }
@@ -318,6 +360,7 @@ test "asset pack round trips meshes and textures byte-stably" {
     try pack.addMesh("pyramid", mesh_mod.pyramid());
     const pcm = [_]i16{ 0, 1000, -1000, 2000 };
     try pack.addAudio("blip", 44100, 2, &pcm);
+    try pack.addScript("player", "return { update = function(entity, dt) end }");
 
     const encoded = try pack.encode(testing.allocator);
     defer testing.allocator.free(encoded);
@@ -337,6 +380,7 @@ test "asset pack round trips meshes and textures byte-stably" {
     try testing.expect(decoded.findMesh("missing") == null);
     try testing.expectEqualSlices(i16, &pcm, decoded.findAudio("blip").?.pcm);
     try testing.expectEqual(@as(u32, 44100), decoded.findAudio("blip").?.sample_rate);
+    try testing.expectEqualStrings("player", decoded.findScript("player").?.name);
     try testing.expectError(error.InvalidAudioData, pack.addAudio("bad", 0, 2, &pcm));
     try testing.expectError(error.InvalidTextureData, pack.addTexture("bad", 2, 2, &rgba));
 }

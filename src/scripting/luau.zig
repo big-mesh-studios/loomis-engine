@@ -36,16 +36,26 @@ extern fn loomis_luau_context_create(
     error_buffer: [*]u8,
     error_capacity: usize,
 ) ?*Context;
-extern fn loomis_luau_context_update(context: *Context, dt: f64) c_int;
+extern fn loomis_luau_context_update(context: *Context, entity: f64, dt: f64) c_int;
+extern fn loomis_luau_context_start(context: *Context, entity: f64) c_int;
+extern fn loomis_luau_context_destroy_entity(context: *Context, entity: f64) c_int;
 extern fn loomis_luau_context_destroy(context: *Context) void;
 
 pub fn create(host: *const Host, source: []const u8, error_buffer: []u8) ?*Context {
     return loomis_luau_context_create(host, source.ptr, source.len, error_buffer.ptr, error_buffer.len);
 }
 
-/// Returns true when the script update completed successfully.
-pub fn update(context: *Context, dt: f64) bool {
-    return loomis_luau_context_update(context, dt) == 0;
+/// Returns true when the lifecycle call succeeded.
+pub fn update(context: *Context, entity: u64, dt: f64) bool {
+    return loomis_luau_context_update(context, @floatFromInt(entity), dt) == 0;
+}
+
+pub fn start(context: *Context, entity: u64) bool {
+    return loomis_luau_context_start(context, @floatFromInt(entity)) == 0;
+}
+
+pub fn destroyEntity(context: *Context, entity: u64) bool {
+    return loomis_luau_context_destroy_entity(context, @floatFromInt(entity)) == 0;
 }
 
 pub fn destroy(context: *Context) void {

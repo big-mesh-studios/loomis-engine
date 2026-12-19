@@ -147,7 +147,7 @@ pub fn build(b: *std.Build) void {
             "-sENVIRONMENT=web,node",
             "-sSINGLE_FILE=1",
             "-sALLOW_TABLE_GROWTH=1",
-            "-sEXPORTED_FUNCTIONS=[\"_loomis_luau_context_create\",\"_loomis_luau_context_update\",\"_loomis_luau_context_destroy\",\"_malloc\",\"_free\"]",
+            "-sEXPORTED_FUNCTIONS=[\"_loomis_luau_context_create\",\"_loomis_luau_context_update\",\"_loomis_luau_context_start\",\"_loomis_luau_context_destroy_entity\",\"_loomis_luau_context_destroy\",\"_malloc\",\"_free\"]",
             "-sEXPORTED_RUNTIME_METHODS=[\"addFunction\",\"HEAPU8\",\"HEAP32\",\"HEAPF64\"]",
             "-o",
         });

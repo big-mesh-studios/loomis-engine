@@ -19,7 +19,7 @@ pub const Project = struct {
     arena: std.heap.ArenaAllocator,
     name: []const u8 = "",
     scenes: ArrayList([]const u8) = .empty,
-    scripts: ArrayList([]const u8) = .empty,
+    scripts: ArrayList(SourceAsset) = .empty,
     textures: ArrayList(SourceAsset) = .empty,
     meshes: ArrayList(SourceAsset) = .empty,
     sounds: ArrayList(SourceAsset) = .empty,
@@ -56,7 +56,23 @@ pub const Project = struct {
             } else if (std.mem.eql(u8, key, "scene")) {
                 try project.scenes.append(project.arena.allocator(), try project.arena.allocator().dupe(u8, value));
             } else if (std.mem.eql(u8, key, "script")) {
-                try project.scripts.append(project.arena.allocator(), try project.arena.allocator().dupe(u8, value));
+                var name: []const u8 = undefined;
+                var script_path: []const u8 = value;
+                if (std.mem.indexOfScalar(u8, value, '=')) |inner_equals| {
+                    name = std.mem.trim(u8, value[0..inner_equals], " \t");
+                    script_path = std.mem.trim(u8, value[inner_equals + 1 ..], " \t");
+                } else {
+                    const base = std.fs.path.basename(value);
+                    name = if (std.mem.lastIndexOfScalar(u8, base, '.')) |dot| base[0..dot] else base;
+                }
+                if (name.len == 0 or script_path.len == 0) return error.InvalidAssetEntry;
+                for (project.scripts.items) |existing| {
+                    if (std.mem.eql(u8, existing.name, name)) return error.DuplicateAssetName;
+                }
+                try project.scripts.append(project.arena.allocator(), .{
+                    .name = try project.arena.allocator().dupe(u8, name),
+                    .path = try project.arena.allocator().dupe(u8, script_path),
+                });
             } else if (std.mem.eql(u8, key, "texture") or std.mem.eql(u8, key, "mesh") or std.mem.eql(u8, key, "sound")) {
                 const inner_equals = std.mem.indexOfScalar(u8, value, '=') orelse return error.InvalidAssetEntry;
                 const name = std.mem.trim(u8, value[0..inner_equals], " \t");
@@ -90,7 +106,7 @@ pub const Project = struct {
         try output.appendSlice(allocator, "loomis_project = " ++ format_version ++ "\n");
         if (self.name.len != 0) try output.print(allocator, "name = {s}\n", .{self.name});
         for (self.scenes.items) |path| try output.print(allocator, "scene = {s}\n", .{path});
-        for (self.scripts.items) |path| try output.print(allocator, "script = {s}\n", .{path});
+        for (self.scripts.items) |script| try output.print(allocator, "script = {s} = {s}\n", .{ script.name, script.path });
         for (self.textures.items) |asset| try output.print(allocator, "texture = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.meshes.items) |asset| try output.print(allocator, "mesh = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.sounds.items) |asset| try output.print(allocator, "sound = {s} = {s}\n", .{ asset.name, asset.path });
@@ -131,7 +147,8 @@ test "project manifest parses, encodes, and finds assets" {
     defer project.deinit();
     try testing.expectEqualStrings("Sandbox", project.name);
     try testing.expectEqual(@as(usize, 1), project.scenes.items.len);
-    try testing.expectEqualStrings("scripts/player.luau", project.scripts.items[0]);
+    try testing.expectEqualStrings("player", project.scripts.items[0].name);
+    try testing.expectEqualStrings("scripts/player.luau", project.scripts.items[0].path);
     try testing.expectEqualStrings("assets/font.pgm", project.findTexture("font").?.path);
     try testing.expectEqualStrings("assets/cube.obj", project.findMesh("cube").?.path);
     try testing.expectEqualStrings("assets/blip.ogg", project.findSound("blip").?.path);

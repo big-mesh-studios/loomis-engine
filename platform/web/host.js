@@ -300,7 +300,12 @@
       const sourceInLuau = luau._malloc(sourceLength);
       const errorInLuau = luau._malloc(512);
       luau.HEAPU8.set(source, sourceInLuau);
-      const context = luau._loomis_luau_context_create(luauHostPointer, sourceInLuau, sourceLength, errorInLuau, 512);
+      let context = 0;
+      try {
+        context = luau._loomis_luau_context_create(luauHostPointer, sourceInLuau, sourceLength, errorInLuau, 512);
+      } catch (error) {
+        console.warn("[loomis luau] create threw", error, error && error.stack);
+      }
       luau._free(sourceInLuau);
       if (!context) {
         let end = errorInLuau;
@@ -311,8 +316,16 @@
       return context || 0;
     },
 
-    loomis_luau_context_update(context, dt) {
-      return luau ? luau._loomis_luau_context_update(context, dt) : 0;
+    loomis_luau_context_update(context, entity, dt) {
+      return luau ? luau._loomis_luau_context_update(context, entity, dt) : 0;
+    },
+
+    loomis_luau_context_start(context, entity) {
+      return luau ? luau._loomis_luau_context_start(context, entity) : 0;
+    },
+
+    loomis_luau_context_destroy_entity(context, entity) {
+      return luau ? luau._loomis_luau_context_destroy_entity(context, entity) : 0;
     },
 
     loomis_luau_context_destroy(context) {
@@ -662,9 +675,6 @@
       const packResponse = await fetch("./sandbox.pack");
       if (!packResponse.ok) throw new Error(`pack request failed: ${packResponse.status}`);
       const packBytes = new Uint8Array(await packResponse.arrayBuffer());
-      const scriptResponse = await fetch("./player.luau");
-      if (!scriptResponse.ok) throw new Error(`script request failed: ${scriptResponse.status}`);
-      const scriptBytes = new Uint8Array(await scriptResponse.arrayBuffer());
       try {
         const luauFactory = await import("./luau_web.mjs");
         luau = await luauFactory.default();
@@ -680,20 +690,10 @@
       memory = wasm.memory;
       if (!memory) throw new Error("wasm module did not export memory");
       const packPointer = wasm.loomis_alloc(packBytes.length);
-      const scriptPointer = wasm.loomis_alloc(scriptBytes.length);
-      if (!packPointer || !scriptPointer) throw new Error("could not allocate wasm asset buffer");
+      if (!packPointer) throw new Error("could not allocate wasm asset buffer");
       new Uint8Array(memory.buffer, packPointer, packBytes.length).set(packBytes);
-      new Uint8Array(memory.buffer, scriptPointer, scriptBytes.length).set(scriptBytes);
-      wasm.loomis_init_with_pack(
-        canvas.width,
-        canvas.height,
-        packPointer,
-        packBytes.length,
-        scriptPointer,
-        scriptBytes.length,
-      );
+      wasm.loomis_init_with_pack(canvas.width, canvas.height, packPointer, packBytes.length);
       wasm.loomis_free(packPointer, packBytes.length);
-      wasm.loomis_free(scriptPointer, scriptBytes.length);
       canvas.focus();
       requestAnimationFrame(frame);
     } catch (error) {
