@@ -19,7 +19,8 @@ facade on both native and browser targets.
     the scene (pure math in `src/editor/gizmo.zig`, unit-tested);
   - drag commits as one semantic undo/redo edit (move position, rotate Euler axis, scale axis);
   - right-drag orbits the editor camera, middle-drag pans, wheel zooms, Reset View restores
-    the authored camera;
+    the authored camera; touch follows three.js OrbitControls conventions with one-finger orbit
+    and two-finger pan/zoom in 3D;
   - camera management: camera nodes are scene entities, `+ Camera` adds and activates one,
     `Use Selected` makes a selected camera node the active viewport camera.
 - **Reference tracing**: the scene's editor-only reference annotation renders the real project

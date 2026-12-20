@@ -320,6 +320,26 @@ export fn loomis_android_editor_pointer_up(x: f32, y: f32, button: i32) callconv
     runtime.pointerUp(x, y, button);
 }
 
+export fn loomis_android_editor_touch_orbit_begin(x: f32, y: f32) callconv(.c) i32 {
+    return if (initialized and runtime.beginTouchOrbit(x, y)) 1 else 0;
+}
+
+export fn loomis_android_editor_touch_orbit(x: f32, y: f32) callconv(.c) void {
+    if (initialized) runtime.updateTouchOrbit(x, y);
+}
+
+export fn loomis_android_editor_touch_orbit_end() callconv(.c) void {
+    if (initialized) runtime.endTouchOrbit();
+}
+
+export fn loomis_android_editor_touch_begin(x: f32, y: f32) callconv(.c) i32 {
+    return if (initialized and runtime.canStartTouchGesture(x, y)) 1 else 0;
+}
+
+export fn loomis_android_editor_touch_pinch(prev_mid_x: f32, prev_mid_y: f32, next_mid_x: f32, next_mid_y: f32, prev_distance: f32, next_distance: f32) callconv(.c) void {
+    if (initialized) runtime.touchPinch(prev_mid_x, prev_mid_y, next_mid_x, next_mid_y, prev_distance, next_distance);
+}
+
 export fn loomis_android_editor_touch_scroll_begin(x: f32, y: f32) callconv(.c) i32 {
     return if (initialized and runtime.beginUiTouchScroll(x, y)) 1 else 0;
 }

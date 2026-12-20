@@ -776,6 +776,7 @@ pub const Runtime = struct {
     last_pointer: [2]f32 = .{ 0, 0 },
     gizmo_drag: ?GizmoDrag = null,
     camera_drag: ?CameraDrag = null,
+    touch_camera_orbit_active: bool = false,
     active_gizmo_axis: ?gizmo.Axis = null,
     camera_eye: [3]f32 = .{ 6, 4.2, 8 },
     camera_target: [3]f32 = .{ 0, 0.8, 0 },
@@ -1410,12 +1411,30 @@ pub const Runtime = struct {
     }
 
     fn zoomCamera(self: *Runtime, dy: f32) void {
+        self.zoomCameraByScale(@exp(std.math.clamp(dy * 0.0015, -2.0, 2.0)));
+    }
+
+    fn zoomCameraByScale(self: *Runtime, scale: f32) void {
         const offset = vsub(self.camera_eye, self.camera_target);
         const distance = vlength(offset);
         if (distance < 0.001) return;
-        const factor = @exp(std.math.clamp(dy * 0.0015, -2.0, 2.0));
-        const next_distance = std.math.clamp(distance * factor, 0.1, 1000.0);
+        const next_distance = std.math.clamp(distance * scale, 0.1, 1000.0);
         self.camera_eye = vadd(self.camera_target, vscale(offset, next_distance / distance));
+        self.camera_manual_override = true;
+        self.redraw_requested = true;
+    }
+
+    fn panCameraByPixels(self: *Runtime, dx: f32, dy: f32) void {
+        const offset = vsub(self.camera_eye, self.camera_target);
+        const distance = vlength(offset);
+        if (distance < 0.001) return;
+        const forward = vnormalize(vsub(self.camera_target, self.camera_eye));
+        const right = vnormalize(vcross(forward, self.camera_up));
+        const up_true = vcross(right, forward);
+        const scale = distance * 0.0018 / @max(self.dp_ratio, 0.001);
+        const movement = vadd(vscale(right, -dx * scale), vscale(up_true, dy * scale));
+        self.camera_target = vadd(self.camera_target, movement);
+        self.camera_eye = vadd(self.camera_eye, movement);
         self.camera_manual_override = true;
         self.redraw_requested = true;
     }
@@ -1816,14 +1835,53 @@ pub const Runtime = struct {
     }
 
     pub fn canStartTouchGesture(self: *Runtime, x: f32, y: f32) bool {
-        return self.initialized and !self.state.playing and self.camera_matches_2d and
-            self.viewportInteractive() and self.pointInViewport(x, y) != null;
+        return self.initialized and !self.state.playing and
+            !(self.state.layout == .mobile and self.state.drawer_open) and self.viewportInteractive() and
+            self.pointInViewport(x, y) != null and
+            (self.camera_matches_2d or self.currentCamera3D() != null);
+    }
+
+    pub fn beginTouchOrbit(self: *Runtime, x: f32, y: f32) bool {
+        if (!self.initialized or self.state.playing or self.camera_matches_2d or
+            (self.state.layout == .mobile and self.state.drawer_open) or
+            !self.viewportInteractive() or self.pointInViewport(x, y) == null or self.currentCamera3D() == null) return false;
+        if (self.state.gizmo != .none) {
+            if (self.currentGizmoFrame()) |gizmo_frame| {
+                const axis: ?gizmo.Axis = switch (self.state.gizmo) {
+                    .move, .scale => gizmo.armUnderPointerScaled(self.pointInViewport(x, y).?, &gizmo_frame, self.dp_ratio),
+                    .rotate => gizmo.ringUnderPointerScaled(self.pointInViewport(x, y).?, &gizmo_frame, self.dp_ratio),
+                    .none => null,
+                };
+                if (axis != null) return false;
+            }
+        }
+        self.camera_drag = .{
+            .button = 1,
+            .start_x = x,
+            .start_y = y,
+            .start_eye = self.camera_eye,
+            .start_target = self.camera_target,
+        };
+        self.touch_camera_orbit_active = true;
+        return true;
+    }
+
+    pub fn updateTouchOrbit(self: *Runtime, x: f32, y: f32) void {
+        if (!self.initialized or !self.touch_camera_orbit_active) return;
+        self.last_pointer = .{ x, y };
+        self.applyCameraDrag(x, y);
+    }
+
+    pub fn endTouchOrbit(self: *Runtime) void {
+        if (!self.touch_camera_orbit_active) return;
+        self.camera_drag = null;
+        self.touch_camera_orbit_active = false;
     }
 
     /// Single finger pans the 2D editor camera while Select is active. Tile authoring tools
     /// keep their one finger drag for painting, erasing, or shape selection.
     pub fn canStartTouchPan(self: *Runtime, x: f32, y: f32) bool {
-        return self.canStartTouchGesture(x, y) and self.state.tool == .select;
+        return self.canStartTouchGesture(x, y) and self.camera_matches_2d and self.state.tool == .select;
     }
 
     pub fn beginTouchPan(self: *Runtime, x: f32, y: f32) bool {
@@ -1851,18 +1909,26 @@ pub const Runtime = struct {
     }
 
     pub fn touchPinch(self: *Runtime, prev_mid_x: f32, prev_mid_y: f32, next_mid_x: f32, next_mid_y: f32, prev_distance: f32, next_distance: f32) void {
-        if (!self.initialized or self.state.playing or !self.camera_matches_2d or !self.viewportInteractive()) return;
-        viewport_2d.pinch(
-            &self.editor_camera_2d,
-            self.viewport2D(),
-            .{ prev_mid_x, prev_mid_y },
-            .{ next_mid_x, next_mid_y },
-            prev_distance,
-            next_distance,
-        );
-        self.camera_2d_manual = true;
+        if (!self.initialized or self.state.playing or !self.viewportInteractive()) return;
+        if (self.camera_matches_2d) {
+            viewport_2d.pinch(
+                &self.editor_camera_2d,
+                self.viewport2D(),
+                .{ prev_mid_x, prev_mid_y },
+                .{ next_mid_x, next_mid_y },
+                prev_distance,
+                next_distance,
+            );
+            self.camera_2d_manual = true;
+            self.last_pointer = .{ next_mid_x, next_mid_y };
+            self.markInput();
+            return;
+        }
+        if (self.currentCamera3D() == null) return;
+        self.panCameraByPixels(next_mid_x - prev_mid_x, next_mid_y - prev_mid_y);
+        if (prev_distance > 0.001 and next_distance > 0.001)
+            self.zoomCameraByScale(prev_distance / next_distance);
         self.last_pointer = .{ next_mid_x, next_mid_y };
-        self.markInput();
     }
 
     fn scriptKey(code: c_int, down: bool, runtime: *Runtime) void {

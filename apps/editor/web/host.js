@@ -1754,6 +1754,9 @@
   let touchPanPointerId = null;
   let touchPanStart = null;
   let touchPanMoved = false;
+  let touchOrbitPointerId = null;
+  let touchOrbitStart = null;
+  let touchOrbitMoved = false;
   let touchScrollPointerId = null;
   let touchScrollStart = null;
   let touchScrollLast = null;
@@ -1806,6 +1809,13 @@
         requestFrame();
         return;
       }
+      if (touchOrbitPointerId === event.pointerId) {
+        if (!touchOrbitMoved && Math.hypot(p.x - touchOrbitStart.x, p.y - touchOrbitStart.y) < 6) return;
+        touchOrbitMoved = true;
+        wasm.loomis_editor_touch_orbit(p.x, p.y);
+        requestFrame();
+        return;
+      }
       if (touchScrollPointerId === event.pointerId) {
         if (!touchScrollMoved && Math.hypot(p.x - touchScrollStart.x, p.y - touchScrollStart.y) < 6) return;
         touchScrollMoved = true;
@@ -1846,6 +1856,12 @@
             touchPanStart = null;
             touchPanMoved = false;
           }
+          if (touchOrbitPointerId !== null) {
+            wasm.loomis_editor_touch_orbit_end();
+            touchOrbitPointerId = null;
+            touchOrbitStart = null;
+            touchOrbitMoved = false;
+          }
           if (touchScrollPointerId !== null) {
             flushUiTouchScroll();
             wasm.loomis_editor_touch_scroll_end();
@@ -1867,6 +1883,15 @@
         }
         return;
       }
+      if (wasm.loomis_editor_touch_scroll_begin(p.x, p.y)) {
+        touchScrollPointerId = event.pointerId;
+        touchScrollStart = p;
+        touchScrollLast = p;
+        touchScrollMoved = false;
+        pendingUiTouchScrollDelta = 0;
+        requestFrame();
+        return;
+      }
       if (wasm.loomis_editor_touch_pan_begin(p.x, p.y)) {
         touchPanPointerId = event.pointerId;
         touchPanStart = p;
@@ -1874,12 +1899,10 @@
         requestFrame();
         return;
       }
-      if (wasm.loomis_editor_touch_scroll_begin(p.x, p.y)) {
-        touchScrollPointerId = event.pointerId;
-        touchScrollStart = p;
-        touchScrollLast = p;
-        touchScrollMoved = false;
-        pendingUiTouchScrollDelta = 0;
+      if (wasm.loomis_editor_touch_orbit_begin(p.x, p.y)) {
+        touchOrbitPointerId = event.pointerId;
+        touchOrbitStart = p;
+        touchOrbitMoved = false;
         requestFrame();
         return;
       }
@@ -1915,6 +1938,18 @@
         touchPanPointerId = null;
         touchPanStart = null;
         touchPanMoved = false;
+        requestFrame();
+        return;
+      }
+      if (touchOrbitPointerId === event.pointerId) {
+        wasm.loomis_editor_touch_orbit_end();
+        if (!touchOrbitMoved) {
+          wasm.loomis_editor_pointer_down(p.x, p.y, 0);
+          wasm.loomis_editor_pointer_up(p.x, p.y, 0);
+        }
+        touchOrbitPointerId = null;
+        touchOrbitStart = null;
+        touchOrbitMoved = false;
         requestFrame();
         return;
       }
@@ -1962,6 +1997,14 @@
         touchPanPointerId = null;
         touchPanStart = null;
         touchPanMoved = false;
+        requestFrame();
+        return;
+      }
+      if (touchOrbitPointerId === event.pointerId) {
+        wasm.loomis_editor_touch_orbit_end();
+        touchOrbitPointerId = null;
+        touchOrbitStart = null;
+        touchOrbitMoved = false;
         requestFrame();
         return;
       }
