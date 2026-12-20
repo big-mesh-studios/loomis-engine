@@ -37,6 +37,9 @@ extern int loomis_android_editor_needs_redraw(void);
 extern void loomis_android_editor_pointer_move(float x, float y);
 extern void loomis_android_editor_pointer_down(float x, float y, int button);
 extern void loomis_android_editor_pointer_up(float x, float y, int button);
+extern int loomis_android_editor_touch_scroll_begin(float x, float y);
+extern void loomis_android_editor_touch_scroll_by(float delta_y);
+extern void loomis_android_editor_touch_scroll_end(void);
 extern void loomis_android_editor_wheel(float dx, float dy);
 extern void loomis_android_editor_key_down(int key, int modifiers);
 extern void loomis_android_editor_key_up(int key, int modifiers);
@@ -55,6 +58,10 @@ struct engine_state {
     float dp_ratio;
     double last_time;
     float last_pinch_distance;
+    int touch_scroll_active;
+    int touch_scroll_moved;
+    float touch_scroll_start_y;
+    float touch_scroll_last_y;
     char project_dir[1024];
     char font_path[1024];
     JNIEnv *jni_env;
@@ -455,17 +462,28 @@ static int32_t handle_input(struct android_app *app, AInputEvent *event) {
         switch (action) {
             case AMOTION_EVENT_ACTION_DOWN:
                 state->last_pinch_distance = 0.0f;
+                state->touch_scroll_active = loomis_android_editor_touch_scroll_begin(x, y);
+                state->touch_scroll_moved = 0;
+                state->touch_scroll_start_y = y;
+                state->touch_scroll_last_y = y;
+                if (state->touch_scroll_active) return 1;
                 loomis_android_editor_pointer_move(x, y);
                 loomis_android_editor_pointer_down(x, y, 0);
                 return 1;
-            case AMOTION_EVENT_ACTION_POINTER_DOWN:
+            case AMOTION_EVENT_ACTION_POINTER_DOWN: {
+                int had_pointer_down = !state->touch_scroll_active;
+                if (state->touch_scroll_active) {
+                    loomis_android_editor_touch_scroll_end();
+                    state->touch_scroll_active = 0;
+                }
                 if (pointer_count >= 2) {
-                    loomis_android_editor_pointer_up(x, y, 0);
+                    if (had_pointer_down) loomis_android_editor_pointer_up(x, y, 0);
                     float dx = AMotionEvent_getX(event, 0) - AMotionEvent_getX(event, 1);
                     float dy = AMotionEvent_getY(event, 0) - AMotionEvent_getY(event, 1);
                     state->last_pinch_distance = sqrtf(dx * dx + dy * dy);
                 }
                 return 1;
+            }
             case AMOTION_EVENT_ACTION_MOVE:
                 if (pointer_count >= 2) {
                     float dx = AMotionEvent_getX(event, 0) - AMotionEvent_getX(event, 1);
@@ -482,10 +500,28 @@ static int32_t handle_input(struct android_app *app, AInputEvent *event) {
                     float mid_y = (AMotionEvent_getY(event, 0) + AMotionEvent_getY(event, 1)) * 0.5f;
                     loomis_android_editor_pointer_move(mid_x, mid_y);
                 } else {
-                    loomis_android_editor_pointer_move(x, y);
+                    if (state->touch_scroll_active) {
+                        if (!state->touch_scroll_moved && fabsf(y - state->touch_scroll_start_y) < 6.0f) return 1;
+                        state->touch_scroll_moved = 1;
+                        loomis_android_editor_touch_scroll_by(y - state->touch_scroll_last_y);
+                        state->touch_scroll_last_y = y;
+                    } else {
+                        loomis_android_editor_pointer_move(x, y);
+                    }
                 }
                 return 1;
             case AMOTION_EVENT_ACTION_UP:
+                if (state->touch_scroll_active) {
+                    loomis_android_editor_touch_scroll_end();
+                    if (!state->touch_scroll_moved) {
+                        loomis_android_editor_pointer_down(x, y, 0);
+                        loomis_android_editor_pointer_up(x, y, 0);
+                    }
+                    state->touch_scroll_active = 0;
+                    state->touch_scroll_moved = 0;
+                    state->last_pinch_distance = 0.0f;
+                    return 1;
+                }
                 loomis_android_editor_pointer_move(x, y);
                 loomis_android_editor_pointer_up(x, y, 0);
                 state->last_pinch_distance = 0.0f;
@@ -498,6 +534,13 @@ static int32_t handle_input(struct android_app *app, AInputEvent *event) {
                 return 1;
             }
             case AMOTION_EVENT_ACTION_CANCEL:
+                if (state->touch_scroll_active) {
+                    loomis_android_editor_touch_scroll_end();
+                    state->touch_scroll_active = 0;
+                    state->touch_scroll_moved = 0;
+                    state->last_pinch_distance = 0.0f;
+                    return 1;
+                }
                 loomis_android_editor_pointer_up(x, y, 0);
                 state->last_pinch_distance = 0.0f;
                 return 1;

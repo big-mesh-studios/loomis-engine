@@ -473,6 +473,18 @@ export fn loomis_editor_touch_pan_end() void {
     if (initialized) runtime.endTouchPan();
 }
 
+export fn loomis_editor_touch_scroll_begin(x: f32, y: f32) i32 {
+    return if (initialized and runtime.beginUiTouchScroll(x, y)) 1 else 0;
+}
+
+export fn loomis_editor_touch_scroll_by(delta_y: f32) void {
+    if (initialized) runtime.updateUiTouchScroll(delta_y);
+}
+
+export fn loomis_editor_touch_scroll_end() void {
+    if (initialized) runtime.endUiTouchScroll();
+}
+
 export fn loomis_editor_touch_pinch(prev_mid_x: f32, prev_mid_y: f32, next_mid_x: f32, next_mid_y: f32, prev_distance: f32, next_distance: f32) void {
     if (initialized) runtime.touchPinch(prev_mid_x, prev_mid_y, next_mid_x, next_mid_y, prev_distance, next_distance);
 }

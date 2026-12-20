@@ -100,6 +100,9 @@ extern fn loomis_ui_pointer_move(x: f64, y: f64) void;
 extern fn loomis_ui_pointer_down(x: f64, y: f64, button: c_int) void;
 extern fn loomis_ui_pointer_up(x: f64, y: f64, button: c_int) void;
 extern fn loomis_ui_pointer_leave() void;
+extern fn loomis_ui_touch_scroll_begin(x: f64, y: f64) c_int;
+extern fn loomis_ui_touch_scroll_by(delta_y: f64) void;
+extern fn loomis_ui_touch_scroll_end() void;
 extern fn loomis_ui_wheel(dx: f64, dy: f64) void;
 extern fn loomis_ui_key_down(key: c_int, modifiers: c_int) void;
 extern fn loomis_ui_key_up(key: c_int, modifiers: c_int) void;
@@ -1774,6 +1777,22 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         self.markInput();
         loomis_ui_pointer_leave();
+    }
+
+    pub fn beginUiTouchScroll(self: *Runtime, x: f32, y: f32) bool {
+        if (!self.initialized or self.pointInViewport(x, y) != null) return false;
+        return loomis_ui_touch_scroll_begin(x, y) != 0;
+    }
+
+    pub fn updateUiTouchScroll(self: *Runtime, delta_y: f32) void {
+        if (!self.initialized) return;
+        loomis_ui_touch_scroll_by(delta_y);
+        self.markInput();
+    }
+
+    pub fn endUiTouchScroll(self: *Runtime) void {
+        _ = self;
+        loomis_ui_touch_scroll_end();
     }
 
     pub fn wheel(self: *Runtime, dx: f32, dy: f32) void {

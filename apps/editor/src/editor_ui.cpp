@@ -1632,6 +1632,20 @@ struct UiState {
 };
 
 UiState g_ui;
+Rml::Element* g_touch_scroll_element = nullptr;
+Rml::Vector2f g_touch_scroll_position;
+
+Rml::Element* scrollableElementAt(double x, double y) {
+    if (!g_ui.context) return nullptr;
+    Rml::Element* element = g_ui.context->GetElementAtPoint(
+        Rml::Vector2f(static_cast<float>(x), static_cast<float>(y)));
+    while (element) {
+        if (element->GetScrollHeight() > element->GetClientHeight() + 1.0f)
+            return element;
+        element = element->GetParentNode();
+    }
+    return nullptr;
+}
 std::string g_profiler_text = "Profiler idle";
 
 void LoomisSystemInterface::SetClipboardText(const Rml::String& text) {
@@ -3140,6 +3154,36 @@ void loomis_ui_pointer_leave() {
     if (!g_ui.context) return;
     g_ui.context->ProcessMouseLeave();
     g_ui.dirty = true;
+}
+
+int loomis_ui_touch_scroll_begin(double x, double y) {
+    g_touch_scroll_element = scrollableElementAt(x, y);
+    if (!g_touch_scroll_element) return 0;
+    g_touch_scroll_position = Rml::Vector2f(static_cast<float>(x), static_cast<float>(y));
+    Rml::TouchList touches;
+    touches.push_back({ 1, g_touch_scroll_position });
+    g_ui.context->ProcessTouchStart(touches, 0);
+    g_ui.dirty = true;
+    return 1;
+}
+
+void loomis_ui_touch_scroll_by(double delta_y) {
+    if (!g_touch_scroll_element) return;
+    g_touch_scroll_position.y += static_cast<float>(delta_y);
+    Rml::TouchList touches;
+    touches.push_back({ 1, g_touch_scroll_position });
+    g_ui.context->ProcessTouchMove(touches, 0);
+    g_ui.dirty = true;
+}
+
+void loomis_ui_touch_scroll_end() {
+    if (g_ui.context && g_touch_scroll_element) {
+        Rml::TouchList touches;
+        touches.push_back({ 1, g_touch_scroll_position });
+        g_ui.context->ProcessTouchEnd(touches, 0);
+        g_ui.dirty = true;
+    }
+    g_touch_scroll_element = nullptr;
 }
 
 void loomis_ui_wheel(double dx, double dy) {

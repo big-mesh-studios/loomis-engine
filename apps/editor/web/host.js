@@ -403,6 +403,18 @@
       rml._loomis_ui_pointer_leave();
     },
 
+    loomis_ui_touch_scroll_begin(x, y) {
+      return rml._loomis_ui_touch_scroll_begin(x, y);
+    },
+
+    loomis_ui_touch_scroll_by(deltaY) {
+      rml._loomis_ui_touch_scroll_by(deltaY);
+    },
+
+    loomis_ui_touch_scroll_end() {
+      rml._loomis_ui_touch_scroll_end();
+    },
+
     loomis_ui_wheel(dx, dy) {
       rml._loomis_ui_wheel(dx, dy);
     },
@@ -1457,7 +1469,7 @@
     if (frameTimeSamples.length > 4096) frameTimeSamples.shift();
     frameTimeTotalMs += elapsed;
     frameTimeCount += 1;
-    if (playing || wasm.loomis_editor_needs_redraw() !== 0) requestFrame();
+    if (playing || now < touchScrollInertiaUntil || wasm.loomis_editor_needs_redraw() !== 0) requestFrame();
   }
 
   function frameStats() {
@@ -1737,6 +1749,11 @@
   let touchPanPointerId = null;
   let touchPanStart = null;
   let touchPanMoved = false;
+  let touchScrollPointerId = null;
+  let touchScrollStart = null;
+  let touchScrollLast = null;
+  let touchScrollMoved = false;
+  let touchScrollInertiaUntil = 0;
 
   function touchPair() {
     return [...activeTouchPoints.entries()].filter(([pointerId]) => !ignoredTouchPointers.has(pointerId)).slice(0, 2);
@@ -1778,6 +1795,14 @@
         requestFrame();
         return;
       }
+      if (touchScrollPointerId === event.pointerId) {
+        if (!touchScrollMoved && Math.hypot(p.x - touchScrollStart.x, p.y - touchScrollStart.y) < 6) return;
+        touchScrollMoved = true;
+        wasm.loomis_editor_touch_scroll_by(p.y - touchScrollLast.y);
+        touchScrollLast = p;
+        requestFrame();
+        return;
+      }
     }
     wasm.loomis_editor_pointer_move(p.x, p.y);
     requestFrame();
@@ -1810,6 +1835,13 @@
             touchPanStart = null;
             touchPanMoved = false;
           }
+          if (touchScrollPointerId !== null) {
+            wasm.loomis_editor_touch_scroll_end();
+            touchScrollPointerId = null;
+            touchScrollStart = null;
+            touchScrollLast = null;
+            touchScrollMoved = false;
+          }
           for (const [pointerId, point] of pair) {
             const activeButton = activePointerButtons.get(pointerId);
             if (activeButton !== undefined) {
@@ -1827,6 +1859,14 @@
         touchPanPointerId = event.pointerId;
         touchPanStart = p;
         touchPanMoved = false;
+        requestFrame();
+        return;
+      }
+      if (wasm.loomis_editor_touch_scroll_begin(p.x, p.y)) {
+        touchScrollPointerId = event.pointerId;
+        touchScrollStart = p;
+        touchScrollLast = p;
+        touchScrollMoved = false;
         requestFrame();
         return;
       }
@@ -1865,6 +1905,20 @@
         requestFrame();
         return;
       }
+      if (touchScrollPointerId === event.pointerId) {
+        wasm.loomis_editor_touch_scroll_end();
+        if (touchScrollMoved) touchScrollInertiaUntil = (performance.now ? performance.now() : Date.now()) + 900;
+        if (!touchScrollMoved) {
+          wasm.loomis_editor_pointer_down(p.x, p.y, 0);
+          wasm.loomis_editor_pointer_up(p.x, p.y, 0);
+        }
+        touchScrollPointerId = null;
+        touchScrollStart = null;
+        touchScrollLast = null;
+        touchScrollMoved = false;
+        requestFrame();
+        return;
+      }
       if (ignoredTouchPointers.delete(event.pointerId)) {
         if (activeTouchPoints.size === 0) ignoredTouchPointers.clear();
         return;
@@ -1894,6 +1948,15 @@
         touchPanPointerId = null;
         touchPanStart = null;
         touchPanMoved = false;
+        requestFrame();
+        return;
+      }
+      if (touchScrollPointerId === event.pointerId) {
+        wasm.loomis_editor_touch_scroll_end();
+        touchScrollPointerId = null;
+        touchScrollStart = null;
+        touchScrollLast = null;
+        touchScrollMoved = false;
         requestFrame();
         return;
       }
