@@ -53,7 +53,9 @@ facade on both native and browser targets.
   `apps/editor/project_world` is a representative terrain + CSG SDF + greedy voxel scene plus a
   2D dual-grid tilemap scene. Its default `island` tileset uses the beach/water atlas in
   `assets/Sprite-0003.png` with the transparent grass atlas in `assets/Sprite-0004.png`, arranged
-  as separate dual-grid layers; users can select or import another tileset in the tile editor.
+  as separate dual-grid layers. A transparent water auto-tile set uses Sprite-0003's water and
+  shoreline pixels for a lake layer on top of land; the default map includes a small lake.
+  Users can select or import another tileset in the tile editor.
   The sample atlas art comes from [hack-01](https://github.com/clinuxrulz/hack-01/tree/main/public).
   The same starter tileset and map are included in `apps/editor/project`, so `New 2D` in the
   editor demo has the island tiles available in Tools.
