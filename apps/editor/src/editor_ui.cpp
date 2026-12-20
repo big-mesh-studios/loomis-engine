@@ -435,6 +435,14 @@ body.tab-scripts #pane-scripts { display: block; }
   gap: 6dp;
 }
 .tile-controls button { flex: 1 1 72dp; }
+.mask-grid, .palette-grid {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4dp;
+  margin: 4dp 0 8dp;
+}
+.mask-grid button, .palette-grid button { flex: 1 1 36dp; min-width: 36dp; min-height: 36dp; padding: 3dp; }
 .tile-info { margin: 6dp 0; color: #9bacc3; font-size: 12dp; white-space: normal; }
 .field-row {
   display: flex;
@@ -757,6 +765,13 @@ body.mobile .bar { margin-bottom: 16dp; }
               <input id="inp-palette-tile" type="text" class="field-input" value="1"/>
               <button id="tile-palette-apply">Select</button>
             </div>
+            <div class="muted">Quick tile IDs (1–16); enter a larger ID above.</div>
+            <div class="palette-grid">
+              <button id="palette-tile-1" class="selected">1</button><button id="palette-tile-2">2</button><button id="palette-tile-3">3</button><button id="palette-tile-4">4</button>
+              <button id="palette-tile-5">5</button><button id="palette-tile-6">6</button><button id="palette-tile-7">7</button><button id="palette-tile-8">8</button>
+              <button id="palette-tile-9">9</button><button id="palette-tile-10">10</button><button id="palette-tile-11">11</button><button id="palette-tile-12">12</button>
+              <button id="palette-tile-13">13</button><button id="palette-tile-14">14</button><button id="palette-tile-15">15</button><button id="palette-tile-16">16</button>
+            </div>
             <div class="field-row">
               <span class="field-label">Slice W / H</span>
               <div class="vec-row">
@@ -778,6 +793,13 @@ body.mobile .bar { margin-bottom: 16dp; }
                 <div class="vec-cell"><input id="inp-auto-tile" type="text" class="field-input" value="1"/></div>
               </div>
               <button id="tile-auto-apply">Set</button>
+            </div>
+            <div class="muted">Corner mask</div>
+            <div class="mask-grid">
+              <button id="auto-mask-0" class="selected">0</button><button id="auto-mask-1">1</button><button id="auto-mask-2">2</button><button id="auto-mask-3">3</button>
+              <button id="auto-mask-4">4</button><button id="auto-mask-5">5</button><button id="auto-mask-6">6</button><button id="auto-mask-7">7</button>
+              <button id="auto-mask-8">8</button><button id="auto-mask-9">9</button><button id="auto-mask-10">10</button><button id="auto-mask-11">11</button>
+              <button id="auto-mask-12">12</button><button id="auto-mask-13">13</button><button id="auto-mask-14">14</button><button id="auto-mask-15">15</button>
             </div>
             <div class="tile-controls">
               <button id="tile-layer-prev">Prev Layer</button>
@@ -1425,6 +1447,7 @@ struct UiState {
     int active_tile_layer = 0;
     int tile_layer_count = 0;
     int palette_tile = 1;
+    int auto_mask = 0;
     std::string tile_authoring_info = "No tilemap asset";
     double slice_tile_width = 16.0;
     double slice_tile_height = 16.0;
@@ -2225,6 +2248,15 @@ void applyModelToUi() {
     setInputValue("inp-tilemap-atlas-cols", formatNumber(g_ui.tilemap_atlas_cols, 0));
     setInputValue("inp-tilemap-atlas-rows", formatNumber(g_ui.tilemap_atlas_rows, 0));
     setInputValue("inp-palette-tile", formatNumber(g_ui.palette_tile, 0));
+    setInputValue("inp-auto-mask", formatNumber(g_ui.auto_mask, 0));
+    for (int mask = 0; mask < 16; ++mask) {
+        const std::string id = "auto-mask-" + std::to_string(mask);
+        if (Rml::Element* element = byId(id.c_str())) element->SetClass("selected", mask == g_ui.auto_mask);
+    }
+    for (int tile = 1; tile <= 16; ++tile) {
+        const std::string id = "palette-tile-" + std::to_string(tile);
+        if (Rml::Element* element = byId(id.c_str())) element->SetClass("selected", tile == g_ui.palette_tile);
+    }
     setInputValue("inp-slice-width", formatNumber(g_ui.slice_tile_width, 0));
     setInputValue("inp-slice-height", formatNumber(g_ui.slice_tile_height, 0));
     setInputValue("inp-slice-margin", formatNumber(g_ui.slice_margin, 0));
@@ -2360,13 +2392,36 @@ void bindListeners() {
     addListenerById("tile-layer-remove", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REMOVE_LAYER, g_ui.active_tile_layer); });
     addListenerById("tile-palette-apply", Rml::EventId::Click, [] (Rml::Event&) {
         auto* input = inputById("inp-palette-tile");
-        if (input) pushCommand(SELECT_PALETTE_TILE, std::max(0, std::atoi(input->GetValue().c_str())));
+        if (input) {
+            g_ui.palette_tile = std::max(0, std::atoi(input->GetValue().c_str()));
+            pushCommand(SELECT_PALETTE_TILE, g_ui.palette_tile);
+        }
     });
+    for (int tile = 1; tile <= 16; ++tile) {
+        const std::string id = "palette-tile-" + std::to_string(tile);
+        addListenerById(id.c_str(), Rml::EventId::Click, [tile](Rml::Event&) {
+            g_ui.palette_tile = tile;
+            setInputValue("inp-palette-tile", formatNumber(tile, 0));
+            pushCommand(SELECT_PALETTE_TILE, tile);
+        });
+    }
     addListenerById("tile-auto-apply", Rml::EventId::Click, [] (Rml::Event&) {
         auto* mask = inputById("inp-auto-mask");
         auto* tile = inputById("inp-auto-tile");
-        if (mask && tile) pushCommand(SET_AUTO_TILE_SLOT, std::clamp(std::atoi(mask->GetValue().c_str()), 0, 15), 0, 0, 0, 0, 0, 0, 0, 0, tile->GetValue().c_str());
+        if (mask && tile) {
+            g_ui.auto_mask = std::clamp(std::atoi(mask->GetValue().c_str()), 0, 15);
+            pushCommand(SET_AUTO_TILE_SLOT, g_ui.auto_mask, 0, 0, 0, 0, 0, 0, 0, 0, tile->GetValue().c_str());
+        }
     });
+    for (int mask = 0; mask < 16; ++mask) {
+        const std::string id = "auto-mask-" + std::to_string(mask);
+        addListenerById(id.c_str(), Rml::EventId::Click, [mask](Rml::Event&) {
+            g_ui.auto_mask = mask;
+            setInputValue("inp-auto-mask", formatNumber(mask, 0));
+            if (Rml::Element* element = byId("inp-auto-tile")) element->Focus();
+            g_ui.dirty = true;
+        });
+    }
     for (const auto& entry : std::initializer_list<std::pair<const char*, int>>{
              {"inp-slice-width", 0}, {"inp-slice-height", 1}, {"inp-slice-margin", 2}, {"inp-slice-spacing", 3},
          }) {

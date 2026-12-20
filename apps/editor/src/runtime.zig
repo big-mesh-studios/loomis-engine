@@ -1572,6 +1572,24 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         self.last_pointer = .{ x, y };
         self.markInput();
+        self.hover_tile = null;
+        if (self.camera_matches_2d and self.pointInViewport(x, y) != null) {
+            if (self.active_tilemap_name) |tilemap_name| {
+                if (self.findTilemap(tilemap_name)) |tilemap| {
+                    if (self.active_layer_index < tilemap.asset.layers.items.len) {
+                        const layer = tilemap.asset.layers.items[self.active_layer_index];
+                        const world = viewport_2d.screenToWorld(self.editor_camera_2d, self.viewport2D(), .{ x, y });
+                        const hit = if (layer.kind == .auto_tile)
+                            viewport_2d.nearestSample(world, .{ 0, 0 }, tilemap.asset.tile_size)
+                        else
+                            viewport_2d.worldToTile(world, .{ 0, 0 }, tilemap.asset.tile_size);
+                        if (hit.x >= 0 and hit.y >= 0 and hit.x < @as(i32, @intCast(tilemap.asset.width)) and hit.y < @as(i32, @intCast(tilemap.asset.height))) {
+                            self.hover_tile = hit;
+                        }
+                    }
+                }
+            }
+        }
         if (self.panel_drag != null) {
             self.updatePanelDrag(x);
             return;
@@ -1740,6 +1758,26 @@ pub const Runtime = struct {
             }
         }
         loomis_ui_wheel(dx, dy);
+    }
+
+    pub fn canStartTouchGesture(self: *Runtime, x: f32, y: f32) bool {
+        return self.initialized and !self.state.playing and self.camera_matches_2d and
+            self.viewportInteractive() and self.pointInViewport(x, y) != null;
+    }
+
+    pub fn touchPinch(self: *Runtime, prev_mid_x: f32, prev_mid_y: f32, next_mid_x: f32, next_mid_y: f32, prev_distance: f32, next_distance: f32) void {
+        if (!self.initialized or self.state.playing or !self.camera_matches_2d or !self.viewportInteractive()) return;
+        viewport_2d.pinch(
+            &self.editor_camera_2d,
+            self.viewport2D(),
+            .{ prev_mid_x, prev_mid_y },
+            .{ next_mid_x, next_mid_y },
+            prev_distance,
+            next_distance,
+        );
+        self.camera_2d_manual = true;
+        self.last_pointer = .{ next_mid_x, next_mid_y };
+        self.markInput();
     }
 
     fn scriptKey(code: c_int, down: bool, runtime: *Runtime) void {
@@ -5276,11 +5314,119 @@ pub const Runtime = struct {
     }
 
     fn drawTilemapOverlay(self: *Runtime, rx: i32, ry: i32, rw: i32, rh: i32) void {
-        _ = self;
-        _ = rx;
-        _ = ry;
-        _ = rw;
-        _ = rh;
+        if (!self.camera_matches_2d or rw <= 0 or rh <= 0) return;
+        const name = self.active_tilemap_name orelse return;
+        const tilemap = self.findTilemap(name) orelse return;
+        if (self.active_layer_index >= tilemap.asset.layers.items.len) return;
+        const layer = tilemap.asset.layers.items[self.active_layer_index];
+        const tile_size = tilemap.asset.tile_size;
+        if (!(tile_size > 0.0001)) return;
+        const viewport = self.viewport2D();
+        const auto_tile = layer.kind == .auto_tile;
+        const range = viewport_2d.visibleTileRange(
+            self.editor_camera_2d,
+            viewport,
+            .{ 0, 0 },
+            tile_size,
+            tilemap.asset.width,
+            tilemap.asset.height,
+        );
+        if (range.min_x >= range.max_x or range.min_y >= range.max_y) return;
+        const x0: f32 = @floatFromInt(rx);
+        const y0: f32 = @floatFromInt(ry);
+        const x1 = x0 + @as(f32, @floatFromInt(rw));
+        const y1 = y0 + @as(f32, @floatFromInt(rh));
+        self.overlay_vertices.clearRetainingCapacity();
+        const grid_color = types.Color{ .r = 0.63, .g = 0.76, .b = 0.92, .a = 0.2 };
+        const thickness = @max(1.0, self.dp_ratio * 0.75);
+        var gx = range.min_x;
+        while (gx <= range.max_x) : (gx += 1) {
+            const wx = @as(f32, @floatFromInt(gx)) * tile_size;
+            const screen = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ wx, 0 });
+            if (screen[0] >= x0 and screen[0] <= x1) {
+                appendOverlayLine(&self.overlay_vertices, self.allocator, .{ .x = screen[0], .y = y0 }, .{ .x = screen[0], .y = y1 }, thickness, grid_color);
+            }
+        }
+        var gy = range.min_y;
+        while (gy <= range.max_y) : (gy += 1) {
+            const wy = @as(f32, @floatFromInt(gy)) * tile_size;
+            const screen = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ 0, wy });
+            if (screen[1] >= y0 and screen[1] <= y1) {
+                appendOverlayLine(&self.overlay_vertices, self.allocator, .{ .x = x0, .y = screen[1] }, .{ .x = x1, .y = screen[1] }, thickness, grid_color);
+            }
+        }
+        if (self.hover_tile) |hit| {
+            const ghost_tools = self.state.tool == .brush or self.state.tool == .eraser or self.state.tool == .rectangle;
+            if (ghost_tools) {
+                const ghost_color = if (self.state.tool == .eraser)
+                    types.Color{ .r = 1, .g = 0.32, .b = 0.24, .a = 0.22 }
+                else
+                    types.Color{ .r = 0.25, .g = 0.82, .b = 1, .a = 0.3 };
+                if (auto_tile) {
+                    const world = .{
+                        @as(f32, @floatFromInt(hit.x)) * tile_size,
+                        @as(f32, @floatFromInt(hit.y)) * tile_size,
+                    };
+                    const position = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, world);
+                    appendOverlayDisc(
+                        &self.overlay_vertices,
+                        self.allocator,
+                        .{ .x = position[0], .y = position[1] },
+                        @max(4.0, self.dp_ratio * 6.0),
+                        ghost_color,
+                        12,
+                    );
+                } else {
+                    const min_x = @as(f32, @floatFromInt(hit.x)) * tile_size;
+                    const min_y = @as(f32, @floatFromInt(hit.y)) * tile_size;
+                    const top_left = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ min_x, min_y + tile_size });
+                    const top_right = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ min_x + tile_size, min_y + tile_size });
+                    const bottom_right = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ min_x + tile_size, min_y });
+                    const bottom_left = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ min_x, min_y });
+                    if (self.findTileset(tilemap.asset.tileset)) |tileset| {
+                        if (self.palette_tile > 0 and self.palette_tile <= tileset.asset.tileCount()) {
+                            if (self.findReferenceTexture(tileset.asset.atlas_texture)) |texture| {
+                                const columns = tileset.asset.columns();
+                                if (columns > 0 and tileset.asset.atlas_width > 0 and tileset.asset.atlas_height > 0) {
+                                    const tile_index = self.palette_tile - 1;
+                                    const source_x = tileset.asset.margin + (tile_index % columns) * (tileset.asset.tile_width + tileset.asset.spacing);
+                                    const source_y = tileset.asset.margin + (tile_index / columns) * (tileset.asset.tile_height + tileset.asset.spacing);
+                                    const uv_left = @as(f32, @floatFromInt(source_x)) / @as(f32, @floatFromInt(tileset.asset.atlas_width));
+                                    const uv_top = @as(f32, @floatFromInt(source_y)) / @as(f32, @floatFromInt(tileset.asset.atlas_height));
+                                    const uv_right = @as(f32, @floatFromInt(source_x + tileset.asset.tile_width)) / @as(f32, @floatFromInt(tileset.asset.atlas_width));
+                                    const uv_bottom = @as(f32, @floatFromInt(source_y + tileset.asset.tile_height)) / @as(f32, @floatFromInt(tileset.asset.atlas_height));
+                                    const ghost_tint = types.Color{ .r = 1, .g = 1, .b = 1, .a = 0.62 };
+                                    const vertices = [_]types.Vertex{
+                                        .{ .position = .{ top_left[0], top_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_top }, .color = ghost_tint },
+                                        .{ .position = .{ top_right[0], top_right[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_right, uv_top }, .color = ghost_tint },
+                                        .{ .position = .{ bottom_right[0], bottom_right[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_right, uv_bottom }, .color = ghost_tint },
+                                        .{ .position = .{ top_left[0], top_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_top }, .color = ghost_tint },
+                                        .{ .position = .{ bottom_right[0], bottom_right[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_right, uv_bottom }, .color = ghost_tint },
+                                        .{ .position = .{ bottom_left[0], bottom_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_bottom }, .color = ghost_tint },
+                                    };
+                                    self.renderer.beginOverlay(self.width, self.height);
+                                    const projection = math.ortho(0, @floatFromInt(self.width), @floatFromInt(self.height), 0, -1, 1);
+                                    self.renderer.drawBatch(&vertices, texture.handle, projection, false);
+                                }
+                            }
+                        }
+                    }
+                    appendOverlayQuad(
+                        &self.overlay_vertices,
+                        self.allocator,
+                        .{ .x = top_left[0], .y = top_left[1] },
+                        .{ .x = top_right[0], .y = top_right[1] },
+                        .{ .x = bottom_right[0], .y = bottom_right[1] },
+                        .{ .x = bottom_left[0], .y = bottom_left[1] },
+                        ghost_color,
+                    );
+                }
+            }
+        }
+        if (self.overlay_vertices.items.len == 0) return;
+        self.renderer.beginOverlay(self.width, self.height);
+        const screen = math.ortho(0, @floatFromInt(self.width), @floatFromInt(self.height), 0, -1, 1);
+        self.renderer.drawBatch(self.overlay_vertices.items, self.renderer.solidTexture(), screen, false);
     }
 
     // ---- Debug/test inspection (used by host smoke tests) ----

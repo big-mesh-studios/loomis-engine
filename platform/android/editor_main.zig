@@ -47,6 +47,11 @@ const OwnedMesh = struct {
     scale: f32,
     fit: ?f32,
 };
+const OwnedTileAsset = struct {
+    name: []u8,
+    path: []u8,
+    bytes: []u8,
+};
 
 var manifest_bytes: []u8 = &.{};
 var scenes: std.ArrayList(OwnedScene) = .empty;
@@ -54,6 +59,7 @@ var scripts: std.ArrayList(OwnedScript) = .empty;
 var textures: std.ArrayList(OwnedTexture) = .empty;
 var models: std.ArrayList(OwnedModel) = .empty;
 var meshes: std.ArrayList(OwnedMesh) = .empty;
+var tile_assets: std.ArrayList(OwnedTileAsset) = .empty;
 var font_bytes: []u8 = &.{};
 
 fn dupe(allocator: Allocator, bytes: []const u8) ![]u8 {
@@ -96,6 +102,12 @@ fn clearLoadedProject(allocator: Allocator) void {
         allocator.free(entry.bytes);
     }
     meshes.clearRetainingCapacity();
+    for (tile_assets.items) |entry| {
+        allocator.free(entry.name);
+        allocator.free(entry.path);
+        allocator.free(entry.bytes);
+    }
+    tile_assets.clearRetainingCapacity();
     if (font_bytes.len != 0) allocator.free(font_bytes);
     font_bytes = &.{};
 }
@@ -153,6 +165,24 @@ fn loadProject(allocator: Allocator, io: std.Io, project_dir: []const u8, font_p
             .fit = mesh_file.import.fit,
         });
     }
+    for (project.tilesets.items) |tile_file| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, tile_file.path });
+        const bytes = readFile(allocator, io, full_path, 16 * 1024 * 1024) catch try dupe(allocator, "");
+        try tile_assets.append(allocator, .{
+            .name = try dupe(allocator, tile_file.name),
+            .path = try dupe(allocator, tile_file.path),
+            .bytes = bytes,
+        });
+    }
+    for (project.tilemaps.items) |tile_file| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, tile_file.path });
+        const bytes = readFile(allocator, io, full_path, 16 * 1024 * 1024) catch try dupe(allocator, "");
+        try tile_assets.append(allocator, .{
+            .name = try dupe(allocator, tile_file.name),
+            .path = try dupe(allocator, tile_file.path),
+            .bytes = bytes,
+        });
+    }
     font_bytes = try readFile(allocator, io, font_path, 8 * 1024 * 1024);
 }
 
@@ -192,6 +222,16 @@ fn meshSlices(allocator: Allocator) ![]runtime_mod.MeshFile {
     return result;
 }
 
+fn tileSlices(allocator: Allocator) ![]runtime_mod.TileFile {
+    const result = try allocator.alloc(runtime_mod.TileFile, tile_assets.items.len);
+    for (tile_assets.items, 0..) |entry, index| result[index] = .{
+        .name = entry.name,
+        .path = entry.path,
+        .bytes = entry.bytes,
+    };
+    return result;
+}
+
 export fn loomis_android_editor_init(
     project_dir_ptr: [*:0]const u8,
     font_path_ptr: [*:0]const u8,
@@ -213,6 +253,7 @@ export fn loomis_android_editor_init(
     const texture_files = textureSlices(allocator) catch return 0;
     const model_files = modelSlices(allocator) catch return 0;
     const mesh_files = meshSlices(allocator) catch return 0;
+    const tile_files = tileSlices(allocator) catch return 0;
     runtime.init(
         @max(width, 1),
         @max(height, 1),
@@ -225,6 +266,7 @@ export fn loomis_android_editor_init(
         texture_files,
         model_files,
         mesh_files,
+        tile_files,
         font_bytes,
     ) catch |err| {
         std.debug.print("loomis-editor-android: runtime init failed: {s}\n", .{@errorName(err)});

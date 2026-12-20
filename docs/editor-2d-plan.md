@@ -136,8 +136,12 @@ sparse sample patches (one brush stroke, rectangle, or fill per history entry).
 - [x] Slice 3a core: plain and dual-grid painting tools, interpolated strokes, rectangle,
   flood fill, eyedropper, sparse stroke undo, layer controls, tileset creation/slicing, and
   auto-tile slot editing are wired to authored tilemap data.
-- [ ] Slice 3a finish: visual atlas palette, grid/ghost overlays, and Android interaction check
-- [ ] Slice 3b finish: 4x4 visual mask editor/material palette, sample-lattice grid and ghost preview
+- [x] Slice 3a viewport aids: active-map grid and brush/eraser hover ghost are drawn in the 2D viewport
+- [x] Slice 3a touch gesture: one finger paints; two fingers pan/zoom the 2D editor camera when the gesture starts in the viewport
+- [ ] Slice 3a finish: visual atlas palette and Android interaction check
+- [x] Slice 3b mask selection: mobile-friendly 4x4 corner-mask picker selects a mask for numeric tile assignment
+- [x] Slice 3b sample aids: active auto-tile layer shows the sample lattice and a hovered sample marker
+- [ ] Slice 3b finish: visual tile/material mapping palette and composited material ghost preview
 - [x] Slice 4 core: New 2D Scene, New Script, and authored tilemap validation before Play Here
 - [ ] Slice 4 finish: end-to-end save/reopen and Play Here verification
 
@@ -145,3 +149,7 @@ Mobile web input is canvas-based because RmlUi is rendered into the canvas rathe
 elements. The editor canvas disables browser touch gestures, captures active pointers, closes
 drags on pointer cancellation, and sizes to the dynamic viewport. Android device verification
 is still required.
+
+Android build follow-up: the Android entry point now loads manifest tileset/tilemap assets and
+passes them through the shared runtime initializer. This keeps the native Android build aligned
+with the web and desktop project-loading paths.

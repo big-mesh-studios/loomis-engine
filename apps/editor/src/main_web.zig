@@ -455,6 +455,15 @@ export fn loomis_editor_pointer_up(x: f32, y: f32, button: i32) void {
     if (initialized) runtime.pointerUp(x, y, button);
 }
 
+export fn loomis_editor_touch_begin(x: f32, y: f32) i32 {
+    if (initialized and runtime.canStartTouchGesture(x, y)) return 1;
+    return 0;
+}
+
+export fn loomis_editor_touch_pinch(prev_mid_x: f32, prev_mid_y: f32, next_mid_x: f32, next_mid_y: f32, prev_distance: f32, next_distance: f32) void {
+    if (initialized) runtime.touchPinch(prev_mid_x, prev_mid_y, next_mid_x, next_mid_y, prev_distance, next_distance);
+}
+
 export fn loomis_editor_pointer_leave() void {
     if (initialized) runtime.pointerLeave();
 }

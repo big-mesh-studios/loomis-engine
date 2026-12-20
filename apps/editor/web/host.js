@@ -1687,10 +1687,44 @@
   }
 
   const activePointerButtons = new Map();
+  const activeTouchPoints = new Map();
+  const ignoredTouchPointers = new Set();
+  let touchGestureActive = false;
+
+  function touchPair() {
+    return [...activeTouchPoints.entries()].filter(([pointerId]) => !ignoredTouchPointers.has(pointerId)).slice(0, 2);
+  }
+
+  function midpointAndDistance(pair) {
+    const a = pair[0][1];
+    const b = pair[1][1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    return {
+      x: (a.x + b.x) * 0.5,
+      y: (a.y + b.y) * 0.5,
+      distance: Math.hypot(dx, dy),
+    };
+  }
 
   window.addEventListener("pointermove", (event) => {
     if (!ready) return;
     const p = canvasPoint(event);
+    if (event.pointerType === "touch") {
+      const previousPair = touchPair();
+      activeTouchPoints.set(event.pointerId, p);
+      if (ignoredTouchPointers.has(event.pointerId)) return;
+      if (touchGestureActive) {
+        const nextPair = touchPair();
+        if (previousPair.length === 2 && nextPair.length === 2) {
+          const before = midpointAndDistance(previousPair);
+          const after = midpointAndDistance(nextPair);
+          wasm.loomis_editor_touch_pinch(before.x, before.y, after.x, after.y, before.distance, after.distance);
+          requestFrame();
+        }
+        return;
+      }
+    }
     wasm.loomis_editor_pointer_move(p.x, p.y);
     requestFrame();
   });
@@ -1705,6 +1739,31 @@
     }
     canvas.focus();
     const p = canvasPoint(event);
+    if (event.pointerType === "touch") {
+      activeTouchPoints.set(event.pointerId, p);
+      if (touchGestureActive) {
+        ignoredTouchPointers.add(event.pointerId);
+        return;
+      }
+      if (touchPair().length >= 2) {
+        const pair = touchPair();
+        const center = midpointAndDistance(pair);
+        if (wasm.loomis_editor_touch_begin(center.x, center.y)) {
+          touchGestureActive = true;
+          for (const [pointerId, point] of pair) {
+            const activeButton = activePointerButtons.get(pointerId);
+            if (activeButton !== undefined) {
+              wasm.loomis_editor_pointer_up(point.x, point.y, activeButton);
+              activePointerButtons.delete(pointerId);
+            }
+          }
+          requestFrame();
+        } else {
+          ignoredTouchPointers.add(event.pointerId);
+        }
+        return;
+      }
+    }
     const button = mapButton(event.button);
     if (button >= 0) {
       activePointerButtons.set(event.pointerId, button);
@@ -1717,7 +1776,22 @@
   window.addEventListener("pointerup", (event) => {
     if (!ready) return;
     const p = canvasPoint(event);
-    const button = activePointerButtons.get(event.pointerId) ?? mapButton(event.button);
+    if (event.pointerType === "touch") {
+      activeTouchPoints.delete(event.pointerId);
+      if (touchGestureActive) {
+        if (activeTouchPoints.size === 0) {
+          touchGestureActive = false;
+          ignoredTouchPointers.clear();
+        }
+        requestFrame();
+        return;
+      }
+      if (ignoredTouchPointers.delete(event.pointerId)) {
+        if (activeTouchPoints.size === 0) ignoredTouchPointers.clear();
+        return;
+      }
+    }
+    const button = activePointerButtons.get(event.pointerId) ?? (event.pointerType === "touch" ? -1 : mapButton(event.button));
     if (button >= 0) wasm.loomis_editor_pointer_up(p.x, p.y, button);
     activePointerButtons.delete(event.pointerId);
     requestFrame();
@@ -1726,7 +1800,22 @@
   window.addEventListener("pointercancel", (event) => {
     if (!ready) return;
     const p = canvasPoint(event);
-    const button = activePointerButtons.get(event.pointerId) ?? mapButton(event.button);
+    if (event.pointerType === "touch") {
+      activeTouchPoints.delete(event.pointerId);
+      if (touchGestureActive) {
+        if (activeTouchPoints.size === 0) {
+          touchGestureActive = false;
+          ignoredTouchPointers.clear();
+        }
+        requestFrame();
+        return;
+      }
+      if (ignoredTouchPointers.delete(event.pointerId)) {
+        if (activeTouchPoints.size === 0) ignoredTouchPointers.clear();
+        return;
+      }
+    }
+    const button = activePointerButtons.get(event.pointerId) ?? (event.pointerType === "touch" ? -1 : mapButton(event.button));
     if (button >= 0) wasm.loomis_editor_pointer_up(p.x, p.y, button);
     activePointerButtons.delete(event.pointerId);
     requestFrame();
