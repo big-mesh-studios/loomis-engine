@@ -36,11 +36,21 @@ pub const SceneEntry = struct {
     dirty: bool = false,
 };
 
+pub const TileAssetEntry = struct {
+    name: []u8,
+    path: []u8,
+    bytes: []const u8,
+    dirty: bool = false,
+    owns_bytes: bool = false,
+};
+
 pub const ProjectSession = struct {
     allocator: Allocator,
     manifest: project.Project,
     definitions: []const model.Definition,
     scenes: ArrayList(SceneEntry) = .empty,
+    tilesets: ArrayList(TileAssetEntry) = .empty,
+    tilemaps: ArrayList(TileAssetEntry) = .empty,
     active_scene: usize = 0,
     project_dir: ?[]u8 = null,
     manifest_dirty: bool = false,
@@ -59,7 +69,19 @@ pub const ProjectSession = struct {
             self.allocator.free(entry.path);
             entry.document.deinit();
         }
+        for (self.tilesets.items) |*entry| {
+            self.allocator.free(entry.name);
+            self.allocator.free(entry.path);
+            if (entry.owns_bytes) self.allocator.free(entry.bytes);
+        }
+        for (self.tilemaps.items) |*entry| {
+            self.allocator.free(entry.name);
+            self.allocator.free(entry.path);
+            if (entry.owns_bytes) self.allocator.free(entry.bytes);
+        }
         self.scenes.deinit(self.allocator);
+        self.tilesets.deinit(self.allocator);
+        self.tilemaps.deinit(self.allocator);
         if (self.project_dir) |directory| self.allocator.free(directory);
         self.manifest.deinit();
         self.* = undefined;
@@ -83,6 +105,15 @@ pub const ProjectSession = struct {
         var session = ProjectSession.init(allocator, manifest, definitions);
         errdefer session.deinit();
         session.project_dir = try allocator.dupe(u8, project_dir);
+
+        // Load declared tileset and tilemap assets, failing the open when a declared file
+        // is missing (decode happens in the runtime).
+        for (session.manifest.tilesets.items) |asset| {
+            _ = try session.loadTileAsset(asset.name, asset.path, io);
+        }
+        for (session.manifest.tilemaps.items) |asset| {
+            _ = try session.loadTileAsset(asset.name, asset.path, io);
+        }
 
         const scene_count = session.manifest.scenes.items.len;
         var index: usize = 0;
@@ -128,6 +159,55 @@ pub const ProjectSession = struct {
         var document = try scene_document.decode(self.allocator, bytes, self.definitions);
         errdefer document.deinit();
         return self.addScene(path, document);
+    }
+
+    pub fn loadTileAsset(
+        self: *ProjectSession,
+        name: []const u8,
+        path: []const u8,
+        io: std.Io,
+    ) !void {
+        if (name.len == 0 or path.len == 0) return error.InvalidScenePath;
+        const directory = self.project_dir orelse return error.MissingProjectDirectory;
+        const full_path = try std.fs.path.join(self.allocator, &.{ directory, path });
+        defer self.allocator.free(full_path);
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, full_path, self.allocator, .limited(max_file_bytes));
+        const owned_name = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(owned_name);
+        const owned_path = try self.allocator.dupe(u8, path);
+        errdefer self.allocator.free(owned_path);
+        const entry = TileAssetEntry{ .name = owned_name, .path = owned_path, .bytes = bytes, .owns_bytes = true };
+        if (std.mem.eql(u8, name, "tileset")) {
+            try self.tilesets.append(self.allocator, entry);
+        } else {
+            try self.tilemaps.append(self.allocator, entry);
+        }
+    }
+
+    pub fn addTileAsset(self: *ProjectSession, name: []const u8, path: []const u8, bytes: []const u8) !void {
+        if (name.len == 0 or path.len == 0 or bytes.len == 0) return error.InvalidScenePath;
+        if (self.findTileAsset(name) != null) return;
+        const owned_name = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(owned_name);
+        const owned_path = try self.allocator.dupe(u8, path);
+        errdefer self.allocator.free(owned_path);
+        const entry = TileAssetEntry{ .name = owned_name, .path = owned_path, .bytes = bytes };
+        if (std.mem.eql(u8, name, "tileset")) {
+            try self.tilesets.append(self.allocator, entry);
+        } else {
+            try self.tilemaps.append(self.allocator, entry);
+        }
+    }
+
+    /// Find a stored tile asset entry by manifest name.
+    pub fn findTileAsset(self: *const ProjectSession, name: []const u8) ?*TileAssetEntry {
+        for (self.tilesets.items) |*entry| {
+            if (std.mem.eql(u8, entry.name, name)) return entry;
+        }
+        for (self.tilemaps.items) |*entry| {
+            if (std.mem.eql(u8, entry.name, name)) return entry;
+        }
+        return null;
     }
 
     pub fn findSceneIndex(self: *const ProjectSession, path: []const u8) ?usize {

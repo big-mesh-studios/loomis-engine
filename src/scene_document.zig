@@ -20,7 +20,8 @@ const ArrayList = std.ArrayList;
 const Value = component.Value;
 
 pub const magic = "LMSCENE1";
-pub const format_version: u32 = 1;
+pub const format_version: u32 = 2;
+pub const legacy_format_version: u32 = 1;
 
 pub const NodeKind = enum(u8) {
     group = 0,
@@ -51,6 +52,8 @@ pub const SceneNode = struct {
     /// Set for `.model_instance` nodes to reference an instance in the embedded model
     /// document.
     model_instance: ?Id = null,
+    /// For `.tilemap` nodes: the project tilemap asset name.
+    tilemap_asset: ?[]const u8 = null,
     components: []const model.GeneratedComponent = &.{},
 };
 
@@ -134,6 +137,10 @@ pub const SceneDocument = struct {
         const allocator = self.arena.allocator();
         var copy = node;
         copy.name = try allocator.dupe(u8, node.name);
+        if (node.tilemap_asset) |tilemap_asset| {
+            if (tilemap_asset.len == 0) return error.InvalidNode;
+            copy.tilemap_asset = try allocator.dupe(u8, tilemap_asset);
+        }
         if (node.script) |script_name| {
             if (script_name.len == 0) return error.InvalidNode;
             copy.script = try allocator.dupe(u8, script_name);
@@ -192,6 +199,17 @@ pub const SceneDocument = struct {
     pub fn setNodeTransform(self: *SceneDocument, id: Id, transform: model.Transform) Error!void {
         const node = self.findNode(id) orelse return error.NodeNotFound;
         node.transform = transform;
+    }
+
+    pub fn setNodeTilemapAsset(self: *SceneDocument, id: Id, tilemap_asset: ?[]const u8) Error!void {
+        const node = self.findNode(id) orelse return error.NodeNotFound;
+        if (node.kind != .tilemap) return error.InvalidNode;
+        if (tilemap_asset) |name| {
+            if (name.len == 0) return error.InvalidNode;
+            node.tilemap_asset = try self.arena.allocator().dupe(u8, name);
+        } else {
+            node.tilemap_asset = null;
+        }
     }
 
     pub fn setNodeScript(self: *SceneDocument, id: Id, script_name: ?[]const u8) Error!void {
@@ -370,6 +388,10 @@ pub const SceneDocument = struct {
                 }
             }
             if (node.kind == .model_instance and node.model_instance == null) return error.InvalidNode;
+            if (node.kind == .tilemap and node.tilemap_asset == null) return error.InvalidNode;
+            if (node.tilemap_asset) |asset| {
+                if (asset.len == 0) return error.InvalidNode;
+            }
             if (node.model_instance) |instance_id| {
                 var found = false;
                 for (self.models.instances.items) |instance| {
@@ -653,6 +675,12 @@ pub fn encode(allocator: Allocator, document: *const SceneDocument, definitions:
         } else {
             try writer.writeU8(0);
         }
+        if (node.tilemap_asset) |tilemap_asset| {
+            try writer.writeU8(1);
+            try writer.writeString(tilemap_asset);
+        } else {
+            try writer.writeU8(0);
+        }
         try writer.writeComponents(node.components);
     }
 
@@ -679,7 +707,8 @@ pub fn encode(allocator: Allocator, document: *const SceneDocument, definitions:
 pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const model.Definition) !SceneDocument {
     var reader: Reader = .{ .bytes = bytes };
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.BadSceneDocumentMagic;
-    if (try reader.readU32() != format_version) return error.UnsupportedSceneDocumentVersion;
+    const encoded_version = try reader.readU32();
+    if (encoded_version != format_version and encoded_version != legacy_format_version) return error.UnsupportedSceneDocumentVersion;
 
     var document = SceneDocument.init(allocator);
     {
@@ -710,6 +739,14 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
             const has_model_instance = try reader.readU8();
             if (has_model_instance > 1) return error.CorruptSceneDocument;
             const model_instance: ?Id = if (has_model_instance == 1) try reader.readId() else null;
+            var tilemap_asset: ?[]const u8 = null;
+            if (encoded_version == format_version) {
+                const has_tilemap_asset = try reader.readU8();
+                if (has_tilemap_asset > 1) return error.CorruptSceneDocument;
+                if (has_tilemap_asset == 1) {
+                    tilemap_asset = try reader.readString();
+                }
+            }
             _ = scratch.reset(.retain_capacity);
             const components = try reader.readComponents(temp);
             try document.insertNode(document.nodes.items.len, .{
@@ -721,6 +758,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
                 .transform = transform,
                 .script = script_name,
                 .model_instance = model_instance,
+                .tilemap_asset = tilemap_asset,
                 .components = components,
             });
         }
@@ -896,4 +934,31 @@ test "scene document decoder rejects corrupt data and bad headers" {
         std.mem.writeInt(u32, bad[magic.len .. magic.len + 4], 99, .little);
         break :blk decode(testing.allocator, bad, &.{});
     });
+}
+
+test "scene document v2 stores tilemap node asset references and v1 still decodes" {
+    var document = SceneDocument.init(testing.allocator);
+    defer document.deinit();
+    try document.addNode(.{ .id = Id.fromWords(9, 1), .name = "Map", .kind = .tilemap });
+    const map_id = Id.fromWords(9, 1);
+    try document.setNodeTilemapAsset(map_id, "tiles/main");
+    const encoded = try encode(testing.allocator, &document, &.{});
+    defer testing.allocator.free(encoded);
+
+    var restored = try decode(testing.allocator, encoded, &.{});
+    defer restored.deinit();
+    const restored_map = restored.findNodeConst(map_id).?;
+    try testing.expectEqualStrings("tiles/main", restored_map.tilemap_asset.?);
+
+    // A v1 document has no per-node tilemap reference field.
+    var legacy_source = SceneDocument.init(testing.allocator);
+    defer legacy_source.deinit();
+    const legacy = try encode(testing.allocator, &legacy_source, &.{});
+    defer testing.allocator.free(legacy);
+    var version_buffer: [4]u8 = undefined;
+    std.mem.writeInt(u32, &version_buffer, legacy_format_version, .little);
+    const version_slice = legacy[magic.len .. magic.len + 4];
+    @memcpy(version_slice, version_buffer[0..4]);
+    var legacy_document = try decode(testing.allocator, legacy, &.{});
+    defer legacy_document.deinit();
 }

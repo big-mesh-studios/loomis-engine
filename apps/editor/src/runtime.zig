@@ -9,6 +9,7 @@ const model = loomis.model;
 const model_definition = loomis.model_definition;
 const model_io = loomis.model_io;
 const scene_document = loomis.scene_document;
+const tile_assets = loomis.tile_assets;
 const scene_runtime = loomis.scene_runtime;
 const editor = loomis.editor;
 const gizmo = editor.gizmo;
@@ -326,6 +327,12 @@ pub const MeshFile = struct {
     fit: ?f32 = null,
 };
 
+pub const TileFile = struct {
+    name: []const u8,
+    path: []const u8,
+    bytes: []const u8,
+};
+
 const EditorTexture = struct {
     name: []u8,
     path: []u8,
@@ -639,6 +646,8 @@ pub const Runtime = struct {
     model_definitions: std.ArrayList(model_definition.ParsedDefinition) = .empty,
     textures: std.ArrayList(EditorTexture) = .empty,
     meshes: std.ArrayList(EditorMesh) = .empty,
+    tilesets: std.ArrayList(tile_assets.Tileset) = .empty,
+    tilemaps: std.ArrayList(tile_assets.Tilemap) = .empty,
     renderer: rhi.Renderer = .{},
     assets: scene_renderer.RenderAssets,
     scene_renderer: scene_renderer.SceneRenderer = undefined,
@@ -720,6 +729,7 @@ pub const Runtime = struct {
         texture_files: []const TextureFile,
         model_files: []const ModelFile,
         mesh_files: []const MeshFile,
+        tile_files: []const TileFile,
     ) !void {
         const allocator = self.allocator;
         const manifest = try project.Project.parse(allocator, manifest_bytes);
@@ -765,6 +775,19 @@ pub const Runtime = struct {
         }
         session.setActive(0) catch {};
         self.project = session;
+
+        for (tile_files) |tile_file| {
+            if (tile_file.name.len == 0) continue;
+            _ = try self.project.addTileAsset(tile_file.name, tile_file.path, tile_file.bytes);
+        }
+        for (self.project.tilesets.items) |entry| {
+            const tileset = try tile_assets.decodeTileset(self.allocator, entry.bytes);
+            try self.tilesets.append(self.allocator, tileset);
+        }
+        for (self.project.tilemaps.items) |entry| {
+            const tilemap = try tile_assets.decodeTilemap(self.allocator, entry.bytes);
+            try self.tilemaps.append(self.allocator, tilemap);
+        }
 
         self.state = editor.state.EditorState.init(allocator);
         const initial_bytes = try self.project.encodeScene(0);
@@ -823,6 +846,10 @@ pub const Runtime = struct {
             self.allocator.free(texture.path);
         }
         self.textures.clearRetainingCapacity();
+        for (self.tilesets.items) |*tileset| tileset.deinit();
+        self.tilesets.clearRetainingCapacity();
+        for (self.tilemaps.items) |*tilemap| tilemap.deinit();
+        self.tilemaps.clearRetainingCapacity();
         for (self.model_definitions.items) |*parsed| parsed.deinit();
         self.model_definitions.clearRetainingCapacity();
         if (self.definitions.len != 0) self.allocator.free(self.definitions);
@@ -860,6 +887,7 @@ pub const Runtime = struct {
         texture_files: []const TextureFile,
         model_files: []const ModelFile,
         mesh_files: []const MeshFile,
+        tile_files: []const TileFile,
         font_data: []const u8,
     ) !void {
         const allocator = std.heap.page_allocator;
@@ -891,6 +919,7 @@ pub const Runtime = struct {
             texture_files,
             model_files,
             mesh_files,
+            tile_files,
         );
 
         const font_ptr: ?[*]const u8 = if (font_data.len > 0) font_data.ptr else null;
@@ -912,6 +941,7 @@ pub const Runtime = struct {
         texture_files: []const TextureFile,
         model_files: []const ModelFile,
         mesh_files: []const MeshFile,
+        tile_files: []const TileFile,
     ) !void {
         if (!self.initialized) return error.EditorNotInitialized;
         self.clearProjectData();
@@ -923,6 +953,7 @@ pub const Runtime = struct {
             texture_files,
             model_files,
             mesh_files,
+            tile_files,
         );
         self.ui_model_dirty = true;
         self.redraw_requested = true;

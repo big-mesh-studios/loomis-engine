@@ -964,6 +964,20 @@ pub fn main(init: std.process.Init) !void {
         const model_bytes = std.Io.Dir.cwd().readFileAlloc(init.io, model_full_path, arena, .limited(4 * 1024 * 1024)) catch try arena.dupe(u8, "");
         model_files[index] = .{ .name = model_file.name, .path = model_file.path, .bytes = model_bytes };
     }
+    var tile_files = try arena.alloc(runtime_mod.TileFile, parsed_project.tilesets.items.len + parsed_project.tilemaps.items.len);
+    var tile_index: usize = 0;
+    for (parsed_project.tilesets.items) |tile| {
+        const tile_full_path = try std.fs.path.join(arena, &.{ project_dir, tile.path });
+        const tile_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, tile_full_path, arena, .limited(16 * 1024 * 1024));
+        tile_files[tile_index] = .{ .name = tile.name, .path = tile.path, .bytes = tile_bytes };
+        tile_index += 1;
+    }
+    for (parsed_project.tilemaps.items) |tile| {
+        const tile_full_path = try std.fs.path.join(arena, &.{ project_dir, tile.path });
+        const tile_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, tile_full_path, arena, .limited(16 * 1024 * 1024));
+        tile_files[tile_index] = .{ .name = tile.name, .path = tile.path, .bytes = tile_bytes };
+        tile_index += 1;
+    }
     var mesh_files = try arena.alloc(runtime_mod.MeshFile, parsed_project.meshes.items.len);
     for (parsed_project.meshes.items, 0..) |mesh_file, index| {
         const mesh_full_path = try std.fs.path.join(arena, &.{ project_dir, mesh_file.path });
@@ -1024,6 +1038,7 @@ pub fn main(init: std.process.Init) !void {
         texture_files,
         model_files,
         mesh_files,
+        tile_files,
         font_bytes,
     );
     defer runtime.deinit();

@@ -43,12 +43,19 @@ const OwnedMesh = struct {
     fit: f32,
 };
 
+const OwnedTileAsset = struct {
+    name: []u8,
+    path: []u8,
+    bytes: []u8,
+};
+
 var preload_manifest: []u8 = &.{};
 var preload_scenes: std.ArrayList(OwnedScene) = .empty;
 var preload_scripts: std.ArrayList(OwnedScript) = .empty;
 var preload_textures: std.ArrayList(OwnedTexture) = .empty;
 var preload_models: std.ArrayList(OwnedModel) = .empty;
 var preload_meshes: std.ArrayList(OwnedMesh) = .empty;
+var preload_tile_assets: std.ArrayList(OwnedTileAsset) = .empty;
 
 fn setError(err: anyerror) void {
     const name = @errorName(err);
@@ -95,6 +102,12 @@ fn freePreload() void {
         allocator.free(entry.bytes);
     }
     preload_meshes.clearRetainingCapacity();
+    for (preload_tile_assets.items) |entry| {
+        allocator.free(entry.name);
+        allocator.free(entry.path);
+        allocator.free(entry.bytes);
+    }
+    preload_tile_assets.clearRetainingCapacity();
 }
 
 export fn loomis_alloc(size: u32) u32 {
@@ -239,6 +252,34 @@ export fn loomis_editor_preload_mesh(
     return 1;
 }
 
+export fn loomis_editor_preload_tile(
+    name_pointer: [*]const u8,
+    name_length: usize,
+    path_pointer: [*]const u8,
+    path_length: usize,
+    bytes_pointer: [*]const u8,
+    bytes_length: usize,
+) u32 {
+    if (name_length == 0 or path_length == 0) return 0;
+    const name = dupeBytes(name_pointer, name_length) orelse return 0;
+    const path = dupeBytes(path_pointer, path_length) orelse {
+        allocator.free(name);
+        return 0;
+    };
+    const bytes = dupeBytes(bytes_pointer, bytes_length) orelse {
+        allocator.free(name);
+        allocator.free(path);
+        return 0;
+    };
+    preload_tile_assets.append(allocator, .{ .name = name, .path = path, .bytes = bytes }) catch {
+        allocator.free(name);
+        allocator.free(path);
+        allocator.free(bytes);
+        return 0;
+    };
+    return 1;
+}
+
 export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8, font_length: usize) i32 {
     if (initialized) return 1;
     if (preload_manifest.len == 0 or preload_scenes.items.len == 0) {
@@ -278,6 +319,15 @@ export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8,
             .fit = if (mesh_file.fit > 0) mesh_file.fit else null,
         };
     }
+    const tile_files = allocator.alloc(runtime_mod.TileFile, preload_tile_assets.items.len) catch return 0;
+    defer allocator.free(tile_files);
+    for (preload_tile_assets.items, 0..) |tile_asset, index| {
+        tile_files[index] = .{
+            .name = tile_asset.name,
+            .path = tile_asset.path,
+            .bytes = tile_asset.bytes,
+        };
+    }
     runtime.init(
         width,
         height,
@@ -290,6 +340,7 @@ export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8,
         texture_files,
         model_files,
         mesh_files,
+        tile_files,
         font_pointer[0..font_length],
     ) catch |err| {
         setError(err);
@@ -340,7 +391,16 @@ export fn loomis_editor_reopen_project() i32 {
             .fit = if (mesh_file.fit > 0) mesh_file.fit else null,
         };
     }
-    runtime.openProject(preload_manifest, scene_files, script_files, texture_files, model_files, mesh_files) catch |err| {
+    const tile_files = allocator.alloc(runtime_mod.TileFile, preload_tile_assets.items.len) catch return 0;
+    defer allocator.free(tile_files);
+    for (preload_tile_assets.items, 0..) |tile_asset, index| {
+        tile_files[index] = .{
+            .name = tile_asset.name,
+            .path = tile_asset.path,
+            .bytes = tile_asset.bytes,
+        };
+    }
+    runtime.openProject(preload_manifest, scene_files, script_files, texture_files, model_files, mesh_files, tile_files) catch |err| {
         setError(err);
         freePreload();
         return 0;

@@ -1791,6 +1791,8 @@
     const textures = [];
     const models = [];
     const meshes = [];
+    const tilesets = [];
+    const tilemaps = [];
     const baseName = (path) => {
       const name = path.split("/").pop() || path;
       const dot = name.lastIndexOf(".");
@@ -1829,6 +1831,20 @@
           const path = value.slice(inner + 1).trim();
           if (name && path) models.push({ name, path });
         }
+      } else if (key === "tileset") {
+        const inner = value.indexOf("=");
+        if (inner >= 0) {
+          const name = value.slice(0, inner).trim();
+          const path = value.slice(inner + 1).trim();
+          if (name && path) tilesets.push({ name, path });
+        }
+      } else if (key === "tilemap") {
+        const inner = value.indexOf("=");
+        if (inner >= 0) {
+          const name = value.slice(0, inner).trim();
+          const path = value.slice(inner + 1).trim();
+          if (name && path) tilemaps.push({ name, path });
+        }
       } else if (key === "mesh") {
         const bar = value.indexOf("|");
         const assetValue = (bar >= 0 ? value.slice(0, bar) : value).trim();
@@ -1854,7 +1870,7 @@
         }
       }
     }
-    return { scenes, scripts, textures, models, meshes };
+    return { scenes, scripts, textures, models, meshes, tilesets, tilemaps };
   }
 
   function notifyHostStatus(message) {
@@ -1950,7 +1966,7 @@
     }
   }
 
-  function preloadProjectData(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries) {
+  function preloadProjectData(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries) {
     wasm.loomis_editor_preload_reset();
     {
       const manifest = allocAndSet(manifestBytes);
@@ -2032,17 +2048,34 @@
       wasm.loomis_free(data.pointer, data.size);
       if (!ok) throw new Error(`could not preload mesh ${entry.name}`);
     }
+    for (const entry of tileEntries || []) {
+      const nameBytes = encoder.encode(entry.name);
+      const pathBytes = encoder.encode(entry.path);
+      const name = allocAndSet(nameBytes);
+      const path = allocAndSet(pathBytes);
+      const data = allocAndSet(entry.bytes);
+      const ok = wasm.loomis_editor_preload_tile(
+        name.pointer, nameBytes.length,
+        path.pointer, pathBytes.length,
+        data.pointer, entry.bytes.length,
+      );
+      wasm.loomis_free(name.pointer, name.size);
+      wasm.loomis_free(path.pointer, path.size);
+      wasm.loomis_free(data.pointer, data.size);
+      if (!ok) throw new Error(`could not preload tile ${entry.name}`);
+    }
   }
 
-  function seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries) {
+  function seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries) {
     projectSnapshots = new Map();
     for (const entry of scriptEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.source));
     for (const entry of textureEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of modelEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of meshEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
+    for (const entry of tileEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
   }
 
-  function seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries) {
+  function seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries) {
     const next = new Map();
     if (manifestBytes) next.set("loomis.project", new Uint8Array(manifestBytes));
     for (const entry of sceneEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
@@ -2050,6 +2083,7 @@
     for (const entry of textureEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of modelEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of meshEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
+    for (const entry of tileEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     projectFileMap = next;
   }
 
@@ -2083,6 +2117,11 @@
       scale: mesh.scale,
       fit: mesh.fit,
     }));
+    const tileEntries = (project.tilesets || []).concat(project.tilemaps || []).map((tile) => ({
+      name: tile.name,
+      path: tile.path,
+      bytes: bytesFor(tile.path),
+    }));
     return {
       manifestBytes,
       manifestText,
@@ -2092,6 +2131,7 @@
       textureEntries,
       modelEntries,
       meshEntries,
+      tileEntries,
     };
   }
 
@@ -2113,6 +2153,7 @@
     for (const texture of project.textures || []) map.set(texture.path, await readOrEmpty(texture.path));
     for (const model of project.models || []) map.set(model.path, await readOrEmpty(model.path));
     for (const mesh of project.meshes || []) map.set(mesh.path, await readOrEmpty(mesh.path));
+    for (const tile of (project.tilesets || []).concat(project.tilemaps || [])) map.set(tile.path, await readOrEmpty(tile.path));
     return projectDataFromFileMap(map);
   }
 
@@ -2124,6 +2165,7 @@
       data.textureEntries,
       data.modelEntries,
       data.meshEntries,
+      data.tileEntries,
     );
     if (!wasm.loomis_editor_reopen_project()) {
       const message = readEngineStringAt(
@@ -2137,7 +2179,7 @@
     projectTextureEntries = data.textureEntries;
     projectModelEntries = data.modelEntries;
     projectMeshEntries = data.meshEntries;
-    seedProjectSnapshots(data.scriptEntries, data.textureEntries, data.modelEntries, data.meshEntries);
+    seedProjectSnapshots(data.scriptEntries, data.textureEntries, data.modelEntries, data.meshEntries, data.tileEntries);
     seedProjectFileMap(
       data.manifestBytes,
       data.sceneEntries,
@@ -2145,6 +2187,7 @@
       data.textureEntries,
       data.modelEntries,
       data.meshEntries,
+      data.tileEntries,
     );
   }
 
@@ -2751,8 +2794,18 @@
         meshEntries.push({ name: mesh.name, path: mesh.path, bytes, scale: mesh.scale, fit: mesh.fit });
       }
       projectMeshEntries = meshEntries;
-      seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries);
-      seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries);
+      const tileEntries = [];
+      for (const tile of (project.tilesets || []).concat(project.tilemaps || [])) {
+        let tileBytes = new Uint8Array(0);
+        try {
+          tileBytes = await fetchProjectFile(tile.path);
+        } catch {
+          tileBytes = new Uint8Array(0);
+        }
+        tileEntries.push({ name: tile.name, path: tile.path, bytes: tileBytes });
+      }
+      seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries);
+      seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries);
 
       rml = await uiFactory.default({ canvas });
       const luauFactory = await import("./luau_web.mjs");
