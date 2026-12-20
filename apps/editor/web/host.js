@@ -3057,7 +3057,7 @@
         import("./editor_ui_web.mjs"),
         fetch("./loomis_editor.wasm"),
         fetch("./LatoLatin-Regular.ttf"),
-        fetch(new URL("loomis.project", projectBase)),
+        fetch(new URL("loomis.project", projectBase), { cache: "no-store" }),
       ]);
       if (!wasmResponse.ok) throw new Error(`wasm request failed: ${wasmResponse.status}`);
       if (!fontResponse.ok) throw new Error(`font request failed: ${fontResponse.status}`);
@@ -3227,6 +3227,22 @@
         wasm.loomis_free(path.pointer, path.size);
         wasm.loomis_free(bytes.pointer, bytes.size);
         if (!ok) throw new Error(`could not preload mesh ${entry.name}`);
+      }
+      for (const entry of tileEntries) {
+        const nameBytes = encoder.encode(entry.name);
+        const pathBytes = encoder.encode(entry.path);
+        const name = allocAndSet(nameBytes);
+        const path = allocAndSet(pathBytes);
+        const bytes = allocAndSet(entry.bytes);
+        const ok = wasm.loomis_editor_preload_tile(
+          name.pointer, nameBytes.length,
+          path.pointer, pathBytes.length,
+          bytes.pointer, entry.bytes.length,
+        );
+        wasm.loomis_free(name.pointer, name.size);
+        wasm.loomis_free(path.pointer, path.size);
+        wasm.loomis_free(bytes.pointer, bytes.size);
+        if (!ok) throw new Error(`could not preload tile ${entry.name}`);
       }
       wasm.loomis_editor_set_dp_ratio(dpr);
       const font = allocAndSet(fontBytes);

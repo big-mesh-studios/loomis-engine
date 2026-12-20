@@ -3856,6 +3856,13 @@ pub const Runtime = struct {
             }
             if (self.active_tileset_name) |tileset_name| self.ensureAuthoringTilemap(tileset_name);
         }
+        // New 2D makes the active map the one used by the new scene. Keep the Tools
+        // palette on that map's tileset too, even if another tileset was selected earlier.
+        if (self.active_tilemap_name) |map_name| {
+            if (self.findTilemap(map_name)) |map| {
+                self.replaceOptionalName(&self.active_tileset_name, map.asset.tileset);
+            }
+        }
         self.addTilemapNode();
         self.camera_matches_2d = true;
         self.camera_2d_manual = false;

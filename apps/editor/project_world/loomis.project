@@ -5,5 +5,7 @@ scene = scenes/tilemap.scene
 scene = scenes/gltf.scene
 mesh = gltf_pyramid = assets/gltf_pyramid.gltf
 texture = tiles_png = assets/tiles.png
+tileset = island = assets/island.tileset
+tilemap = island_map = assets/island.tilemap
 sound = blip = assets/blip.wav
 script = world = scripts/world.luau

@@ -51,8 +51,14 @@ facade on both native and browser targets.
   is component-gated, chunks with distance LODs, supports editor-editable parameters and anchored
   sparse edits, and settles under budgeted cooperative (browser) or worker-thread (native) jobs.
   `apps/editor/project_world` is a representative terrain + CSG SDF + greedy voxel scene plus a
-  2D dual-grid tilemap scene; the editor also has `+ Tile` creation with dual-grid/atlas
-  inspector fields. Run `loomis_editor_native --benchmark [project]` to print settle, average,
+  2D dual-grid tilemap scene. Its default `island` tileset uses the beach/water atlas in
+  `assets/Sprite-0003.png` with the transparent grass atlas in `assets/Sprite-0004.png`, arranged
+  as separate dual-grid layers; users can select or import another tileset in the tile editor.
+  The sample atlas art comes from [hack-01](https://github.com/clinuxrulz/hack-01/tree/main/public).
+  The same starter tileset and map are included in `apps/editor/project`, so `New 2D` in the
+  editor demo has the island tiles available in Tools.
+  The editor also has `+ Tile` creation with dual-grid/atlas inspector fields. Run
+  `loomis_editor_native --benchmark [project]` to print settle, average,
   p95, and max frame timings against native load/frame budgets (build with `-Doptimize=ReleaseFast`
   for the release budgets).
 - **glTF/GLB import + profiler**: manifest mesh entries accept self-contained `.gltf`/`.glb`
