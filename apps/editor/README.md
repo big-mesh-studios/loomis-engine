@@ -183,5 +183,6 @@ target (`platform/android/`, GLES3 RHI + native RmlUi GL3 chrome + Luau) is buil
 `.github/workflows/android.yml` with `./bootstrap.sh android` and `./build.sh android`
 (`tools/build_android_deps.sh` / `tools/build_android.sh`); it bundles `apps/editor/project`
 and the Lato font as APK assets and supports touch/DPR input,
-basic soft-keyboard text entry/deletion, panel drag scrolling, and an in-memory clipboard. Richer
-IME composition and viewport touch gestures remain future polish.
+basic soft-keyboard text entry/deletion, panel drag scrolling, and an in-memory clipboard. It
+follows the device orientation and supports portrait and landscape. Richer IME composition and
+viewport touch gestures remain future polish.
