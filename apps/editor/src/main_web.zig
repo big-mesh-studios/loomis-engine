@@ -460,6 +460,19 @@ export fn loomis_editor_touch_begin(x: f32, y: f32) i32 {
     return 0;
 }
 
+export fn loomis_editor_touch_pan_begin(x: f32, y: f32) i32 {
+    if (initialized and runtime.beginTouchPan(x, y)) return 1;
+    return 0;
+}
+
+export fn loomis_editor_touch_pan(x: f32, y: f32) void {
+    if (initialized) runtime.updateTouchPan(x, y);
+}
+
+export fn loomis_editor_touch_pan_end() void {
+    if (initialized) runtime.endTouchPan();
+}
+
 export fn loomis_editor_touch_pinch(prev_mid_x: f32, prev_mid_y: f32, next_mid_x: f32, next_mid_y: f32, prev_distance: f32, next_distance: f32) void {
     if (initialized) runtime.touchPinch(prev_mid_x, prev_mid_y, next_mid_x, next_mid_y, prev_distance, next_distance);
 }
@@ -919,6 +932,21 @@ export fn loomis_editor_debug_camera_eye_x() f64 {
 export fn loomis_editor_debug_camera_target_x() f64 {
     if (!initialized) return 0;
     return runtime.debugCameraTargetX();
+}
+
+export fn loomis_editor_debug_camera_2d_center_x() f64 {
+    if (!initialized) return 0;
+    return runtime.editor_camera_2d.center[0];
+}
+
+export fn loomis_editor_debug_camera_2d_center_y() f64 {
+    if (!initialized) return 0;
+    return runtime.editor_camera_2d.center[1];
+}
+
+export fn loomis_editor_debug_camera_2d_half_height() f64 {
+    if (!initialized) return 0;
+    return runtime.editor_camera_2d.half_height;
 }
 
 export fn loomis_editor_debug_gizmo_axis() i32 {

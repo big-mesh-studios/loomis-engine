@@ -420,7 +420,9 @@ pub const SceneRenderer = struct {
                             const column = @as(f32, @floatFromInt(atlas_index % map_renderer.atlas_columns));
                             const row = @as(f32, @floatFromInt(atlas_index / map_renderer.atlas_columns));
                             const tex_u0 = column / columns;
-                            const tex_v0 = row / rows;
+                            // Decoded atlas rows are top-to-bottom, while OpenGL/WebGL UV
+                            // coordinates start at the bottom of the uploaded texture.
+                            const tex_v0 = 1.0 - (row + 1.0) / rows;
                             const lx0 = @as(f32, @floatFromInt(x)) * tile_size;
                             const ly0 = @as(f32, @floatFromInt(y)) * tile_size;
                             const lx1 = lx0 + tile_size;
@@ -473,7 +475,7 @@ pub const SceneRenderer = struct {
                     const column = @as(f32, @floatFromInt(atlas_index % map_renderer.atlas_columns));
                     const row = @as(f32, @floatFromInt(atlas_index / map_renderer.atlas_columns));
                     const tex_u0 = column / columns;
-                    const tex_v0 = row / rows;
+                    const tex_v0 = 1.0 - (row + 1.0) / rows;
                     const x0 = @as(f32, @floatFromInt(x)) * map_renderer.tile_size;
                     const y0 = @as(f32, @floatFromInt(y)) * map_renderer.tile_size;
                     try appendQuad2D(

@@ -1800,6 +1800,36 @@ pub const Runtime = struct {
             self.viewportInteractive() and self.pointInViewport(x, y) != null;
     }
 
+    /// Single finger pans the 2D editor camera while Select is active. Tile authoring tools
+    /// keep their one finger drag for painting, erasing, or shape selection.
+    pub fn canStartTouchPan(self: *Runtime, x: f32, y: f32) bool {
+        return self.canStartTouchGesture(x, y) and self.state.tool == .select;
+    }
+
+    pub fn beginTouchPan(self: *Runtime, x: f32, y: f32) bool {
+        if (!self.canStartTouchPan(x, y)) return false;
+        self.camera_2d_pan = .{ .button = -1, .last_x = x, .last_y = y };
+        return true;
+    }
+
+    pub fn updateTouchPan(self: *Runtime, x: f32, y: f32) void {
+        if (!self.initialized or self.state.playing) return;
+        const pan = self.camera_2d_pan orelse return;
+        if (pan.button != -1 or !self.camera_matches_2d or !self.viewportInteractive()) return;
+        viewport_2d.panByPixels(&self.editor_camera_2d, self.viewport2D(), x - pan.last_x, y - pan.last_y);
+        self.camera_2d_pan.?.last_x = x;
+        self.camera_2d_pan.?.last_y = y;
+        self.camera_2d_manual = true;
+        self.last_pointer = .{ x, y };
+        self.markInput();
+    }
+
+    pub fn endTouchPan(self: *Runtime) void {
+        if (self.camera_2d_pan) |pan| {
+            if (pan.button == -1) self.camera_2d_pan = null;
+        }
+    }
+
     pub fn touchPinch(self: *Runtime, prev_mid_x: f32, prev_mid_y: f32, next_mid_x: f32, next_mid_y: f32, prev_distance: f32, next_distance: f32) void {
         if (!self.initialized or self.state.playing or !self.camera_matches_2d or !self.viewportInteractive()) return;
         viewport_2d.pinch(
@@ -5522,9 +5552,9 @@ pub const Runtime = struct {
         const inv_w = 1.0 / @as(f32, @floatFromInt(tileset.asset.atlas_width));
         const inv_h = 1.0 / @as(f32, @floatFromInt(tileset.asset.atlas_height));
         const uv_left = @as(f32, @floatFromInt(source_x)) * inv_w;
-        const uv_top = @as(f32, @floatFromInt(source_y)) * inv_h;
+        const uv_top = 1.0 - @as(f32, @floatFromInt(source_y)) * inv_h;
         const uv_right = @as(f32, @floatFromInt(source_x + tileset.asset.tile_width)) * inv_w;
-        const uv_bottom = @as(f32, @floatFromInt(source_y + tileset.asset.tile_height)) * inv_h;
+        const uv_bottom = 1.0 - @as(f32, @floatFromInt(source_y + tileset.asset.tile_height)) * inv_h;
         const tint = types.Color{ .r = 1, .g = 1, .b = 1, .a = alpha };
         const vertices = [_]types.Vertex{
             .{ .position = .{ bottom_left[0], bottom_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_top }, .color = tint },

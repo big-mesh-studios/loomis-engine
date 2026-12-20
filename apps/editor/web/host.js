@@ -1734,6 +1734,9 @@
   const activeTouchPoints = new Map();
   const ignoredTouchPointers = new Set();
   let touchGestureActive = false;
+  let touchPanPointerId = null;
+  let touchPanStart = null;
+  let touchPanMoved = false;
 
   function touchPair() {
     return [...activeTouchPoints.entries()].filter(([pointerId]) => !ignoredTouchPointers.has(pointerId)).slice(0, 2);
@@ -1768,6 +1771,13 @@
         }
         return;
       }
+      if (touchPanPointerId === event.pointerId) {
+        if (!touchPanMoved && Math.hypot(p.x - touchPanStart.x, p.y - touchPanStart.y) < 6) return;
+        touchPanMoved = true;
+        wasm.loomis_editor_touch_pan(p.x, p.y);
+        requestFrame();
+        return;
+      }
     }
     wasm.loomis_editor_pointer_move(p.x, p.y);
     requestFrame();
@@ -1794,6 +1804,12 @@
         const center = midpointAndDistance(pair);
         if (wasm.loomis_editor_touch_begin(center.x, center.y)) {
           touchGestureActive = true;
+          if (touchPanPointerId !== null) {
+            wasm.loomis_editor_touch_pan_end();
+            touchPanPointerId = null;
+            touchPanStart = null;
+            touchPanMoved = false;
+          }
           for (const [pointerId, point] of pair) {
             const activeButton = activePointerButtons.get(pointerId);
             if (activeButton !== undefined) {
@@ -1805,6 +1821,13 @@
         } else {
           ignoredTouchPointers.add(event.pointerId);
         }
+        return;
+      }
+      if (wasm.loomis_editor_touch_pan_begin(p.x, p.y)) {
+        touchPanPointerId = event.pointerId;
+        touchPanStart = p;
+        touchPanMoved = false;
+        requestFrame();
         return;
       }
     }
@@ -1830,6 +1853,18 @@
         requestFrame();
         return;
       }
+      if (touchPanPointerId === event.pointerId) {
+        wasm.loomis_editor_touch_pan_end();
+        if (!touchPanMoved) {
+          wasm.loomis_editor_pointer_down(p.x, p.y, 0);
+          wasm.loomis_editor_pointer_up(p.x, p.y, 0);
+        }
+        touchPanPointerId = null;
+        touchPanStart = null;
+        touchPanMoved = false;
+        requestFrame();
+        return;
+      }
       if (ignoredTouchPointers.delete(event.pointerId)) {
         if (activeTouchPoints.size === 0) ignoredTouchPointers.clear();
         return;
@@ -1851,6 +1886,14 @@
           touchGestureActive = false;
           ignoredTouchPointers.clear();
         }
+        requestFrame();
+        return;
+      }
+      if (touchPanPointerId === event.pointerId) {
+        wasm.loomis_editor_touch_pan_end();
+        touchPanPointerId = null;
+        touchPanStart = null;
+        touchPanMoved = false;
         requestFrame();
         return;
       }
@@ -3196,6 +3239,9 @@
         scriptInstances: wasm.loomis_editor_debug_script_instances(),
         cameraEyeX: wasm.loomis_editor_debug_camera_eye_x(),
         cameraTargetX: wasm.loomis_editor_debug_camera_target_x(),
+        camera2dCenterX: wasm.loomis_editor_debug_camera_2d_center_x(),
+        camera2dCenterY: wasm.loomis_editor_debug_camera_2d_center_y(),
+        camera2dHalfHeight: wasm.loomis_editor_debug_camera_2d_half_height(),
         gizmoAxis: wasm.loomis_editor_debug_gizmo_axis(),
         selectedScaleX: wasm.loomis_editor_debug_selected_scale_x(),
         selectedYaw: wasm.loomis_editor_debug_selected_yaw(),

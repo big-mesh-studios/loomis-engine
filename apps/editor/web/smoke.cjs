@@ -1571,6 +1571,60 @@ async function connectPage(wsUrl) {
     await clickId("tile-auto-use-selected");
     await waitForStatus("Mapped mask 5 -> tile 2");
 
+    // A select-mode single-finger drag pans the 2D camera; a two-finger gesture pans and zooms.
+    await clickId("tool-select");
+    await sleep(80);
+    const cameraBeforeTouchPan = await state();
+    const touchViewport = await rect("viewport");
+    if (touchViewport) {
+      const tx = Math.round(touchViewport.x + touchViewport.width * 0.5);
+      const ty = Math.round(touchViewport.y + touchViewport.height * 0.5);
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: tx, y: ty, id: 1 }],
+      });
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x: tx + 48, y: ty + 32, id: 1 }],
+      });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await sleep(120);
+    }
+    const cameraAfterTouchPan = await state();
+    check(
+      cameraBeforeTouchPan && cameraAfterTouchPan &&
+        (cameraAfterTouchPan.camera2dCenterX !== cameraBeforeTouchPan.camera2dCenterX ||
+          cameraAfterTouchPan.camera2dCenterY !== cameraBeforeTouchPan.camera2dCenterY),
+      `single-finger Select drag pans 2D camera (${cameraBeforeTouchPan && cameraBeforeTouchPan.camera2dCenterX},${cameraBeforeTouchPan && cameraBeforeTouchPan.camera2dCenterY} -> ${cameraAfterTouchPan && cameraAfterTouchPan.camera2dCenterX},${cameraAfterTouchPan && cameraAfterTouchPan.camera2dCenterY})`,
+    );
+
+    const cameraBeforePinch = await state();
+    if (touchViewport) {
+      const tx = Math.round(touchViewport.x + touchViewport.width * 0.5);
+      const ty = Math.round(touchViewport.y + touchViewport.height * 0.5);
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [
+          { x: tx - 40, y: ty, id: 2 },
+          { x: tx + 40, y: ty, id: 3 },
+        ],
+      });
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [
+          { x: tx - 75, y: ty - 20, id: 2 },
+          { x: tx + 75, y: ty + 20, id: 3 },
+        ],
+      });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await sleep(120);
+    }
+    const cameraAfterPinch = await state();
+    check(
+      cameraBeforePinch && cameraAfterPinch && cameraAfterPinch.camera2dHalfHeight < cameraBeforePinch.camera2dHalfHeight,
+      `two-finger pinch zooms 2D camera (${cameraBeforePinch && cameraBeforePinch.camera2dHalfHeight} -> ${cameraAfterPinch && cameraAfterPinch.camera2dHalfHeight})`,
+    );
+
     // Touch-paint smoke check using brush tool in 2D viewport (simulated single-finger touch).
     await clickId("tool-brush");
     await sleep(80);
