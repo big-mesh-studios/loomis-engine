@@ -435,14 +435,134 @@ body.tab-scripts #pane-scripts { display: block; }
   gap: 6dp;
 }
 .tile-controls button { flex: 1 1 72dp; }
-.mask-grid, .palette-grid {
+.palette-grid {
   display: flex;
   flex-direction: row;
   flex-wrap: wrap;
   gap: 4dp;
   margin: 4dp 0 8dp;
 }
-.mask-grid button, .palette-grid button { flex: 1 1 36dp; min-width: 36dp; min-height: 36dp; padding: 3dp; }
+.palette-grid button { flex: 1 1 36dp; min-width: 36dp; min-height: 36dp; padding: 3dp; }
+.mask-grid {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4dp;
+  margin: 4dp 0 8dp;
+}
+.atlas-palette {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4dp;
+  margin: 4dp 0 8dp;
+  max-height: 148dp;
+  overflow-y: auto;
+  padding: 4dp;
+  border: 1dp #2a3a52;
+  border-radius: 5dp;
+  background-color: #0b111b;
+}
+.atlas-tile {
+  width: 44dp;
+  height: 44dp;
+  min-width: 44dp;
+  min-height: 44dp;
+  padding: 2dp;
+  border: 1dp #2b3c55;
+  border-radius: 4dp;
+  background-color: #141d2b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+.atlas-tile.selected {
+  border: 2dp #58d4ff;
+  background-color: #1b364d;
+}
+.atlas-tile-img {
+  width: 36dp;
+  height: 36dp;
+  display: block;
+}
+.tile-badge {
+  position: absolute;
+  right: 2dp;
+  bottom: 1dp;
+  font-size: 9dp;
+  line-height: 10dp;
+  color: #e6f0fc;
+  background-color: rgba(8, 14, 22, 200);
+  padding: 0 2dp;
+  border-radius: 2dp;
+}
+.auto-set-strip {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4dp;
+  margin: 4dp 0 6dp;
+}
+.auto-set-strip button {
+  flex: 0 0 auto;
+  min-height: 30dp;
+  padding: 3dp 10dp;
+  font-size: 11dp;
+}
+.mask-slot {
+  flex: 0 0 23%;
+  width: 23%;
+  min-width: 0;
+  min-height: 48dp;
+  padding: 3dp 2dp;
+  border: 1dp #2b3c55;
+  border-radius: 4dp;
+  background-color: #131c29;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2dp;
+  box-sizing: border-box;
+}
+.mask-slot.selected {
+  border: 2dp #58d4ff;
+  background-color: #1b364d;
+}
+.mask-slot-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 3dp;
+}
+.mask-slot-tile {
+  width: 24dp;
+  height: 24dp;
+  display: block;
+  border: 1dp #2a3a52;
+}
+.mask-slot-empty {
+  width: 24dp;
+  height: 24dp;
+  line-height: 22dp;
+  text-align: center;
+  font-size: 10dp;
+  color: #6b7f99;
+  border: 1dp #2a3a52;
+  background-color: #0d1420;
+}
+.mask-corner-img {
+  width: 14dp;
+  height: 14dp;
+  display: block;
+}
+.mask-slot-label {
+  font-size: 9dp;
+  line-height: 10dp;
+  color: #b4c4d9;
+}
 .tile-info { margin: 6dp 0; color: #9bacc3; font-size: 12dp; white-space: normal; }
 .field-row {
   display: flex;
@@ -752,6 +872,17 @@ body.mobile .bar { margin-bottom: 16dp; }
               <button id="btn-use-camera">Use Selected</button>
             </div>
           </div>
+          <div class="bar">
+            <span class="bar-label">LAYOUT</span>
+            <div class="bar-actions">
+              <button id="btn-reset-layout">Reset Panels</button>
+            </div>
+          </div>
+          <div class="bar">
+            <span class="bar-label">PROFILER</span>
+            <div id="profiler-stats" class="log-line">Profiler idle</div>
+            <div class="muted">CPU frame time plus draw calls, mesh culling, and chunk job/build counts for the active preview/play world.</div>
+          </div>
           <div class="bar" id="tile-authoring">
             <span class="bar-label">TILE AUTHORING</span>
             <div id="tile-authoring-info" class="tile-info">No tilemap asset</div>
@@ -765,8 +896,8 @@ body.mobile .bar { margin-bottom: 16dp; }
               <input id="inp-palette-tile" type="text" class="field-input" value="1"/>
               <button id="tile-palette-apply">Select</button>
             </div>
-            <div class="muted">Quick tile IDs (1–16); enter a larger ID above.</div>
-            <div class="palette-grid">
+            <div class="muted">Atlas palette (tap a tile to select)</div>
+            <div id="atlas-palette" class="atlas-palette">
               <button id="palette-tile-1" class="selected">1</button><button id="palette-tile-2">2</button><button id="palette-tile-3">3</button><button id="palette-tile-4">4</button>
               <button id="palette-tile-5">5</button><button id="palette-tile-6">6</button><button id="palette-tile-7">7</button><button id="palette-tile-8">8</button>
               <button id="palette-tile-9">9</button><button id="palette-tile-10">10</button><button id="palette-tile-11">11</button><button id="palette-tile-12">12</button>
@@ -786,6 +917,8 @@ body.mobile .bar { margin-bottom: 16dp; }
                 <div class="vec-cell"><input id="inp-slice-spacing" type="text" class="field-input" value="0"/></div>
               </div>
             </div>
+            <div class="muted">Auto-tile material</div>
+            <div id="auto-set-strip" class="auto-set-strip"></div>
             <div class="field-row">
               <span class="field-label">Mask / Tile</span>
               <div class="vec-row">
@@ -794,13 +927,12 @@ body.mobile .bar { margin-bottom: 16dp; }
               </div>
               <button id="tile-auto-apply">Set</button>
             </div>
-            <div class="muted">Corner mask</div>
-            <div class="mask-grid">
-              <button id="auto-mask-0" class="selected">0</button><button id="auto-mask-1">1</button><button id="auto-mask-2">2</button><button id="auto-mask-3">3</button>
-              <button id="auto-mask-4">4</button><button id="auto-mask-5">5</button><button id="auto-mask-6">6</button><button id="auto-mask-7">7</button>
-              <button id="auto-mask-8">8</button><button id="auto-mask-9">9</button><button id="auto-mask-10">10</button><button id="auto-mask-11">11</button>
-              <button id="auto-mask-12">12</button><button id="auto-mask-13">13</button><button id="auto-mask-14">14</button><button id="auto-mask-15">15</button>
+            <div class="tile-controls">
+              <button id="tile-auto-use-selected">Assign Selected Tile</button>
+              <button id="tile-auto-clear">Clear Mask</button>
             </div>
+            <div class="muted">Corner mask (1=TL, 2=TR, 4=BL, 8=BR)</div>
+            <div id="auto-mask-grid" class="mask-grid"></div>
             <div class="tile-controls">
               <button id="tile-layer-prev">Prev Layer</button>
               <button id="tile-layer-next">Next Layer</button>
@@ -812,17 +944,6 @@ body.mobile .bar { margin-bottom: 16dp; }
               <button id="tile-layer-remove" class="danger">Remove Layer</button>
             </div>
             <div class="muted">Brush and eraser paint plain cells or dual-grid samples. Rectangle, fill, and eyedropper use the selected tile.</div>
-          </div>
-          <div class="bar">
-            <span class="bar-label">LAYOUT</span>
-            <div class="bar-actions">
-              <button id="btn-reset-layout">Reset Panels</button>
-            </div>
-          </div>
-          <div class="bar">
-            <span class="bar-label">PROFILER</span>
-            <div id="profiler-stats" class="log-line">Profiler idle</div>
-            <div class="muted">CPU frame time plus draw calls, mesh culling, and chunk job/build counts for the active preview/play world.</div>
           </div>
           <div class="hint">Drag the colored gizmo handles to move, rotate, or scale the selected node. Right-drag the viewport to orbit, middle-drag to pan, wheel to zoom. Scene edits are command-driven and undoable.</div>
         </div>
@@ -1250,6 +1371,7 @@ enum CommandKind {
     SET_ACTIVE_TILEMAP = 66,
     NEW_SCENE_2D = 67,
     NEW_SCRIPT = 68,
+    SET_AUTO_TILE_SET = 69,
 };
 
 struct NodeRow {
@@ -1453,6 +1575,24 @@ struct UiState {
     double slice_tile_height = 16.0;
     double slice_margin = 0.0;
     double slice_spacing = 0.0;
+    std::string atlas_key;
+    uint32_t atlas_generation = 0;
+    int atlas_width = 0;
+    int atlas_height = 0;
+    int atlas_tile_width = 0;
+    int atlas_tile_height = 0;
+    int atlas_margin = 0;
+    int atlas_spacing = 0;
+    int atlas_tile_count = 0;
+    std::vector<Rml::byte> atlas_rgba;
+    std::vector<std::string> atlas_texture_uris;
+    std::string rendered_atlas_signature;
+    std::string active_auto_set_name;
+    std::vector<std::string> auto_set_names;
+    std::array<int, 16> auto_slots{};
+    bool active_layer_is_auto = false;
+    std::string rendered_auto_signature;
+    std::string rendered_auto_set_signature;
 
     std::vector<DefinitionRow> definitions;
     bool has_model = false;
@@ -1480,6 +1620,7 @@ struct UiState {
     void* native_window = nullptr;
     Rml::Context* context = nullptr;
     Rml::ElementDocument* document = nullptr;
+    std::vector<Rml::byte> font_buffer;
     std::unique_ptr<LoomisSystemInterface> system_interface;
     std::unique_ptr<RenderInterface_GL3> render_interface;
     std::unique_ptr<LoomisTextInputHandler> text_input_handler;
@@ -1773,6 +1914,210 @@ void commitModelParamById(const std::string& input_id) {
         if (!input) return;
         pushCommand(SET_MODEL_PARAM, static_cast<int>(index), 0, 0, 0, 0, 0, 0, 0, 0, input->GetValue().c_str());
         return;
+    }
+}
+
+class LoomisRenderInterface : public RenderInterface_GL3 {
+public:
+    Rml::TextureHandle LoadTexture(Rml::Vector2i& texture_dimensions, const Rml::String& source) override;
+};
+
+int atlasColumns(int width, int tile_width, int margin, int spacing) {
+    const long long usable = static_cast<long long>(width) - static_cast<long long>(margin) * 2;
+    const long long stride = static_cast<long long>(tile_width) + static_cast<long long>(spacing);
+    if (tile_width <= 0 || stride <= 0 || usable < tile_width) return 0;
+    return static_cast<int>((usable + spacing) / stride);
+}
+
+std::vector<Rml::byte> buildCheckerTileThumbnail(int tile_id, int& out_w, int& out_h) {
+    const int tw = g_ui.atlas_tile_width;
+    const int th = g_ui.atlas_tile_height;
+    const int cols = atlasColumns(g_ui.atlas_width, tw, g_ui.atlas_margin, g_ui.atlas_spacing);
+    if (tile_id <= 0 || cols <= 0 || tw <= 0 || th <= 0 || g_ui.atlas_rgba.empty()) return {};
+    const int idx = tile_id - 1;
+    const int src_x = g_ui.atlas_margin + (idx % cols) * (tw + g_ui.atlas_spacing);
+    const int src_y = g_ui.atlas_margin + (idx / cols) * (th + g_ui.atlas_spacing);
+    if (src_x < 0 || src_y < 0 || src_x + tw > g_ui.atlas_width || src_y + th > g_ui.atlas_height) return {};
+    const int max_dim = std::max(tw, th);
+    const int scale = std::max(1, std::min(4, 48 / max_dim));
+    out_w = tw * scale;
+    out_h = th * scale;
+    std::vector<Rml::byte> out(static_cast<size_t>(out_w) * static_cast<size_t>(out_h) * 4, 0);
+    const int check_size = std::max(4, out_w / 4);
+    for (int y = 0; y < out_h; ++y) {
+        const int sy = src_y + y / scale;
+        for (int x = 0; x < out_w; ++x) {
+            const int sx = src_x + x / scale;
+            const size_t src_off = (static_cast<size_t>(sy) * static_cast<size_t>(g_ui.atlas_width) + static_cast<size_t>(sx)) * 4;
+            const bool light = (((x / check_size) + (y / check_size)) & 1) == 0;
+            const unsigned br = light ? 44u : 28u;
+            const unsigned bg = light ? 56u : 37u;
+            const unsigned bb = light ? 74u : 51u;
+            const unsigned sr = g_ui.atlas_rgba[src_off + 0];
+            const unsigned sg = g_ui.atlas_rgba[src_off + 1];
+            const unsigned sb = g_ui.atlas_rgba[src_off + 2];
+            const unsigned sa = g_ui.atlas_rgba[src_off + 3];
+            const unsigned inv = 255u - sa;
+            const size_t dst_off = (static_cast<size_t>(y) * static_cast<size_t>(out_w) + static_cast<size_t>(x)) * 4;
+            out[dst_off + 0] = static_cast<Rml::byte>((sr * sa + br * inv + 127u) / 255u);
+            out[dst_off + 1] = static_cast<Rml::byte>((sg * sa + bg * inv + 127u) / 255u);
+            out[dst_off + 2] = static_cast<Rml::byte>((sb * sa + bb * inv + 127u) / 255u);
+            out[dst_off + 3] = 255;
+        }
+    }
+    return out;
+}
+
+std::vector<Rml::byte> buildCornerMaskGlyph(int mask) {
+    constexpr int size = 16;
+    std::vector<Rml::byte> out(size * size * 4, 255);
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            const bool is_gap = (x == 7 || x == 8 || y == 7 || y == 8);
+            const bool right = x >= 8;
+            const bool bottom = y >= 8;
+            const int bit = (bottom ? (right ? 8 : 4) : (right ? 2 : 1));
+            const bool on = !is_gap && ((mask & bit) != 0);
+            const size_t off = (static_cast<size_t>(y) * size + static_cast<size_t>(x)) * 4;
+            if (is_gap) {
+                out[off + 0] = 14;
+                out[off + 1] = 21;
+                out[off + 2] = 33;
+            } else if (on) {
+                out[off + 0] = 112;
+                out[off + 1] = 212;
+                out[off + 2] = 255;
+            } else {
+                out[off + 0] = 30;
+                out[off + 1] = 43;
+                out[off + 2] = 61;
+            }
+            out[off + 3] = 255;
+        }
+    }
+    return out;
+}
+
+Rml::TextureHandle LoomisRenderInterface::LoadTexture(Rml::Vector2i& texture_dimensions, const Rml::String& source) {
+    if (source.rfind("loomis-tile:", 0) == 0) {
+        const size_t sep = source.find(':', 12);
+        if (sep == Rml::String::npos) return {};
+        const unsigned long gen = std::strtoul(source.c_str() + 12, nullptr, 10);
+        const int tile_id = std::atoi(source.c_str() + sep + 1);
+        if (gen != g_ui.atlas_generation || tile_id <= 0) return {};
+        int out_w = 0;
+        int out_h = 0;
+        std::vector<Rml::byte> pixels = buildCheckerTileThumbnail(tile_id, out_w, out_h);
+        if (pixels.empty() || out_w <= 0 || out_h <= 0) return {};
+        texture_dimensions.x = out_w;
+        texture_dimensions.y = out_h;
+        return GenerateTexture({pixels.data(), pixels.size()}, texture_dimensions);
+    }
+    if (source.rfind("loomis-mask:", 0) == 0) {
+        const int mask = std::clamp(std::atoi(source.c_str() + 12), 0, 15);
+        std::vector<Rml::byte> pixels = buildCornerMaskGlyph(mask);
+        texture_dimensions.x = 16;
+        texture_dimensions.y = 16;
+        return GenerateTexture({pixels.data(), pixels.size()}, texture_dimensions);
+    }
+    return RenderInterface_GL3::LoadTexture(texture_dimensions, source);
+}
+
+void releaseTrackedAtlasTextures() {
+    if (!g_ui.render_interface) {
+        g_ui.atlas_texture_uris.clear();
+        return;
+    }
+    for (const std::string& uri : g_ui.atlas_texture_uris) {
+        Rml::ReleaseTexture(uri, g_ui.render_interface.get());
+    }
+    g_ui.atlas_texture_uris.clear();
+}
+
+void syncAtlasPaletteToDocument() {
+    Rml::Element* container = byId("atlas-palette");
+    if (!container) return;
+    const bool has_atlas = !g_ui.atlas_rgba.empty() && g_ui.atlas_tile_count > 0 && g_ui.atlas_tile_width > 0 && g_ui.atlas_tile_height > 0;
+    const int count = has_atlas ? std::min(g_ui.atlas_tile_count, 256) : 16;
+    const std::string sig = std::to_string(g_ui.atlas_generation) + ":" + (has_atlas ? "1" : "0") + ":" + std::to_string(count);
+    if (sig != g_ui.rendered_atlas_signature) {
+        g_ui.rendered_atlas_signature = sig;
+        std::string rml;
+        rml.reserve(static_cast<size_t>(count) * 140);
+        for (int tile = 1; tile <= count; ++tile) {
+            const std::string selected = (tile == g_ui.palette_tile) ? " selected" : "";
+            if (has_atlas) {
+                const std::string uri = "loomis-tile:" + std::to_string(g_ui.atlas_generation) + ":" + std::to_string(tile);
+                g_ui.atlas_texture_uris.push_back(uri);
+                rml += "<button id=\"palette-tile-" + std::to_string(tile) + "\" class=\"atlas-tile" + selected + "\">";
+                rml += "<img class=\"atlas-tile-img\" src=\"" + uri + "\"/>";
+                rml += "<span class=\"tile-badge\">" + std::to_string(tile) + "</span></button>";
+            } else {
+                rml += "<button id=\"palette-tile-" + std::to_string(tile) + "\"" + (selected.empty() ? "" : " class=\"selected\"") + ">" + std::to_string(tile) + "</button>";
+            }
+        }
+        container->SetInnerRML(rml);
+    } else {
+        for (int tile = 1; tile <= count; ++tile) {
+            const std::string id = "palette-tile-" + std::to_string(tile);
+            if (Rml::Element* element = byId(id.c_str())) element->SetClass("selected", tile == g_ui.palette_tile);
+        }
+    }
+}
+
+void syncAutoTileUiToDocument() {
+    if (Rml::Element* strip = byId("auto-set-strip")) {
+        std::string set_sig = g_ui.active_auto_set_name + "|";
+        for (const std::string& name : g_ui.auto_set_names) {
+            set_sig += name;
+            set_sig += "\n";
+        }
+        if (set_sig != g_ui.rendered_auto_set_signature) {
+            g_ui.rendered_auto_set_signature = set_sig;
+            std::string rml;
+            if (g_ui.auto_set_names.empty()) {
+                rml = "<span class=\"muted\">No auto-tile set yet (add a Dual Grid layer)</span>";
+            } else {
+                for (size_t i = 0; i < g_ui.auto_set_names.size(); ++i) {
+                    const std::string& name = g_ui.auto_set_names[i];
+                    const bool active = (name == g_ui.active_auto_set_name);
+                    rml += "<button id=\"auto-set-btn-" + std::to_string(i) + "\"" + (active ? " class=\"selected\"" : "") + ">" + escapeRml(name) + "</button>";
+                }
+            }
+            strip->SetInnerRML(rml);
+        }
+    }
+    if (Rml::Element* grid = byId("auto-mask-grid")) {
+        const bool has_atlas = !g_ui.atlas_rgba.empty() && g_ui.atlas_tile_count > 0 && g_ui.atlas_tile_width > 0 && g_ui.atlas_tile_height > 0;
+        std::string sig = std::to_string(g_ui.atlas_generation) + ":" + (has_atlas ? "1" : "0") + ":" + g_ui.active_auto_set_name + ":";
+        for (int mask = 0; mask < 16; ++mask) sig += std::to_string(g_ui.auto_slots[mask]) + ",";
+        if (sig != g_ui.rendered_auto_signature) {
+            g_ui.rendered_auto_signature = sig;
+            std::string rml;
+            rml.reserve(2400);
+            for (int mask = 0; mask < 16; ++mask) {
+                const int tile_id = g_ui.auto_slots[mask];
+                const bool selected = (mask == g_ui.auto_mask);
+                rml += "<button id=\"auto-mask-" + std::to_string(mask) + "\" class=\"mask-slot" + (selected ? " selected" : "") + "\">";
+                rml += "<div class=\"mask-slot-row\">";
+                rml += "<img class=\"mask-corner-img\" src=\"loomis-mask:" + std::to_string(mask) + "\"/>";
+                if (has_atlas && tile_id > 0 && tile_id <= g_ui.atlas_tile_count) {
+                    const std::string uri = "loomis-tile:" + std::to_string(g_ui.atlas_generation) + ":" + std::to_string(tile_id);
+                    rml += "<img class=\"mask-slot-tile\" src=\"" + uri + "\"/>";
+                } else {
+                    rml += "<span class=\"mask-slot-empty\">" + (tile_id > 0 ? std::to_string(tile_id) : std::string("-")) + "</span>";
+                }
+                rml += "</div>";
+                rml += "<span class=\"mask-slot-label\">m" + std::to_string(mask) + (tile_id > 0 ? (" #" + std::to_string(tile_id)) : "") + "</span>";
+                rml += "</button>";
+            }
+            grid->SetInnerRML(rml);
+        } else {
+            for (int mask = 0; mask < 16; ++mask) {
+                const std::string id = "auto-mask-" + std::to_string(mask);
+                if (Rml::Element* element = byId(id.c_str())) element->SetClass("selected", mask == g_ui.auto_mask);
+            }
+        }
     }
 }
 
@@ -2249,14 +2594,11 @@ void applyModelToUi() {
     setInputValue("inp-tilemap-atlas-rows", formatNumber(g_ui.tilemap_atlas_rows, 0));
     setInputValue("inp-palette-tile", formatNumber(g_ui.palette_tile, 0));
     setInputValue("inp-auto-mask", formatNumber(g_ui.auto_mask, 0));
-    for (int mask = 0; mask < 16; ++mask) {
-        const std::string id = "auto-mask-" + std::to_string(mask);
-        if (Rml::Element* element = byId(id.c_str())) element->SetClass("selected", mask == g_ui.auto_mask);
+    if (g_ui.auto_mask >= 0 && g_ui.auto_mask < 16) {
+        setInputValue("inp-auto-tile", formatNumber(g_ui.auto_slots[g_ui.auto_mask], 0));
     }
-    for (int tile = 1; tile <= 16; ++tile) {
-        const std::string id = "palette-tile-" + std::to_string(tile);
-        if (Rml::Element* element = byId(id.c_str())) element->SetClass("selected", tile == g_ui.palette_tile);
-    }
+    syncAtlasPaletteToDocument();
+    syncAutoTileUiToDocument();
     setInputValue("inp-slice-width", formatNumber(g_ui.slice_tile_width, 0));
     setInputValue("inp-slice-height", formatNumber(g_ui.slice_tile_height, 0));
     setInputValue("inp-slice-margin", formatNumber(g_ui.slice_margin, 0));
@@ -2397,14 +2739,39 @@ void bindListeners() {
             pushCommand(SELECT_PALETTE_TILE, g_ui.palette_tile);
         }
     });
-    for (int tile = 1; tile <= 16; ++tile) {
-        const std::string id = "palette-tile-" + std::to_string(tile);
-        addListenerById(id.c_str(), Rml::EventId::Click, [tile](Rml::Event&) {
-            g_ui.palette_tile = tile;
-            setInputValue("inp-palette-tile", formatNumber(tile, 0));
-            pushCommand(SELECT_PALETTE_TILE, tile);
-        });
-    }
+    addListenerById("atlas-palette", Rml::EventId::Click, [](Rml::Event& event) {
+        Rml::Element* current = event.GetTargetElement();
+        Rml::Element* container = byId("atlas-palette");
+        while (current != nullptr && current != container) {
+            const Rml::String& id = current->GetId();
+            if (id.rfind("palette-tile-", 0) == 0) {
+                const int tile = std::atoi(id.c_str() + 13);
+                if (tile > 0) {
+                    g_ui.palette_tile = tile;
+                    setInputValue("inp-palette-tile", formatNumber(tile, 0));
+                    syncAtlasPaletteToDocument();
+                    pushCommand(SELECT_PALETTE_TILE, tile);
+                }
+                return;
+            }
+            current = current->GetParentNode();
+        }
+    });
+    addListenerById("auto-set-strip", Rml::EventId::Click, [](Rml::Event& event) {
+        Rml::Element* current = event.GetTargetElement();
+        Rml::Element* container = byId("auto-set-strip");
+        while (current != nullptr && current != container) {
+            const Rml::String& id = current->GetId();
+            if (id.rfind("auto-set-btn-", 0) == 0) {
+                const int idx = std::atoi(id.c_str() + 13);
+                if (idx >= 0 && static_cast<size_t>(idx) < g_ui.auto_set_names.size()) {
+                    pushCommand(SET_AUTO_TILE_SET, idx, 0, 0, 0, 0, 0, 0, 0, 0, g_ui.auto_set_names[idx].c_str());
+                }
+                return;
+            }
+            current = current->GetParentNode();
+        }
+    });
     addListenerById("tile-auto-apply", Rml::EventId::Click, [] (Rml::Event&) {
         auto* mask = inputById("inp-auto-mask");
         auto* tile = inputById("inp-auto-tile");
@@ -2413,15 +2780,32 @@ void bindListeners() {
             pushCommand(SET_AUTO_TILE_SLOT, g_ui.auto_mask, 0, 0, 0, 0, 0, 0, 0, 0, tile->GetValue().c_str());
         }
     });
-    for (int mask = 0; mask < 16; ++mask) {
-        const std::string id = "auto-mask-" + std::to_string(mask);
-        addListenerById(id.c_str(), Rml::EventId::Click, [mask](Rml::Event&) {
-            g_ui.auto_mask = mask;
-            setInputValue("inp-auto-mask", formatNumber(mask, 0));
-            if (Rml::Element* element = byId("inp-auto-tile")) element->Focus();
-            g_ui.dirty = true;
-        });
-    }
+    addListenerById("tile-auto-use-selected", Rml::EventId::Click, [](Rml::Event&) {
+        const std::string tile_str = std::to_string(g_ui.palette_tile);
+        setInputValue("inp-auto-tile", tile_str);
+        pushCommand(SET_AUTO_TILE_SLOT, g_ui.auto_mask, 0, 0, 0, 0, 0, 0, 0, 0, tile_str.c_str());
+    });
+    addListenerById("tile-auto-clear", Rml::EventId::Click, [](Rml::Event&) {
+        setInputValue("inp-auto-tile", "0");
+        pushCommand(SET_AUTO_TILE_SLOT, g_ui.auto_mask, 0, 0, 0, 0, 0, 0, 0, 0, "0");
+    });
+    addListenerById("auto-mask-grid", Rml::EventId::Click, [](Rml::Event& event) {
+        Rml::Element* current = event.GetTargetElement();
+        Rml::Element* container = byId("auto-mask-grid");
+        while (current != nullptr && current != container) {
+            const Rml::String& id = current->GetId();
+            if (id.rfind("auto-mask-", 0) == 0) {
+                const int mask = std::clamp(std::atoi(id.c_str() + 10), 0, 15);
+                g_ui.auto_mask = mask;
+                setInputValue("inp-auto-mask", formatNumber(mask, 0));
+                setInputValue("inp-auto-tile", formatNumber(g_ui.auto_slots[mask], 0));
+                syncAutoTileUiToDocument();
+                g_ui.dirty = true;
+                return;
+            }
+            current = current->GetParentNode();
+        }
+    });
     for (const auto& entry : std::initializer_list<std::pair<const char*, int>>{
              {"inp-slice-width", 0}, {"inp-slice-height", 1}, {"inp-slice-margin", 2}, {"inp-slice-spacing", 3},
          }) {
@@ -2615,7 +2999,7 @@ bool initializeGui(int width, int height, const char* font_path, const unsigned 
         return false;
     }
     g_ui.system_interface = std::make_unique<LoomisSystemInterface>();
-    g_ui.render_interface = std::make_unique<RenderInterface_GL3>();
+    g_ui.render_interface = std::make_unique<LoomisRenderInterface>();
     if (!*g_ui.render_interface) {
         std::fprintf(stderr, "[editor-ui] GL3 render interface failed\n");
         return false;
@@ -2627,7 +3011,10 @@ bool initializeGui(int width, int height, const char* font_path, const unsigned 
 
     bool font_loaded = false;
     if (font_data && font_length > 0) {
-        Rml::Span<const Rml::byte> span(reinterpret_cast<const Rml::byte*>(font_data), static_cast<size_t>(font_length));
+        // FreeType keeps a raw pointer to in-memory font bytes for lazy glyph/kerning reads,
+        // so retain a copy for the lifetime of the UI context.
+        g_ui.font_buffer.assign(font_data, font_data + font_length);
+        Rml::Span<const Rml::byte> span(g_ui.font_buffer.data(), g_ui.font_buffer.size());
         font_loaded = Rml::LoadFontFace(span, "LatoLatin", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Normal);
     } else if (font_path && font_path[0]) {
         font_loaded = Rml::LoadFontFace(font_path);
@@ -2668,6 +3055,7 @@ int loomis_ui_init(int width, int height, const char* font_path, int font_path_l
 
 void loomis_ui_shutdown() {
     if (!g_ui.initialized) return;
+    releaseTrackedAtlasTextures();
     g_ui.document = nullptr;
     g_ui.context = nullptr;
     Rml::Shutdown();
@@ -2675,6 +3063,7 @@ void loomis_ui_shutdown() {
     g_ui.text_input_handler.reset();
     g_ui.render_interface.reset();
     g_ui.system_interface.reset();
+    g_ui.font_buffer.clear();
     RmlGL3::Shutdown();
 #ifdef __EMSCRIPTEN__
     if (g_ui.webgl_context) {
@@ -3126,6 +3515,77 @@ void loomis_ui_set_tileset_slice(double tile_width, double tile_height, double m
     g_ui.slice_tile_height = tile_height;
     g_ui.slice_margin = margin;
     g_ui.slice_spacing = spacing;
+}
+
+void loomis_ui_set_atlas_image(
+    const unsigned char* rgba,
+    int width,
+    int height,
+    int tile_width,
+    int tile_height,
+    int margin,
+    int spacing,
+    int tile_count,
+    const char* key,
+    int key_len) {
+    const std::string next_key(key ? key : "", key ? static_cast<size_t>(std::max(key_len, 0)) : 0);
+    if (!rgba || width <= 0 || height <= 0 || tile_width <= 0 || tile_height <= 0 || tile_count <= 0) {
+        if (!g_ui.atlas_rgba.empty() || !g_ui.atlas_key.empty()) {
+            releaseTrackedAtlasTextures();
+            g_ui.atlas_rgba.clear();
+            g_ui.atlas_key.clear();
+            g_ui.atlas_width = 0;
+            g_ui.atlas_height = 0;
+            g_ui.atlas_tile_width = 0;
+            g_ui.atlas_tile_height = 0;
+            g_ui.atlas_margin = 0;
+            g_ui.atlas_spacing = 0;
+            g_ui.atlas_tile_count = 0;
+            g_ui.atlas_generation += 1;
+        }
+        return;
+    }
+    if (next_key == g_ui.atlas_key && !g_ui.atlas_rgba.empty()) return;
+    releaseTrackedAtlasTextures();
+    const size_t byte_count = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+    g_ui.atlas_rgba.assign(rgba, rgba + byte_count);
+    g_ui.atlas_key = next_key;
+    g_ui.atlas_width = width;
+    g_ui.atlas_height = height;
+    g_ui.atlas_tile_width = tile_width;
+    g_ui.atlas_tile_height = tile_height;
+    g_ui.atlas_margin = std::max(0, margin);
+    g_ui.atlas_spacing = std::max(0, spacing);
+    g_ui.atlas_tile_count = tile_count;
+    g_ui.atlas_generation += 1;
+}
+
+void loomis_ui_set_auto_tile_state(
+    const char* active_set_name,
+    int active_set_len,
+    const int* slots,
+    int is_auto_layer,
+    const char* set_names,
+    int set_names_len,
+    int set_count) {
+    (void)set_count;
+    g_ui.active_auto_set_name.assign(
+        active_set_name ? active_set_name : "",
+        active_set_name ? static_cast<size_t>(std::max(active_set_len, 0)) : 0);
+    g_ui.active_layer_is_auto = is_auto_layer != 0;
+    for (int i = 0; i < 16; ++i) g_ui.auto_slots[i] = slots ? std::max(0, slots[i]) : 0;
+    g_ui.auto_set_names.clear();
+    if (set_names && set_names_len > 0) {
+        const std::string joined(set_names, static_cast<size_t>(set_names_len));
+        size_t start = 0;
+        while (start < joined.size()) {
+            const size_t end = joined.find('\n', start);
+            const size_t len = (end == std::string::npos ? joined.size() : end) - start;
+            if (len > 0) g_ui.auto_set_names.push_back(joined.substr(start, len));
+            if (end == std::string::npos) break;
+            start = end + 1;
+        }
+    }
 }
 
 void loomis_ui_set_profiler(const char* text, int length) {

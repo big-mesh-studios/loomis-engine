@@ -556,6 +556,50 @@
       rml._loomis_ui_set_tileset_slice(tileWidth, tileHeight, margin, spacing);
     },
 
+    loomis_ui_set_atlas_image(rgbaPtr, width, height, tileWidth, tileHeight, margin, spacing, tileCount, keyPtr, keyLen) {
+      const byteCount = (rgbaPtr && width > 0 && height > 0) ? width * height * 4 : 0;
+      const rgbaBuffer = byteCount > 0 ? copyToRml(rgbaPtr, byteCount) : 0;
+      const keyBuffer = keyLen > 0 ? copyToRml(keyPtr, keyLen) : 0;
+      try {
+        rml._loomis_ui_set_atlas_image(
+          rgbaBuffer,
+          width,
+          height,
+          tileWidth,
+          tileHeight,
+          margin,
+          spacing,
+          tileCount,
+          keyBuffer,
+          keyLen,
+        );
+      } finally {
+        if (rgbaBuffer) freeRml(rgbaBuffer);
+        if (keyBuffer) freeRml(keyBuffer);
+      }
+    },
+
+    loomis_ui_set_auto_tile_state(activeSetPtr, activeSetLen, slotsPtr, isAutoLayer, setNamesPtr, setNamesLen, setCount) {
+      const activeBuf = activeSetLen > 0 ? copyToRml(activeSetPtr, activeSetLen) : 0;
+      const slotsBuf = slotsPtr ? copyToRml(slotsPtr, 16 * 4) : 0;
+      const namesBuf = setNamesLen > 0 ? copyToRml(setNamesPtr, setNamesLen) : 0;
+      try {
+        rml._loomis_ui_set_auto_tile_state(
+          activeBuf,
+          activeSetLen,
+          slotsBuf,
+          isAutoLayer,
+          namesBuf,
+          setNamesLen,
+          setCount,
+        );
+      } finally {
+        if (activeBuf) freeRml(activeBuf);
+        if (slotsBuf) freeRml(slotsBuf);
+        if (namesBuf) freeRml(namesBuf);
+      }
+    },
+
     loomis_ui_clear_nodes() {
       rml._loomis_ui_clear_nodes();
     },

@@ -732,3 +732,136 @@ test "play session rejects starting without an active scene" {
     defer play.deinit();
     try testing.expectError(error.NoActiveScene, session.beginPlay(&play, .{}));
 }
+
+test "2d project saves and reopens tileset, layered tilemap, Camera2D, and isolates play mode" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const project_dir = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}", .{tmp.sub_path[0..]});
+    defer testing.allocator.free(project_dir);
+
+    // Build a tileset with a sand base auto-tile set and a transparent rock overlay set.
+    var tileset = try tile_assets.Tileset.init(testing.allocator, "assets/atlas.png", 64, 64, 16, 16, 0, 0);
+    defer tileset.deinit();
+    var sand_slots: [16]u32 = @splat(1);
+    sand_slots[0] = 0;
+    sand_slots[15] = 2;
+    _ = try tileset.addAutoTileSet("Sand", sand_slots);
+    var rock_slots: [16]u32 = @splat(0);
+    rock_slots[1] = 3;
+    rock_slots[5] = 4;
+    rock_slots[15] = 5;
+    _ = try tileset.addAutoTileSet("Rock", rock_slots);
+    const tileset_bytes = try tile_assets.encodeTileset(testing.allocator, &tileset);
+    defer testing.allocator.free(tileset_bytes);
+
+    // Build a layered tilemap: plain grass base, sand auto-tile middle, rock overlay top.
+    var tilemap = try tile_assets.Tilemap.init(testing.allocator, "world_tiles", 6, 4, 1.0);
+    defer tilemap.deinit();
+    const grass = try tilemap.addPlainLayer("Grass");
+    _ = try tilemap.setSourceValue(grass, 0, 6);
+    _ = try tilemap.setSourceValue(grass, 1, 6);
+    const sand = try tilemap.addAutoTileLayer("Sand", "Sand");
+    _ = try tilemap.setSourceValue(sand, 0, 1);
+    const rock = try tilemap.addAutoTileLayer("Rock", "Rock");
+    _ = try tilemap.setSourceValue(rock, 1, 1);
+    const tilemap_bytes = try tile_assets.encodeTilemap(testing.allocator, &tilemap);
+    defer testing.allocator.free(tilemap_bytes);
+
+    // Create a 2D scene with an authored Camera2D and a Tilemap node referencing the asset.
+    var doc = scene_document.SceneDocument.init(testing.allocator);
+    defer doc.deinit();
+    var cam_fields = [_]model.FieldValue{
+        .{ .name = "center", .value = .{ .bytes = std.mem.sliceAsBytes(&[_]f32{ 3.0, 2.0 }) } },
+        .{ .name = "half_height", .value = .{ .f32 = 4.0 } },
+        .{ .name = "layer_mask", .value = .{ .u64 = 1 } },
+    };
+    var cam_components = [_]model.GeneratedComponent{
+        .{ .name = "render.Camera2D", .fields = &cam_fields },
+    };
+    try doc.addNode(.{
+        .id = Id.fromWords(700, 1),
+        .name = "Main Camera 2D",
+        .kind = .camera2d,
+        .components = &cam_components,
+    });
+    try doc.addNode(.{
+        .id = Id.fromWords(700, 2),
+        .name = "Level Tilemap",
+        .kind = .tilemap,
+        .tilemap_asset = "level1",
+    });
+    const scene_bytes = try scene_document.encode(testing.allocator, &doc, &session_definitions);
+    defer testing.allocator.free(scene_bytes);
+
+    const manifest_text =
+        \\loomis_project = 2
+        \\name = 2D Roundtrip
+        \\scene = scenes/main.scene
+        \\tileset = world_tiles = tilesets/world_tiles.lstiles
+        \\tilemap = level1 = tilemaps/level1.ltmap
+    ;
+    try tmp.dir.createDirPath(testing.io, "scenes");
+    try tmp.dir.createDirPath(testing.io, "tilesets");
+    try tmp.dir.createDirPath(testing.io, "tilemaps");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "loomis.project", .data = manifest_text });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "scenes/main.scene", .data = scene_bytes });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "tilesets/world_tiles.lstiles", .data = tileset_bytes });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "tilemaps/level1.ltmap", .data = tilemap_bytes });
+
+    // Reopen project from disk and validate manifest, assets, and deterministic encoding.
+    var reopened = try ProjectSession.open(testing.allocator, testing.io, project_dir, &session_definitions);
+    defer reopened.deinit();
+    try testing.expectEqual(@as(usize, 1), reopened.manifest.tilesets.items.len);
+    try testing.expectEqualStrings("world_tiles", reopened.manifest.tilesets.items[0].name);
+    try testing.expectEqual(@as(usize, 1), reopened.manifest.tilemaps.items.len);
+    try testing.expectEqualStrings("level1", reopened.manifest.tilemaps.items[0].name);
+
+    const reloaded_ts_bytes = try tmp.dir.readFileAlloc(testing.io, "tilesets/world_tiles.lstiles", testing.allocator, .limited(max_file_bytes));
+    defer testing.allocator.free(reloaded_ts_bytes);
+    var reloaded_ts = try tile_assets.decodeTileset(testing.allocator, reloaded_ts_bytes);
+    defer reloaded_ts.deinit();
+    try reloaded_ts.validate();
+
+    const reloaded_tm_bytes = try tmp.dir.readFileAlloc(testing.io, "tilemaps/level1.ltmap", testing.allocator, .limited(max_file_bytes));
+    defer testing.allocator.free(reloaded_tm_bytes);
+    var reloaded_tm = try tile_assets.decodeTilemap(testing.allocator, reloaded_tm_bytes);
+    defer reloaded_tm.deinit();
+    try reloaded_tm.validateAgainstTileset(&reloaded_ts);
+
+    const reencoded_ts = try tile_assets.encodeTileset(testing.allocator, &reloaded_ts);
+    defer testing.allocator.free(reencoded_ts);
+    try testing.expectEqualSlices(u8, tileset_bytes, reencoded_ts);
+
+    const reencoded_tm = try tile_assets.encodeTilemap(testing.allocator, &reloaded_tm);
+    defer testing.allocator.free(reencoded_tm);
+    try testing.expectEqualSlices(u8, tilemap_bytes, reencoded_tm);
+
+    // Verify rock sample at (1, 0) sets bit 2 (top-right) on cell (0, 0) and bit 1 (top-left) on cell (1, 0).
+    try testing.expectEqual(@as(u8, 2), try reloaded_tm.autoMaskAt(rock, 0, 0));
+    try testing.expectEqual(@as(u8, 1), try reloaded_tm.autoMaskAt(rock, 1, 0));
+    try testing.expectEqual(@as(?u32, 3), try reloaded_tm.resolveCell(&reloaded_ts, rock, 1, 0));
+    try testing.expectEqual(@as(?u32, 3), try reloaded_tm.compositedTileAt(&reloaded_ts, 1, 0));
+    // Verify sand overlay falls through to grass base where unassigned/hidden.
+    try testing.expectEqual(@as(?u32, 1), try reloaded_tm.resolveCell(&reloaded_ts, sand, 0, 0));
+    try testing.expectEqual(@as(?u32, null), try reloaded_tm.resolveCell(&reloaded_ts, rock, 0, 0));
+    try testing.expectEqual(@as(?u32, 1), try reloaded_tm.compositedTileAt(&reloaded_ts, 0, 0));
+    reloaded_tm.layers.items[sand].visible = false;
+    try testing.expectEqual(@as(?u32, 6), try reloaded_tm.compositedTileAt(&reloaded_ts, 0, 0));
+
+    // Verify PlaySession forks the 2D scene with Camera2D and discards mutations on stop.
+    const cam_node = reopened.activeDocument().?.findNodeConst(Id.fromWords(700, 1)).?;
+    try testing.expectEqual(scene_document.NodeKind.camera2d, cam_node.kind);
+    const map_node = reopened.activeDocument().?.findNodeConst(Id.fromWords(700, 2)).?;
+    try testing.expectEqualStrings("level1", map_node.tilemap_asset.?);
+
+    var play = PlaySession.init(testing.allocator);
+    defer play.deinit();
+    try reopened.beginPlay(&play, .{});
+    try testing.expect(play.isPlaying());
+    const play_map_entity = play.sceneRuntime().?.entityFor(Id.fromWords(700, 2)).?;
+    const play_transform = (try play.world().?.getMut(play_map_entity, render.Transform2D)).?;
+    play_transform.position[0] = 42.0;
+    try testing.expectEqual(@as(f32, 0.0), map_node.transform.position[0]);
+    play.stop();
+    try testing.expect(!play.isPlaying());
+}

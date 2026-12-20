@@ -1509,6 +1509,106 @@ async function connectPage(wsUrl) {
     }
     check(tilemapToggled, `tilemap dual-grid toggle commits (${current ? current.status : "null"})`);
 
+    const waitForStatus = async (substr, timeoutMs = 3000) => {
+      const started = Date.now();
+      while (Date.now() - started < timeoutMs) {
+        await sleep(50);
+        current = await state();
+        if (current && current.status.includes(substr)) return true;
+      }
+      return false;
+    };
+
+    // Slice 3a / 3b / 4: 2D scene creation, visual tileset palette, dual-grid mask mapping, Play Here.
+    const scrollSideToElement = async (id) => {
+      const panel = await rect("side-panel");
+      if (!panel) return null;
+      const sx = Math.round(panel.x + panel.width * 0.5);
+      const sy = Math.round(panel.y + panel.height * 0.5);
+      for (let step = 0; step < 8; step += 1) {
+        const target = await rect(id);
+        if (target && target.cy >= panel.y + 40 && target.cy <= panel.y + panel.height - 20) return target;
+        const deltaY = target && target.cy < panel.y + 40 ? -240 : 240;
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: sx, y: sy, deltaX: 0, deltaY });
+        await sleep(80);
+      }
+      return rect(id);
+    };
+
+    await clickId("tab-tools");
+    await sleep(120);
+    await scrollSideToElement("tile-add-tileset");
+    await clickId("tile-add-tileset");
+    check(await waitForStatus("Created tileset"), `create tileset from atlas (${current ? current.status : "null"})`);
+    await sleep(120);
+    await clickId("btn-new-scene-2d");
+    check(await waitForStatus("Created 2D scene"), `new 2D scene action (${current ? current.status : "null"})`);
+    await sleep(150);
+    const p1 = await scrollSideToElement("palette-tile-1");
+    check(p1 !== null, "visual atlas palette tile 1 rendered");
+    const p2 = await scrollSideToElement("palette-tile-2");
+    check(p2 !== null, "visual atlas palette tile 2 rendered");
+    await clickId("palette-tile-2");
+    check(await waitForStatus("Palette tile 2"), `selecting visual palette tile updates state (${current ? current.status : "null"})`);
+
+    await scrollSideToElement("tile-add-auto");
+    await clickId("tile-add-auto");
+    check(await waitForStatus("Added dual-grid layer"), `add dual-grid layer (${current ? current.status : "null"})`);
+    await sleep(150);
+    check((await scrollSideToElement("auto-set-btn-0")) !== null, "auto-tile material pill rendered");
+    check((await scrollSideToElement("auto-mask-0")) !== null && (await scrollSideToElement("auto-mask-15")) !== null, "visual 4x4 auto-tile mask grid rendered");
+    await screenshot("editor-desktop-tileset-2d.png");
+    await scrollSideToElement("auto-mask-5");
+    await clickId("auto-mask-5");
+    await sleep(80);
+    await scrollSideToElement("tile-auto-use-selected");
+    await clickId("tile-auto-use-selected");
+    check(await waitForStatus("Mapped mask 5 -> tile 2"), `assign selected palette tile to mask 5 (${current ? current.status : "null"})`);
+    await scrollSideToElement("tile-auto-clear");
+    await clickId("tile-auto-clear");
+    check(await waitForStatus("Mapped mask 5 -> tile 0"), `clear mask 5 to transparent (${current ? current.status : "null"})`);
+    await scrollSideToElement("tile-auto-use-selected");
+    await clickId("tile-auto-use-selected");
+    await waitForStatus("Mapped mask 5 -> tile 2");
+
+    // Touch-paint smoke check using brush tool in 2D viewport (simulated single-finger touch).
+    await clickId("tool-brush");
+    await sleep(80);
+    const vp2d = await rect("viewport");
+    if (vp2d) {
+      const tx = Math.round(vp2d.x + vp2d.width * 0.5);
+      const ty = Math.round(vp2d.y + vp2d.height * 0.5);
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: tx, y: ty, id: 1 }],
+      });
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x: tx + 18, y: ty + 10, id: 1 }],
+      });
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      await sleep(120);
+    }
+
+    // Play Here with Camera2D and authored tilemap, then stop back to zero idle redraws.
+    await clickId("tab-file");
+    await sleep(100);
+    await clickId("btn-play-here");
+    await sleep(250);
+    current = await state();
+    check(current && current.playing, `Play Here starts 2D scene (${current ? current.status : "null"})`);
+    await clickId("btn-play");
+    await sleep(200);
+    current = await state();
+    check(current && !current.playing, "Play Here stops cleanly");
+    const idle2dA = await frames();
+    await sleep(300);
+    const idle2dB = await frames();
+    check(idle2dA === idle2dB, `stopping 2D play returns to idle redraws (${idle2dA} -> ${idle2dB})`);
+
     const browserLoadBudgetMs = 20000;
     const browserAvgFrameBudgetMs = 600;
     const browserP95FrameBudgetMs = 1200;

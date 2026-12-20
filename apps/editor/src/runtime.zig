@@ -170,6 +170,27 @@ extern fn loomis_ui_set_terrain(visible: c_int, amplitude: f64, frequency: f64, 
 extern fn loomis_ui_set_tilemap(visible: c_int, dual_grid: f64, tile_size: f64, atlas_cols: f64, atlas_rows: f64) void;
 extern fn loomis_ui_set_tile_authoring(active_layer: c_int, layer_count: c_int, palette_tile: c_int, details: [*]const u8, details_len: c_int) void;
 extern fn loomis_ui_set_tileset_slice(tile_width: f64, tile_height: f64, margin: f64, spacing: f64) void;
+extern fn loomis_ui_set_atlas_image(
+    rgba: ?[*]const u8,
+    width: c_int,
+    height: c_int,
+    tile_width: c_int,
+    tile_height: c_int,
+    margin: c_int,
+    spacing: c_int,
+    tile_count: c_int,
+    key: [*]const u8,
+    key_len: c_int,
+) void;
+extern fn loomis_ui_set_auto_tile_state(
+    active_set_name: [*]const u8,
+    active_set_len: c_int,
+    slots: [*]const c_int,
+    is_auto_layer: c_int,
+    set_names: [*]const u8,
+    set_names_len: c_int,
+    set_count: c_int,
+) void;
 extern fn loomis_ui_set_profiler(text: [*]const u8, length: usize) void;
 extern fn loomis_ui_set_voxel(
     visible: c_int,
@@ -314,6 +335,7 @@ const CommandKind = enum(c_int) {
     set_active_tilemap = 66,
     new_scene_2d = 67,
     new_script = 68,
+    set_auto_tile_set = 69,
     _,
 };
 
@@ -360,6 +382,7 @@ const EditorTexture = struct {
     handle: types.TextureHandle,
     width: u32,
     height: u32,
+    rgba: []u8 = &.{},
 };
 
 const EditorTileset = struct {
@@ -721,6 +744,8 @@ pub const Runtime = struct {
     palette_tile: u32 = 1,
     palette_auto_set: ?[]u8 = null,
     solo_layer: bool = false,
+    ui_atlas_key: ?[]u8 = null,
+    ui_atlas_version: u64 = 0,
     renderer: rhi.Renderer = .{},
     assets: scene_renderer.RenderAssets,
     scene_renderer: scene_renderer.SceneRenderer = undefined,
@@ -890,14 +915,17 @@ pub const Runtime = struct {
         try self.scripts.addMeshName("plane", 2);
         for (texture_files) |texture_file| {
             var image = decodeImage(allocator, texture_file.bytes) catch continue;
-            defer image.deinit(allocator);
-            const handle = try self.renderer.createTextureRgba(image.width, image.height, image.rgba);
+            const handle = self.renderer.createTextureRgba(image.width, image.height, image.rgba) catch |err| {
+                image.deinit(allocator);
+                return err;
+            };
             try self.textures.append(allocator, .{
                 .name = try allocator.dupe(u8, texture_file.name),
                 .path = try allocator.dupe(u8, texture_file.path),
                 .handle = handle,
                 .width = image.width,
                 .height = image.height,
+                .rgba = image.rgba,
             });
         }
         try self.loadMeshFiles(mesh_files);
@@ -914,12 +942,18 @@ pub const Runtime = struct {
         self.ensureTileSelections();
     }
 
+    fn replaceOptionalName(self: *Runtime, slot: *?[]u8, value: []const u8) void {
+        const duped = self.allocator.dupe(u8, value) catch return;
+        if (slot.*) |old| self.allocator.free(old);
+        slot.* = duped;
+    }
+
     fn ensureTileSelections(self: *Runtime) void {
         if (self.active_tileset_name == null and self.tilesets.items.len > 0) {
-            self.active_tileset_name = self.tilesets.items[0].name;
+            self.replaceOptionalName(&self.active_tileset_name, self.tilesets.items[0].name);
         }
         if (self.active_tilemap_name == null and self.tilemaps.items.len > 0) {
-            self.active_tilemap_name = self.tilemaps.items[0].name;
+            self.replaceOptionalName(&self.active_tilemap_name, self.tilemaps.items[0].name);
         }
     }
 
@@ -940,6 +974,7 @@ pub const Runtime = struct {
         for (self.textures.items) |texture| {
             self.allocator.free(texture.name);
             self.allocator.free(texture.path);
+            if (texture.rgba.len != 0) self.allocator.free(texture.rgba);
         }
         self.textures.clearRetainingCapacity();
         for (self.tilesets.items) |*tileset| tileset.deinit(self.allocator);
@@ -957,7 +992,7 @@ pub const Runtime = struct {
             stroke.deinit(self.allocator);
             self.stroke = null;
         }
-        for ([_]*?[]u8{ &self.active_tileset_name, &self.active_tilemap_name, &self.palette_auto_set }) |slot| {
+        for ([_]*?[]u8{ &self.active_tileset_name, &self.active_tilemap_name, &self.palette_auto_set, &self.ui_atlas_key }) |slot| {
             if (slot.*) |value| {
                 self.allocator.free(value);
                 slot.* = null;
@@ -2202,16 +2237,19 @@ pub const Runtime = struct {
             .set_tileset_field => self.setAuthoringTilesetField(index, text),
             .set_active_tileset => {
                 if (index >= 0 and @as(usize, @intCast(index)) < self.tilesets.items.len) {
-                    if (self.active_tileset_name) |old| self.allocator.free(old);
-                    self.active_tileset_name = self.allocator.dupe(u8, self.tilesets.items[@intCast(index)].name) catch null;
+                    self.replaceOptionalName(&self.active_tileset_name, self.tilesets.items[@intCast(index)].name);
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
                 }
             },
             .set_active_tilemap => {
                 if (index >= 0 and @as(usize, @intCast(index)) < self.tilemaps.items.len) {
-                    if (self.active_tilemap_name) |old| self.allocator.free(old);
-                    self.active_tilemap_name = self.allocator.dupe(u8, self.tilemaps.items[@intCast(index)].name) catch null;
+                    self.replaceOptionalName(&self.active_tilemap_name, self.tilemaps.items[@intCast(index)].name);
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
                 }
             },
+            .set_auto_tile_set => self.setAuthoringAutoSet(text),
             .new_scene_2d => self.createScene2D(),
             .new_script => self.createScript(text),
             .override_model_tint => self.overrideSelectedModelTint(),
@@ -3694,6 +3732,9 @@ pub const Runtime = struct {
         self.createScene();
         self.addCamera2DNode();
         if (self.active_tilemap_name == null) {
+            if (self.active_tileset_name == null and self.textures.items.len > 0) {
+                self.createTilesetFromTexture();
+            }
             if (self.active_tileset_name) |tileset_name| self.ensureAuthoringTilemap(tileset_name);
         }
         self.addTilemapNode();
@@ -3726,8 +3767,9 @@ pub const Runtime = struct {
         defer self.allocator.free(bytes);
         self.syncTileAssetToProject(.tileset, name, bytes) catch return;
         self.tilesets.append(self.allocator, .{ .name = self.allocator.dupe(u8, name) catch return, .asset = asset }) catch return;
-        self.active_tileset_name = self.allocator.dupe(u8, name) catch self.active_tileset_name;
+        self.replaceOptionalName(&self.active_tileset_name, name);
         self.ensureAuthoringTilemap(name);
+        self.ui_model_dirty = true;
         self.setStatusFmt("Created tileset {s}", .{name});
     }
 
@@ -3742,7 +3784,7 @@ pub const Runtime = struct {
         self.syncTileAssetToProject(.tilemap, name, bytes) catch return;
         const handle = self.assets.addTilemap(.{ .width = asset.width, .height = asset.height }) catch 0;
         self.tilemaps.append(self.allocator, .{ .name = self.allocator.dupe(u8, name) catch return, .asset = asset, .render_handle = handle }) catch return;
-        self.active_tilemap_name = self.allocator.dupe(u8, name) catch self.active_tilemap_name;
+        self.replaceOptionalName(&self.active_tilemap_name, name);
         self.active_layer_index = 0;
         self.syncAuthoredTilemaps();
     }
@@ -3779,11 +3821,60 @@ pub const Runtime = struct {
         self.syncTileAssetToProject(.tileset, tileset.name, bytes) catch return;
     }
 
+    fn activeAutoSetIndex(self: *const Runtime, tileset: *const EditorTileset) ?usize {
+        if (self.active_tilemap_name) |map_name| {
+            if (self.findTilemap(map_name)) |map| {
+                if (self.active_layer_index < map.asset.layers.items.len) {
+                    const layer = map.asset.layers.items[self.active_layer_index];
+                    if (layer.kind == .auto_tile) {
+                        if (tileset.asset.findAutoTileSet(layer.auto_set)) |idx| return idx;
+                    }
+                }
+            }
+        }
+        if (self.palette_auto_set) |set_name| {
+            if (tileset.asset.findAutoTileSet(set_name)) |idx| return idx;
+        }
+        return if (tileset.asset.auto_sets.items.len > 0) 0 else null;
+    }
+
+    fn setAuthoringAutoSet(self: *Runtime, name: []const u8) void {
+        if (name.len == 0) return;
+        const tileset_name = self.active_tileset_name orelse return;
+        const tileset = self.findTileset(tileset_name) orelse return;
+        if (tileset.asset.findAutoTileSet(name) == null) return;
+        self.replaceOptionalName(&self.palette_auto_set, name);
+        if (self.active_tilemap_name) |map_name| {
+            if (self.findTilemapMut(map_name)) |map| {
+                if (self.active_layer_index < map.asset.layers.items.len) {
+                    const layer = &map.asset.layers.items[self.active_layer_index];
+                    if (layer.kind == .auto_tile and !std.mem.eql(u8, layer.auto_set, name)) {
+                        const owned = self.allocator.dupe(u8, name) catch return;
+                        self.allocator.free(layer.auto_set);
+                        layer.auto_set = owned;
+                        const bytes = tile_assets.encodeTilemap(self.allocator, &map.asset) catch return;
+                        defer self.allocator.free(bytes);
+                        self.syncTileAssetToProject(.tilemap, map.name, bytes) catch return;
+                        self.finishAuthoringAssetEdit(map.name, "Switched auto-tile material");
+                        return;
+                    }
+                }
+            }
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Selected auto-tile set {s}", .{name});
+    }
+
     fn addAuthoringAutoSet(self: *Runtime, name: []const u8) void {
         const tileset_name = self.active_tileset_name orelse return;
         const tileset = self.findTilesetMut(tileset_name) orelse return;
         const set_name = if (name.len == 0) "Auto" else name;
         self.addAutoSetToTileset(tileset, set_name);
+        self.replaceOptionalName(&self.palette_auto_set, set_name);
+        self.project.markTileAssetDirty(tileset.name);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
         self.setStatusFmt("Added auto-tile set {s}", .{set_name});
     }
 
@@ -3792,13 +3883,21 @@ pub const Runtime = struct {
         const tile_id = std.fmt.parseInt(u32, std.mem.trim(u8, raw, " \t\r\n"), 10) catch return;
         const tileset_name = self.active_tileset_name orelse return;
         const tileset = self.findTilesetMut(tileset_name) orelse return;
-        if (tileset.asset.auto_sets.items.len == 0) return;
-        tileset.asset.setAutoTile(0, @intCast(mask), tile_id) catch return;
+        const set_index = self.activeAutoSetIndex(tileset) orelse return;
+        tileset.asset.setAutoTile(set_index, @intCast(mask), tile_id) catch {
+            self.setStatusFmt("Tile ID {d} out of range for tileset", .{tile_id});
+            return;
+        };
         const bytes = tile_assets.encodeTileset(self.allocator, &tileset.asset) catch return;
         defer self.allocator.free(bytes);
         self.syncTileAssetToProject(.tileset, tileset.name, bytes) catch return;
+        self.project.markTileAssetDirty(tileset.name);
         self.syncAuthoredTilemaps();
+        self.applyAuthoredTilemapsToSession(&self.preview);
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
         self.redraw_requested = true;
+        self.setStatusFmt("Mapped mask {d} -> tile {d}", .{ mask, tile_id });
     }
 
     fn setAuthoringTilesetField(self: *Runtime, field: i32, raw: []const u8) void {
@@ -3825,6 +3924,7 @@ pub const Runtime = struct {
         defer self.allocator.free(bytes);
         self.syncTileAssetToProject(.tileset, tileset.name, bytes) catch return;
         self.project.markTileAssetDirty(tileset.name);
+        self.ui_atlas_version +%= 1;
         self.syncAuthoredTilemaps();
         self.preview_dirty = true;
         self.ui_model_dirty = true;
@@ -3957,7 +4057,76 @@ pub const Runtime = struct {
         if (self.active_tileset_name) |tileset_name| {
             if (self.findTileset(tileset_name)) |tileset| {
                 loomis_ui_set_tileset_slice(@floatFromInt(tileset.asset.tile_width), @floatFromInt(tileset.asset.tile_height), @floatFromInt(tileset.asset.margin), @floatFromInt(tileset.asset.spacing));
+                if (self.findReferenceTexture(tileset.asset.atlas_texture)) |texture| {
+                    const key = std.fmt.allocPrint(
+                        self.allocator,
+                        "{s}:{d}:{d}x{d}:{d}x{d}:{d}:{d}",
+                        .{
+                            tileset.name,
+                            self.ui_atlas_version,
+                            texture.width,
+                            texture.height,
+                            tileset.asset.tile_width,
+                            tileset.asset.tile_height,
+                            tileset.asset.margin,
+                            tileset.asset.spacing,
+                        },
+                    ) catch null;
+                    if (key) |k| {
+                        defer self.allocator.free(k);
+                        const changed = if (self.ui_atlas_key) |prev| !std.mem.eql(u8, prev, k) else true;
+                        if (changed and texture.rgba.len == @as(usize, texture.width) * @as(usize, texture.height) * 4) {
+                            loomis_ui_set_atlas_image(
+                                texture.rgba.ptr,
+                                @intCast(texture.width),
+                                @intCast(texture.height),
+                                @intCast(tileset.asset.tile_width),
+                                @intCast(tileset.asset.tile_height),
+                                @intCast(tileset.asset.margin),
+                                @intCast(tileset.asset.spacing),
+                                @intCast(tileset.asset.tileCount()),
+                                k.ptr,
+                                @intCast(k.len),
+                            );
+                            self.replaceOptionalName(&self.ui_atlas_key, k);
+                        }
+                    }
+                }
+                var slots: [16]c_int = @splat(0);
+                var active_set_name: []const u8 = "";
+                if (self.activeAutoSetIndex(tileset)) |set_idx| {
+                    const set = &tileset.asset.auto_sets.items[set_idx];
+                    active_set_name = set.name;
+                    for (set.tiles, 0..) |tid, i| slots[i] = @intCast(@min(tid, @as(u32, std.math.maxInt(c_int))));
+                }
+                var is_auto_layer: c_int = 0;
+                if (self.active_tilemap_name) |map_name| {
+                    if (self.findTilemap(map_name)) |map| {
+                        if (self.active_layer_index < map.asset.layers.items.len) {
+                            is_auto_layer = if (map.asset.layers.items[self.active_layer_index].kind == .auto_tile) 1 else 0;
+                        }
+                    }
+                }
+                var joined: std.ArrayList(u8) = .empty;
+                defer joined.deinit(self.allocator);
+                for (tileset.asset.auto_sets.items, 0..) |set, i| {
+                    if (i > 0) joined.append(self.allocator, '\n') catch {};
+                    joined.appendSlice(self.allocator, set.name) catch {};
+                }
+                loomis_ui_set_auto_tile_state(
+                    active_set_name.ptr,
+                    @intCast(active_set_name.len),
+                    &slots,
+                    is_auto_layer,
+                    if (joined.items.len > 0) joined.items.ptr else "".ptr,
+                    @intCast(joined.items.len),
+                    @intCast(tileset.asset.auto_sets.items.len),
+                );
             }
+        } else {
+            const empty_slots: [16]c_int = @splat(0);
+            loomis_ui_set_atlas_image(null, 0, 0, 0, 0, 0, 0, 0, "".ptr, 0);
+            loomis_ui_set_auto_tile_state("".ptr, 0, &empty_slots, 0, "".ptr, 0, 0);
         }
         const node = self.state.selectedNode() orelse {
             loomis_ui_set_tilemap(0, 1, 1, 4, 4);
@@ -4933,8 +5102,8 @@ pub const Runtime = struct {
             self.setStatusFmt("Texture {s} reload failed (invalid PPM/PGM/PNG)", .{path});
             return false;
         };
-        defer image.deinit(self.allocator);
         const handle = self.renderer.createTextureRgba(image.width, image.height, image.rgba) catch |err| {
+            image.deinit(self.allocator);
             self.setStatusFmt("Texture {s} upload failed: {s}", .{ path, @errorName(err) });
             return false;
         };
@@ -4955,18 +5124,31 @@ pub const Runtime = struct {
             }
         }
         if (target_index) |index| {
+            if (self.textures.items[index].rgba.len != 0) self.allocator.free(self.textures.items[index].rgba);
             self.textures.items[index].handle = handle;
             self.textures.items[index].width = image.width;
             self.textures.items[index].height = image.height;
+            self.textures.items[index].rgba = image.rgba;
         } else {
             self.textures.append(self.allocator, .{
-                .name = self.allocator.dupe(u8, stem) catch return false,
-                .path = self.allocator.dupe(u8, path) catch return false,
+                .name = self.allocator.dupe(u8, stem) catch {
+                    image.deinit(self.allocator);
+                    return false;
+                },
+                .path = self.allocator.dupe(u8, path) catch {
+                    image.deinit(self.allocator);
+                    return false;
+                },
                 .handle = handle,
                 .width = image.width,
                 .height = image.height,
-            }) catch return false;
+                .rgba = image.rgba,
+            }) catch {
+                image.deinit(self.allocator);
+                return false;
+            };
         }
+        self.ui_atlas_version +%= 1;
         self.ui_model_dirty = true;
         self.redraw_requested = true;
         self.setStatusFmt("Reloaded texture {s} ({d}x{d})", .{ path, image.width, image.height });
@@ -5313,6 +5495,50 @@ pub const Runtime = struct {
         }
     }
 
+    fn drawTileGhostQuad(
+        self: *Runtime,
+        viewport: viewport_2d.Viewport,
+        tile_size: f32,
+        cell_x: i32,
+        cell_y: i32,
+        tileset: *const EditorTileset,
+        texture: *const EditorTexture,
+        tile_id: u32,
+        alpha: f32,
+    ) void {
+        if (tile_id == 0 or tile_id > tileset.asset.tileCount()) return;
+        const columns = tileset.asset.columns();
+        if (columns == 0 or tileset.asset.atlas_width == 0 or tileset.asset.atlas_height == 0) return;
+        const min_x = @as(f32, @floatFromInt(cell_x)) * tile_size;
+        const min_y = @as(f32, @floatFromInt(cell_y)) * tile_size;
+        // Match scene_renderer.zig corner-to-UV mapping so ghost pixels align with placed tiles.
+        const bottom_left = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ min_x, min_y });
+        const bottom_right = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ min_x + tile_size, min_y });
+        const top_right = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ min_x + tile_size, min_y + tile_size });
+        const top_left = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ min_x, min_y + tile_size });
+        const tile_index = tile_id - 1;
+        const source_x = tileset.asset.margin + (tile_index % columns) * (tileset.asset.tile_width + tileset.asset.spacing);
+        const source_y = tileset.asset.margin + (tile_index / columns) * (tileset.asset.tile_height + tileset.asset.spacing);
+        const inv_w = 1.0 / @as(f32, @floatFromInt(tileset.asset.atlas_width));
+        const inv_h = 1.0 / @as(f32, @floatFromInt(tileset.asset.atlas_height));
+        const uv_left = @as(f32, @floatFromInt(source_x)) * inv_w;
+        const uv_top = @as(f32, @floatFromInt(source_y)) * inv_h;
+        const uv_right = @as(f32, @floatFromInt(source_x + tileset.asset.tile_width)) * inv_w;
+        const uv_bottom = @as(f32, @floatFromInt(source_y + tileset.asset.tile_height)) * inv_h;
+        const tint = types.Color{ .r = 1, .g = 1, .b = 1, .a = alpha };
+        const vertices = [_]types.Vertex{
+            .{ .position = .{ bottom_left[0], bottom_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_top }, .color = tint },
+            .{ .position = .{ bottom_right[0], bottom_right[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_right, uv_top }, .color = tint },
+            .{ .position = .{ top_right[0], top_right[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_right, uv_bottom }, .color = tint },
+            .{ .position = .{ bottom_left[0], bottom_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_top }, .color = tint },
+            .{ .position = .{ top_right[0], top_right[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_right, uv_bottom }, .color = tint },
+            .{ .position = .{ top_left[0], top_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_bottom }, .color = tint },
+        };
+        self.renderer.beginOverlay(self.width, self.height);
+        const projection = math.ortho(0, @floatFromInt(self.width), @floatFromInt(self.height), 0, -1, 1);
+        self.renderer.drawBatch(&vertices, texture.handle, projection, false);
+    }
+
     fn drawTilemapOverlay(self: *Runtime, rx: i32, ry: i32, rw: i32, rh: i32) void {
         if (!self.camera_matches_2d or rw <= 0 or rh <= 0) return;
         const name = self.active_tilemap_name orelse return;
@@ -5358,11 +5584,63 @@ pub const Runtime = struct {
         if (self.hover_tile) |hit| {
             const ghost_tools = self.state.tool == .brush or self.state.tool == .eraser or self.state.tool == .rectangle;
             if (ghost_tools) {
-                const ghost_color = if (self.state.tool == .eraser)
-                    types.Color{ .r = 1, .g = 0.32, .b = 0.24, .a = 0.22 }
+                const is_eraser = self.state.tool == .eraser;
+                const ghost_color = if (is_eraser)
+                    types.Color{ .r = 1, .g = 0.32, .b = 0.24, .a = 0.26 }
                 else
-                    types.Color{ .r = 0.25, .g = 0.82, .b = 1, .a = 0.3 };
+                    types.Color{ .r = 0.25, .g = 0.82, .b = 1, .a = 0.28 };
                 if (auto_tile) {
+                    const maybe_tileset = self.findTileset(tilemap.asset.tileset);
+                    const maybe_texture = if (maybe_tileset) |ts| self.findReferenceTexture(ts.asset.atlas_texture) else null;
+                    const offsets = [_][2]i32{ .{ -1, -1 }, .{ 0, -1 }, .{ -1, 0 }, .{ 0, 0 } };
+                    for (offsets) |offset| {
+                        const cx = hit.x + offset[0];
+                        const cy = hit.y + offset[1];
+                        if (cx < 0 or cy < 0) continue;
+                        const ucx: u32 = @intCast(cx);
+                        const ucy: u32 = @intCast(cy);
+                        if (ucx >= tilemap.asset.width or ucy >= tilemap.asset.height) continue;
+                        const min_x = @as(f32, @floatFromInt(cx)) * tile_size;
+                        const min_y = @as(f32, @floatFromInt(cy)) * tile_size;
+                        const top_left = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ min_x, min_y + tile_size });
+                        const top_right = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ min_x + tile_size, min_y + tile_size });
+                        const bottom_right = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ min_x + tile_size, min_y });
+                        const bottom_left = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ min_x, min_y });
+                        if (maybe_tileset) |tileset| {
+                            if (maybe_texture) |texture| {
+                                if (is_eraser and !self.solo_layer) {
+                                    // Preview lower visible layers revealed by erasing this sample.
+                                    var lower_index: usize = 0;
+                                    while (lower_index < self.active_layer_index) : (lower_index += 1) {
+                                        if (!tilemap.asset.layers.items[lower_index].visible) continue;
+                                        if (tilemap.asset.resolveCell(&tileset.asset, lower_index, ucx, ucy) catch null) |lower_tile| {
+                                            self.drawTileGhostQuad(viewport, tile_size, cx, cy, tileset, texture, lower_tile, 0.92);
+                                        }
+                                    }
+                                }
+                                if (tileset.asset.findAutoTileSet(layer.auto_set)) |set_index| {
+                                    const dx: u8 = @intCast(hit.x - cx);
+                                    const dy: u8 = @intCast(hit.y - cy);
+                                    const shift: u3 = @intCast(dx + dy * 2);
+                                    const bit: u8 = @as(u8, 1) << shift;
+                                    const current_mask = tilemap.asset.autoMaskAt(self.active_layer_index, ucx, ucy) catch 0;
+                                    const next_mask = if (is_eraser) (current_mask & ~bit) else (current_mask | bit);
+                                    if (tileset.asset.tileForMask(set_index, next_mask)) |resolved_tile| {
+                                        self.drawTileGhostQuad(viewport, tile_size, cx, cy, tileset, texture, resolved_tile, if (is_eraser) 0.85 else 0.72);
+                                    }
+                                }
+                            }
+                        }
+                        appendOverlayQuad(
+                            &self.overlay_vertices,
+                            self.allocator,
+                            .{ .x = top_left[0], .y = top_left[1] },
+                            .{ .x = top_right[0], .y = top_right[1] },
+                            .{ .x = bottom_right[0], .y = bottom_right[1] },
+                            .{ .x = bottom_left[0], .y = bottom_left[1] },
+                            .{ .r = ghost_color.r, .g = ghost_color.g, .b = ghost_color.b, .a = 0.14 },
+                        );
+                    }
                     const world = .{
                         @as(f32, @floatFromInt(hit.x)) * tile_size,
                         @as(f32, @floatFromInt(hit.y)) * tile_size,
@@ -5373,7 +5651,7 @@ pub const Runtime = struct {
                         self.allocator,
                         .{ .x = position[0], .y = position[1] },
                         @max(4.0, self.dp_ratio * 6.0),
-                        ghost_color,
+                        .{ .r = ghost_color.r, .g = ghost_color.g, .b = ghost_color.b, .a = 0.75 },
                         12,
                     );
                 } else {
@@ -5383,31 +5661,10 @@ pub const Runtime = struct {
                     const top_right = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ min_x + tile_size, min_y + tile_size });
                     const bottom_right = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ min_x + tile_size, min_y });
                     const bottom_left = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ min_x, min_y });
-                    if (self.findTileset(tilemap.asset.tileset)) |tileset| {
-                        if (self.palette_tile > 0 and self.palette_tile <= tileset.asset.tileCount()) {
+                    if (!is_eraser) {
+                        if (self.findTileset(tilemap.asset.tileset)) |tileset| {
                             if (self.findReferenceTexture(tileset.asset.atlas_texture)) |texture| {
-                                const columns = tileset.asset.columns();
-                                if (columns > 0 and tileset.asset.atlas_width > 0 and tileset.asset.atlas_height > 0) {
-                                    const tile_index = self.palette_tile - 1;
-                                    const source_x = tileset.asset.margin + (tile_index % columns) * (tileset.asset.tile_width + tileset.asset.spacing);
-                                    const source_y = tileset.asset.margin + (tile_index / columns) * (tileset.asset.tile_height + tileset.asset.spacing);
-                                    const uv_left = @as(f32, @floatFromInt(source_x)) / @as(f32, @floatFromInt(tileset.asset.atlas_width));
-                                    const uv_top = @as(f32, @floatFromInt(source_y)) / @as(f32, @floatFromInt(tileset.asset.atlas_height));
-                                    const uv_right = @as(f32, @floatFromInt(source_x + tileset.asset.tile_width)) / @as(f32, @floatFromInt(tileset.asset.atlas_width));
-                                    const uv_bottom = @as(f32, @floatFromInt(source_y + tileset.asset.tile_height)) / @as(f32, @floatFromInt(tileset.asset.atlas_height));
-                                    const ghost_tint = types.Color{ .r = 1, .g = 1, .b = 1, .a = 0.62 };
-                                    const vertices = [_]types.Vertex{
-                                        .{ .position = .{ top_left[0], top_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_top }, .color = ghost_tint },
-                                        .{ .position = .{ top_right[0], top_right[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_right, uv_top }, .color = ghost_tint },
-                                        .{ .position = .{ bottom_right[0], bottom_right[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_right, uv_bottom }, .color = ghost_tint },
-                                        .{ .position = .{ top_left[0], top_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_top }, .color = ghost_tint },
-                                        .{ .position = .{ bottom_right[0], bottom_right[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_right, uv_bottom }, .color = ghost_tint },
-                                        .{ .position = .{ bottom_left[0], bottom_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_bottom }, .color = ghost_tint },
-                                    };
-                                    self.renderer.beginOverlay(self.width, self.height);
-                                    const projection = math.ortho(0, @floatFromInt(self.width), @floatFromInt(self.height), 0, -1, 1);
-                                    self.renderer.drawBatch(&vertices, texture.handle, projection, false);
-                                }
+                                self.drawTileGhostQuad(viewport, tile_size, hit.x, hit.y, tileset, texture, self.palette_tile, 0.65);
                             }
                         }
                     }
