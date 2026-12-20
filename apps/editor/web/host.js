@@ -1432,9 +1432,13 @@
     };
   }
 
+  function hasCoarsePointer() {
+    return Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+  }
+
   function currentDpr() {
     const value = Number(window.devicePixelRatio) || 1;
-    return Math.min(Math.max(value, 0.5), 4);
+    return Math.min(Math.max(value, 0.5), hasCoarsePointer() ? 2 : 4);
   }
 
   function backingSize() {
@@ -1469,7 +1473,7 @@
     if (frameTimeSamples.length > 4096) frameTimeSamples.shift();
     frameTimeTotalMs += elapsed;
     frameTimeCount += 1;
-    if (playing || now < touchScrollInertiaUntil || wasm.loomis_editor_needs_redraw() !== 0) requestFrame();
+    if (playing || wasm.loomis_editor_needs_redraw() !== 0) requestFrame();
   }
 
   function frameStats() {
@@ -1753,7 +1757,6 @@
   let touchScrollStart = null;
   let touchScrollLast = null;
   let touchScrollMoved = false;
-  let touchScrollInertiaUntil = 0;
 
   function touchPair() {
     return [...activeTouchPoints.entries()].filter(([pointerId]) => !ignoredTouchPointers.has(pointerId)).slice(0, 2);
@@ -1907,7 +1910,6 @@
       }
       if (touchScrollPointerId === event.pointerId) {
         wasm.loomis_editor_touch_scroll_end();
-        if (touchScrollMoved) touchScrollInertiaUntil = (performance.now ? performance.now() : Date.now()) + 900;
         if (!touchScrollMoved) {
           wasm.loomis_editor_pointer_down(p.x, p.y, 0);
           wasm.loomis_editor_pointer_up(p.x, p.y, 0);
@@ -2981,7 +2983,7 @@
     // RmlUi's GL3 renderer uses stencil clipping.
     gl = canvas.getContext("webgl2", {
       alpha: false,
-      antialias: true,
+      antialias: !hasCoarsePointer(),
       depth: true,
       stencil: true,
       preserveDrawingBuffer: false,

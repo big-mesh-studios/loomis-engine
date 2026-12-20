@@ -763,6 +763,7 @@ pub const Runtime = struct {
     profile_avg_ms: f32 = 0,
     profile_peak_ms: f32 = 0,
     profile_frames: u64 = 0,
+    profile_update_elapsed: f32 = 0,
     initialized: bool = false,
     redraw_requested: bool = true,
     ui_model_dirty: bool = true,
@@ -1780,7 +1781,7 @@ pub const Runtime = struct {
     }
 
     pub fn beginUiTouchScroll(self: *Runtime, x: f32, y: f32) bool {
-        if (!self.initialized or self.pointInViewport(x, y) != null) return false;
+        if (!self.initialized) return false;
         return loomis_ui_touch_scroll_begin(x, y) != 0;
     }
 
@@ -2018,6 +2019,7 @@ pub const Runtime = struct {
     }
 
     fn updateProfiler(self: *Runtime, frame_start_ns: i96, dt: f32) void {
+        self.profile_update_elapsed += dt;
         var frame_ms: f32 = 0;
         if (self.process_io orelse self.io) |io| {
             const elapsed = std.Io.Clock.awake.now(io).nanoseconds - frame_start_ns;
@@ -2034,6 +2036,8 @@ pub const Runtime = struct {
             self.profile_avg_ms = self.profile_avg_ms * 0.9 + frame_ms * 0.1;
             self.profile_peak_ms = @max(self.profile_peak_ms, frame_ms);
         }
+        if (self.profile_update_elapsed < 0.2) return;
+        self.profile_update_elapsed = @mod(self.profile_update_elapsed, 0.2);
         const stats = self.scene_renderer.stats;
         const text = std.fmt.bufPrint(&self.profile_text, "frame {d:.1}ms avg {d:.1} peak {d:.1} | draws {d} meshes {d}/{d} tiles {d} | terrain {d}/{d} tris {d} builds {d} | sdf {d}/{d} tris {d} builds {d} | voxel {d}/{d} tris {d} builds {d}", .{
             self.profile_frame_ms,
