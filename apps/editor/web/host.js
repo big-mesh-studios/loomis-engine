@@ -1460,6 +1460,7 @@
   function frame(now) {
     scheduled = false;
     if (!ready) return;
+    flushUiTouchScroll();
     const timingNow = typeof performance !== "undefined" && performance.now ? () => performance.now() : () => Date.now();
     const started = timingNow();
     if (!lastFrameTime) lastFrameTime = now;
@@ -1757,6 +1758,13 @@
   let touchScrollStart = null;
   let touchScrollLast = null;
   let touchScrollMoved = false;
+  let pendingUiTouchScrollDelta = 0;
+
+  function flushUiTouchScroll() {
+    if (pendingUiTouchScrollDelta === 0) return;
+    wasm.loomis_editor_touch_scroll_by(pendingUiTouchScrollDelta);
+    pendingUiTouchScrollDelta = 0;
+  }
 
   function touchPair() {
     return [...activeTouchPoints.entries()].filter(([pointerId]) => !ignoredTouchPointers.has(pointerId)).slice(0, 2);
@@ -1801,7 +1809,7 @@
       if (touchScrollPointerId === event.pointerId) {
         if (!touchScrollMoved && Math.hypot(p.x - touchScrollStart.x, p.y - touchScrollStart.y) < 6) return;
         touchScrollMoved = true;
-        wasm.loomis_editor_touch_scroll_by(p.y - touchScrollLast.y);
+        pendingUiTouchScrollDelta += p.y - touchScrollLast.y;
         touchScrollLast = p;
         requestFrame();
         return;
@@ -1839,6 +1847,7 @@
             touchPanMoved = false;
           }
           if (touchScrollPointerId !== null) {
+            flushUiTouchScroll();
             wasm.loomis_editor_touch_scroll_end();
             touchScrollPointerId = null;
             touchScrollStart = null;
@@ -1870,6 +1879,7 @@
         touchScrollStart = p;
         touchScrollLast = p;
         touchScrollMoved = false;
+        pendingUiTouchScrollDelta = 0;
         requestFrame();
         return;
       }
@@ -1909,6 +1919,7 @@
         return;
       }
       if (touchScrollPointerId === event.pointerId) {
+        flushUiTouchScroll();
         wasm.loomis_editor_touch_scroll_end();
         if (!touchScrollMoved) {
           wasm.loomis_editor_pointer_down(p.x, p.y, 0);
@@ -1918,6 +1929,7 @@
         touchScrollStart = null;
         touchScrollLast = null;
         touchScrollMoved = false;
+        pendingUiTouchScrollDelta = 0;
         requestFrame();
         return;
       }
@@ -1954,6 +1966,7 @@
         return;
       }
       if (touchScrollPointerId === event.pointerId) {
+        pendingUiTouchScrollDelta = 0;
         wasm.loomis_editor_touch_scroll_end();
         touchScrollPointerId = null;
         touchScrollStart = null;
