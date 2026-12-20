@@ -168,6 +168,8 @@ extern fn loomis_ui_add_model_param(name: [*]const u8, name_len: c_int, kind: c_
 extern fn loomis_ui_commit_model_params() void;
 extern fn loomis_ui_set_terrain(visible: c_int, amplitude: f64, frequency: f64, base_height: f64, seed: f64, view_radius: f64, chunk_size: f64, edit_x: f64, edit_z: f64, edit_delta: f64) void;
 extern fn loomis_ui_set_tilemap(visible: c_int, dual_grid: f64, tile_size: f64, atlas_cols: f64, atlas_rows: f64) void;
+extern fn loomis_ui_set_tile_authoring(active_layer: c_int, layer_count: c_int, palette_tile: c_int, details: [*]const u8, details_len: c_int) void;
+extern fn loomis_ui_set_tileset_slice(tile_width: f64, tile_height: f64, margin: f64, spacing: f64) void;
 extern fn loomis_ui_set_profiler(text: [*]const u8, length: usize) void;
 extern fn loomis_ui_set_voxel(
     visible: c_int,
@@ -311,6 +313,7 @@ const CommandKind = enum(c_int) {
     set_active_tileset = 65,
     set_active_tilemap = 66,
     new_scene_2d = 67,
+    new_script = 68,
     _,
 };
 
@@ -1379,15 +1382,190 @@ pub const Runtime = struct {
     }
 
     fn handleTilePointerDown(self: *Runtime, local: gizmo.ScreenPoint, x: f64, y: f64) bool {
-        _ = self;
+        if (self.state.tool != .brush and self.state.tool != .eraser and self.state.tool != .rectangle and self.state.tool != .flood_fill and self.state.tool != .eyedropper) return false;
+        const name = self.active_tilemap_name orelse return false;
+        const tilemap = self.findTilemapMut(name) orelse return false;
+        if (self.active_layer_index >= tilemap.asset.layers.items.len) return false;
+        const layer = &tilemap.asset.layers.items[self.active_layer_index];
+        if (!layer.visible or layer.locked) return false;
+        const width: i32 = @intCast(tilemap.asset.width);
+        const height: i32 = @intCast(tilemap.asset.height);
+        const world = viewport_2d.screenToWorld(self.editor_camera_2d, self.viewport2D(), .{ @floatCast(x), @floatCast(y) });
+        const hit = if (layer.kind == .auto_tile) viewport_2d.nearestSample(world, .{ 0, 0 }, tilemap.asset.tile_size) else viewport_2d.worldToTile(world, .{ 0, 0 }, tilemap.asset.tile_size);
+        if (hit.x < 0 or hit.y < 0 or hit.x >= width or hit.y >= height) return true;
+        if (self.state.tool == .eyedropper) {
+            const cell: usize = @intCast(@as(u64, @intCast(hit.y)) * tilemap.asset.width + @as(u64, @intCast(hit.x)));
+            const value = tilemap.asset.sourceValue(self.active_layer_index, cell) catch return true;
+            if (layer.kind == .plain and value != 0) self.palette_tile = value;
+            self.setStatusFmt("Picked tile {d}", .{self.palette_tile});
+            return true;
+        }
+        if (self.state.tool == .flood_fill) {
+            self.fillTileRegion(name, self.active_layer_index, hit.x, hit.y);
+            return true;
+        }
+        self.stroke = .{
+            .tilemap_name = self.allocator.dupe(u8, name) catch return false,
+            .layer_index = self.active_layer_index,
+            .tool = self.state.tool,
+            .start_x = hit.x,
+            .start_y = hit.y,
+            .last_x = hit.x,
+            .last_y = hit.y,
+        };
+        self.applyStrokePoint(hit.x, hit.y);
+        self.syncAuthoredTilemaps();
         _ = local;
-        _ = x;
-        _ = y;
-        return false;
+        return true;
     }
 
     fn finishTileStroke(self: *Runtime) void {
-        _ = self;
+        var stroke = self.stroke orelse return;
+        self.stroke = null;
+        defer stroke.deinit(self.allocator);
+        const tilemap = self.findTilemapMut(stroke.tilemap_name) orelse return;
+        if (stroke.tool == .rectangle) {
+            const min_x = @min(stroke.start_x, stroke.last_x);
+            const max_x = @max(stroke.start_x, stroke.last_x);
+            const min_y = @min(stroke.start_y, stroke.last_y);
+            const max_y = @max(stroke.start_y, stroke.last_y);
+            var y = min_y;
+            while (y <= max_y) : (y += 1) {
+                var x = min_x;
+                while (x <= max_x) : (x += 1) self.applyStrokePoint(x, y);
+            }
+        }
+        var entries: std.ArrayList(tile_assets.PatchEntry) = .empty;
+        defer entries.deinit(self.allocator);
+        var iterator = stroke.before_values.iterator();
+        while (iterator.next()) |entry| {
+            const index = entry.key_ptr.*;
+            const after = tilemap.asset.sourceValue(stroke.layer_index, @intCast(index)) catch continue;
+            if (after == entry.value_ptr.*) continue;
+            entries.append(self.allocator, .{
+                .index = index,
+                .before = entry.value_ptr.*,
+                .after = after,
+            }) catch return;
+        }
+        if (entries.items.len == 0) return;
+        const kind = tilemap.asset.layers.items[stroke.layer_index].kind;
+        _ = self.state.recordTilemapPatch(stroke.tilemap_name, stroke.layer_index, kind, entries.items, "Tile brush stroke") catch {
+            tile_assets.applyPatch(&tilemap.asset, stroke.layer_index, entries.items, false) catch {};
+            self.syncAuthoredTilemaps();
+            self.setStatus("Could not record tile stroke");
+            return;
+        };
+        self.project.markTileAssetDirty(stroke.tilemap_name);
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn fillTileRegion(self: *Runtime, name: []const u8, layer_index: usize, start_x: i32, start_y: i32) void {
+        const tilemap = self.findTilemapMut(name) orelse return;
+        const layer = &tilemap.asset.layers.items[layer_index];
+        if (layer.kind != .plain) {
+            self.setStatus("Flood fill currently needs a plain layer");
+            return;
+        }
+        const start: usize = @intCast(@as(u64, @intCast(start_y)) * tilemap.asset.width + @as(u64, @intCast(start_x)));
+        const target = layer.plain_tiles[start];
+        if (target == self.palette_tile) return;
+        const count = tilemap.asset.cellCount();
+        const seen = self.allocator.alloc(bool, count) catch return;
+        defer self.allocator.free(seen);
+        @memset(seen, false);
+        var queue: std.ArrayList(u32) = .empty;
+        defer queue.deinit(self.allocator);
+        var updates: std.ArrayList(tile_assets.CellUpdate) = .empty;
+        defer updates.deinit(self.allocator);
+        queue.append(self.allocator, @intCast(start)) catch return;
+        seen[start] = true;
+        while (queue.items.len > 0) {
+            const index = queue.pop().?;
+            if (layer.plain_tiles[index] != target) continue;
+            updates.append(self.allocator, .{ .index = index, .value = self.palette_tile }) catch return;
+            const px: i32 = @intCast(index % tilemap.asset.width);
+            const py: i32 = @intCast(index / tilemap.asset.width);
+            for ([4][2]i32{ .{ px - 1, py }, .{ px + 1, py }, .{ px, py - 1 }, .{ px, py + 1 } }) |point| {
+                if (point[0] < 0 or point[1] < 0 or point[0] >= @as(i32, @intCast(tilemap.asset.width)) or point[1] >= @as(i32, @intCast(tilemap.asset.height))) continue;
+                const next: usize = @intCast(@as(u64, @intCast(point[1])) * tilemap.asset.width + @as(u64, @intCast(point[0])));
+                if (seen[next]) continue;
+                seen[next] = true;
+                queue.append(self.allocator, @intCast(next)) catch return;
+            }
+        }
+        const patch = tile_assets.applyLayerPatch(self.allocator, &tilemap.asset, layer_index, updates.items) catch return;
+        if (patch) |entries| {
+            defer self.allocator.free(entries);
+            _ = self.state.recordTilemapPatch(name, layer_index, .plain, entries, "Tile fill") catch {
+                tile_assets.applyPatch(&tilemap.asset, layer_index, entries, false) catch {};
+                self.setStatus("Could not record fill in undo history");
+                return;
+            };
+            self.project.markTileAssetDirty(name);
+            self.syncAuthoredTilemaps();
+            self.preview_dirty = true;
+            self.redraw_requested = true;
+        }
+    }
+
+    fn applyStrokePoint(self: *Runtime, x: i32, y: i32) void {
+        const stroke = if (self.stroke) |*active| active else return;
+        const tilemap = self.findTilemapMut(stroke.tilemap_name) orelse return;
+        const layer = &tilemap.asset.layers.items[stroke.layer_index];
+        const width: i32 = @intCast(tilemap.asset.width);
+        const height: i32 = @intCast(tilemap.asset.height);
+        if (x < 0 or y < 0 or x >= width or y >= height) return;
+        const index: u32 = @intCast(@as(u64, @intCast(y)) * tilemap.asset.width + @as(u64, @intCast(x)));
+        const before = tilemap.asset.sourceValue(stroke.layer_index, @intCast(index)) catch return;
+        const before_entry = stroke.before_values.getOrPut(self.allocator, index) catch return;
+        if (!before_entry.found_existing) before_entry.value_ptr.* = before;
+        const value: u32 = if (stroke.tool == .eraser) 0 else if (layer.kind == .auto_tile) 1 else self.palette_tile;
+        _ = tilemap.asset.setSourceValue(stroke.layer_index, @intCast(index), value) catch return;
+        self.project.markTileAssetDirty(stroke.tilemap_name);
+        self.preview_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn continueTileStroke(self: *Runtime, x: f32, y: f32) void {
+        const stroke = if (self.stroke) |*active| active else return;
+        const tilemap = self.findTilemap(stroke.tilemap_name) orelse return;
+        const world = viewport_2d.screenToWorld(self.editor_camera_2d, self.viewport2D(), .{ x, y });
+        const kind = tilemap.asset.layers.items[stroke.layer_index].kind;
+        const hit = if (kind == .auto_tile) viewport_2d.nearestSample(world, .{ 0, 0 }, tilemap.asset.tile_size) else viewport_2d.worldToTile(world, .{ 0, 0 }, tilemap.asset.tile_size);
+        if (stroke.tool == .rectangle) {
+            stroke.last_x = hit.x;
+            stroke.last_y = hit.y;
+            self.redraw_requested = true;
+            return;
+        }
+        var cx = stroke.last_x;
+        var cy = stroke.last_y;
+        const dx: i32 = @intCast(@abs(hit.x - cx));
+        const sx: i32 = if (cx < hit.x) 1 else -1;
+        const dy: i32 = -@as(i32, @intCast(@abs(hit.y - cy)));
+        const sy: i32 = if (cy < hit.y) 1 else -1;
+        var err = dx + dy;
+        while (true) {
+            self.applyStrokePoint(cx, cy);
+            if (cx == hit.x and cy == hit.y) break;
+            const twice = 2 * err;
+            if (twice >= dy) {
+                err += dy;
+                cx += sx;
+            }
+            if (twice <= dx) {
+                err += dx;
+                cy += sy;
+            }
+        }
+        self.syncAuthoredTilemaps();
+        if (self.stroke) |*active| {
+            active.last_x = hit.x;
+            active.last_y = hit.y;
+        }
     }
 
     pub fn pointerMove(self: *Runtime, x: f32, y: f32) void {
@@ -1399,7 +1577,9 @@ pub const Runtime = struct {
             return;
         }
         if (self.viewportInteractive()) {
-            if (self.camera_2d_pan) |*pan| {
+            if (self.stroke != null and self.pointInViewport(x, y) != null) {
+                self.continueTileStroke(x, y);
+            } else if (self.camera_2d_pan) |*pan| {
                 const viewport = self.viewport2D();
                 viewport_2d.panByPixels(&self.editor_camera_2d, viewport, x - pan.last_x, y - pan.last_y);
                 pan.last_x = x;
@@ -1528,6 +1708,7 @@ pub const Runtime = struct {
             if (pan.button == button) self.camera_2d_pan = null;
         }
         if (self.camera_matches_2d and button == 0) {
+            if (self.stroke != null and self.pointInViewport(x, y) != null) self.continueTileStroke(x, y);
             self.finishTileStroke();
         }
         if (self.camera_drag) |drag| {
@@ -1965,6 +2146,36 @@ pub const Runtime = struct {
                     self.setStatus("Fit camera is available in 2D workspace");
                 }
             },
+            .add_tileset => self.createTilesetFromTexture(),
+            .add_tilemap_layer => self.addAuthoringLayer(flag != 0),
+            .set_active_layer => {
+                self.active_layer_index = if (index < 0) 0 else @intCast(index);
+                self.redraw_requested = true;
+            },
+            .set_layer_flag => self.setAuthoringLayerFlag(index, flag),
+            .move_layer => self.moveAuthoringLayer(index, flag),
+            .remove_layer => self.removeAuthoringLayer(index),
+            .select_palette_tile => {
+                if (index >= 0) self.palette_tile = @intCast(index);
+                self.setStatusFmt("Palette tile {d}", .{self.palette_tile});
+            },
+            .add_auto_tile_set => self.addAuthoringAutoSet(text),
+            .set_auto_tile_slot => self.setAuthoringAutoSlot(index, text),
+            .set_tileset_field => self.setAuthoringTilesetField(index, text),
+            .set_active_tileset => {
+                if (index >= 0 and @as(usize, @intCast(index)) < self.tilesets.items.len) {
+                    if (self.active_tileset_name) |old| self.allocator.free(old);
+                    self.active_tileset_name = self.allocator.dupe(u8, self.tilesets.items[@intCast(index)].name) catch null;
+                }
+            },
+            .set_active_tilemap => {
+                if (index >= 0 and @as(usize, @intCast(index)) < self.tilemaps.items.len) {
+                    if (self.active_tilemap_name) |old| self.allocator.free(old);
+                    self.active_tilemap_name = self.allocator.dupe(u8, self.tilemaps.items[@intCast(index)].name) catch null;
+                }
+            },
+            .new_scene_2d => self.createScene2D(),
+            .new_script => self.createScript(text),
             .override_model_tint => self.overrideSelectedModelTint(),
             .remove_model_generated => self.toggleSelectedModelRemoved(),
             .clear_model_overrides => self.clearSelectedModelOverrides(),
@@ -1997,6 +2208,7 @@ pub const Runtime = struct {
             self.setStatus("Stopped play mode");
             return;
         }
+        if (!self.validatePlayTilemaps()) return;
         self.scripts.beginPlay();
         self.play.stop();
         self.play.start(&self.state.document, self.definitions, self.scripts.binder()) catch |err| {
@@ -2017,6 +2229,43 @@ pub const Runtime = struct {
         self.state.setPlaying(true);
         self.ui_model_dirty = true;
         self.setStatus("Play mode: fresh forked runtime world");
+    }
+
+    fn validatePlayTilemaps(self: *Runtime) bool {
+        for (self.state.document.nodes.items) |node| {
+            if (node.kind != .tilemap) continue;
+            const asset_name = node.tilemap_asset orelse {
+                self.setStatusFmt("Play Here blocked: tilemap node {s} has no asset", .{node.name});
+                return false;
+            };
+            const map = self.findTilemap(asset_name) orelse {
+                self.setStatusFmt("Play Here blocked: missing tilemap asset {s}", .{asset_name});
+                return false;
+            };
+            map.asset.validate() catch |err| {
+                self.setStatusFmt("Play Here blocked: invalid tilemap {s} ({s})", .{ asset_name, @errorName(err) });
+                return false;
+            };
+            const tileset = self.findTileset(map.asset.tileset) orelse {
+                self.setStatusFmt("Play Here blocked: missing tileset {s}", .{map.asset.tileset});
+                return false;
+            };
+            tileset.asset.validate() catch |err| {
+                self.setStatusFmt("Play Here blocked: invalid tileset {s} ({s})", .{ map.asset.tileset, @errorName(err) });
+                return false;
+            };
+            if (self.findEditorTexture(tileset.asset.atlas_texture) == null) {
+                self.setStatusFmt("Play Here blocked: missing atlas texture {s}", .{tileset.asset.atlas_texture});
+                return false;
+            }
+            for (map.asset.layers.items) |layer| {
+                if (layer.kind == .auto_tile and tileset.asset.findAutoTileSetConst(layer.auto_set) == null) {
+                    self.setStatusFmt("Play Here blocked: missing auto-tile set {s}", .{layer.auto_set});
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     fn flushStateToSession(self: *Runtime) !void {
@@ -3278,10 +3527,10 @@ pub const Runtime = struct {
             var layers = std.ArrayList(scene_renderer.AuthoredLayer).empty;
             defer layers.deinit(allocator);
             layers.ensureTotalCapacity(allocator, tilemap.asset.layers.items.len) catch continue;
-            for (tilemap.asset.layers.items) |layer| {
+            for (tilemap.asset.layers.items, 0..) |layer, layer_index| {
                 var authored_layer = scene_renderer.AuthoredLayer{
                     .kind = layer.kind,
-                    .visible = layer.visible,
+                    .visible = layer.visible and (!self.solo_layer or !std.mem.eql(u8, tilemap.name, self.active_tilemap_name orelse "") or layer_index == self.active_layer_index),
                 };
                 switch (layer.kind) {
                     .plain => authored_layer.plain_tiles = layer.plain_tiles,
@@ -3353,6 +3602,9 @@ pub const Runtime = struct {
     }
 
     fn addTilemapNode(self: *Runtime) void {
+        if (self.active_tilemap_name == null) {
+            if (self.active_tileset_name) |tileset_name| self.ensureAuthoringTilemap(tileset_name);
+        }
         var id = Id.fromWords(0xED170009, self.next_node_id);
         while (self.state.document.findNodeConst(id) != null) {
             self.next_node_id += 1;
@@ -3398,6 +3650,194 @@ pub const Runtime = struct {
         self.ui_model_dirty = true;
         self.redraw_requested = true;
         self.setStatusFmt("Added tilemap {s}", .{name});
+    }
+
+    fn createScene2D(self: *Runtime) void {
+        self.createScene();
+        self.addCamera2DNode();
+        if (self.active_tilemap_name == null) {
+            if (self.active_tileset_name) |tileset_name| self.ensureAuthoringTilemap(tileset_name);
+        }
+        self.addTilemapNode();
+        self.camera_matches_2d = true;
+        self.camera_2d_manual = false;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatus("Created 2D scene with Camera2D and tilemap node");
+    }
+
+    fn createTilesetFromTexture(self: *Runtime) void {
+        const texture = if (self.textures.items.len == 0) null else &self.textures.items[0];
+        const atlas = texture orelse {
+            self.setStatus("Import an atlas image before creating a tileset");
+            return;
+        };
+        const tile_w = @min(atlas.width, 16);
+        const tile_h = @min(atlas.height, 16);
+        var asset = tile_assets.Tileset.init(self.allocator, atlas.path, atlas.width, atlas.height, tile_w, tile_h, 0, 0) catch |err| {
+            self.setStatusFmt("Tileset creation failed: {s}", .{@errorName(err)});
+            return;
+        };
+        errdefer asset.deinit();
+        const name = std.fs.path.stem(atlas.path);
+        if (self.findTileset(name) != null) {
+            self.setStatusFmt("Tileset already exists: {s}", .{name});
+            return;
+        }
+        const bytes = tile_assets.encodeTileset(self.allocator, &asset) catch return;
+        defer self.allocator.free(bytes);
+        self.syncTileAssetToProject(.tileset, name, bytes) catch return;
+        self.tilesets.append(self.allocator, .{ .name = self.allocator.dupe(u8, name) catch return, .asset = asset }) catch return;
+        self.active_tileset_name = self.allocator.dupe(u8, name) catch self.active_tileset_name;
+        self.ensureAuthoringTilemap(name);
+        self.setStatusFmt("Created tileset {s}", .{name});
+    }
+
+    fn ensureAuthoringTilemap(self: *Runtime, tileset_name: []const u8) void {
+        if (self.tilemaps.items.len > 0) return;
+        var asset = tile_assets.Tilemap.init(self.allocator, tileset_name, 32, 24, 1) catch return;
+        errdefer asset.deinit();
+        _ = asset.addPlainLayer("Ground") catch return;
+        const name = "main";
+        const bytes = tile_assets.encodeTilemap(self.allocator, &asset) catch return;
+        defer self.allocator.free(bytes);
+        self.syncTileAssetToProject(.tilemap, name, bytes) catch return;
+        const handle = self.assets.addTilemap(.{ .width = asset.width, .height = asset.height }) catch 0;
+        self.tilemaps.append(self.allocator, .{ .name = self.allocator.dupe(u8, name) catch return, .asset = asset, .render_handle = handle }) catch return;
+        self.active_tilemap_name = self.allocator.dupe(u8, name) catch self.active_tilemap_name;
+        self.active_layer_index = 0;
+        self.syncAuthoredTilemaps();
+    }
+
+    fn addAuthoringLayer(self: *Runtime, auto_tile: bool) void {
+        const name = self.active_tilemap_name orelse return;
+        const map = self.findTilemapMut(name) orelse return;
+        const layer_name = std.fmt.allocPrint(self.allocator, "Layer {d}", .{map.asset.layers.items.len + 1}) catch return;
+        defer self.allocator.free(layer_name);
+        const index = if (auto_tile) blk: {
+            const ts = self.findTilesetMut(map.asset.tileset) orelse {
+                self.setStatus("Tilemap tileset is missing");
+                return;
+            };
+            if (ts.asset.auto_sets.items.len == 0) self.addAutoSetToTileset(ts, "Auto");
+            if (ts.asset.auto_sets.items.len == 0) return;
+            break :blk map.asset.addAutoTileLayer(layer_name, ts.asset.auto_sets.items[0].name) catch return;
+        } else map.asset.addPlainLayer(layer_name) catch return;
+        self.active_layer_index = index;
+        self.finishAuthoringAssetEdit(name, if (auto_tile) "Added dual-grid layer" else "Added plain layer");
+    }
+
+    fn findTilesetMut(self: *Runtime, name: []const u8) ?*EditorTileset {
+        for (self.tilesets.items) |*tileset| if (std.mem.eql(u8, tileset.name, name)) return tileset;
+        return null;
+    }
+
+    fn addAutoSetToTileset(self: *Runtime, tileset: *EditorTileset, name: []const u8) void {
+        var slots: [16]u32 = undefined;
+        for (&slots, 0..) |*slot, i| slot.* = if (i < @as(usize, @intCast(tileset.asset.tileCount()))) @intCast(i + 1) else 0;
+        _ = tileset.asset.addAutoTileSet(name, slots) catch return;
+        const bytes = tile_assets.encodeTileset(self.allocator, &tileset.asset) catch return;
+        defer self.allocator.free(bytes);
+        self.syncTileAssetToProject(.tileset, tileset.name, bytes) catch return;
+    }
+
+    fn addAuthoringAutoSet(self: *Runtime, name: []const u8) void {
+        const tileset_name = self.active_tileset_name orelse return;
+        const tileset = self.findTilesetMut(tileset_name) orelse return;
+        const set_name = if (name.len == 0) "Auto" else name;
+        self.addAutoSetToTileset(tileset, set_name);
+        self.setStatusFmt("Added auto-tile set {s}", .{set_name});
+    }
+
+    fn setAuthoringAutoSlot(self: *Runtime, mask: i32, raw: []const u8) void {
+        if (mask < 0 or mask >= 16) return;
+        const tile_id = std.fmt.parseInt(u32, std.mem.trim(u8, raw, " \t\r\n"), 10) catch return;
+        const tileset_name = self.active_tileset_name orelse return;
+        const tileset = self.findTilesetMut(tileset_name) orelse return;
+        if (tileset.asset.auto_sets.items.len == 0) return;
+        tileset.asset.setAutoTile(0, @intCast(mask), tile_id) catch return;
+        const bytes = tile_assets.encodeTileset(self.allocator, &tileset.asset) catch return;
+        defer self.allocator.free(bytes);
+        self.syncTileAssetToProject(.tileset, tileset.name, bytes) catch return;
+        self.syncAuthoredTilemaps();
+        self.redraw_requested = true;
+    }
+
+    fn setAuthoringTilesetField(self: *Runtime, field: i32, raw: []const u8) void {
+        const tileset_name = self.active_tileset_name orelse return;
+        const tileset = self.findTilesetMut(tileset_name) orelse return;
+        const parsed = std.fmt.parseInt(u32, std.mem.trim(u8, raw, " \t\r\n"), 10) catch return;
+        const old = .{ tileset.asset.tile_width, tileset.asset.tile_height, tileset.asset.margin, tileset.asset.spacing };
+        switch (field) {
+            0 => tileset.asset.tile_width = parsed,
+            1 => tileset.asset.tile_height = parsed,
+            2 => tileset.asset.margin = parsed,
+            3 => tileset.asset.spacing = parsed,
+            else => return,
+        }
+        tileset.asset.validate() catch {
+            tileset.asset.tile_width = old[0];
+            tileset.asset.tile_height = old[1];
+            tileset.asset.margin = old[2];
+            tileset.asset.spacing = old[3];
+            self.setStatus("Invalid atlas slicing values");
+            return;
+        };
+        const bytes = tile_assets.encodeTileset(self.allocator, &tileset.asset) catch return;
+        defer self.allocator.free(bytes);
+        self.syncTileAssetToProject(.tileset, tileset.name, bytes) catch return;
+        self.project.markTileAssetDirty(tileset.name);
+        self.syncAuthoredTilemaps();
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatus("Updated atlas slicing");
+    }
+
+    fn finishAuthoringAssetEdit(self: *Runtime, name: []const u8, status: []const u8) void {
+        self.project.markTileAssetDirty(name);
+        self.syncAuthoredTilemaps();
+        self.applyAuthoredTilemapsToSession(&self.preview);
+        self.applyAuthoredTilemapsToSession(&self.play);
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatus(status);
+    }
+
+    fn setAuthoringLayerFlag(self: *Runtime, index: i32, flag: i32) void {
+        const name = self.active_tilemap_name orelse return;
+        const map = self.findTilemapMut(name) orelse return;
+        if (index < 0 or @as(usize, @intCast(index)) >= map.asset.layers.items.len) return;
+        const layer = &map.asset.layers.items[@intCast(index)];
+        if (flag == 1) layer.visible = !layer.visible else if (flag == 2) layer.locked = !layer.locked else if (flag == 3) {
+            self.solo_layer = !self.solo_layer;
+            self.syncAuthoredTilemaps();
+        }
+        self.finishAuthoringAssetEdit(name, "Updated tilemap layer");
+    }
+
+    fn moveAuthoringLayer(self: *Runtime, index: i32, direction: i32) void {
+        const name = self.active_tilemap_name orelse return;
+        const map = self.findTilemapMut(name) orelse return;
+        if (index < 0) return;
+        const from: usize = @intCast(index);
+        if (from >= map.asset.layers.items.len) return;
+        const delta: i32 = if (direction < 0) 1 else -1;
+        const to_i = @as(i32, @intCast(from)) + delta;
+        if (to_i < 0 or @as(usize, @intCast(to_i)) >= map.asset.layers.items.len) return;
+        map.asset.moveLayer(from, @intCast(to_i)) catch return;
+        self.active_layer_index = @intCast(to_i);
+        self.finishAuthoringAssetEdit(name, "Reordered tilemap layer");
+    }
+
+    fn removeAuthoringLayer(self: *Runtime, index: i32) void {
+        const name = self.active_tilemap_name orelse return;
+        const map = self.findTilemapMut(name) orelse return;
+        if (index < 0 or @as(usize, @intCast(index)) >= map.asset.layers.items.len) return;
+        map.asset.removeLayer(@intCast(index)) catch return;
+        self.active_layer_index = if (map.asset.layers.items.len == 0) 0 else @min(self.active_layer_index, map.asset.layers.items.len - 1);
+        self.finishAuthoringAssetEdit(name, "Removed tilemap layer");
     }
 
     fn setSelectedTilemapField(self: *Runtime, field: i32, raw_text: []const u8) void {
@@ -3454,6 +3894,33 @@ pub const Runtime = struct {
     }
 
     fn syncTilemapUi(self: *Runtime) void {
+        var details: []u8 = self.allocator.dupe(u8, "No tilemap asset") catch return;
+        defer self.allocator.free(details);
+        var layer_count: usize = 0;
+        if (self.active_tilemap_name) |map_name| {
+            if (self.findTilemap(map_name)) |map| {
+                layer_count = map.asset.layers.items.len;
+                if (layer_count > 0 and self.active_layer_index < layer_count) {
+                    self.allocator.free(details);
+                    details = std.fmt.allocPrint(self.allocator, "{s} · {s}", .{ map_name, map.asset.layers.items[self.active_layer_index].name }) catch return;
+                } else {
+                    self.allocator.free(details);
+                    details = self.allocator.dupe(u8, map_name) catch return;
+                }
+            }
+        }
+        loomis_ui_set_tile_authoring(
+            @intCast(@min(self.active_layer_index, @as(usize, std.math.maxInt(i32)))),
+            @intCast(@min(layer_count, @as(usize, std.math.maxInt(i32)))),
+            @intCast(@min(self.palette_tile, @as(u32, std.math.maxInt(i32)))),
+            details.ptr,
+            @intCast(details.len),
+        );
+        if (self.active_tileset_name) |tileset_name| {
+            if (self.findTileset(tileset_name)) |tileset| {
+                loomis_ui_set_tileset_slice(@floatFromInt(tileset.asset.tile_width), @floatFromInt(tileset.asset.tile_height), @floatFromInt(tileset.asset.margin), @floatFromInt(tileset.asset.spacing));
+            }
+        }
         const node = self.state.selectedNode() orelse {
             loomis_ui_set_tilemap(0, 1, 1, 4, 4);
             return;
@@ -3553,6 +4020,61 @@ pub const Runtime = struct {
         self.ui_model_dirty = true;
         if (self.scripts.definitionAt(self.selected_script)) |definition| {
             self.setStatusFmt("Script: {s}", .{definition.name});
+        }
+    }
+
+    fn createScript(self: *Runtime, raw_name: []const u8) void {
+        const requested = std.mem.trim(u8, raw_name, " \t\r\n");
+        const name = if (requested.len == 0) "new_script" else requested;
+        for (name) |char| {
+            if (!(std.ascii.isAlphanumeric(char) or char == '_' or char == '-')) {
+                self.setStatus("Script name may use letters, numbers, _ and -");
+                return;
+            }
+        }
+        if (self.scripts.definitionIndex(name) != null) {
+            self.setStatusFmt("Script already exists: {s}", .{name});
+            return;
+        }
+        const path = std.fmt.allocPrint(self.allocator, "scripts/{s}.luau", .{name}) catch return;
+        defer self.allocator.free(path);
+        const source = "-- Loomis Luau script\n\n";
+        self.scripts.addDefinition(name, path, source) catch |err| {
+            self.setStatusFmt("Script creation failed: {s}", .{@errorName(err)});
+            return;
+        };
+        const manifest_allocator = self.project.manifest.arena.allocator();
+        const owned_name = manifest_allocator.dupe(u8, name) catch return;
+        const owned_path = manifest_allocator.dupe(u8, path) catch return;
+        self.project.manifest.scripts.append(manifest_allocator, .{ .name = owned_name, .path = owned_path }) catch return;
+        self.project.manifest_dirty = true;
+        var created_file = false;
+        if (comptime builtin.target.os.tag == .freestanding) {
+            created_file = loomis_host_write_file(path.ptr, path.len, source.ptr, source.len) != 0;
+        } else if (self.io) |io| {
+            if (self.project.project_dir) |project_dir| {
+                const full_path = std.fs.path.join(self.allocator, &.{ project_dir, path }) catch return;
+                defer self.allocator.free(full_path);
+                if (std.fs.path.dirname(full_path)) |directory| {
+                    std.Io.Dir.cwd().createDirPath(io, directory) catch |err| {
+                        self.setStatusFmt("Script directory creation failed: {s}", .{@errorName(err)});
+                        return;
+                    };
+                }
+                std.Io.Dir.cwd().writeFile(io, .{ .sub_path = full_path, .data = source }) catch |err| {
+                    self.setStatusFmt("Script file write failed: {s}", .{@errorName(err)});
+                    return;
+                };
+                created_file = true;
+            }
+        }
+        self.selected_script = self.scripts.definitionCount() - 1;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        if (!created_file) {
+            self.setStatusFmt("Created {s}; save the project to persist it", .{path});
+        } else {
+            self.setStatusFmt("Created script {s}", .{name});
         }
     }
 

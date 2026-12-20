@@ -881,6 +881,8 @@
     };
   }
 
+  const activePointerButtons = new Map();
+
   canvas.addEventListener("pointermove", (event) => {
     if (!wasm) return;
     const p = position(event);
@@ -890,15 +892,29 @@
   canvas.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || !wasm) return;
     event.preventDefault();
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch (_) {
+      // The pointer may already have ended while the browser was dispatching this event.
+    }
     canvas.focus();
     const p = position(event);
+    activePointerButtons.set(event.pointerId, event.button);
     wasm.loomis_pointer_down(p.x, p.y);
   });
 
   canvas.addEventListener("pointerup", (event) => {
-    if (event.button !== 0 || !wasm) return;
+    if (!wasm) return;
     const p = position(event);
     wasm.loomis_pointer_up(p.x, p.y);
+    activePointerButtons.delete(event.pointerId);
+  });
+
+  canvas.addEventListener("pointercancel", (event) => {
+    if (!wasm) return;
+    const p = position(event);
+    wasm.loomis_pointer_up(p.x, p.y);
+    activePointerButtons.delete(event.pointerId);
   });
 
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());

@@ -133,6 +133,15 @@ sparse sample patches (one brush stroke, rectangle, or fill per history entry).
 - [x] Plan written (`docs/editor-2d-plan.md`)
 - [x] Slice 1: 2D workspace and Camera2D
 - [x] Slice 2: tileset, auto-tile, layered tilemap data and renderer
-- [ ] Slice 3a: plain tilemap authoring UX
-- [ ] Slice 3b: dual-grid authoring UX
-- [ ] Slice 4: play loop and verification
+- [x] Slice 3a core: plain and dual-grid painting tools, interpolated strokes, rectangle,
+  flood fill, eyedropper, sparse stroke undo, layer controls, tileset creation/slicing, and
+  auto-tile slot editing are wired to authored tilemap data.
+- [ ] Slice 3a finish: visual atlas palette, grid/ghost overlays, and Android interaction check
+- [ ] Slice 3b finish: 4x4 visual mask editor/material palette, sample-lattice grid and ghost preview
+- [x] Slice 4 core: New 2D Scene, New Script, and authored tilemap validation before Play Here
+- [ ] Slice 4 finish: end-to-end save/reopen and Play Here verification
+
+Mobile web input is canvas-based because RmlUi is rendered into the canvas rather than DOM
+elements. The editor canvas disables browser touch gestures, captures active pointers, closes
+drags on pointer cancellation, and sizes to the dynamic viewport. Android device verification
+is still required.

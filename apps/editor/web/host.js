@@ -546,6 +546,16 @@
       rml._loomis_ui_set_tilemap(visible, dualGrid, tileSize, atlasCols, atlasRows);
     },
 
+    loomis_ui_set_tile_authoring(activeLayer, layerCount, paletteTile, pointer, length) {
+      withRmlString(pointer, length, (buffer, len) => {
+        rml._loomis_ui_set_tile_authoring(activeLayer, layerCount, paletteTile, buffer, len);
+      });
+    },
+
+    loomis_ui_set_tileset_slice(tileWidth, tileHeight, margin, spacing) {
+      rml._loomis_ui_set_tileset_slice(tileWidth, tileHeight, margin, spacing);
+    },
+
     loomis_ui_clear_nodes() {
       rml._loomis_ui_clear_nodes();
     },
@@ -1676,6 +1686,8 @@
     return 0;
   }
 
+  const activePointerButtons = new Map();
+
   window.addEventListener("pointermove", (event) => {
     if (!ready) return;
     const p = canvasPoint(event);
@@ -1686,10 +1698,18 @@
   canvas.addEventListener("pointerdown", (event) => {
     if (!ready) return;
     event.preventDefault();
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch (_) {
+      // The pointer may already have ended while the browser was dispatching this event.
+    }
     canvas.focus();
     const p = canvasPoint(event);
     const button = mapButton(event.button);
-    if (button >= 0) wasm.loomis_editor_pointer_down(p.x, p.y, button);
+    if (button >= 0) {
+      activePointerButtons.set(event.pointerId, button);
+      wasm.loomis_editor_pointer_down(p.x, p.y, button);
+    }
     syncImeInput();
     requestFrame();
   });
@@ -1697,8 +1717,18 @@
   window.addEventListener("pointerup", (event) => {
     if (!ready) return;
     const p = canvasPoint(event);
-    const button = mapButton(event.button);
+    const button = activePointerButtons.get(event.pointerId) ?? mapButton(event.button);
     if (button >= 0) wasm.loomis_editor_pointer_up(p.x, p.y, button);
+    activePointerButtons.delete(event.pointerId);
+    requestFrame();
+  });
+
+  window.addEventListener("pointercancel", (event) => {
+    if (!ready) return;
+    const p = canvasPoint(event);
+    const button = activePointerButtons.get(event.pointerId) ?? mapButton(event.button);
+    if (button >= 0) wasm.loomis_editor_pointer_up(p.x, p.y, button);
+    activePointerButtons.delete(event.pointerId);
     requestFrame();
   });
 

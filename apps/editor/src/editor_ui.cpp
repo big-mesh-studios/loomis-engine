@@ -428,6 +428,14 @@ body.tab-scripts #pane-scripts { display: block; }
   flex-wrap: wrap;
   gap: 6dp;
 }
+.tile-controls {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 6dp;
+}
+.tile-controls button { flex: 1 1 72dp; }
+.tile-info { margin: 6dp 0; color: #9bacc3; font-size: 12dp; white-space: normal; }
 .field-row {
   display: flex;
   flex-direction: row;
@@ -606,6 +614,7 @@ body.mobile #scene-panel, body.mobile #side-panel {
   border-left-width: 0;
   border-right-width: 0;
   display: none;
+  overflow: hidden;
   z-index: 10;
 }
 body.mobile #side-tabs { display: none; }
@@ -617,8 +626,10 @@ body.mobile.drawer-open.mp-inspect #side-panel,
 body.mobile.drawer-open.mp-reference #side-panel,
 body.mobile.drawer-open.mp-file #side-panel,
 body.mobile.drawer-open.mp-scripts #side-panel { display: flex; }
-body.mobile .panel-body { padding: 14dp; }
-body.mobile .panel-actions { padding: 10dp; }
+body.mobile .panel-body { padding: 10dp 14dp; }
+body.mobile #scene-panel .panel-body.compact { max-height: 88dp; padding: 6dp 10dp; }
+body.mobile #scene-panel .panel-actions { flex: 0 0 auto; padding: 8dp; }
+body.mobile #scene-panel .panel-actions button { flex: 1 1 68dp; }
 body.mobile #workspace { flex-direction: column; }
 body.mobile #viewport-hud { left: 8dp; top: 8dp; gap: 6dp; }
 body.mobile #viewport-footer { padding: 6dp 10dp; }
@@ -664,6 +675,7 @@ body.mobile .bar { margin-bottom: 16dp; }
         <div id="definition-list" class="virtual-list"></div>
       </div>
       <div class="panel-actions">
+        <button id="btn-new-scene-2d">New 2D</button>
         <button id="btn-add-cube">+ Cube</button>
         <button id="btn-add-terrain">+ Terrain</button>
         <button id="btn-add-sdf">+ SDF</button>
@@ -731,6 +743,53 @@ body.mobile .bar { margin-bottom: 16dp; }
               <button id="btn-fit-camera">Fit</button>
               <button id="btn-use-camera">Use Selected</button>
             </div>
+          </div>
+          <div class="bar" id="tile-authoring">
+            <span class="bar-label">TILE AUTHORING</span>
+            <div id="tile-authoring-info" class="tile-info">No tilemap asset</div>
+            <div class="tile-controls">
+              <button id="tile-add-tileset">Create Tileset</button>
+              <button id="tile-add-plain">+ Plain Layer</button>
+              <button id="tile-add-auto">+ Dual Grid</button>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Tile ID</span>
+              <input id="inp-palette-tile" type="text" class="field-input" value="1"/>
+              <button id="tile-palette-apply">Select</button>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Slice W / H</span>
+              <div class="vec-row">
+                <div class="vec-cell"><input id="inp-slice-width" type="text" class="field-input" value="16"/></div>
+                <div class="vec-cell"><input id="inp-slice-height" type="text" class="field-input" value="16"/></div>
+              </div>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Margin / Gap</span>
+              <div class="vec-row">
+                <div class="vec-cell"><input id="inp-slice-margin" type="text" class="field-input" value="0"/></div>
+                <div class="vec-cell"><input id="inp-slice-spacing" type="text" class="field-input" value="0"/></div>
+              </div>
+            </div>
+            <div class="field-row">
+              <span class="field-label">Mask / Tile</span>
+              <div class="vec-row">
+                <div class="vec-cell"><input id="inp-auto-mask" type="text" class="field-input" value="0"/></div>
+                <div class="vec-cell"><input id="inp-auto-tile" type="text" class="field-input" value="1"/></div>
+              </div>
+              <button id="tile-auto-apply">Set</button>
+            </div>
+            <div class="tile-controls">
+              <button id="tile-layer-prev">Prev Layer</button>
+              <button id="tile-layer-next">Next Layer</button>
+              <button id="tile-layer-up">Move Up</button>
+              <button id="tile-layer-down">Move Down</button>
+              <button id="tile-layer-visible">Visibility</button>
+              <button id="tile-layer-lock">Lock</button>
+              <button id="tile-layer-solo">Solo</button>
+              <button id="tile-layer-remove" class="danger">Remove Layer</button>
+            </div>
+            <div class="muted">Brush and eraser paint plain cells or dual-grid samples. Rectangle, fill, and eyedropper use the selected tile.</div>
           </div>
           <div class="bar">
             <span class="bar-label">LAYOUT</span>
@@ -1032,7 +1091,7 @@ body.mobile .bar { margin-bottom: 16dp; }
           <div class="bar">
             <div class="bar-actions">
               <button id="btn-new-scene">+ Scene</button>
-              <button id="btn-new-scene-2d">+ 2D Scene</button>
+              <button id="btn-tool-new-scene-2d">+ 2D Scene</button>
               <button id="btn-save-all">Save All</button>
             </div>
           </div>
@@ -1056,6 +1115,14 @@ body.mobile .bar { margin-bottom: 16dp; }
         </div>
 
         <div id="pane-scripts" class="pane">
+          <div class="bar">
+            <span class="bar-label">CREATE SCRIPT</span>
+            <div class="field-row">
+              <span class="field-label">Name</span>
+              <input id="inp-new-script-name" type="text" class="field-input" value="new_script"/>
+              <button id="btn-new-script">New</button>
+            </div>
+          </div>
           <div class="bar">
             <span class="bar-label">PROJECT SCRIPTS</span>
             <div id="script-list" class="virtual-list"></div>
@@ -1160,6 +1227,7 @@ enum CommandKind {
     SET_ACTIVE_TILESET = 65,
     SET_ACTIVE_TILEMAP = 66,
     NEW_SCENE_2D = 67,
+    NEW_SCRIPT = 68,
 };
 
 struct NodeRow {
@@ -1354,6 +1422,14 @@ struct UiState {
     double tilemap_tile_size = 1.0;
     double tilemap_atlas_cols = 4.0;
     double tilemap_atlas_rows = 4.0;
+    int active_tile_layer = 0;
+    int tile_layer_count = 0;
+    int palette_tile = 1;
+    std::string tile_authoring_info = "No tilemap asset";
+    double slice_tile_width = 16.0;
+    double slice_tile_height = 16.0;
+    double slice_margin = 0.0;
+    double slice_spacing = 0.0;
 
     std::vector<DefinitionRow> definitions;
     bool has_model = false;
@@ -2148,6 +2224,14 @@ void applyModelToUi() {
     setInputValue("inp-tilemap-tile-size", formatNumber(g_ui.tilemap_tile_size, 2));
     setInputValue("inp-tilemap-atlas-cols", formatNumber(g_ui.tilemap_atlas_cols, 0));
     setInputValue("inp-tilemap-atlas-rows", formatNumber(g_ui.tilemap_atlas_rows, 0));
+    setInputValue("inp-palette-tile", formatNumber(g_ui.palette_tile, 0));
+    setInputValue("inp-slice-width", formatNumber(g_ui.slice_tile_width, 0));
+    setInputValue("inp-slice-height", formatNumber(g_ui.slice_tile_height, 0));
+    setInputValue("inp-slice-margin", formatNumber(g_ui.slice_margin, 0));
+    setInputValue("inp-slice-spacing", formatNumber(g_ui.slice_spacing, 0));
+    if (Rml::Element* element = byId("tile-authoring-info")) {
+        element->SetInnerRML(escapeRml(g_ui.tile_authoring_info + " · layer " + std::to_string(g_ui.active_tile_layer + 1) + "/" + std::to_string(g_ui.tile_layer_count)));
+    }
     if (Rml::Element* element = byId("model-name")) element->SetInnerRML(escapeRml(g_ui.has_model ? ("Definition: " + g_ui.model_name) : ""));
     if (Rml::Element* element = byId("model-info")) element->SetInnerRML(escapeRml(g_ui.model_info));
     if (Rml::Element* element = byId("model-overrides")) element->SetInnerRML(escapeRml(g_ui.model_overrides));
@@ -2261,6 +2345,38 @@ void bindListeners() {
     addListenerById("btn-add-sdf", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_SDF); });
     addListenerById("btn-add-voxel", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_VOXEL); });
     addListenerById("btn-add-tilemap", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_TILEMAP); });
+    addListenerById("btn-new-scene-2d", Rml::EventId::Click, [](Rml::Event&) { pushCommand(NEW_SCENE_2D); });
+    addListenerById("btn-tool-new-scene-2d", Rml::EventId::Click, [](Rml::Event&) { pushCommand(NEW_SCENE_2D); });
+    addListenerById("tile-add-tileset", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_TILESET); });
+    addListenerById("tile-add-plain", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_TILEMAP_LAYER, 0, 0); });
+    addListenerById("tile-add-auto", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_TILEMAP_LAYER, 0, 1); });
+    addListenerById("tile-layer-prev", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_ACTIVE_LAYER, std::max(0, g_ui.active_tile_layer - 1)); });
+    addListenerById("tile-layer-next", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_ACTIVE_LAYER, std::min(g_ui.tile_layer_count - 1, g_ui.active_tile_layer + 1)); });
+    addListenerById("tile-layer-up", Rml::EventId::Click, [](Rml::Event&) { pushCommand(MOVE_LAYER, g_ui.active_tile_layer, -1); });
+    addListenerById("tile-layer-down", Rml::EventId::Click, [](Rml::Event&) { pushCommand(MOVE_LAYER, g_ui.active_tile_layer, 1); });
+    addListenerById("tile-layer-visible", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_LAYER_FLAG, g_ui.active_tile_layer, 1); });
+    addListenerById("tile-layer-lock", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_LAYER_FLAG, g_ui.active_tile_layer, 2); });
+    addListenerById("tile-layer-solo", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_LAYER_FLAG, g_ui.active_tile_layer, 3); });
+    addListenerById("tile-layer-remove", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REMOVE_LAYER, g_ui.active_tile_layer); });
+    addListenerById("tile-palette-apply", Rml::EventId::Click, [] (Rml::Event&) {
+        auto* input = inputById("inp-palette-tile");
+        if (input) pushCommand(SELECT_PALETTE_TILE, std::max(0, std::atoi(input->GetValue().c_str())));
+    });
+    addListenerById("tile-auto-apply", Rml::EventId::Click, [] (Rml::Event&) {
+        auto* mask = inputById("inp-auto-mask");
+        auto* tile = inputById("inp-auto-tile");
+        if (mask && tile) pushCommand(SET_AUTO_TILE_SLOT, std::clamp(std::atoi(mask->GetValue().c_str()), 0, 15), 0, 0, 0, 0, 0, 0, 0, 0, tile->GetValue().c_str());
+    });
+    for (const auto& entry : std::initializer_list<std::pair<const char*, int>>{
+             {"inp-slice-width", 0}, {"inp-slice-height", 1}, {"inp-slice-margin", 2}, {"inp-slice-spacing", 3},
+         }) {
+        const char* id = entry.first;
+        const int field = entry.second;
+        addTextCommitListeners(id, [id, field]() {
+            auto* input = inputById(id);
+            if (input) pushCommand(SET_TILESET_FIELD, field, 0, 0, 0, 0, 0, 0, 0, 0, input->GetValue().c_str());
+        });
+    }
     addListenerById("btn-delete-node", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REMOVE_NODE); });
     addListenerById("btn-apply", Rml::EventId::Click, [](Rml::Event&) { queueTransformFromFields(); });
     addListenerById("btn-reset", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RESET_TRANSFORM); });
@@ -2270,12 +2386,15 @@ void bindListeners() {
     addListenerById("btn-undo", Rml::EventId::Click, [](Rml::Event&) { pushCommand(UNDO); });
     addListenerById("btn-redo", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REDO); });
     addListenerById("btn-new-scene", Rml::EventId::Click, [](Rml::Event&) { pushCommand(NEW_SCENE); });
-    addListenerById("btn-new-scene-2d", Rml::EventId::Click, [](Rml::Event&) { pushCommand(NEW_SCENE_2D); });
     addListenerById("btn-save-all", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SAVE_ALL); });
     addListenerById("btn-connect-folder", Rml::EventId::Click, [](Rml::Event&) { pushCommand(CONNECT_FOLDER); });
     addListenerById("btn-import-project", Rml::EventId::Click, [](Rml::Event&) { pushCommand(IMPORT_PROJECT); });
     addListenerById("btn-download-project", Rml::EventId::Click, [](Rml::Event&) { pushCommand(DOWNLOAD_PROJECT); });
     addListenerById("btn-script-reload", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RELOAD_SCRIPT); });
+    addListenerById("btn-new-script", Rml::EventId::Click, [](Rml::Event&) {
+        auto* input = inputById("inp-new-script-name");
+        if (input) pushCommand(NEW_SCRIPT, 0, 0, 0, 0, 0, 0, 0, 0, 0, input->GetValue().c_str());
+    });
     addListenerById("btn-script-ide", Rml::EventId::Click, [](Rml::Event&) { pushCommand(OPEN_SCRIPT_IDE); });
     addListenerById("btn-script-copy-path", Rml::EventId::Click, [](Rml::Event&) { pushCommand(COPY_SCRIPT_PATH); });
     addListenerById("btn-generate-typings", Rml::EventId::Click, [](Rml::Event&) { pushCommand(GENERATE_TYPINGS); });
@@ -2938,6 +3057,20 @@ void loomis_ui_set_tilemap(int visible, double dual_grid, double tile_size, doub
     g_ui.tilemap_tile_size = tile_size;
     g_ui.tilemap_atlas_cols = atlas_cols;
     g_ui.tilemap_atlas_rows = atlas_rows;
+}
+
+void loomis_ui_set_tile_authoring(int active_layer, int layer_count, int palette_tile, const char* details, int details_len) {
+    g_ui.active_tile_layer = std::max(active_layer, 0);
+    g_ui.tile_layer_count = std::max(layer_count, 0);
+    g_ui.palette_tile = std::max(palette_tile, 0);
+    g_ui.tile_authoring_info.assign(details ? details : "", details ? static_cast<size_t>(std::max(details_len, 0)) : 0);
+}
+
+void loomis_ui_set_tileset_slice(double tile_width, double tile_height, double margin, double spacing) {
+    g_ui.slice_tile_width = tile_width;
+    g_ui.slice_tile_height = tile_height;
+    g_ui.slice_margin = margin;
+    g_ui.slice_spacing = spacing;
 }
 
 void loomis_ui_set_profiler(const char* text, int length) {
