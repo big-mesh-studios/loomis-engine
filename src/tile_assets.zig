@@ -728,7 +728,8 @@ pub fn decodeTilemap(allocator: Allocator, bytes: []const u8) Error!Tilemap {
 
 fn checkTilemapAgainstTileset(tilemap: *const Tilemap, tileset: *const Tileset) Error!void {
     try tilemap.validate();
-    if (!std.mem.eql(u8, tilemap.tileset, tileset.atlas_texture)) return error.InvalidTilemap;
+    // `tilemap.tileset` is the project tileset asset name, not the atlas texture path, so
+    // identity is resolved by the caller before validating tile IDs and auto-tile sets.
     const max_tile = tileset.tileCount();
     for (tilemap.layers.items) |layer| {
         switch (layer.kind) {
@@ -812,6 +813,20 @@ test "tileset derives slicing columns/rows with margin and spacing" {
     try testing.expectError(error.InvalidTileset, Tileset.init(testing.allocator, "", 32, 32, 16, 16, 0, 0));
     try testing.expectError(error.InvalidTileset, Tileset.init(testing.allocator, "tiles", 10, 10, 16, 16, 0, 0));
     try testing.expectError(error.InvalidTileset, Tileset.init(testing.allocator, "tiles", 32, 32, 0, 16, 0, 0));
+}
+
+test "tilemap validates by asset name semantics and rejects out-of-range tiles" {
+    var tileset = try Tileset.init(testing.allocator, "assets/atlas.png", 32, 32, 16, 16, 0, 0);
+    defer tileset.deinit();
+    var map = try Tilemap.init(testing.allocator, "tiles/main", 2, 2, 1.0);
+    defer map.deinit();
+    const layer = try map.addPlainLayer("ground");
+    try map.validateAgainstTileset(&tileset);
+    _ = try map.setSourceValue(layer, 0, 5);
+    try testing.expectError(error.InvalidLayer, map.validateAgainstTileset(&tileset));
+    _ = try map.setSourceValue(layer, 0, 1);
+    _ = try map.addAutoTileLayer("overlay", "missing");
+    try testing.expectError(error.AutoTileSetNotFound, map.validateAgainstTileset(&tileset));
 }
 
 test "tileset auto-tile sets resolve masks and reject invalid tile ids" {

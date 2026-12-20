@@ -16,6 +16,7 @@ const mesh_data = @import("mesh.zig");
 const terrain_renderer = @import("terrain_renderer.zig");
 const sdf_renderer = @import("sdf_renderer.zig");
 const voxel_renderer = @import("voxel_renderer.zig");
+const tile_assets = @import("../tile_assets.zig");
 const MeshData = mesh_data.MeshData;
 
 const Allocator = std.mem.Allocator;
@@ -24,11 +25,29 @@ const Vertex = types.Vertex;
 const Color = types.Color;
 const TextureHandle = types.TextureHandle;
 
+pub const AuthoredLayer = struct {
+    kind: tile_assets.LayerKind = .plain,
+    visible: bool = true,
+    /// Row-major plain tile IDs for plain layers.
+    plain_tiles: []const u32 = &.{},
+    /// Row-major occupancy samples (0/1) for auto-tile layers.
+    samples: []const u8 = &.{},
+    /// Resolved 16-entry corner-mask mapping for auto-tile layers.
+    auto_tiles: [16]u32 = @splat(0),
+};
+
+pub const AuthoredTilemap = struct {
+    /// Layers composited bottom-to-top. The layers slice is owned by `RenderAssets`.
+    layers: []AuthoredLayer = &.{},
+};
+
 pub const Tilemap = struct {
     width: u32,
     height: u32,
     /// Row-major tile IDs; zero is empty, non-zero selects an atlas tile (one-based).
-    tiles: []const u32,
+    tiles: []const u32 = &.{},
+    /// Present for authored layered tilemap assets. Legacy flat/dual-grid maps leave this null.
+    authored: ?AuthoredTilemap = null,
 };
 
 pub const RenderMesh = struct {
@@ -48,9 +67,40 @@ pub const RenderAssets = struct {
     }
 
     pub fn deinit(self: *RenderAssets) void {
+        for (self.tilemaps.items) |*tilemap| {
+            if (tilemap.authored) |authored| {
+                if (authored.layers.len != 0) self.allocator.free(authored.layers);
+                tilemap.authored = null;
+            }
+        }
         self.tilemaps.deinit(self.allocator);
         self.meshes.deinit(self.allocator);
         self.* = undefined;
+    }
+
+    pub fn clearTilemaps(self: *RenderAssets) void {
+        for (self.tilemaps.items) |*tilemap| {
+            if (tilemap.authored) |authored| {
+                if (authored.layers.len != 0) self.allocator.free(authored.layers);
+                tilemap.authored = null;
+            }
+        }
+        self.tilemaps.clearRetainingCapacity();
+    }
+
+    /// Bind (or replace) authored layered data for a tilemap handle. Layer source slices are
+    /// borrowed from the tilemap asset; visible/kind/mapping metadata is copied so render state
+    /// never aliases editable UI lists.
+    pub fn setAuthoredTilemap(self: *RenderAssets, handle: u32, layers: []const AuthoredLayer) !void {
+        if (handle == 0 or handle > self.tilemaps.items.len) return error.InvalidTilemapHandle;
+        const tilemap = &self.tilemaps.items[handle - 1];
+        if (tilemap.authored) |authored| {
+            if (authored.layers.len != 0) self.allocator.free(authored.layers);
+            tilemap.authored = null;
+        }
+        if (layers.len == 0) return;
+        const owned = try self.allocator.dupe(AuthoredLayer, layers);
+        tilemap.authored = .{ .layers = owned };
     }
 
     /// Returns a one-based tilemap handle for TilemapRenderer.tilemap.
@@ -291,11 +341,35 @@ pub const SceneRenderer = struct {
         region_height: i32,
         clear_override: ?types.Color,
     ) !void {
+        return self.renderCameraRegionWith2DOverride(world, camera_entity, width, height, region_x, region_y, region_width, region_height, clear_override, null);
+    }
+
+    /// Render a camera into a frame sub-rectangle. When `camera2d_override` is set, the 2D
+    /// render domain uses that camera data (the editor's free 2D camera) without mutating the
+    /// authored `Camera2D` component on the entity. Authored layer masks/background still come
+    /// from the entity when available.
+    pub fn renderCameraRegionWith2DOverride(
+        self: *SceneRenderer,
+        world: *const World,
+        camera_entity: Entity,
+        width: i32,
+        height: i32,
+        region_x: i32,
+        region_y: i32,
+        region_width: i32,
+        region_height: i32,
+        clear_override: ?types.Color,
+        camera2d_override: ?components.Camera2D,
+    ) !void {
         self.stats = .{};
         const safe_width = @max(region_width, 1);
         const safe_height = @max(region_height, 1);
         const aspect = @as(f32, @floatFromInt(safe_width)) / @as(f32, @floatFromInt(safe_height));
-        if (world.get(camera_entity, components.Camera2D)) |camera| {
+        if (camera2d_override) |override_camera| {
+            const background = if (world.get(camera_entity, components.Camera2D)) |authored_camera| authored_camera.background else override_camera.background;
+            self.renderer.beginFrameRegion(width, height, region_x, region_y, safe_width, safe_height, clear_override orelse background);
+            try self.render2D(world, override_camera, aspect);
+        } else if (world.get(camera_entity, components.Camera2D)) |camera| {
             self.renderer.beginFrameRegion(width, height, region_x, region_y, safe_width, safe_height, clear_override orelse camera.background);
             try self.render2D(world, camera.*, aspect);
         } else if (world.get(camera_entity, components.Camera3D)) |camera| {
@@ -319,6 +393,61 @@ pub const SceneRenderer = struct {
             const columns: f32 = @floatFromInt(@max(map_renderer.atlas_columns, 1));
             const rows: f32 = @floatFromInt(@max(map_renderer.atlas_rows, 1));
             const tile_size = map_renderer.tile_size;
+            if (tilemap.authored) |authored| {
+                const transform = if (world.get(item.entity, components.Transform2D)) |value| value.* else components.Transform2D{};
+                const author_bounds = camera2DBounds(camera, aspect);
+                const start_x: usize = @intCast(@max(0, @as(i32, @intFromFloat(@floor(author_bounds.min_x / tile_size))) - 4));
+                const start_y: usize = @intCast(@max(0, @as(i32, @intFromFloat(@floor(author_bounds.min_y / tile_size))) - 4));
+                const end_x = @min(tilemap.width, @as(usize, @intCast(@max(0, @as(i32, @intFromFloat(@ceil(author_bounds.max_x / tile_size))) + 4))));
+                const end_y = @min(tilemap.height, @as(usize, @intCast(@max(0, @as(i32, @intFromFloat(@ceil(author_bounds.max_y / tile_size))) + 4))));
+                const cos_r = @cos(transform.rotation_radians);
+                const sin_r = @sin(transform.rotation_radians);
+                for (authored.layers) |layer| {
+                    if (!layer.visible) continue;
+                    for (start_y..@max(start_y, end_y)) |y| {
+                        for (start_x..@max(start_x, end_x)) |x| {
+                            const index = y * tilemap.width + x;
+                            const tile: u32 = switch (layer.kind) {
+                                .plain => if (index < layer.plain_tiles.len) layer.plain_tiles[index] else 0,
+                                .auto_tile => blk: {
+                                    const mask = sampleCornerMask(layer.samples, tilemap.width, tilemap.height, x, y);
+                                    break :blk layer.auto_tiles[mask];
+                                },
+                            };
+                            if (tile == 0) continue;
+                            self.stats.tiles_drawn += 1;
+                            const atlas_index = tile - 1;
+                            const column = @as(f32, @floatFromInt(atlas_index % map_renderer.atlas_columns));
+                            const row = @as(f32, @floatFromInt(atlas_index / map_renderer.atlas_columns));
+                            const tex_u0 = column / columns;
+                            const tex_v0 = row / rows;
+                            const lx0 = @as(f32, @floatFromInt(x)) * tile_size;
+                            const ly0 = @as(f32, @floatFromInt(y)) * tile_size;
+                            const lx1 = lx0 + tile_size;
+                            const ly1 = ly0 + tile_size;
+                            const local = [4][2]f32{ .{ lx0, ly0 }, .{ lx1, ly0 }, .{ lx1, ly1 }, .{ lx0, ly1 } };
+                            var corners: [4][2]f32 = undefined;
+                            for (local, 0..) |point, corner_index| {
+                                const sx = point[0] * transform.scale[0];
+                                const sy = point[1] * transform.scale[1];
+                                corners[corner_index] = .{
+                                    transform.position[0] + sx * cos_r - sy * sin_r,
+                                    transform.position[1] + sx * sin_r + sy * cos_r,
+                                };
+                            }
+                            try appendQuadCorners(
+                                &self.scratch,
+                                self.allocator,
+                                corners,
+                                .{ tex_u0, tex_v0, tex_u0 + 1.0 / columns, tex_v0 + 1.0 / rows },
+                                types.white,
+                            );
+                        }
+                    }
+                }
+                self.flush(map_renderer.texture, view_projection, false);
+                continue;
+            }
             const start_x: usize = @intCast(@max(0, @as(i32, @intFromFloat(@floor(bounds.min_x / tile_size)))));
             const start_y: usize = @intCast(@max(0, @as(i32, @intFromFloat(@floor(bounds.min_y / tile_size)))));
             const end_x = @min(tilemap.width, @as(usize, @intCast(@max(0, @as(i32, @intFromFloat(@ceil(bounds.max_x / tile_size)))))));
@@ -472,6 +601,21 @@ pub const SceneRenderer = struct {
     }
 };
 
+fn sampleCornerMask(samples: []const u8, width: usize, height: usize, x: usize, y: usize) u8 {
+    const at = struct {
+        fn occupied(data: []const u8, w: usize, h: usize, sx: usize, sy: usize) bool {
+            if (sx >= w or sy >= h) return false;
+            return data[sy * w + sx] != 0;
+        }
+    }.occupied;
+    var mask: u8 = 0;
+    if (at(samples, width, height, x, y)) mask |= 1;
+    if (at(samples, width, height, x + 1, y)) mask |= 2;
+    if (at(samples, width, height, x, y + 1)) mask |= 4;
+    if (at(samples, width, height, x + 1, y + 1)) mask |= 8;
+    return mask;
+}
+
 fn appendQuad2D(
     scratch: *ArrayList(Vertex),
     allocator: Allocator,
@@ -580,4 +724,26 @@ test "2D camera bounds and render asset bounds are computed from authored data" 
     try testing.expectEqual(@as(f32, 10), bounds.max_x);
     try testing.expectEqual(@as(f32, -1), bounds.min_y);
     try testing.expectEqual(@as(f32, 7), bounds.max_y);
+}
+
+test "render assets store authored layered tilemaps and resolve auto-tile masks" {
+    var assets = RenderAssets.init(testing.allocator);
+    defer assets.deinit();
+    const handle = try assets.addTilemap(.{ .width = 2, .height = 2 });
+    const plain = [_]u32{ 1, 0, 0, 2 };
+    const samples = [_]u8{ 1, 1, 1, 0 };
+    const mapping: [16]u32 = @splat(7);
+    const layers = [_]AuthoredLayer{
+        .{ .kind = .plain, .plain_tiles = &plain },
+        .{ .kind = .auto_tile, .samples = &samples, .auto_tiles = mapping },
+    };
+    try assets.setAuthoredTilemap(handle, &layers);
+    const map = assets.getTilemap(handle).?;
+    try testing.expectEqual(@as(usize, 2), map.authored.?.layers.len);
+    try testing.expectEqual(@as(u8, 7), sampleCornerMask(samples[0..], 2, 2, 0, 0));
+    try testing.expectEqual(@as(u8, 1), sampleCornerMask(samples[0..], 2, 2, 0, 1));
+    // Replacing frees the previous layer slice without leaking.
+    try assets.setAuthoredTilemap(handle, layers[0..1]);
+    try testing.expectEqual(@as(usize, 1), assets.getTilemap(handle).?.authored.?.layers.len);
+    try testing.expectError(error.InvalidTilemapHandle, assets.setAuthoredTilemap(99, &layers));
 }

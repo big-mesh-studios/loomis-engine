@@ -215,6 +215,37 @@ pub const Project = struct {
         for (self.tilemaps.items) |*asset| if (std.mem.eql(u8, asset.name, name)) return asset;
         return null;
     }
+
+    /// Register a tileset or tilemap asset entry if the manifest does not already declare it.
+    /// Returns true when the manifest changed.
+    pub fn ensureTileAsset(self: *Project, kind: TileAssetKind, name: []const u8, path: []const u8) !bool {
+        if (name.len == 0 or path.len == 0) return error.InvalidAssetEntry;
+        for (self.tilesets.items) |existing| {
+            if (std.mem.eql(u8, existing.name, name)) {
+                return !std.mem.eql(u8, existing.path, path) and kind == .tileset;
+            }
+        }
+        for (self.tilemaps.items) |existing| {
+            if (std.mem.eql(u8, existing.name, name)) {
+                return !std.mem.eql(u8, existing.path, path) and kind == .tilemap;
+            }
+        }
+        const allocator = self.arena.allocator();
+        const entry = SourceAsset{
+            .name = try allocator.dupe(u8, name),
+            .path = try allocator.dupe(u8, path),
+        };
+        switch (kind) {
+            .tileset => try self.tilesets.append(allocator, entry),
+            .tilemap => try self.tilemaps.append(allocator, entry),
+        }
+        return true;
+    }
+};
+
+pub const TileAssetKind = enum {
+    tileset,
+    tilemap,
 };
 
 const testing = std.testing;

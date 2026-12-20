@@ -10,6 +10,7 @@ const component = @import("../ecs/component.zig");
 const model = @import("../model.zig");
 const model_io = @import("../model_io.zig");
 const scene_document = @import("../scene_document.zig");
+const tile_assets = @import("../tile_assets.zig");
 
 const Value = component.Value;
 const SceneDocument = scene_document.SceneDocument;
@@ -35,7 +36,9 @@ pub const HistoryError = error{
     InvalidOverride,
     AddedChildExists,
     AddedChildNotFound,
-} || scene_document.Error;
+    TilemapNotFound,
+    TilemapPatchMismatch,
+} || scene_document.Error || tile_assets.Error;
 
 fn dupeValue(allocator: Allocator, value: Value) !Value {
     return switch (value) {
@@ -200,6 +203,22 @@ const RemovedNode = struct {
     node: OwnedNode,
 };
 
+/// Host callback context used to apply sparse tilemap cell/sample patches during undo and
+/// redo. The history module stays asset-store agnostic; the editor runtime resolves names to
+/// live tilemap assets and marks them dirty.
+pub const TilemapContext = struct {
+    userdata: ?*anyopaque = null,
+    resolve: ?*const fn (?*anyopaque, []const u8) ?*tile_assets.Tilemap = null,
+    markDirty: ?*const fn (?*anyopaque, []const u8) void = null,
+};
+
+const TilemapPatch = struct {
+    asset: []u8,
+    layer_index: u32,
+    kind: tile_assets.LayerKind,
+    entries: []tile_assets.PatchEntry,
+};
+
 const Edit = union(enum) {
     set_name: struct { id: Id, before: []u8, after: []u8 },
     set_visible: struct { id: Id, before: bool, after: bool },
@@ -217,6 +236,7 @@ const Edit = union(enum) {
     set_model: struct { before: []u8, after: []u8 },
     add_node: struct { index: usize, node: OwnedNode },
     remove_node: struct { root: Id, removed: []RemovedNode },
+    tilemap_patch: TilemapPatch,
 
     fn deinit(self: *Edit, allocator: Allocator) void {
         switch (self.*) {
@@ -247,6 +267,10 @@ const Edit = union(enum) {
             .remove_node => |*edit| {
                 for (edit.removed) |*removed| removed.node.deinit(allocator);
                 if (edit.removed.len != 0) allocator.free(edit.removed);
+            },
+            .tilemap_patch => |*edit| {
+                allocator.free(edit.asset);
+                if (edit.entries.len != 0) allocator.free(edit.entries);
             },
         }
         self.* = undefined;
@@ -549,7 +573,52 @@ pub const SceneHistory = struct {
         return count;
     }
 
+    /// Record one sparse tilemap patch entry (one brush stroke, rectangle, or flood fill).
+    /// Returns false and records nothing when `entries` is empty.
+    pub fn recordTilemapPatch(
+        self: *SceneHistory,
+        asset: []const u8,
+        layer_index: usize,
+        kind: tile_assets.LayerKind,
+        entries: []const tile_assets.PatchEntry,
+        label: []const u8,
+    ) HistoryError!bool {
+        if (entries.len == 0) return false;
+        const owned_asset = try self.allocator.dupe(u8, asset);
+        errdefer self.allocator.free(owned_asset);
+        const owned_entries = try self.allocator.dupe(tile_assets.PatchEntry, entries);
+        errdefer self.allocator.free(owned_entries);
+        try self.append(label, .{ .tilemap_patch = .{
+            .asset = owned_asset,
+            .layer_index = @intCast(layer_index),
+            .kind = kind,
+            .entries = owned_entries,
+        } });
+        return true;
+    }
+
+    fn applyTilemapEdit(
+        self: *SceneHistory,
+        entry: *const TilemapPatch,
+        context: TilemapContext,
+        document: *SceneDocument,
+        forward: bool,
+    ) HistoryError!void {
+        _ = document;
+        _ = self;
+        const resolve = context.resolve orelse return error.TilemapNotFound;
+        const tilemap = resolve(context.userdata, entry.asset) orelse return error.TilemapNotFound;
+        if (entry.layer_index >= tilemap.layers.items.len) return error.TilemapPatchMismatch;
+        if (tilemap.layers.items[entry.layer_index].kind != entry.kind) return error.TilemapPatchMismatch;
+        try tile_assets.applyPatch(tilemap, entry.layer_index, entry.entries, forward);
+        if (context.markDirty) |mark| mark(context.userdata, entry.asset);
+    }
+
     pub fn undo(self: *SceneHistory, document: *SceneDocument) HistoryError!void {
+        return self.undoContext(document, .{});
+    }
+
+    pub fn undoContext(self: *SceneHistory, document: *SceneDocument, context: TilemapContext) HistoryError!void {
         if (self.cursor == 0) return error.NothingToUndo;
         const edit = &self.entries.items[self.cursor - 1].edit;
         switch (edit.*) {
@@ -576,11 +645,16 @@ pub const SceneHistory = struct {
                     try document.insertNode(removed_entry.index, removed_entry.node.node);
                 }
             },
+            .tilemap_patch => |*entry| try self.applyTilemapEdit(entry, context, document, false),
         }
         self.cursor -= 1;
     }
 
     pub fn redo(self: *SceneHistory, document: *SceneDocument) HistoryError!void {
+        return self.redoContext(document, .{});
+    }
+
+    pub fn redoContext(self: *SceneHistory, document: *SceneDocument, context: TilemapContext) HistoryError!void {
         if (self.cursor >= self.entries.items.len) return error.NothingToRedo;
         const edit = &self.entries.items[self.cursor].edit;
         switch (edit.*) {
@@ -600,6 +674,7 @@ pub const SceneHistory = struct {
             .set_model => |entry| try self.restoreModel(document, entry.after),
             .add_node => |entry| try document.insertNode(entry.index, entry.node.node),
             .remove_node => |entry| _ = document.removeNode(entry.root),
+            .tilemap_patch => |*entry| try self.applyTilemapEdit(entry, context, document, true),
         }
         self.cursor += 1;
     }
@@ -702,4 +777,81 @@ test "scene history rejects invalid edits without polluting history" {
     try testing.expectError(error.NodeNotFound, check.setNodeName(&document, Id.fromWords(99, 1), "No"));
     try testing.expectEqual(@as(usize, 1), check.entries.items.len);
     _ = cursor_entries;
+}
+
+test "scene history applies sparse tilemap patches through callback context and interleaves node edits" {
+    var document = SceneDocument.init(testing.allocator);
+    defer document.deinit();
+    var history = SceneHistory.init(testing.allocator);
+    defer history.deinit();
+    const node_id = Id.fromWords(40, 1);
+    try history.addNode(&document, 0, .{ .id = node_id, .name = "Root" });
+
+    var map = try tile_assets.Tilemap.init(testing.allocator, "tiles", 3, 2, 1.0);
+    defer map.deinit();
+    const layer = try map.addPlainLayer("ground");
+    const auto_layer = try map.addAutoTileLayer("rock", "rock");
+    var dirty_marks: usize = 0;
+
+    const Resolve = struct {
+        map: *tile_assets.Tilemap,
+        marks: *usize,
+    };
+    var wrapper = Resolve{ .map = &map, .marks = &dirty_marks };
+    const resolve_fn = struct {
+        fn resolve(userdata: ?*anyopaque, asset: []const u8) ?*tile_assets.Tilemap {
+            _ = asset;
+            const state: *Resolve = @ptrCast(@alignCast(userdata.?));
+            return state.map;
+        }
+    }.resolve;
+    const mark_fn = struct {
+        fn mark(userdata: ?*anyopaque, asset: []const u8) void {
+            _ = asset;
+            const state: *Resolve = @ptrCast(@alignCast(userdata.?));
+            state.marks.* += 1;
+        }
+    }.mark;
+    const context = TilemapContext{ .userdata = &wrapper, .resolve = resolve_fn, .markDirty = mark_fn };
+
+    const updates = [_]tile_assets.CellUpdate{ .{ .index = 0, .value = 2 }, .{ .index = 4, .value = 2 } };
+    const patch = (try tile_assets.applyLayerPatch(testing.allocator, &map, layer, &updates)).?;
+    defer testing.allocator.free(patch);
+    try testing.expect(try history.recordTilemapPatch("main", layer, .plain, patch, "Brush stroke"));
+    try testing.expect(try history.setNodeName(&document, node_id, "Renamed"));
+    const sample_updates = [_]tile_assets.CellUpdate{.{ .index = 1, .value = 1 }};
+    const sample_patch = (try tile_assets.applyLayerPatch(testing.allocator, &map, auto_layer, &sample_updates)).?;
+    defer testing.allocator.free(sample_patch);
+    try testing.expect(try history.recordTilemapPatch("main", auto_layer, .auto_tile, sample_patch, "Auto-tile stroke"));
+    try testing.expect(!try history.recordTilemapPatch("main", layer, .plain, &.{}, "Empty"));
+
+    // Undo auto-tile sample, then node rename, then plain stroke.
+    try history.undoContext(&document, context);
+    try testing.expectEqual(@as(u8, 0), map.layers.items[auto_layer].samples[1]);
+    try testing.expectEqualStrings("Renamed", document.findNode(node_id).?.name);
+    try history.undoContext(&document, context);
+    try testing.expectEqualStrings("Root", document.findNodeConst(node_id).?.name);
+    try history.undoContext(&document, context);
+    try testing.expectEqual(@as(u32, 0), map.layers.items[layer].plain_tiles[0]);
+    try testing.expectEqual(@as(u32, 0), map.layers.items[layer].plain_tiles[4]);
+    try testing.expectEqual(@as(usize, 2), dirty_marks);
+
+    // Redo restores the plain stroke, rename, and auto-tile sample in order.
+    try history.redoContext(&document, context);
+    try testing.expectEqual(@as(u32, 2), map.layers.items[layer].plain_tiles[0]);
+    try testing.expectEqualStrings("Root", document.findNode(node_id).?.name);
+    try history.redoContext(&document, context);
+    try testing.expectEqualStrings("Renamed", document.findNode(node_id).?.name);
+    try history.redoContext(&document, context);
+    try testing.expectEqual(@as(u8, 1), map.layers.items[auto_layer].samples[1]);
+    try testing.expectEqual(@as(usize, 4), dirty_marks);
+
+    // Missing resolver or wrong layer kind fails atomically and leaves the cursor intact.
+    try testing.expectError(error.TilemapNotFound, history.undo(&document));
+    var wrong_wrapper = Resolve{ .map = &map, .marks = &dirty_marks };
+    const wrong_kind_context = TilemapContext{ .userdata = &wrong_wrapper, .resolve = resolve_fn };
+    map.layers.items[auto_layer].kind = .plain;
+    try testing.expectError(error.TilemapPatchMismatch, history.undoContext(&document, wrong_kind_context));
+    map.layers.items[auto_layer].kind = .auto_tile;
+    try testing.expect(history.canRedo() == false);
 }

@@ -11,6 +11,7 @@ const model = @import("../model.zig");
 const model_io = @import("../model_io.zig");
 const scene_document = @import("../scene_document.zig");
 const history_mod = @import("history.zig");
+const tile_assets = @import("../tile_assets.zig");
 
 const Allocator = std.mem.Allocator;
 const SceneDocument = scene_document.SceneDocument;
@@ -41,6 +42,11 @@ pub const Tool = enum {
     walls,
     prop,
     image,
+    brush,
+    eraser,
+    rectangle,
+    flood_fill,
+    eyedropper,
 };
 
 pub const LayoutMode = enum {
@@ -378,14 +384,36 @@ pub const EditorState = struct {
         return changed;
     }
 
+    /// Record one sparse tilemap patch (brush/rectangle/fill) in the shared undo history.
+    pub fn recordTilemapPatch(
+        self: *EditorState,
+        asset: []const u8,
+        layer_index: usize,
+        kind: tile_assets.LayerKind,
+        entries: []const tile_assets.PatchEntry,
+        label: []const u8,
+    ) HistoryError!bool {
+        const changed = try self.history.recordTilemapPatch(asset, layer_index, kind, entries, label);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
     pub fn undo(self: *EditorState) HistoryError!void {
-        try self.history.undo(&self.document);
+        try self.undoWithContext(.{});
+    }
+
+    pub fn undoWithContext(self: *EditorState, context: history_mod.TilemapContext) HistoryError!void {
+        try self.history.undoContext(&self.document, context);
         self.reconcileSelection();
         self.dirty = true;
     }
 
     pub fn redo(self: *EditorState) HistoryError!void {
-        try self.history.redo(&self.document);
+        try self.redoWithContext(.{});
+    }
+
+    pub fn redoWithContext(self: *EditorState, context: history_mod.TilemapContext) HistoryError!void {
+        try self.history.redoContext(&self.document, context);
         self.reconcileSelection();
         self.dirty = true;
     }

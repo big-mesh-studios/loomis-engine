@@ -34,6 +34,7 @@ pub const editor = struct {
     pub const state = @import("editor/state.zig");
     pub const history = @import("editor/history.zig");
     pub const gizmo = @import("editor/gizmo.zig");
+    pub const viewport_2d = @import("editor/viewport_2d.zig");
     pub const script_runtime = @import("editor/script_runtime.zig");
 };
 pub const history = @import("history.zig");
@@ -50,6 +51,7 @@ pub const project = struct {
     pub const Project = manifest.Project;
     pub const MeshImportOptions = manifest.MeshImportOptions;
     pub const SourceAsset = manifest.SourceAsset;
+    pub const TileAssetKind = manifest.TileAssetKind;
 };
 pub const assets = struct {
     pub const AssetPack = @import("assets/pack.zig").AssetPack;
@@ -100,6 +102,7 @@ test {
     _ = @import("editor/state.zig");
     _ = @import("editor/history.zig");
     _ = @import("editor/gizmo.zig");
+    _ = @import("editor/viewport_2d.zig");
     _ = @import("editor/script_runtime.zig");
     _ = @import("history.zig");
     _ = @import("edits.zig");

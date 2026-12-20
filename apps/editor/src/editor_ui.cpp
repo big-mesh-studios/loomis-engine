@@ -706,6 +706,11 @@ body.mobile .bar { margin-bottom: 16dp; }
               <button id="tool-walls">Walls</button>
               <button id="tool-prop">Prop</button>
               <button id="tool-image">Image</button>
+              <button id="tool-brush">Brush</button>
+              <button id="tool-eraser">Eraser</button>
+              <button id="tool-rectangle">Rectangle</button>
+              <button id="tool-fill">Fill</button>
+              <button id="tool-eyedropper">Eyedropper</button>
             </div>
           </div>
           <div class="bar">
@@ -722,6 +727,8 @@ body.mobile .bar { margin-bottom: 16dp; }
             <div class="bar-actions">
               <button id="btn-reset-view">Reset View</button>
               <button id="btn-add-camera">+ Camera</button>
+              <button id="btn-add-camera-2d">+ Camera 2D</button>
+              <button id="btn-fit-camera">Fit</button>
               <button id="btn-use-camera">Use Selected</button>
             </div>
           </div>
@@ -1025,6 +1032,7 @@ body.mobile .bar { margin-bottom: 16dp; }
           <div class="bar">
             <div class="bar-actions">
               <button id="btn-new-scene">+ Scene</button>
+              <button id="btn-new-scene-2d">+ 2D Scene</button>
               <button id="btn-save-all">Save All</button>
             </div>
           </div>
@@ -1135,6 +1143,23 @@ enum CommandKind {
     SET_VOXEL_FIELD = 48,
     ADD_TILEMAP = 49,
     SET_TILEMAP_FIELD = 50,
+    ADD_CAMERA_2D = 51,
+    SET_CAMERA2D_FIELD = 52,
+    FIT_CAMERA = 53,
+    ADD_TILESET = 54,
+    ADD_TILEMAP_LAYER = 55,
+    SET_TILEMAP_ASSET_FIELD = 56,
+    SET_ACTIVE_LAYER = 57,
+    SET_LAYER_FLAG = 58,
+    MOVE_LAYER = 59,
+    REMOVE_LAYER = 60,
+    SELECT_PALETTE_TILE = 61,
+    SET_TILESET_FIELD = 62,
+    ADD_AUTO_TILE_SET = 63,
+    SET_AUTO_TILE_SLOT = 64,
+    SET_ACTIVE_TILESET = 65,
+    SET_ACTIVE_TILEMAP = 66,
+    NEW_SCENE_2D = 67,
 };
 
 struct NodeRow {
@@ -2003,6 +2028,11 @@ void applyModelToUi() {
     setSelected("tool-walls", g_ui.tool == 1);
     setSelected("tool-prop", g_ui.tool == 2);
     setSelected("tool-image", g_ui.tool == 3);
+    setSelected("tool-brush", g_ui.tool == 4);
+    setSelected("tool-eraser", g_ui.tool == 5);
+    setSelected("tool-rectangle", g_ui.tool == 6);
+    setSelected("tool-fill", g_ui.tool == 7);
+    setSelected("tool-eyedropper", g_ui.tool == 8);
     setSelected("gizmo-move-btn", g_ui.gizmo == 1);
     setSelected("gizmo-rotate-btn", g_ui.gizmo == 2);
     setSelected("gizmo-scale-btn", g_ui.gizmo == 3);
@@ -2216,6 +2246,11 @@ void bindListeners() {
     addListenerById("tool-walls", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_TOOL, 1); });
     addListenerById("tool-prop", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_TOOL, 2); });
     addListenerById("tool-image", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_TOOL, 3); });
+    addListenerById("tool-brush", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_TOOL, 4); });
+    addListenerById("tool-eraser", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_TOOL, 5); });
+    addListenerById("tool-rectangle", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_TOOL, 6); });
+    addListenerById("tool-fill", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_TOOL, 7); });
+    addListenerById("tool-eyedropper", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_TOOL, 8); });
     addListenerById("gizmo-move-btn", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_GIZMO, 1); });
     addListenerById("gizmo-rotate-btn", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_GIZMO, 2); });
     addListenerById("gizmo-scale-btn", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SET_GIZMO, 3); });
@@ -2235,6 +2270,7 @@ void bindListeners() {
     addListenerById("btn-undo", Rml::EventId::Click, [](Rml::Event&) { pushCommand(UNDO); });
     addListenerById("btn-redo", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REDO); });
     addListenerById("btn-new-scene", Rml::EventId::Click, [](Rml::Event&) { pushCommand(NEW_SCENE); });
+    addListenerById("btn-new-scene-2d", Rml::EventId::Click, [](Rml::Event&) { pushCommand(NEW_SCENE_2D); });
     addListenerById("btn-save-all", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SAVE_ALL); });
     addListenerById("btn-connect-folder", Rml::EventId::Click, [](Rml::Event&) { pushCommand(CONNECT_FOLDER); });
     addListenerById("btn-import-project", Rml::EventId::Click, [](Rml::Event&) { pushCommand(IMPORT_PROJECT); });
@@ -2245,6 +2281,8 @@ void bindListeners() {
     addListenerById("btn-generate-typings", Rml::EventId::Click, [](Rml::Event&) { pushCommand(GENERATE_TYPINGS); });
     addListenerById("btn-reset-view", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RESET_CAMERA); });
     addListenerById("btn-add-camera", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_CAMERA); });
+    addListenerById("btn-add-camera-2d", Rml::EventId::Click, [](Rml::Event&) { pushCommand(ADD_CAMERA_2D); });
+    addListenerById("btn-fit-camera", Rml::EventId::Click, [](Rml::Event&) { pushCommand(FIT_CAMERA); });
     addListenerById("btn-use-camera", Rml::EventId::Click, [](Rml::Event&) { pushCommand(USE_CAMERA); });
     addListenerById("btn-model-apply", Rml::EventId::Click, [](Rml::Event&) { queueModelParamsFromFields(); });
     addListenerById("btn-model-override-tint", Rml::EventId::Click, [](Rml::Event&) { pushCommand(OVERRIDE_MODEL_TINT); });

@@ -12,6 +12,7 @@ const project = @import("manifest.zig");
 const model = @import("../model.zig");
 const scene_document = @import("../scene_document.zig");
 const scene_runtime = @import("../scene_runtime.zig");
+const tile_assets = @import("../tile_assets.zig");
 const world_mod = @import("../ecs/world.zig");
 
 const Allocator = std.mem.Allocator;
@@ -109,10 +110,10 @@ pub const ProjectSession = struct {
         // Load declared tileset and tilemap assets, failing the open when a declared file
         // is missing (decode happens in the runtime).
         for (session.manifest.tilesets.items) |asset| {
-            _ = try session.loadTileAsset(asset.name, asset.path, io);
+            _ = try session.loadTileAssetKind(asset.name, asset.path, io, .tileset);
         }
         for (session.manifest.tilemaps.items) |asset| {
-            _ = try session.loadTileAsset(asset.name, asset.path, io);
+            _ = try session.loadTileAssetKind(asset.name, asset.path, io, .tilemap);
         }
 
         const scene_count = session.manifest.scenes.items.len;
@@ -161,11 +162,20 @@ pub const ProjectSession = struct {
         return self.addScene(path, document);
     }
 
-    pub fn loadTileAsset(
+    fn classifyTileAsset(self: *const ProjectSession, name: []const u8, bytes: []const u8) project.TileAssetKind {
+        if (self.manifest.findTileset(name) != null) return .tileset;
+        if (self.manifest.findTilemap(name) != null) return .tilemap;
+        if (std.mem.startsWith(u8, bytes, tile_assets.tileset_magic)) return .tileset;
+        if (std.mem.startsWith(u8, bytes, tile_assets.tilemap_magic)) return .tilemap;
+        return if (std.mem.eql(u8, name, "tileset")) .tileset else .tilemap;
+    }
+
+    fn loadTileAssetKind(
         self: *ProjectSession,
         name: []const u8,
         path: []const u8,
         io: std.Io,
+        kind: project.TileAssetKind,
     ) !void {
         if (name.len == 0 or path.len == 0) return error.InvalidScenePath;
         const directory = self.project_dir orelse return error.MissingProjectDirectory;
@@ -177,26 +187,71 @@ pub const ProjectSession = struct {
         const owned_path = try self.allocator.dupe(u8, path);
         errdefer self.allocator.free(owned_path);
         const entry = TileAssetEntry{ .name = owned_name, .path = owned_path, .bytes = bytes, .owns_bytes = true };
-        if (std.mem.eql(u8, name, "tileset")) {
-            try self.tilesets.append(self.allocator, entry);
-        } else {
-            try self.tilemaps.append(self.allocator, entry);
+        switch (kind) {
+            .tileset => try self.tilesets.append(self.allocator, entry),
+            .tilemap => try self.tilemaps.append(self.allocator, entry),
         }
     }
 
-    pub fn addTileAsset(self: *ProjectSession, name: []const u8, path: []const u8, bytes: []const u8) !void {
+    pub fn loadTileAsset(
+        self: *ProjectSession,
+        name: []const u8,
+        path: []const u8,
+        io: std.Io,
+    ) !void {
+        if (name.len == 0 or path.len == 0) return error.InvalidScenePath;
+        const directory = self.project_dir orelse return error.MissingProjectDirectory;
+        const full_path = try std.fs.path.join(self.allocator, &.{ directory, path });
+        defer self.allocator.free(full_path);
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, full_path, self.allocator, .limited(max_file_bytes));
+        const kind = self.classifyTileAsset(name, bytes);
+        const owned_name = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(owned_name);
+        const owned_path = try self.allocator.dupe(u8, path);
+        errdefer self.allocator.free(owned_path);
+        const entry = TileAssetEntry{ .name = owned_name, .path = owned_path, .bytes = bytes, .owns_bytes = true };
+        switch (kind) {
+            .tileset => try self.tilesets.append(self.allocator, entry),
+            .tilemap => try self.tilemaps.append(self.allocator, entry),
+        }
+    }
+
+    fn addTileAssetKind(
+        self: *ProjectSession,
+        name: []const u8,
+        path: []const u8,
+        bytes: []const u8,
+        kind: project.TileAssetKind,
+    ) !void {
         if (name.len == 0 or path.len == 0 or bytes.len == 0) return error.InvalidScenePath;
         if (self.findTileAsset(name) != null) return;
         const owned_name = try self.allocator.dupe(u8, name);
         errdefer self.allocator.free(owned_name);
         const owned_path = try self.allocator.dupe(u8, path);
         errdefer self.allocator.free(owned_path);
-        const entry = TileAssetEntry{ .name = owned_name, .path = owned_path, .bytes = bytes };
-        if (std.mem.eql(u8, name, "tileset")) {
-            try self.tilesets.append(self.allocator, entry);
-        } else {
-            try self.tilemaps.append(self.allocator, entry);
+        const owned_bytes = try self.allocator.dupe(u8, bytes);
+        errdefer self.allocator.free(owned_bytes);
+        const entry = TileAssetEntry{ .name = owned_name, .path = owned_path, .bytes = owned_bytes, .owns_bytes = true };
+        switch (kind) {
+            .tileset => try self.tilesets.append(self.allocator, entry),
+            .tilemap => try self.tilemaps.append(self.allocator, entry),
         }
+        if (try self.manifest.ensureTileAsset(kind, name, path)) self.manifest_dirty = true;
+    }
+
+    pub fn addTileAsset(self: *ProjectSession, name: []const u8, path: []const u8, bytes: []const u8) !void {
+        const kind = self.classifyTileAsset(name, bytes);
+        try self.addTileAssetKind(name, path, bytes, kind);
+    }
+
+    pub fn addTilesetAsset(self: *ProjectSession, name: []const u8, path: []const u8, bytes: []const u8) !void {
+        if (!std.mem.startsWith(u8, bytes, tile_assets.tileset_magic)) return error.InvalidTileset;
+        try self.addTileAssetKind(name, path, bytes, .tileset);
+    }
+
+    pub fn addTilemapAsset(self: *ProjectSession, name: []const u8, path: []const u8, bytes: []const u8) !void {
+        if (!std.mem.startsWith(u8, bytes, tile_assets.tilemap_magic)) return error.InvalidTilemap;
+        try self.addTileAssetKind(name, path, bytes, .tilemap);
     }
 
     /// Find a stored tile asset entry by manifest name.
@@ -208,6 +263,67 @@ pub const ProjectSession = struct {
             if (std.mem.eql(u8, entry.name, name)) return entry;
         }
         return null;
+    }
+
+    pub fn findTileAssetEntry(self: *ProjectSession, name: []const u8) ?*TileAssetEntry {
+        for (self.tilesets.items) |*entry| {
+            if (std.mem.eql(u8, entry.name, name)) return entry;
+        }
+        for (self.tilemaps.items) |*entry| {
+            if (std.mem.eql(u8, entry.name, name)) return entry;
+        }
+        return null;
+    }
+
+    /// Replace stored tile asset bytes with an owned copy and mark the asset dirty.
+    pub fn replaceTileAssetBytes(self: *ProjectSession, name: []const u8, bytes: []const u8) !void {
+        const entry = self.findTileAssetEntry(name) orelse return error.TileAssetNotFound;
+        const owned = try self.allocator.dupe(u8, bytes);
+        if (entry.owns_bytes) self.allocator.free(entry.bytes);
+        entry.bytes = owned;
+        entry.owns_bytes = true;
+        entry.dirty = true;
+    }
+
+    pub fn markTileAssetDirty(self: *ProjectSession, name: []const u8) void {
+        if (self.findTileAssetEntry(name)) |entry| entry.dirty = true;
+    }
+
+    pub fn markTileAssetClean(self: *ProjectSession, name: []const u8) void {
+        if (self.findTileAssetEntry(name)) |entry| entry.dirty = false;
+    }
+
+    pub fn dirtyTileAssetCount(self: *const ProjectSession) usize {
+        var count: usize = 0;
+        for (self.tilesets.items) |entry| if (entry.dirty) {
+            count += 1;
+        };
+        for (self.tilemaps.items) |entry| if (entry.dirty) {
+            count += 1;
+        };
+        return count;
+    }
+
+    pub fn saveTileAsset(self: *ProjectSession, io: std.Io, name: []const u8) !void {
+        const entry = self.findTileAssetEntry(name) orelse return error.TileAssetNotFound;
+        try self.writeProjectFile(io, entry.path, entry.bytes);
+        entry.dirty = false;
+    }
+
+    pub fn saveTileAssets(self: *ProjectSession, io: std.Io) !void {
+        for (self.tilesets.items) |*entry| {
+            try self.writeProjectFile(io, entry.path, entry.bytes);
+            entry.dirty = false;
+        }
+        for (self.tilemaps.items) |*entry| {
+            try self.writeProjectFile(io, entry.path, entry.bytes);
+            entry.dirty = false;
+        }
+    }
+
+    pub fn encodeTileAsset(self: *ProjectSession, name: []const u8) ![]u8 {
+        const entry = self.findTileAssetEntry(name) orelse return error.TileAssetNotFound;
+        return self.allocator.dupe(u8, entry.bytes);
     }
 
     pub fn findSceneIndex(self: *const ProjectSession, path: []const u8) ?usize {
@@ -306,7 +422,7 @@ pub const ProjectSession = struct {
     }
 
     pub fn hasUnsavedChanges(self: *const ProjectSession) bool {
-        return self.manifest_dirty or self.dirtySceneCount() > 0;
+        return self.manifest_dirty or self.dirtySceneCount() > 0 or self.dirtyTileAssetCount() > 0;
     }
 
     pub fn encodeScene(self: *ProjectSession, index: usize) ![]u8 {
@@ -345,6 +461,7 @@ pub const ProjectSession = struct {
 
     pub fn saveAll(self: *ProjectSession, io: std.Io) !void {
         for (self.scenes.items, 0..) |_, index| try self.saveScene(io, index);
+        try self.saveTileAssets(io);
         try self.saveManifest(io);
     }
 

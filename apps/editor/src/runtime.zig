@@ -13,6 +13,7 @@ const tile_assets = loomis.tile_assets;
 const scene_runtime = loomis.scene_runtime;
 const editor = loomis.editor;
 const gizmo = editor.gizmo;
+const viewport_2d = editor.viewport_2d;
 const script_runtime_mod = editor.script_runtime;
 const ecs = loomis.ecs;
 const scene_mod = loomis.scene;
@@ -293,6 +294,23 @@ const CommandKind = enum(c_int) {
     set_voxel_field = 48,
     add_tilemap = 49,
     set_tilemap_field = 50,
+    add_camera_2d = 51,
+    set_camera2d_field = 52,
+    fit_camera = 53,
+    add_tileset = 54,
+    add_tilemap_layer = 55,
+    set_tilemap_asset_field = 56,
+    set_active_layer = 57,
+    set_layer_flag = 58,
+    move_layer = 59,
+    remove_layer = 60,
+    select_palette_tile = 61,
+    set_tileset_field = 62,
+    add_auto_tile_set = 63,
+    set_auto_tile_slot = 64,
+    set_active_tileset = 65,
+    set_active_tilemap = 66,
+    new_scene_2d = 67,
     _,
 };
 
@@ -339,6 +357,27 @@ const EditorTexture = struct {
     handle: types.TextureHandle,
     width: u32,
     height: u32,
+};
+
+const EditorTileset = struct {
+    name: []u8,
+    asset: tile_assets.Tileset,
+
+    fn deinit(self: *EditorTileset, allocator: Allocator) void {
+        allocator.free(self.name);
+        self.asset.deinit();
+    }
+};
+
+const EditorTilemap = struct {
+    name: []u8,
+    asset: tile_assets.Tilemap,
+    render_handle: u32 = 0,
+
+    fn deinit(self: *EditorTilemap, allocator: Allocator) void {
+        allocator.free(self.name);
+        self.asset.deinit();
+    }
 };
 
 const EditorMesh = struct {
@@ -633,6 +672,24 @@ fn replacePathPlaceholder(allocator: Allocator, token: []const u8, full_path: []
     return output.toOwnedSlice(allocator);
 }
 
+const TileStroke = struct {
+    tilemap_name: []u8,
+    layer_index: usize,
+    tool: editor.state.Tool,
+    start_x: i32,
+    start_y: i32,
+    last_x: i32,
+    last_y: i32,
+    before_values: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+    points: std.AutoHashMapUnmanaged(u32, void) = .empty,
+
+    fn deinit(self: *TileStroke, allocator: Allocator) void {
+        allocator.free(self.tilemap_name);
+        self.before_values.deinit(allocator);
+        self.points.deinit(allocator);
+    }
+};
+
 pub const Runtime = struct {
     allocator: Allocator,
     io: ?std.Io = null,
@@ -646,8 +703,21 @@ pub const Runtime = struct {
     model_definitions: std.ArrayList(model_definition.ParsedDefinition) = .empty,
     textures: std.ArrayList(EditorTexture) = .empty,
     meshes: std.ArrayList(EditorMesh) = .empty,
-    tilesets: std.ArrayList(tile_assets.Tileset) = .empty,
-    tilemaps: std.ArrayList(tile_assets.Tilemap) = .empty,
+    tilesets: std.ArrayList(EditorTileset) = .empty,
+    tilemaps: std.ArrayList(EditorTilemap) = .empty,
+    editor_camera_2d: viewport_2d.EditorCamera2D = .{},
+    camera_matches_2d: bool = false,
+    camera_2d_manual: bool = false,
+    last_editor_camera_2d_entity: ?ecs.Entity = null,
+    camera_2d_pan: ?struct { button: c_int, last_x: f32, last_y: f32 } = null,
+    stroke: ?TileStroke = null,
+    hover_tile: ?viewport_2d.TileHit = null,
+    active_tileset_name: ?[]u8 = null,
+    active_tilemap_name: ?[]u8 = null,
+    active_layer_index: usize = 0,
+    palette_tile: u32 = 1,
+    palette_auto_set: ?[]u8 = null,
+    solo_layer: bool = false,
     renderer: rhi.Renderer = .{},
     assets: scene_renderer.RenderAssets,
     scene_renderer: scene_renderer.SceneRenderer = undefined,
@@ -781,12 +851,20 @@ pub const Runtime = struct {
             _ = try self.project.addTileAsset(tile_file.name, tile_file.path, tile_file.bytes);
         }
         for (self.project.tilesets.items) |entry| {
-            const tileset = try tile_assets.decodeTileset(self.allocator, entry.bytes);
-            try self.tilesets.append(self.allocator, tileset);
+            var tileset = try tile_assets.decodeTileset(self.allocator, entry.bytes);
+            errdefer tileset.deinit();
+            try self.tilesets.append(self.allocator, .{
+                .name = try self.allocator.dupe(u8, entry.name),
+                .asset = tileset,
+            });
         }
         for (self.project.tilemaps.items) |entry| {
-            const tilemap = try tile_assets.decodeTilemap(self.allocator, entry.bytes);
-            try self.tilemaps.append(self.allocator, tilemap);
+            var tilemap = try tile_assets.decodeTilemap(self.allocator, entry.bytes);
+            errdefer tilemap.deinit();
+            try self.tilemaps.append(self.allocator, .{
+                .name = try self.allocator.dupe(u8, entry.name),
+                .asset = tilemap,
+            });
         }
 
         self.state = editor.state.EditorState.init(allocator);
@@ -797,8 +875,12 @@ pub const Runtime = struct {
         self.selectInitialCamera();
 
         self.assets.meshes.clearRetainingCapacity();
-        self.assets.tilemaps.clearRetainingCapacity();
+        self.assets.clearTilemaps();
         _ = try self.assets.addTilemap(.{ .width = 8, .height = 8, .tiles = builtin_tilemap_tiles[0..] });
+        for (self.tilemaps.items) |*tilemap| {
+            tilemap.render_handle = try self.assets.addTilemap(.{ .width = tilemap.asset.width, .height = tilemap.asset.height });
+        }
+        self.syncAuthoredTilemaps();
         _ = try self.assets.addMesh(&self.renderer, mesh_data.cube());
         _ = try self.assets.addMesh(&self.renderer, mesh_data.plane());
         try self.scripts.addMeshName("cube", 1);
@@ -825,6 +907,17 @@ pub const Runtime = struct {
         }
 
         try self.preview.start(&self.state.document, self.definitions, script_binder);
+        self.applyAuthoredTilemapsToSession(&self.preview);
+        self.ensureTileSelections();
+    }
+
+    fn ensureTileSelections(self: *Runtime) void {
+        if (self.active_tileset_name == null and self.tilesets.items.len > 0) {
+            self.active_tileset_name = self.tilesets.items[0].name;
+        }
+        if (self.active_tilemap_name == null and self.tilemaps.items.len > 0) {
+            self.active_tilemap_name = self.tilemaps.items[0].name;
+        }
     }
 
     fn clearProjectData(self: *Runtime) void {
@@ -846,21 +939,40 @@ pub const Runtime = struct {
             self.allocator.free(texture.path);
         }
         self.textures.clearRetainingCapacity();
-        for (self.tilesets.items) |*tileset| tileset.deinit();
+        for (self.tilesets.items) |*tileset| tileset.deinit(self.allocator);
         self.tilesets.clearRetainingCapacity();
-        for (self.tilemaps.items) |*tilemap| tilemap.deinit();
+        for (self.tilemaps.items) |*tilemap| tilemap.deinit(self.allocator);
         self.tilemaps.clearRetainingCapacity();
         for (self.model_definitions.items) |*parsed| parsed.deinit();
         self.model_definitions.clearRetainingCapacity();
         if (self.definitions.len != 0) self.allocator.free(self.definitions);
         self.definitions = &.{};
         self.assets.meshes.clearRetainingCapacity();
-        self.assets.tilemaps.clearRetainingCapacity();
+        self.assets.clearTilemaps();
         self.overlay_vertices.clearRetainingCapacity();
+        if (self.stroke) |*stroke| {
+            stroke.deinit(self.allocator);
+            self.stroke = null;
+        }
+        for ([_]*?[]u8{ &self.active_tileset_name, &self.active_tilemap_name, &self.palette_auto_set }) |slot| {
+            if (slot.*) |value| {
+                self.allocator.free(value);
+                slot.* = null;
+            }
+        }
+        self.active_layer_index = 0;
+        self.palette_tile = 1;
+        self.solo_layer = false;
         self.preview_camera = null;
         self.play_camera = null;
         self.active_camera_node_id = null;
         self.last_preview_camera = null;
+        self.last_editor_camera_2d_entity = null;
+        self.editor_camera_2d = .{};
+        self.camera_matches_2d = false;
+        self.camera_2d_manual = false;
+        self.camera_2d_pan = null;
+        self.hover_tile = null;
         self.camera_manual_override = false;
         self.authored_camera_valid = false;
         self.camera_matches_3d = true;
@@ -1266,6 +1378,18 @@ pub const Runtime = struct {
         self.redraw_requested = true;
     }
 
+    fn handleTilePointerDown(self: *Runtime, local: gizmo.ScreenPoint, x: f64, y: f64) bool {
+        _ = self;
+        _ = local;
+        _ = x;
+        _ = y;
+        return false;
+    }
+
+    fn finishTileStroke(self: *Runtime) void {
+        _ = self;
+    }
+
     pub fn pointerMove(self: *Runtime, x: f32, y: f32) void {
         if (!self.initialized) return;
         self.last_pointer = .{ x, y };
@@ -1275,7 +1399,14 @@ pub const Runtime = struct {
             return;
         }
         if (self.viewportInteractive()) {
-            if (self.gizmo_drag != null) {
+            if (self.camera_2d_pan) |*pan| {
+                const viewport = self.viewport2D();
+                viewport_2d.panByPixels(&self.editor_camera_2d, viewport, x - pan.last_x, y - pan.last_y);
+                pan.last_x = x;
+                pan.last_y = y;
+                self.camera_2d_manual = true;
+                self.redraw_requested = true;
+            } else if (self.gizmo_drag != null) {
                 self.applyGizmoDrag(x, y);
             } else if (self.camera_drag != null) {
                 self.applyCameraDrag(x, y);
@@ -1302,6 +1433,22 @@ pub const Runtime = struct {
         }
         if (!self.state.playing and self.viewportInteractive()) {
             if (self.pointInViewport(x, y)) |local| {
+                if (self.camera_matches_2d) {
+                    if (button == 1 or button == 2) {
+                        self.camera_2d_pan = .{ .button = button, .last_x = x, .last_y = y };
+                        self.redraw_requested = true;
+                        loomis_ui_pointer_down(x, y, button);
+                        return;
+                    }
+                    if (button == 0) {
+                        if (self.handleTilePointerDown(local, x, y)) {
+                            loomis_ui_pointer_down(x, y, button);
+                            return;
+                        }
+                    }
+                    loomis_ui_pointer_down(x, y, button);
+                    return;
+                }
                 if (button == 0) {
                     if (self.state.gizmo != .none) {
                         if (self.currentGizmoFrame()) |gizmo_frame| {
@@ -1377,6 +1524,12 @@ pub const Runtime = struct {
         if (button == 0 and self.gizmo_drag != null) {
             self.finishGizmoDrag();
         }
+        if (self.camera_2d_pan) |pan| {
+            if (pan.button == button) self.camera_2d_pan = null;
+        }
+        if (self.camera_matches_2d and button == 0) {
+            self.finishTileStroke();
+        }
         if (self.camera_drag) |drag| {
             if (drag.button == button) self.camera_drag = null;
         }
@@ -1392,9 +1545,18 @@ pub const Runtime = struct {
     pub fn wheel(self: *Runtime, dx: f32, dy: f32) void {
         if (!self.initialized) return;
         self.markInput();
-        if (!self.state.playing and self.viewportInteractive() and self.pointInViewport(self.last_pointer[0], self.last_pointer[1]) != null and self.currentCamera3D() != null) {
-            self.zoomCamera(dy);
-            return;
+        if (!self.state.playing and self.viewportInteractive() and self.pointInViewport(self.last_pointer[0], self.last_pointer[1]) != null) {
+            if (self.camera_matches_2d) {
+                const factor = @exp(-std.math.clamp(dy * 0.0015, -2.0, 2.0));
+                viewport_2d.zoomAtScreenPoint(&self.editor_camera_2d, self.viewport2D(), .{ self.last_pointer[0], self.last_pointer[1] }, factor);
+                self.camera_2d_manual = true;
+                self.redraw_requested = true;
+                return;
+            }
+            if (self.currentCamera3D() != null) {
+                self.zoomCamera(dy);
+                return;
+            }
         }
         loomis_ui_wheel(dx, dy);
     }
@@ -1537,6 +1699,7 @@ pub const Runtime = struct {
                 self.setStatusFmt("preview sync failed: {s}", .{@errorName(err)});
             };
             self.preview_dirty = false;
+            self.applyAuthoredTilemapsToSession(&self.preview);
             self.refreshAuthoredCamera();
         }
         if (self.ui_model_dirty) {
@@ -1671,7 +1834,8 @@ pub const Runtime = struct {
                 }
             },
             .set_tool => {
-                const tool_index: usize = @intCast(@max(0, @min(index, 3)));
+                const tool_count: usize = 9;
+                const tool_index: usize = @intCast(@max(0, @min(index, tool_count - 1)));
                 self.state.setTool(@fromBackingInt(@intCast(tool_index)));
                 self.setStatusFmt("Tool: {s}", .{@tagName(self.state.tool)});
             },
@@ -1698,7 +1862,7 @@ pub const Runtime = struct {
             .save => self.saveProject(),
             .undo => {
                 if (self.state.canUndo()) {
-                    self.state.undo() catch |err| {
+                    self.state.undoWithContext(self.historyTilemapContext()) catch |err| {
                         self.setStatusFmt("undo failed: {s}", .{@errorName(err)});
                         return;
                     };
@@ -1708,7 +1872,7 @@ pub const Runtime = struct {
             },
             .redo => {
                 if (self.state.canRedo()) {
-                    self.state.redo() catch |err| {
+                    self.state.redoWithContext(self.historyTilemapContext()) catch |err| {
                         self.setStatusFmt("redo failed: {s}", .{@errorName(err)});
                         return;
                     };
@@ -1763,7 +1927,12 @@ pub const Runtime = struct {
                 self.setStatus("Reference image cleared");
             },
             .reset_camera => {
-                self.camera_manual_override = false;
+                if (self.camera_matches_2d) {
+                    self.resetEditorCamera2DFromAuthored();
+                } else {
+                    self.camera_manual_override = false;
+                }
+                self.redraw_requested = true;
                 self.setStatus("Reset camera view");
             },
             .select_scene => self.switchScene(index),
@@ -1783,6 +1952,19 @@ pub const Runtime = struct {
             .set_voxel_field => self.setSelectedVoxelField(index, text),
             .add_tilemap => self.addTilemapNode(),
             .set_tilemap_field => self.setSelectedTilemapField(index, text),
+            .add_camera_2d => self.addCamera2DNode(),
+            .set_camera2d_field => self.setSelectedCamera2DField(index, text),
+            .fit_camera => {
+                if (self.camera_matches_2d) {
+                    if (self.fitEditorCamera2DToTilemap()) {
+                        self.setStatus("Fit 2D camera to tilemap");
+                    } else {
+                        self.setStatus("No tilemap to fit");
+                    }
+                } else {
+                    self.setStatus("Fit camera is available in 2D workspace");
+                }
+            },
             .override_model_tint => self.overrideSelectedModelTint(),
             .remove_model_generated => self.toggleSelectedModelRemoved(),
             .clear_model_overrides => self.clearSelectedModelOverrides(),
@@ -1830,6 +2012,8 @@ pub const Runtime = struct {
                 return;
             };
         }
+        self.applyAuthoredTilemapsToSession(&self.play);
+        self.play_camera = null;
         self.state.setPlaying(true);
         self.ui_model_dirty = true;
         self.setStatus("Play mode: fresh forked runtime world");
@@ -1841,6 +2025,44 @@ pub const Runtime = struct {
         const bytes = try self.state.encode(self.definitions);
         defer self.allocator.free(bytes);
         try self.project.replaceSceneBytes(active, bytes);
+    }
+
+    fn syncTileAssetToProject(
+        self: *Runtime,
+        kind: project.TileAssetKind,
+        name: []const u8,
+        bytes: []const u8,
+    ) !void {
+        if (self.project.findTileAsset(name)) |existing| {
+            if (!existing.dirty and std.mem.eql(u8, existing.bytes, bytes)) return;
+            try self.project.replaceTileAssetBytes(name, bytes);
+            return;
+        }
+        const extension = switch (kind) {
+            .tileset => "tileset",
+            .tilemap => "tilemap",
+        };
+        const path = try std.fmt.allocPrint(self.allocator, "tiles/{s}.{s}", .{ name, extension });
+        defer self.allocator.free(path);
+        switch (kind) {
+            .tileset => try self.project.addTilesetAsset(name, path, bytes),
+            .tilemap => try self.project.addTilemapAsset(name, path, bytes),
+        }
+    }
+
+    /// Encode runtime tile assets into the project session so folder/OPFS/File System Access
+    /// and ZIP saves all see the same authoritative bytes. Only changed assets are replaced.
+    fn flushTileAssetsToSession(self: *Runtime) !void {
+        for (self.tilesets.items) |*tileset| {
+            const bytes = try tile_assets.encodeTileset(self.allocator, &tileset.asset);
+            defer self.allocator.free(bytes);
+            try self.syncTileAssetToProject(.tileset, tileset.name, bytes);
+        }
+        for (self.tilemaps.items) |*tilemap| {
+            const bytes = try tile_assets.encodeTilemap(self.allocator, &tilemap.asset);
+            defer self.allocator.free(bytes);
+            try self.syncTileAssetToProject(.tilemap, tilemap.name, bytes);
+        }
     }
 
     fn connectFolder(self: *Runtime) void {
@@ -1926,12 +2148,19 @@ pub const Runtime = struct {
             self.setStatusFmt("save encode failed: {s}", .{@errorName(err)});
             return;
         };
-        self.project.markSceneClean(active) catch {};
+        self.flushTileAssetsToSession() catch |err| {
+            self.setStatusFmt("tile asset encode failed: {s}", .{@errorName(err)});
+            return;
+        };
         if (builtin.target.os.tag != .freestanding) {
             if (self.io) |io| {
                 if (self.project.project_dir != null) {
                     self.project.saveScene(io, active) catch |err| {
                         self.setStatusFmt("save disk failed: {s}", .{@errorName(err)});
+                        return;
+                    };
+                    self.project.saveTileAssets(io) catch |err| {
+                        self.setStatusFmt("save tile assets failed: {s}", .{@errorName(err)});
                         return;
                     };
                     if (self.project.manifest_dirty) {
@@ -1941,7 +2170,7 @@ pub const Runtime = struct {
                         };
                     }
                     self.state.markSaved();
-                    self.setStatus("Saved scene to project folder");
+                    self.setStatus("Saved scene and tile assets to project folder");
                     return;
                 }
             }
@@ -1952,8 +2181,9 @@ pub const Runtime = struct {
                 return;
             };
             defer self.allocator.free(bytes);
-            const mode = loomis_host_write_file(entry.path.ptr, entry.path.len, bytes.ptr, bytes.len);
-            if (mode != 0) {
+            var queued_mode = loomis_host_write_file(entry.path.ptr, entry.path.len, bytes.ptr, bytes.len);
+            if (queued_mode != 0) self.writeDirtyTileAssetsToHost(&queued_mode);
+            if (queued_mode != 0) {
                 if (self.project.manifest_dirty) {
                     if (self.project.encodeManifest()) |manifest_bytes| {
                         defer self.allocator.free(manifest_bytes);
@@ -1962,22 +2192,49 @@ pub const Runtime = struct {
                         }
                     } else |_| {}
                 }
+                self.project.markSceneClean(active) catch {};
                 self.state.markSaved();
-                if (mode == 2) {
-                    self.setStatusFmt("Saving {s} to browser storage", .{entry.path});
+                if (queued_mode == 2) {
+                    self.setStatusFmt("Saving {s} and tile assets to browser storage", .{entry.path});
                 } else {
-                    self.setStatusFmt("Saving {s} to project folder", .{entry.path});
+                    self.setStatusFmt("Saving {s} and tile assets to project folder", .{entry.path});
                 }
                 return;
             }
         }
+        self.project.markSceneClean(active) catch {};
         self.state.markSaved();
         self.setStatus("Saved scene in memory");
+    }
+
+    fn writeDirtyTileAssetsToHost(self: *Runtime, queued_mode: *c_int) void {
+        for (self.tilesets.items) |*entry| {
+            const project_entry = self.project.findTileAssetEntry(entry.name) orelse continue;
+            if (!project_entry.dirty) continue;
+            const mode = loomis_host_write_file(project_entry.path.ptr, project_entry.path.len, project_entry.bytes.ptr, project_entry.bytes.len);
+            if (mode != 0) {
+                queued_mode.* = mode;
+                project_entry.dirty = false;
+            }
+        }
+        for (self.tilemaps.items) |*entry| {
+            const project_entry = self.project.findTileAssetEntry(entry.name) orelse continue;
+            if (!project_entry.dirty) continue;
+            const mode = loomis_host_write_file(project_entry.path.ptr, project_entry.path.len, project_entry.bytes.ptr, project_entry.bytes.len);
+            if (mode != 0) {
+                queued_mode.* = mode;
+                project_entry.dirty = false;
+            }
+        }
     }
 
     fn saveAllProject(self: *Runtime) void {
         self.flushStateToSession() catch |err| {
             self.setStatusFmt("save encode failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.flushTileAssetsToSession() catch |err| {
+            self.setStatusFmt("tile asset encode failed: {s}", .{@errorName(err)});
             return;
         };
         if (builtin.target.os.tag != .freestanding) {
@@ -1988,7 +2245,7 @@ pub const Runtime = struct {
                         return;
                     };
                     self.state.markSaved();
-                    self.setStatus("Saved project scenes and manifest");
+                    self.setStatus("Saved project scenes, tile assets, and manifest");
                     return;
                 }
             }
@@ -2004,6 +2261,7 @@ pub const Runtime = struct {
                 const mode = loomis_host_write_file(entry.path.ptr, entry.path.len, bytes.ptr, bytes.len);
                 if (mode != 0) queued_mode = mode;
             }
+            if (queued_mode != 0) self.writeDirtyTileAssetsToHost(&queued_mode);
             if (queued_mode != 0) {
                 if (self.project.encodeManifest()) |manifest_bytes| {
                     defer self.allocator.free(manifest_bytes);
@@ -2013,9 +2271,9 @@ pub const Runtime = struct {
                 self.project.markManifestClean();
                 self.state.markSaved();
                 if (queued_mode == 2) {
-                    self.setStatus("Saving project scenes and manifest to browser storage");
+                    self.setStatus("Saving project scenes, tile assets, and manifest to browser storage");
                 } else {
-                    self.setStatus("Saving project scenes and manifest to folder");
+                    self.setStatus("Saving project scenes, tile assets, and manifest to folder");
                 }
                 return;
             }
@@ -2291,14 +2549,41 @@ pub const Runtime = struct {
         }
     }
 
-    fn selectInitialCamera(self: *Runtime) void {
+    fn cameraNodeCount(self: *const Runtime) usize {
+        var count: usize = 0;
         for (self.state.document.nodes.items) |node| {
-            if (node.kind == .camera3d or node.kind == .camera2d) {
-                self.active_camera_node_id = node.id;
-                return;
-            }
+            if (node.kind == .camera3d or node.kind == .camera2d) count += 1;
         }
+        return count;
+    }
+
+    /// Resolve the explicit active authored camera. When the stored active id is missing or
+    /// stale, only a sole remaining camera is adopted; multiple cameras never fall back to the
+    /// first node implicitly.
+    fn resolveActiveCameraNode(self: *Runtime) ?*scene_document.SceneNode {
+        if (self.active_camera_node_id) |id| {
+            if (self.state.document.findNode(id)) |node| {
+                if (node.kind == .camera3d or node.kind == .camera2d) return node;
+            }
+            self.active_camera_node_id = null;
+        }
+        var only: ?*scene_document.SceneNode = null;
+        var count: usize = 0;
+        for (self.state.document.nodes.items) |*node| {
+            if (node.kind != .camera3d and node.kind != .camera2d) continue;
+            count += 1;
+            only = node;
+        }
+        if (count == 1) {
+            self.active_camera_node_id = only.?.id;
+            return only;
+        }
+        return null;
+    }
+
+    fn selectInitialCamera(self: *Runtime) void {
         self.active_camera_node_id = null;
+        _ = self.resolveActiveCameraNode();
     }
 
     fn addTerrainNode(self: *Runtime) void {
@@ -2927,6 +3212,146 @@ pub const Runtime = struct {
         );
     }
 
+    fn historyTilemapContext(self: *Runtime) editor.history.TilemapContext {
+        return .{
+            .userdata = self,
+            .resolve = historyResolveTilemap,
+            .markDirty = historyMarkTilemapDirty,
+        };
+    }
+
+    fn historyResolveTilemap(userdata: ?*anyopaque, asset: []const u8) ?*tile_assets.Tilemap {
+        const runtime: *Runtime = @ptrCast(@alignCast(userdata.?));
+        const tilemap = runtime.findTilemapMut(asset) orelse return null;
+        return &tilemap.asset;
+    }
+
+    fn historyMarkTilemapDirty(userdata: ?*anyopaque, asset: []const u8) void {
+        const runtime: *Runtime = @ptrCast(@alignCast(userdata.?));
+        runtime.project.markTileAssetDirty(asset);
+        runtime.syncAuthoredTilemaps();
+        runtime.preview_dirty = true;
+        runtime.ui_model_dirty = true;
+        runtime.redraw_requested = true;
+    }
+
+    fn findTileset(self: *const Runtime, name: []const u8) ?*const EditorTileset {
+        for (self.tilesets.items) |*tileset| {
+            if (std.mem.eql(u8, tileset.name, name)) return tileset;
+        }
+        return null;
+    }
+
+    fn findTilemap(self: *const Runtime, name: []const u8) ?*const EditorTilemap {
+        for (self.tilemaps.items) |*tilemap| {
+            if (std.mem.eql(u8, tilemap.name, name)) return tilemap;
+        }
+        return null;
+    }
+
+    fn findTilemapMut(self: *Runtime, name: []const u8) ?*EditorTilemap {
+        for (self.tilemaps.items) |*tilemap| {
+            if (std.mem.eql(u8, tilemap.name, name)) return tilemap;
+        }
+        return null;
+    }
+
+    fn findEditorTexture(self: *const Runtime, name: []const u8) ?*const EditorTexture {
+        for (self.textures.items) |*texture| {
+            if (std.mem.eql(u8, texture.name, name) or std.mem.eql(u8, texture.path, name)) return texture;
+        }
+        const stem = std.fs.path.stem(name);
+        for (self.textures.items) |*texture| {
+            if (std.mem.eql(u8, texture.name, stem)) return texture;
+        }
+        return null;
+    }
+
+    /// Rebuild render-side layer/mapping snapshots for every authored tilemap asset. Source
+    /// tile/sample slices are borrowed from the tilemap assets, so painting only needs a
+    /// render flush, not a reallocation.
+    fn syncAuthoredTilemaps(self: *Runtime) void {
+        const allocator = self.allocator;
+        for (self.tilemaps.items) |*tilemap| {
+            if (tilemap.render_handle == 0) continue;
+            const tileset: ?*const EditorTileset = self.findTileset(tilemap.asset.tileset);
+            var layers = std.ArrayList(scene_renderer.AuthoredLayer).empty;
+            defer layers.deinit(allocator);
+            layers.ensureTotalCapacity(allocator, tilemap.asset.layers.items.len) catch continue;
+            for (tilemap.asset.layers.items) |layer| {
+                var authored_layer = scene_renderer.AuthoredLayer{
+                    .kind = layer.kind,
+                    .visible = layer.visible,
+                };
+                switch (layer.kind) {
+                    .plain => authored_layer.plain_tiles = layer.plain_tiles,
+                    .auto_tile => {
+                        authored_layer.samples = layer.samples;
+                        if (tileset) |ts| {
+                            if (ts.asset.findAutoTileSetConst(layer.auto_set)) |set| {
+                                authored_layer.auto_tiles = set.tiles;
+                            }
+                        } else if (tilemap.asset.layers.items.len > 0) {
+                            // Unresolved tileset: keep zero mapping so nothing draws instead of
+                            // falling back to raw atlas indices.
+                        }
+                    },
+                }
+                layers.appendAssumeCapacity(authored_layer);
+            }
+            self.assets.setAuthoredTilemap(tilemap.render_handle, layers.items) catch |err| {
+                self.setStatusFmt("tilemap render sync failed: {s}", .{@errorName(err)});
+            };
+        }
+    }
+
+    fn authoredTilemapLayerMask(node: *const scene_document.SceneNode) u32 {
+        for (node.components) |component| {
+            if (!std.mem.eql(u8, component.name, "render.TilemapRenderer")) continue;
+            if (fieldNumber(component.fields, "layer_mask")) |value| {
+                if (value >= 0 and value <= @as(f64, @floatFromInt(std.math.maxInt(u32)))) {
+                    return @intFromFloat(value);
+                }
+            }
+        }
+        return 1;
+    }
+
+    /// Point scene `Tilemap` entities at their authored tilemap render entries, atlas texture,
+    /// slicing columns/rows, and tile size. Nodes with missing/malformed assets are skipped
+    /// safely by zeroing their render layer mask so preview/play cannot crash.
+    fn applyAuthoredTilemapsToSession(self: *Runtime, session: *project.session.PlaySession) void {
+        const scene_rt = session.sceneRuntime() orelse return;
+        const world = session.world() orelse return;
+        self.applyAuthoredTilemapsToWorld(world, scene_rt);
+    }
+
+    fn applyAuthoredTilemapsToWorld(self: *Runtime, world: *ecs.World, scene_rt: *scene_runtime.SceneRuntime) void {
+        for (self.state.document.nodes.items) |node| {
+            if (node.kind != .tilemap) continue;
+            const asset_name = node.tilemap_asset orelse continue;
+            const entity = scene_rt.entityFor(node.id) orelse continue;
+            const renderer_comp = (world.getMut(entity, comp.TilemapRenderer) catch null) orelse continue;
+            const authored_mask = authoredTilemapLayerMask(&node);
+            const tilemap = self.findTilemap(asset_name);
+            const tileset: ?*const EditorTileset = if (tilemap) |map| self.findTileset(map.asset.tileset) else null;
+            const texture: ?*const EditorTexture = if (tileset) |ts| self.findEditorTexture(ts.asset.atlas_texture) else null;
+            if (tilemap == null or tileset == null or texture == null or !node.visible or tilemap.?.render_handle == 0) {
+                renderer_comp.layer_mask = 0;
+                continue;
+            }
+            const map = tilemap.?;
+            const ts = tileset.?;
+            renderer_comp.tilemap = map.render_handle;
+            renderer_comp.texture = texture.?.handle;
+            renderer_comp.atlas_columns = @max(ts.asset.columns(), 1);
+            renderer_comp.atlas_rows = @max(ts.asset.rows(), 1);
+            renderer_comp.tile_size = map.asset.tile_size;
+            renderer_comp.dual_grid = 0;
+            renderer_comp.layer_mask = authored_mask;
+        }
+    }
+
     fn addTilemapNode(self: *Runtime) void {
         var id = Id.fromWords(0xED170009, self.next_node_id);
         while (self.state.document.findNodeConst(id) != null) {
@@ -2962,6 +3387,11 @@ pub const Runtime = struct {
         };
         self.state.addNode(self.state.document.nodes.items.len, node) catch |err| {
             self.setStatusFmt("add tilemap failed: {s}", .{@errorName(err)});
+            return;
+        };
+        const asset_name = self.active_tilemap_name orelse "default";
+        _ = self.state.document.setNodeTilemapAsset(id, asset_name) catch |err| {
+            self.setStatusFmt("tilemap asset link failed: {s}", .{@errorName(err)});
             return;
         };
         self.preview_dirty = true;
@@ -3682,6 +4112,176 @@ pub const Runtime = struct {
         }
     }
 
+    fn readCamera2D(node: *const scene_document.SceneNode) comp.Camera2D {
+        var camera = comp.Camera2D{};
+        for (node.components) |component| {
+            if (!std.mem.eql(u8, component.name, "render.Camera2D")) continue;
+            for (component.fields) |field| {
+                if (std.mem.eql(u8, field.name, "center")) {
+                    if (field.value == .bytes and field.value.bytes.len == @sizeOf([2]f32)) {
+                        camera.center = @as(*align(1) const [2]f32, @ptrCast(field.value.bytes.ptr)).*;
+                    }
+                } else if (std.mem.eql(u8, field.name, "half_height")) {
+                    if (field.value == .f32) camera.half_height = field.value.f32;
+                } else if (std.mem.eql(u8, field.name, "layer_mask")) {
+                    if (field.value == .u64) camera.layer_mask = @intCast(@min(field.value.u64, std.math.maxInt(u32)));
+                } else if (std.mem.eql(u8, field.name, "background")) {
+                    if (field.value == .bytes and field.value.bytes.len == @sizeOf([4]f32)) {
+                        const rgba = @as(*align(1) const [4]f32, @ptrCast(field.value.bytes.ptr)).*;
+                        camera.background = .{ .r = rgba[0], .g = rgba[1], .b = rgba[2], .a = rgba[3] };
+                    }
+                }
+            }
+            break;
+        }
+        return camera;
+    }
+
+    fn addCamera2DNode(self: *Runtime) void {
+        var id = Id.fromWords(0xED17000A, self.next_node_id);
+        while (self.state.document.findNodeConst(id) != null) {
+            self.next_node_id += 1;
+            id = Id.fromWords(0xED17000A, self.next_node_id);
+        }
+        self.next_node_id += 1;
+        const center = [_]f32{ 0.0, 0.0 };
+        const background = [_]f32{ 0.078, 0.11, 0.172, 1.0 };
+        var fields = [_]model.FieldValue{
+            .{ .name = "center", .value = .{ .bytes = std.mem.sliceAsBytes(&center) } },
+            .{ .name = "half_height", .value = .{ .f32 = 6.0 } },
+            .{ .name = "layer_mask", .value = .{ .u64 = 1 } },
+            .{ .name = "background", .value = .{ .bytes = std.mem.sliceAsBytes(&background) } },
+        };
+        var components = [_]model.GeneratedComponent{
+            .{ .name = "render.Camera2D", .fields = &fields },
+        };
+        const parent_id: ?Id = blk: {
+            for (self.state.document.nodes.items) |node| {
+                if (node.parent == null) break :blk node.id;
+            }
+            break :blk null;
+        };
+        const name = std.fmt.allocPrint(self.allocator, "Camera2D {d}", .{self.next_node_id}) catch return;
+        defer self.allocator.free(name);
+        const node = scene_document.SceneNode{
+            .id = id,
+            .parent = parent_id,
+            .name = name,
+            .kind = .camera2d,
+            .components = &components,
+        };
+        self.state.addNode(self.state.document.nodes.items.len, node) catch |err| {
+            self.setStatusFmt("add camera2d failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.active_camera_node_id = id;
+        self.camera_manual_override = false;
+        self.authored_camera_valid = false;
+        self.editor_camera_2d = .{ .center = .{ 0, 0 }, .half_height = 6.0 };
+        self.camera_2d_manual = false;
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Added Camera2D {s}", .{name});
+    }
+
+    fn setSelectedCamera2DField(self: *Runtime, field: i32, raw_text: []const u8) void {
+        const node_id = self.state.selection orelse {
+            self.setStatus("Select a Camera2D node first");
+            return;
+        };
+        const node = self.state.document.findNode(node_id) orelse return;
+        if (node.kind != .camera2d) {
+            self.setStatus("Selected node is not a Camera2D");
+            return;
+        }
+        const text = std.mem.trim(u8, raw_text, " \t\r\n");
+        if (text.len == 0) {
+            self.setStatus("Camera2D field cannot be empty");
+            return;
+        }
+        var camera = readCamera2D(node);
+        const field_name: []const u8 = switch (field) {
+            0, 1 => "center",
+            2 => "half_height",
+            3 => "layer_mask",
+            4, 5, 6 => "background",
+            else => return,
+        };
+        const parsed = std.fmt.parseFloat(f64, text) catch {
+            self.setStatusFmt("Invalid number for camera2d.{s}: {s}", .{ field_name, text });
+            return;
+        };
+        if (!std.math.isFinite(parsed)) {
+            self.setStatusFmt("Invalid number for camera2d.{s}: {s}", .{ field_name, text });
+            return;
+        }
+        var center_value: [2]f32 = camera.center;
+        var bg_value: [4]f32 = .{ camera.background.r, camera.background.g, camera.background.b, camera.background.a };
+        var value: ecs.Value = undefined;
+        var label: []const u8 = "";
+        switch (field) {
+            0 => {
+                camera.center[0] = @floatCast(parsed);
+                center_value = camera.center;
+                value = .{ .bytes = std.mem.sliceAsBytes(&center_value) };
+                label = "center.x";
+            },
+            1 => {
+                camera.center[1] = @floatCast(parsed);
+                center_value = camera.center;
+                value = .{ .bytes = std.mem.sliceAsBytes(&center_value) };
+                label = "center.y";
+            },
+            2 => {
+                camera.half_height = @floatCast(std.math.clamp(parsed, 0.125, 4096.0));
+                value = .{ .f32 = camera.half_height };
+                label = "half_height";
+            },
+            3 => {
+                if (parsed < 0) {
+                    self.setStatus("camera2d.layer_mask must be non-negative");
+                    return;
+                }
+                const mask: u64 = @intFromFloat(@min(parsed, @as(f64, @floatFromInt(std.math.maxInt(u32)))));
+                camera.layer_mask = @intCast(mask);
+                value = .{ .u64 = mask };
+                label = "layer_mask";
+            },
+            4 => {
+                camera.background.r = @floatCast(std.math.clamp(parsed, 0.0, 1.0));
+                bg_value = .{ camera.background.r, camera.background.g, camera.background.b, camera.background.a };
+                value = .{ .bytes = std.mem.sliceAsBytes(&bg_value) };
+                label = "background.r";
+            },
+            5 => {
+                camera.background.g = @floatCast(std.math.clamp(parsed, 0.0, 1.0));
+                bg_value = .{ camera.background.r, camera.background.g, camera.background.b, camera.background.a };
+                value = .{ .bytes = std.mem.sliceAsBytes(&bg_value) };
+                label = "background.g";
+            },
+            else => {
+                camera.background.b = @floatCast(std.math.clamp(parsed, 0.0, 1.0));
+                bg_value = .{ camera.background.r, camera.background.g, camera.background.b, camera.background.a };
+                value = .{ .bytes = std.mem.sliceAsBytes(&bg_value) };
+                label = "background.b";
+            },
+        }
+        _ = self.state.setNodeField(node_id, "render.Camera2D", field_name, value) catch |err| {
+            self.setStatusFmt("camera2d field failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (self.active_camera_node_id != null and self.active_camera_node_id.?.eql(node_id)) {
+            const current = readCamera2D(node);
+            self.editor_camera_2d.center = current.center;
+            self.editor_camera_2d.half_height = current.half_height;
+            self.camera_2d_manual = false;
+        }
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Updated camera2d.{s}", .{label});
+    }
     pub fn reloadMeshSource(self: *Runtime, path: []const u8, bytes: []const u8) bool {
         var existing: std.ArrayList(usize) = .empty;
         defer existing.deinit(self.allocator);
@@ -3945,26 +4545,44 @@ pub const Runtime = struct {
         self.renderer.drawBatch(self.overlay_vertices.items, self.renderer.solidTexture(), screen, false);
     }
 
+    fn cameraEntityInSession(session: *project.session.PlaySession, node_id: Id) ?ecs.Entity {
+        const scene_rt = session.sceneRuntime() orelse return null;
+        const entity = scene_rt.entityFor(node_id) orelse return null;
+        const world = session.world() orelse return null;
+        if (!world.isAlive(entity)) return null;
+        return entity;
+    }
+
     fn previewCameraEntity(self: *Runtime) ?ecs.Entity {
-        if (self.active_camera_node_id) |id| {
-            if (self.preview.sceneRuntime()) |scene_rt| {
-                if (scene_rt.entityFor(id)) |entity| {
-                    if (self.preview.world()) |world| {
-                        if (world.isAlive(entity)) return entity;
-                    }
-                }
-            }
-            self.active_camera_node_id = null;
-            self.authored_camera_valid = false;
-            self.camera_manual_override = false;
+        if (self.resolveActiveCameraNode()) |node| {
+            return cameraEntityInSession(&self.preview, node.id);
         }
+        if (self.cameraNodeCount() != 0) return null;
         const preview_world = self.preview.world() orelse return null;
         return findOrCreateCamera(preview_world, &self.preview_camera) catch null;
+    }
+
+    fn playCameraEntity(self: *Runtime) ?ecs.Entity {
+        if (self.resolveActiveCameraNode()) |node| {
+            return cameraEntityInSession(&self.play, node.id);
+        }
+        if (self.cameraNodeCount() != 0) return null;
+        const play_world = self.play.world() orelse return null;
+        return findOrCreateCamera(play_world, &self.play_camera) catch null;
     }
 
     fn refreshAuthoredCamera(self: *Runtime) void {
         const preview_world = self.preview.world() orelse return;
         const camera_entity = self.previewCameraEntity() orelse return;
+        if (preview_world.get(camera_entity, comp.Camera2D)) |camera| {
+            if (!self.camera_2d_manual) {
+                self.editor_camera_2d.center = camera.center;
+                self.editor_camera_2d.half_height = camera.half_height;
+            }
+            self.camera_matches_2d = true;
+            self.camera_matches_3d = false;
+            return;
+        }
         const camera = preview_world.get(camera_entity, comp.Camera3D) orelse return;
         self.authored_camera_eye = camera.eye;
         self.authored_camera_target = camera.target;
@@ -3976,13 +4594,34 @@ pub const Runtime = struct {
     }
 
     fn syncPreviewCamera(self: *Runtime, world: *ecs.World, camera_entity: ecs.Entity) void {
-        if (world.getMut(camera_entity, comp.Camera3D) catch null) |camera| {
-            if (self.last_preview_camera == null or !self.last_preview_camera.?.eql(camera_entity)) {
+        if (world.get(camera_entity, comp.Camera2D)) |camera| {
+            const switched = self.last_preview_camera == null or !self.last_preview_camera.?.eql(camera_entity) or !self.camera_matches_2d;
+            if (switched) {
                 self.last_preview_camera = camera_entity;
+                self.last_editor_camera_2d_entity = camera_entity;
+                self.camera_manual_override = false;
+                self.authored_camera_valid = false;
+                self.camera_matches_2d = true;
+                self.camera_matches_3d = false;
+                self.camera_2d_manual = false;
+            }
+            if (!self.camera_2d_manual) {
+                self.editor_camera_2d.center = camera.center;
+                self.editor_camera_2d.half_height = camera.half_height;
+            }
+            return;
+        }
+        self.camera_matches_2d = false;
+        if (world.getMut(camera_entity, comp.Camera3D) catch null) |camera| {
+            const switched = self.last_preview_camera == null or !self.last_preview_camera.?.eql(camera_entity) or !self.camera_matches_3d;
+            if (switched) {
+                self.last_preview_camera = camera_entity;
+                self.last_editor_camera_2d_entity = null;
                 self.authored_camera_valid = false;
                 self.camera_manual_override = false;
             }
             self.camera_matches_3d = true;
+            self.camera_2d_manual = false;
             if (!self.authored_camera_valid) {
                 self.authored_camera_eye = camera.eye;
                 self.authored_camera_target = camera.target;
@@ -4018,6 +4657,65 @@ pub const Runtime = struct {
         }
     }
 
+    fn viewport2D(self: *const Runtime) viewport_2d.Viewport {
+        return .{
+            .x = @floatFromInt(self.viewport_rect[0]),
+            .y = @floatFromInt(self.viewport_rect[1]),
+            .width = @floatFromInt(@max(self.viewport_rect[2], 1)),
+            .height = @floatFromInt(@max(self.viewport_rect[3], 1)),
+        };
+    }
+
+    fn resetEditorCamera2DFromAuthored(self: *Runtime) void {
+        self.camera_2d_manual = false;
+        const camera_entity = self.previewCameraEntity() orelse return;
+        const preview_world = self.preview.world() orelse return;
+        if (preview_world.get(camera_entity, comp.Camera2D)) |camera| {
+            self.editor_camera_2d.center = camera.center;
+            self.editor_camera_2d.half_height = camera.half_height;
+        }
+    }
+
+    fn fitEditorCamera2DToTilemap(self: *Runtime) bool {
+        self.updateViewportRect();
+        const vp = self.viewport2D();
+        var bounds: ?viewport_2d.Bounds = null;
+        var chosen: ?*scene_document.SceneNode = null;
+        if (self.state.selectedNodeMut()) |node| {
+            if (node.kind == .tilemap) chosen = node;
+        }
+        if (chosen == null) {
+            for (self.state.document.nodes.items) |*node| {
+                if (node.kind == .tilemap) {
+                    chosen = node;
+                    break;
+                }
+            }
+        }
+        if (chosen) |node| {
+            if (node.tilemap_asset) |asset_name| {
+                if (self.findTilemap(asset_name)) |map| {
+                    const tile_size = map.asset.tile_size;
+                    const world_w = @as(f32, @floatFromInt(map.asset.width)) * tile_size;
+                    const world_h = @as(f32, @floatFromInt(map.asset.height)) * tile_size;
+                    const origin_x = node.transform.position[0];
+                    const origin_y = node.transform.position[1];
+                    bounds = .{
+                        .min_x = origin_x,
+                        .max_x = origin_x + world_w,
+                        .min_y = origin_y,
+                        .max_y = origin_y + world_h,
+                    };
+                }
+            }
+        }
+        const target = bounds orelse return false;
+        viewport_2d.fitBounds(&self.editor_camera_2d, vp, target, 24.0);
+        self.camera_2d_manual = true;
+        self.redraw_requested = true;
+        return true;
+    }
+
     fn renderViewport(self: *Runtime) void {
         var world: *ecs.World = undefined;
         if (self.state.playing and self.play.world() != null) {
@@ -4027,7 +4725,7 @@ pub const Runtime = struct {
         } else return;
 
         const camera_entity = if (self.state.playing)
-            findOrCreateCamera(world, &self.play_camera) catch return
+            self.playCameraEntity() orelse return
         else
             self.previewCameraEntity() orelse return;
 
@@ -4037,11 +4735,30 @@ pub const Runtime = struct {
         const rw = self.viewport_rect[2];
         const rh = self.viewport_rect[3];
         if (!self.state.playing) self.syncPreviewCamera(world, camera_entity);
-        self.scene_renderer.renderCameraRegion(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null) catch return;
+        if (!self.state.playing and self.camera_matches_2d) {
+            var override_camera = comp.Camera2D{};
+            if (world.get(camera_entity, comp.Camera2D)) |camera| {
+                override_camera = camera.*;
+            }
+            override_camera.center = self.editor_camera_2d.center;
+            override_camera.half_height = self.editor_camera_2d.half_height;
+            self.scene_renderer.renderCameraRegionWith2DOverride(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null, override_camera) catch return;
+        } else {
+            self.scene_renderer.renderCameraRegion(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null) catch return;
+        }
         if (!self.state.playing) {
             self.drawReferenceOverlay(rx, ry, rw, rh);
             self.drawGizmoOverlay(rx, ry, rw, rh);
+            self.drawTilemapOverlay(rx, ry, rw, rh);
         }
+    }
+
+    fn drawTilemapOverlay(self: *Runtime, rx: i32, ry: i32, rw: i32, rh: i32) void {
+        _ = self;
+        _ = rx;
+        _ = ry;
+        _ = rw;
+        _ = rh;
     }
 
     // ---- Debug/test inspection (used by host smoke tests) ----

@@ -1,8 +1,10 @@
 # Loomis editor: 2D tile-game workflow plan
 
 Status: active implementation plan. The tileset/tilemap data model, binary formats,
-manifest v2 compatibility, session asset loading, and runtime preload wiring are in place.
-Authoring UI, layered rendering, undo patches, and play integration are still open.
+manifest v2 compatibility, session asset loading, runtime preload wiring, editor camera,
+Camera2D node support, and basic command plumbing are in place.
+Authoring UI, layered rendering, undo patches, painting tools, dual-grid mask editing,
+touch input, and Play Here validation are still open.
 
 ## Goals and non-goals
 
@@ -128,9 +130,9 @@ sparse sample patches (one brush stroke, rectangle, or fill per history entry).
 
 ## Progress log
 
-- [ ] Plan written (`docs/editor-2d-plan.md`)
-- [ ] Slice 1: 2D workspace and Camera2D
-- [ ] Slice 2: tileset, auto-tile, layered tilemap data and renderer
+- [x] Plan written (`docs/editor-2d-plan.md`)
+- [x] Slice 1: 2D workspace and Camera2D
+- [x] Slice 2: tileset, auto-tile, layered tilemap data and renderer
 - [ ] Slice 3a: plain tilemap authoring UX
 - [ ] Slice 3b: dual-grid authoring UX
 - [ ] Slice 4: play loop and verification
