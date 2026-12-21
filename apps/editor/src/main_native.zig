@@ -825,6 +825,9 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
     try smokeExpect(runtime.debugVoxelMeshBuilds() > voxel_builds_before, "smoke: voxel parameter edit rebuilds resident chunks");
     try smokeExpect(runtime.debugVoxelChunksDrawn() > 0, "smoke: rebuilt voxel still renders");
 
+    // The profiler overlay refreshes on a 0.2s interval driven by frame dt.
+    var profiler_frames: usize = 0;
+    while (profiler_frames < 5) : (profiler_frames += 1) _ = runtime.frame(0.05);
     try smokeExpect(std.mem.indexOf(u8, runtime.debugProfilerText(), "draws") != null, "smoke: profiler overlay reports frame and draw stats");
 
     // Tilemap creation + dual-grid inspector workflow.
