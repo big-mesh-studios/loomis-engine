@@ -759,6 +759,9 @@ async function connectPage(wsUrl) {
         "scripts/jelly.luau",
         "models/crate.lmdef",
         "assets/reference.ppm",
+        "assets/tiles.png",
+        "assets/island.tileset",
+        "assets/island.tilemap",
         "assets/pyramid.obj",
       ];
       const base = new URL("./project/", location.href);
@@ -787,7 +790,7 @@ async function connectPage(wsUrl) {
       window.showDirectoryPicker = async () => dir;
       return { files: files.length, directory: dir.name };
     })()`);
-    check(prepared.files === 7, "OPFS test project prepared for folder mode");
+    check(prepared.files === 10, "OPFS test project prepared for folder mode");
     await clickId("tab-file");
     check((await rect("btn-connect-folder")) !== null, "Connect Folder button is present");
     await clickId("btn-connect-folder");
@@ -1212,7 +1215,7 @@ async function connectPage(wsUrl) {
     current = await state();
     check(
       imported.ok === true && current.folder === "browser storage" && current.nodes === 7 && current.scenes === 2 &&
-        current.status.includes("Opened 7 project files"),
+        current.status.includes("Opened 10 project files"),
       `Import Files reopens a project folder in any browser (${JSON.stringify({ imported, status: current.status, nodes: current.nodes })})`,
     );
 
