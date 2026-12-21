@@ -4030,6 +4030,17 @@ int loomis_ui_element_child_count(const char* id, int id_length) {
     return element->GetNumChildren();
 }
 
+int loomis_ui_scroll_element_into_view(const char* id, int id_length) {
+    if (!id || id_length <= 0 || !g_ui.initialized || !g_ui.context || !g_ui.document) return 0;
+    std::string element_id(id, static_cast<size_t>(id_length));
+    g_ui.context->Update();
+    Rml::Element* element = byId(element_id.c_str());
+    if (!element) return 0;
+    element->ScrollIntoView();
+    g_ui.dirty = true;
+    return 1;
+}
+
 int loomis_ui_command_text_copy(char* out, int capacity) {
     if (!out || capacity <= 0) return 0;
     const int length = std::min(static_cast<int>(g_ui.active_command.text.size()), capacity);

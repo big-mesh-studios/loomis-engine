@@ -215,9 +215,17 @@ async function connectPage(wsUrl) {
       await mouseEvent("mouseReleased", x, y, { button, buttons: 0, clickCount: 1 });
       await sleep(110);
     };
+    const VIEWPORT_HEIGHT = 800;
+    const boxOnScreen = (box) =>
+      box.y >= 0 && box.y + box.height <= VIEWPORT_HEIGHT && box.cy >= 0 && box.cy <= VIEWPORT_HEIGHT;
     const clickId = async (id) => {
-      const box = await rect(id);
+      let box = await rect(id);
       if (!box) throw new Error(`missing UI element: ${id}`);
+      if (!boxOnScreen(box)) {
+        await cdp.evaluate(`window.__loomisEditor.scrollIntoView(${JSON.stringify(id)})`);
+        await sleep(150);
+        box = await rect(id);
+      }
       await click(box.cx, box.cy);
     };
     const rightDrag = async (x0, y0, x1, y1) => {

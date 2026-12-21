@@ -268,6 +268,7 @@ extern fn loomis_ui_command_value(index: c_int) f64;
 extern fn loomis_ui_command_text_copy(out: [*]u8, capacity: c_int) c_int;
 extern fn loomis_ui_element_rect(id: [*]const u8, id_length: c_int, x: *i32, y: *i32, width: *i32, height: *i32) c_int;
 extern fn loomis_ui_element_child_count(id: [*]const u8, id_length: c_int) c_int;
+extern fn loomis_ui_scroll_element_into_view(id: [*]const u8, id_length: c_int) c_int;
 extern fn loomis_host_write_file(path: [*]const u8, path_len: usize, data: [*]const u8, data_len: usize) c_int;
 extern fn loomis_host_pick_folder() c_int;
 extern fn loomis_host_pick_files() c_int;
@@ -6290,6 +6291,11 @@ pub const Runtime = struct {
     pub fn debugUiChildCount(self: *const Runtime, id: []const u8) i32 {
         if (!self.initialized) return 0;
         return loomis_ui_element_child_count(id.ptr, @intCast(id.len));
+    }
+
+    pub fn scrollUiElementIntoView(self: *Runtime, id: []const u8) void {
+        if (!self.initialized) return;
+        _ = loomis_ui_scroll_element_into_view(id.ptr, @intCast(id.len));
     }
 
     pub fn debugAddNodes(self: *Runtime, count: i32) i32 {

@@ -838,6 +838,10 @@
       return withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_element_child_count(buffer, len));
     },
 
+    loomis_ui_scroll_element_into_view(pointer, length) {
+      return withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_scroll_element_into_view(buffer, len) ? 1 : 0);
+    },
+
     loomis_ui_poll_command() {
       return rml._loomis_ui_poll_command();
     },
@@ -3373,6 +3377,18 @@
       } finally {
         rml._free(idPointer);
         rml._free(outPointer);
+      }
+    },
+    scrollIntoView(id) {
+      if (!ready || !rml) return false;
+      const encoded = encoder.encode(id);
+      const idPointer = rml._malloc(Math.max(encoded.length, 1));
+      if (!idPointer) return false;
+      try {
+        if (encoded.length > 0) rml.HEAPU8.set(encoded, idPointer);
+        return rml._loomis_ui_scroll_element_into_view(idPointer, encoded.length) ? true : false;
+      } finally {
+        rml._free(idPointer);
       }
     },
     state() {

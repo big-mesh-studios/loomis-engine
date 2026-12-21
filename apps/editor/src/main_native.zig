@@ -351,11 +351,21 @@ fn smokeSelectAllAndType(runtime: *runtime_mod.Runtime, text: []const u8) void {
     _ = runtime.frame(0);
 }
 
+fn smokeRectOnScreen(rect: [4]i32) bool {
+    return rect[1] >= 0 and rect[1] + rect[3] <= 800 and rect[0] >= 0 and rect[0] + rect[2] <= 1280;
+}
+
 fn smokeClickId(runtime: *runtime_mod.Runtime, id: []const u8) !void {
-    const rect = runtime.debugUiRect(id) orelse {
+    var rect = runtime.debugUiRect(id) orelse {
         std.debug.print("FAIL  smoke: missing UI element {s}\n", .{id});
         return error.SmokeMissingElement;
     };
+    if (!smokeRectOnScreen(rect)) {
+        runtime.scrollUiElementIntoView(id);
+        _ = runtime.frame(0);
+        const scrolled = runtime.debugUiRect(id);
+        if (scrolled) |value| rect = value;
+    }
     const cx: f32 = @as(f32, @floatFromInt(rect[0])) + @as(f32, @floatFromInt(rect[2])) * 0.5;
     const cy: f32 = @as(f32, @floatFromInt(rect[1])) + @as(f32, @floatFromInt(rect[3])) * 0.5;
     smokeClick(runtime, cx, cy);
