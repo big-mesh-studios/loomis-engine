@@ -45,7 +45,13 @@ facade on both native and browser targets.
     summary, a generic parameter editor generated from any definition's `param` specs (width,
     height, and depth keep their stable `inp-mw`/`inp-mh`/`inp-md` ids), and override state;
     parameter edits and tint/removed overrides are undoable model-document snapshots (`model_io`
-    bytes in scene history).
+    bytes in scene history);
+  - the generic Components inspector is generated from the authoring catalogue
+    (`src/editor/component_schema.zig`): it lists the node's kind-provided and authored
+    components, edits scalar/vector/color fields through typed parse/validation, resets fields
+    to defaults, and adds/removes optional components as undoable whole-component commands.
+    Components provided by a node kind cannot be removed; the schema is tested against runtime
+    reflection field names and storage kinds.
 - **Optional world geometry**: entities carry optional `render.Terrain3D`, `render.Sdf3D`, or
   `render.Voxel3D` components (`+ Terrain`, `+ SDF`, `+ Voxel` in the scene panel). Each stream
   is component-gated, chunks with distance LODs, supports editor-editable parameters and anchored

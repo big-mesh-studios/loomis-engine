@@ -303,6 +303,64 @@ pub const SceneDocument = struct {
         node.components = new_components;
     }
 
+    pub fn findNodeComponentConst(self: *const SceneDocument, id: Id, component_name: []const u8) ?*const model.GeneratedComponent {
+        const node = self.findNodeConst(id) orelse return null;
+        for (node.components) |*comp| {
+            if (std.mem.eql(u8, comp.name, component_name)) return comp;
+        }
+        return null;
+    }
+
+    /// Replace or append an entire reflected component as one authored object. History uses
+    /// this for whole-component add/remove commands; field edits still use `setNodeField`.
+    pub fn setNodeComponent(self: *SceneDocument, id: Id, source: model.GeneratedComponent) Error!void {
+        if (source.name.len == 0) return error.InvalidComponent;
+        const node = self.findNode(id) orelse return error.NodeNotFound;
+        const allocator = self.arena.allocator();
+        const owned = try copyComponents(allocator, &.{source});
+        var found: ?usize = null;
+        for (node.components, 0..) |comp, index| {
+            if (std.mem.eql(u8, comp.name, source.name)) {
+                found = index;
+                break;
+            }
+        }
+        if (found) |index| {
+            const next = try allocator.alloc(model.GeneratedComponent, node.components.len);
+            @memcpy(next, node.components);
+            next[index] = owned[0];
+            node.components = next;
+            return;
+        }
+        const next = try allocator.alloc(model.GeneratedComponent, node.components.len + 1);
+        @memcpy(next[0..node.components.len], node.components);
+        next[node.components.len] = owned[0];
+        node.components = next;
+    }
+
+    pub fn removeNodeComponent(self: *SceneDocument, id: Id, component_name: []const u8) Error!bool {
+        if (component_name.len == 0) return error.InvalidComponent;
+        const node = self.findNode(id) orelse return error.NodeNotFound;
+        const allocator = self.arena.allocator();
+        var found: ?usize = null;
+        for (node.components, 0..) |comp, index| {
+            if (std.mem.eql(u8, comp.name, component_name)) {
+                found = index;
+                break;
+            }
+        }
+        const index = found orelse return false;
+        const next = try allocator.alloc(model.GeneratedComponent, node.components.len - 1);
+        var write: usize = 0;
+        for (node.components, 0..) |comp, i| {
+            if (i == index) continue;
+            next[write] = comp;
+            write += 1;
+        }
+        node.components = next;
+        return true;
+    }
+
     /// Remove one reflected field. If the component becomes empty it is removed too.
     pub fn clearNodeField(self: *SceneDocument, id: Id, component_name: []const u8, field_name: []const u8) Error!bool {
         const node = self.findNode(id) orelse return error.NodeNotFound;

@@ -14,6 +14,7 @@ const scene_runtime = loomis.scene_runtime;
 const editor = loomis.editor;
 const gizmo = editor.gizmo;
 const viewport_2d = editor.viewport_2d;
+const component_schema = editor.component_schema;
 const script_runtime_mod = editor.script_runtime;
 const ecs = loomis.ecs;
 const scene_mod = loomis.scene;
@@ -169,6 +170,11 @@ extern fn loomis_ui_set_model(
 extern fn loomis_ui_clear_model_params() void;
 extern fn loomis_ui_add_model_param(name: [*]const u8, name_len: c_int, kind: c_int, value: [*]const u8, value_len: c_int) void;
 extern fn loomis_ui_commit_model_params() void;
+extern fn loomis_ui_clear_authoring_components() void;
+extern fn loomis_ui_add_available_component(schema_index: c_int, name: [*]const u8, name_len: c_int, label: [*]const u8, label_len: c_int, category: [*]const u8, category_len: c_int) void;
+extern fn loomis_ui_add_authoring_component(schema_index: c_int, name: [*]const u8, name_len: c_int, label: [*]const u8, label_len: c_int, removable: c_int, reason: [*]const u8, reason_len: c_int) void;
+extern fn loomis_ui_add_authoring_field(component_index: c_int, field_index: c_int, kind: c_int, label: [*]const u8, label_len: c_int, value: [*]const u8, value_len: c_int, overridden: c_int, can_reset: c_int, reset_clears: c_int) void;
+extern fn loomis_ui_commit_authoring_components(has_selection: c_int) void;
 extern fn loomis_ui_set_terrain(visible: c_int, amplitude: f64, frequency: f64, base_height: f64, seed: f64, view_radius: f64, chunk_size: f64, edit_x: f64, edit_z: f64, edit_delta: f64) void;
 extern fn loomis_ui_set_tilemap(visible: c_int, dual_grid: f64, tile_size: f64, atlas_cols: f64, atlas_rows: f64) void;
 extern fn loomis_ui_set_tile_authoring(active_layer: c_int, layer_count: c_int, palette_tile: c_int, details: [*]const u8, details_len: c_int) void;
@@ -339,6 +345,10 @@ const CommandKind = enum(c_int) {
     new_scene_2d = 67,
     new_script = 68,
     set_auto_tile_set = 69,
+    add_component = 70,
+    remove_component = 71,
+    set_component_field = 72,
+    reset_component_field = 73,
     _,
 };
 
@@ -2131,7 +2141,7 @@ pub const Runtime = struct {
     }
 
     fn processUiCommands(self: *Runtime) void {
-        var text_buffer: [128]u8 = undefined;
+        var text_buffer: [512]u8 = undefined;
         while (true) {
             const raw_kind = loomis_ui_poll_command();
             if (raw_kind == 0) break;
@@ -2317,6 +2327,10 @@ pub const Runtime = struct {
             .generate_typings => self.generateTypings(),
             .set_model_params => self.setSelectedModelParams(values),
             .set_model_param => self.setSelectedModelParam(index, text),
+            .add_component => self.addSelectedComponent(index),
+            .remove_component => self.removeSelectedComponent(index),
+            .set_component_field => self.setSelectedComponentField(index, flag, text),
+            .reset_component_field => self.resetSelectedComponentField(index, flag),
             .add_terrain => self.addTerrainNode(),
             .set_terrain_field => self.setSelectedTerrainField(index, text),
             .add_sdf => self.addSdfNode(),
@@ -2935,6 +2949,93 @@ pub const Runtime = struct {
             self.preview_dirty = true;
             self.ui_model_dirty = true;
             self.setStatusFmt("Updated {s}.{s}", .{ context.definition.name, spec.name });
+        }
+    }
+
+    fn addSelectedComponent(self: *Runtime, schema_index: i32) void {
+        const node = self.selectedNode() orelse {
+            self.setStatus("Select a node before adding a component");
+            return;
+        };
+        if (schema_index < 0 or @as(usize, @intCast(schema_index)) >= component_schema.components.len) return;
+        const spec = &component_schema.components[@intCast(schema_index)];
+        if (component_schema.providedByKind(node.kind, spec.name) or self.state.document.findNodeComponentConst(node.id, spec.name) != null) {
+            self.setStatusFmt("{s} is already on {s}", .{ spec.label, node.name });
+            return;
+        }
+        var component_value = component_schema.makeDefaultComponent(self.allocator, spec) catch |err| {
+            self.setStatusFmt("component creation failed: {s}", .{@errorName(err)});
+            return;
+        };
+        defer component_schema.freeGeneratedComponent(self.allocator, &component_value);
+        const changed = self.state.addNodeComponent(node.id, component_value) catch |err| {
+            self.setStatusFmt("Add component failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (changed) {
+            self.preview_dirty = true;
+            self.setStatusFmt("Added {s} to {s}", .{ spec.label, node.name });
+        }
+    }
+
+    fn removeSelectedComponent(self: *Runtime, schema_index: i32) void {
+        const node = self.selectedNode() orelse return;
+        if (schema_index < 0 or @as(usize, @intCast(schema_index)) >= component_schema.components.len) return;
+        const spec = &component_schema.components[@intCast(schema_index)];
+        if (component_schema.providedByKind(node.kind, spec.name)) {
+            self.setStatusFmt("{s} is provided by this node kind", .{spec.label});
+            return;
+        }
+        const changed = self.state.removeNodeComponent(node.id, spec.name) catch |err| {
+            self.setStatusFmt("Remove component failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (changed) {
+            self.preview_dirty = true;
+            self.setStatusFmt("Removed {s} from {s}", .{ spec.label, node.name });
+        }
+    }
+
+    fn setSelectedComponentField(self: *Runtime, schema_index: i32, field_index: i32, raw_text: []const u8) void {
+        const node = self.selectedNode() orelse return;
+        if (schema_index < 0 or @as(usize, @intCast(schema_index)) >= component_schema.components.len) return;
+        const spec = &component_schema.components[@intCast(schema_index)];
+        if (field_index < 0 or @as(usize, @intCast(field_index)) >= spec.fields.len) return;
+        const field = &spec.fields[@intCast(field_index)];
+        var parsed = component_schema.parseValue(self.allocator, field, raw_text) catch |err| {
+            self.setStatusFmt("Invalid {s}.{s}: {s}", .{ spec.label, field.label, @errorName(err) });
+            return;
+        };
+        defer parsed.deinit(self.allocator);
+        const changed = self.state.setNodeField(node.id, spec.name, field.name, parsed.value) catch |err| {
+            self.setStatusFmt("Set component field failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (changed) {
+            self.preview_dirty = true;
+            self.setStatusFmt("Updated {s}.{s}", .{ spec.label, field.label });
+        }
+    }
+
+    fn resetSelectedComponentField(self: *Runtime, schema_index: i32, field_index: i32) void {
+        const node = self.selectedNode() orelse return;
+        if (schema_index < 0 or @as(usize, @intCast(schema_index)) >= component_schema.components.len) return;
+        const spec = &component_schema.components[@intCast(schema_index)];
+        if (field_index < 0 or @as(usize, @intCast(field_index)) >= spec.fields.len) return;
+        const field = &spec.fields[@intCast(field_index)];
+        const changed = if (component_schema.providedByKind(node.kind, spec.name))
+            self.state.clearNodeField(node.id, spec.name, field.name) catch |err| {
+                self.setStatusFmt("Reset component field failed: {s}", .{@errorName(err)});
+                return;
+            }
+        else
+            self.state.setNodeField(node.id, spec.name, field.name, component_schema.defaultValue(field)) catch |err| {
+                self.setStatusFmt("Reset component field failed: {s}", .{@errorName(err)});
+                return;
+            };
+        if (changed) {
+            self.preview_dirty = true;
+            self.setStatusFmt("Reset {s}.{s}", .{ spec.label, field.label });
         }
     }
 
@@ -4811,6 +4912,73 @@ pub const Runtime = struct {
         loomis_ui_commit_model_params();
     }
 
+    fn syncAuthoringComponentsUi(self: *Runtime) void {
+        loomis_ui_clear_authoring_components();
+        const node = self.state.selectedNode() orelse {
+            loomis_ui_commit_authoring_components(0);
+            return;
+        };
+        for (&component_schema.components, 0..) |*spec, schema_index| {
+            const provided = component_schema.providedByKind(node.kind, spec.name);
+            const authored = self.state.document.findNodeComponentConst(node.id, spec.name);
+            if (!provided and authored == null) {
+                loomis_ui_add_available_component(
+                    @intCast(schema_index),
+                    spec.name.ptr,
+                    @intCast(spec.name.len),
+                    spec.label.ptr,
+                    @intCast(spec.label.len),
+                    spec.category.ptr,
+                    @intCast(spec.category.len),
+                );
+                continue;
+            }
+            const reason: []const u8 = if (provided) "Provided by this node kind and cannot be removed." else "";
+            loomis_ui_add_authoring_component(
+                @intCast(schema_index),
+                spec.name.ptr,
+                @intCast(spec.name.len),
+                spec.label.ptr,
+                @intCast(spec.label.len),
+                @intFromBool(!provided),
+                reason.ptr,
+                @intCast(reason.len),
+            );
+            for (spec.fields, 0..) |*field_spec, field_index| {
+                var authored_value: ?ecs.Value = null;
+                if (authored) |authored_comp| {
+                    for (authored_comp.fields) |field| {
+                        if (std.mem.eql(u8, field.name, field_spec.name)) {
+                            authored_value = field.value;
+                            break;
+                        }
+                    }
+                }
+                const value = authored_value orelse component_schema.defaultValue(field_spec);
+                const value_text = component_schema.formatValue(self.allocator, field_spec, value) catch |err| {
+                    self.setStatusFmt("component value display failed: {s}", .{@errorName(err)});
+                    continue;
+                };
+                defer self.allocator.free(value_text);
+                const is_default = component_schema.valueEql(value, component_schema.defaultValue(field_spec));
+                const can_reset = authored_value != null and (!provided or !is_default);
+                loomis_ui_add_authoring_field(
+                    @intCast(schema_index),
+                    @intCast(field_index),
+                    @intFromEnum(field_spec.kind),
+                    field_spec.label.ptr,
+                    @intCast(field_spec.label.len),
+                    value_text.ptr,
+                    @intCast(value_text.len),
+                    @intFromBool(authored_value != null),
+                    @intFromBool(can_reset),
+                    @intFromBool(provided),
+                );
+            }
+        }
+        loomis_ui_commit_authoring_components(1);
+    }
+
     fn syncUi(self: *Runtime) void {
         const project_name = self.project.manifest.name;
         const scene_path = if (self.project.activeEntry()) |entry| entry.path else "";
@@ -4869,6 +5037,7 @@ pub const Runtime = struct {
             const empty = "";
             loomis_ui_set_selection(empty.ptr, 0, 0, 0, 0, 0, 1, 1, 1, 1, empty.ptr, 0);
         }
+        self.syncAuthoringComponentsUi();
 
         if (self.state.document.reference) |reference| {
             loomis_ui_set_reference(

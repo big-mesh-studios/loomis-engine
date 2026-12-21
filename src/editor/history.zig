@@ -125,6 +125,47 @@ const OwnedValue = struct {
     }
 };
 
+/// Deep-owned copy of one reflected component for whole-component add/remove commands.
+const OwnedComponent = struct {
+    component: model.GeneratedComponent,
+
+    fn init(allocator: Allocator, source: model.GeneratedComponent) !OwnedComponent {
+        const name = try allocator.dupe(u8, source.name);
+        errdefer allocator.free(name);
+        const fields = try allocator.alloc(model.FieldValue, source.fields.len);
+        var initialized: usize = 0;
+        errdefer {
+            for (fields[0..initialized]) |field| {
+                allocator.free(field.name);
+                freeValue(allocator, field.value);
+            }
+            allocator.free(fields);
+        }
+        for (source.fields, 0..) |field, index| {
+            const field_name = try allocator.dupe(u8, field.name);
+            errdefer allocator.free(field_name);
+            const value = try dupeValue(allocator, field.value);
+            fields[index] = .{ .name = field_name, .value = value };
+            initialized = index + 1;
+        }
+        return .{ .component = .{ .name = name, .fields = fields } };
+    }
+
+    fn deinit(self: *OwnedComponent, allocator: Allocator) void {
+        allocator.free(self.component.name);
+        for (self.component.fields) |field| {
+            allocator.free(field.name);
+            freeValue(allocator, field.value);
+        }
+        if (self.component.fields.len != 0) allocator.free(self.component.fields);
+        self.* = undefined;
+    }
+
+    fn view(self: *const OwnedComponent) model.GeneratedComponent {
+        return self.component;
+    }
+};
+
 /// Deep-owned copy of a scene node. Node slices use the history allocator, not the document
 /// arena, so removed nodes survive until their history entry is discarded.
 const OwnedNode = struct {
@@ -232,6 +273,12 @@ const Edit = union(enum) {
         before: ?OwnedValue,
         after: ?OwnedValue,
     },
+    set_component: struct {
+        id: Id,
+        component_name: []u8,
+        before: ?OwnedComponent,
+        after: ?OwnedComponent,
+    },
     set_reference: struct { before: ?OwnedReference, after: ?OwnedReference },
     set_model: struct { before: []u8, after: []u8 },
     add_node: struct { index: usize, node: OwnedNode },
@@ -252,6 +299,11 @@ const Edit = union(enum) {
             .set_field => |*edit| {
                 allocator.free(edit.component_name);
                 allocator.free(edit.field_name);
+                if (edit.before) |*value| value.deinit(allocator);
+                if (edit.after) |*value| value.deinit(allocator);
+            },
+            .set_component => |*edit| {
+                allocator.free(edit.component_name);
                 if (edit.before) |*value| value.deinit(allocator);
                 if (edit.after) |*value| value.deinit(allocator);
             },
@@ -513,6 +565,67 @@ pub const SceneHistory = struct {
         return true;
     }
 
+    pub fn addNodeComponent(
+        self: *SceneHistory,
+        document: *SceneDocument,
+        id: Id,
+        source: model.GeneratedComponent,
+    ) HistoryError!bool {
+        const node = document.findNode(id) orelse return error.NodeNotFound;
+        for (node.components) |comp| {
+            if (std.mem.eql(u8, comp.name, source.name)) return false;
+        }
+        const name_copy = try self.allocator.dupe(u8, source.name);
+        errdefer self.allocator.free(name_copy);
+        var after = try OwnedComponent.init(self.allocator, source);
+        errdefer after.deinit(self.allocator);
+
+        try document.setNodeComponent(id, source);
+        self.append("Add component", .{ .set_component = .{
+            .id = id,
+            .component_name = name_copy,
+            .before = null,
+            .after = after,
+        } }) catch |err| {
+            _ = document.removeNodeComponent(id, source.name) catch {};
+            return err;
+        };
+        return true;
+    }
+
+    pub fn removeNodeComponent(
+        self: *SceneHistory,
+        document: *SceneDocument,
+        id: Id,
+        component_name: []const u8,
+    ) HistoryError!bool {
+        const node = document.findNode(id) orelse return error.NodeNotFound;
+        var existing: ?*const model.GeneratedComponent = null;
+        for (node.components) |*comp| {
+            if (std.mem.eql(u8, comp.name, component_name)) {
+                existing = comp;
+                break;
+            }
+        }
+        const source = existing orelse return false;
+        const name_copy = try self.allocator.dupe(u8, component_name);
+        errdefer self.allocator.free(name_copy);
+        var before = try OwnedComponent.init(self.allocator, source.*);
+        errdefer before.deinit(self.allocator);
+
+        _ = try document.removeNodeComponent(id, component_name);
+        self.append("Remove component", .{ .set_component = .{
+            .id = id,
+            .component_name = name_copy,
+            .before = before,
+            .after = null,
+        } }) catch |err| {
+            document.setNodeComponent(id, before.view()) catch {};
+            return err;
+        };
+        return true;
+    }
+
     pub fn setReference(self: *SceneHistory, document: *SceneDocument, reference: ?ReferenceImage) HistoryError!bool {
         if (referenceEql(document.reference, reference)) return false;
         var before: ?OwnedReference = if (document.reference) |image| try OwnedReference.init(self.allocator, image) else null;
@@ -634,6 +747,13 @@ pub const SceneHistory = struct {
                     _ = try document.clearNodeField(entry.id, entry.component_name, entry.field_name);
                 }
             },
+            .set_component => |entry| {
+                if (entry.before) |value| {
+                    try document.setNodeComponent(entry.id, value.view());
+                } else {
+                    _ = try document.removeNodeComponent(entry.id, entry.component_name);
+                }
+            },
             .set_reference => |entry| try document.setReference(if (entry.before) |value| value.view() else null),
             .set_model => |entry| try self.restoreModel(document, entry.before),
             .add_node => |entry| {
@@ -670,6 +790,13 @@ pub const SceneHistory = struct {
                     _ = try document.clearNodeField(entry.id, entry.component_name, entry.field_name);
                 }
             },
+            .set_component => |entry| {
+                if (entry.after) |value| {
+                    try document.setNodeComponent(entry.id, value.view());
+                } else {
+                    _ = try document.removeNodeComponent(entry.id, entry.component_name);
+                }
+            },
             .set_reference => |entry| try document.setReference(if (entry.after) |value| value.view() else null),
             .set_model => |entry| try self.restoreModel(document, entry.after),
             .add_node => |entry| try document.insertNode(entry.index, entry.node.node),
@@ -692,6 +819,39 @@ fn findField(document: *const SceneDocument, node: *const SceneNode, component_n
 }
 
 const testing = std.testing;
+
+test "scene history adds and removes whole reflected components" {
+    var document = SceneDocument.init(testing.allocator);
+    defer document.deinit();
+    var history = SceneHistory.init(testing.allocator);
+    defer history.deinit();
+    const node_id = Id.derive(.{ .bytes = @splat(0x11) }, "node");
+    try document.addNode(.{ .id = node_id, .name = "node" });
+
+    const vector = [_]f32{ 0.1, 0.2, 0.3, 0.4, 0.5, 0.6 };
+    const fields = [_]model.FieldValue{
+        .{ .name = "shear", .value = .{ .bytes = std.mem.sliceAsBytes(&vector) } },
+    };
+    const component_value = model.GeneratedComponent{ .name = "render.Shear3D", .fields = &fields };
+    try testing.expect(try history.addNodeComponent(&document, node_id, component_value));
+    try testing.expect(!try history.addNodeComponent(&document, node_id, component_value));
+    try testing.expect(document.findNodeComponentConst(node_id, "render.Shear3D") != null);
+
+    try history.undo(&document);
+    try testing.expect(document.findNodeComponentConst(node_id, "render.Shear3D") == null);
+    try history.redo(&document);
+    const restored = document.findNodeComponentConst(node_id, "render.Shear3D") orelse return error.TestExpectedEqual;
+    try testing.expectEqual(@as(usize, 1), restored.fields.len);
+    try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&vector), restored.fields[0].value.bytes);
+
+    try testing.expect(try history.removeNodeComponent(&document, node_id, "render.Shear3D"));
+    try testing.expect(!try history.removeNodeComponent(&document, node_id, "render.Shear3D"));
+    try history.undo(&document);
+    const after_undo = document.findNodeComponentConst(node_id, "render.Shear3D") orelse return error.TestExpectedEqual;
+    try testing.expectEqual(@as(usize, 1), after_undo.fields.len);
+    try history.redo(&document);
+    try testing.expect(document.findNodeComponentConst(node_id, "render.Shear3D") == null);
+}
 
 test "scene history undoes/redoes names, transforms, fields, reference, and node add/remove" {
     var document = SceneDocument.init(testing.allocator);

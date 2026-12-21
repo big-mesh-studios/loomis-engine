@@ -1,0 +1,474 @@
+//! Editor authoring metadata for runtime ECS components.
+//!
+//! Runtime component reflection describes storage (field names, scalar kinds, offsets). The
+//! editor additionally needs labels, categories, defaults, and editing ranges. The catalogue
+//! here is the single source for the generic Add Component picker and generated inspector.
+//! Field names must match the registered ECS component exactly; tests check the catalogue
+//! against runtime reflection so a renamed or retyped field fails before it reaches the UI.
+
+const std = @import("std");
+const component = @import("../ecs/component.zig");
+const model = @import("../model.zig");
+const scene_document = @import("../scene_document.zig");
+const render = @import("../render/components.zig");
+
+const Allocator = std.mem.Allocator;
+const NodeKind = scene_document.NodeKind;
+
+pub const FieldKind = enum {
+    number,
+    signed_integer,
+    unsigned_integer,
+    boolean,
+    vector,
+    color,
+};
+
+pub const FieldSpec = struct {
+    name: []const u8,
+    label: []const u8,
+    kind: FieldKind,
+    /// Scalar defaults. Vector/color defaults live in `default_vector`.
+    default_number: f64 = 0,
+    default_integer: i64 = 0,
+    default_unsigned: u64 = 0,
+    default_boolean: bool = false,
+    default_vector: []const f32 = &.{},
+    min: ?f64 = null,
+    max: ?f64 = null,
+    step: ?f64 = null,
+};
+
+pub const ComponentSpec = struct {
+    name: []const u8,
+    label: []const u8,
+    category: []const u8,
+    fields: []const FieldSpec,
+};
+
+pub const components = [_]ComponentSpec{
+    .{
+        .name = "render.Shear3D",
+        .label = "Shear 3D",
+        .category = "Rendering",
+        .fields = &.{
+            .{ .name = "shear", .label = "Shear xy, xz, yx, yz, zx, zy", .kind = .vector, .default_vector = &.{ 0, 0, 0, 0, 0, 0 }, .min = -4, .max = 4, .step = 0.05 },
+        },
+    },
+    .{
+        .name = "render.MeshInstance3D",
+        .label = "Mesh Instance 3D",
+        .category = "Rendering",
+        .fields = &.{
+            .{ .name = "mesh", .label = "Mesh handle", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .step = 1 },
+            .{ .name = "tint", .label = "Tint RGBA", .kind = .color, .default_vector = &.{ 0.8, 0.8, 0.85, 1.0 }, .min = 0, .max = 1, .step = 0.01 },
+            .{ .name = "layer_mask", .label = "Layer mask", .kind = .unsigned_integer, .default_unsigned = 2, .min = 0, .step = 1 },
+        },
+    },
+    .{
+        .name = "render.Sprite",
+        .label = "Sprite",
+        .category = "Rendering",
+        .fields = &.{
+            .{ .name = "size", .label = "Size", .kind = .vector, .default_vector = &.{ 1, 1 }, .min = 0, .step = 0.1 },
+            .{ .name = "uv", .label = "UV u0, v0, u1, v1", .kind = .vector, .default_vector = &.{ 0, 0, 1, 1 }, .step = 0.01 },
+            .{ .name = "color", .label = "Color RGBA", .kind = .color, .default_vector = &.{ 1, 1, 1, 1 }, .min = 0, .max = 1, .step = 0.01 },
+            .{ .name = "layer_mask", .label = "Layer mask", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .step = 1 },
+        },
+    },
+    .{
+        .name = "render.Camera3D",
+        .label = "Camera 3D",
+        .category = "Cameras",
+        .fields = &.{
+            .{ .name = "eye", .label = "Eye", .kind = .vector, .default_vector = &.{ 5, 4, 6 }, .step = 0.1 },
+            .{ .name = "target", .label = "Target", .kind = .vector, .default_vector = &.{ 0, 0.5, 0 }, .step = 0.1 },
+            .{ .name = "up", .label = "Up", .kind = .vector, .default_vector = &.{ 0, 1, 0 }, .step = 0.1 },
+            .{ .name = "fov_degrees", .label = "Field of view", .kind = .number, .default_number = 50, .min = 1, .max = 179, .step = 1 },
+            .{ .name = "near", .label = "Near plane", .kind = .number, .default_number = 0.1, .min = 0.001, .step = 0.01 },
+            .{ .name = "far", .label = "Far plane", .kind = .number, .default_number = 200, .min = 0.01, .step = 1 },
+            .{ .name = "layer_mask", .label = "Layer mask", .kind = .unsigned_integer, .default_unsigned = 2, .min = 0, .step = 1 },
+            .{ .name = "background", .label = "Background RGBA", .kind = .color, .default_vector = &.{ 0.06, 0.09, 0.14, 1 }, .min = 0, .max = 1, .step = 0.01 },
+        },
+    },
+    .{
+        .name = "render.Camera2D",
+        .label = "Camera 2D",
+        .category = "Cameras",
+        .fields = &.{
+            .{ .name = "center", .label = "Center", .kind = .vector, .default_vector = &.{ 0, 0 }, .step = 0.1 },
+            .{ .name = "half_height", .label = "Half height", .kind = .number, .default_number = 6, .min = 0.01, .step = 0.1 },
+            .{ .name = "layer_mask", .label = "Layer mask", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .step = 1 },
+            .{ .name = "background", .label = "Background RGBA", .kind = .color, .default_vector = &.{ 20.0 / 255.0, 28.0 / 255.0, 44.0 / 255.0, 1 }, .min = 0, .max = 1, .step = 0.01 },
+        },
+    },
+    .{
+        .name = "render.Terrain3D",
+        .label = "Terrain 3D",
+        .category = "World",
+        .fields = &.{
+            .{ .name = "seed", .label = "Seed", .kind = .unsigned_integer, .default_unsigned = 1337 },
+            .{ .name = "amplitude", .label = "Amplitude", .kind = .number, .default_number = 7, .step = 0.1 },
+            .{ .name = "frequency", .label = "Frequency", .kind = .number, .default_number = 0.032, .step = 0.001 },
+            .{ .name = "base_height", .label = "Base height", .kind = .number, .default_number = 0, .step = 0.1 },
+            .{ .name = "chunk_size", .label = "Chunk size", .kind = .number, .default_number = 32, .min = 1, .step = 1 },
+            .{ .name = "view_radius", .label = "View radius", .kind = .unsigned_integer, .default_unsigned = 4, .min = 0 },
+            .{ .name = "lod_full", .label = "Full-detail LOD radius", .kind = .unsigned_integer, .default_unsigned = 2, .min = 0 },
+            .{ .name = "lod_coarse", .label = "Coarse LOD radius", .kind = .unsigned_integer, .default_unsigned = 3, .min = 0 },
+            .{ .name = "segments", .label = "Chunk segments", .kind = .unsigned_integer, .default_unsigned = 16, .min = 1 },
+            .{ .name = "upload_budget", .label = "Uploads per frame", .kind = .unsigned_integer, .default_unsigned = 2, .min = 1 },
+            .{ .name = "edit_x", .label = "Edit X", .kind = .signed_integer, .default_integer = 0 },
+            .{ .name = "edit_z", .label = "Edit Z", .kind = .signed_integer, .default_integer = 0 },
+            .{ .name = "edit_delta", .label = "Edit delta", .kind = .number, .default_number = 0, .step = 0.1 },
+        },
+    },
+    .{
+        .name = "render.Sdf3D",
+        .label = "SDF 3D",
+        .category = "World",
+        .fields = &.{
+            .{ .name = "base_shape", .label = "Base shape (0 sphere, 1 box, 2 cylinder, 3 capsule, 4 torus)", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 4 },
+            .{ .name = "base_size", .label = "Base size", .kind = .number, .default_number = 2, .min = 0.01, .step = 0.1 },
+            .{ .name = "base_secondary", .label = "Base secondary", .kind = .number, .default_number = 1, .min = 0, .step = 0.1 },
+            .{ .name = "base_x", .label = "Base X", .kind = .number, .default_number = 0, .step = 0.1 },
+            .{ .name = "base_y", .label = "Base Y", .kind = .number, .default_number = 2, .step = 0.1 },
+            .{ .name = "base_z", .label = "Base Z", .kind = .number, .default_number = 0, .step = 0.1 },
+            .{ .name = "operand_shape", .label = "Operand shape (0 sphere, 1 box, 2 cylinder, 3 capsule, 4 torus)", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 4 },
+            .{ .name = "operand_op", .label = "Operand operation (0 union, 1 subtract, 2 intersect)", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 2 },
+            .{ .name = "operand_size", .label = "Operand size", .kind = .number, .default_number = 1.25, .min = 0.01, .step = 0.1 },
+            .{ .name = "operand_secondary", .label = "Operand secondary", .kind = .number, .default_number = 0.35, .min = 0, .step = 0.05 },
+            .{ .name = "operand_x", .label = "Operand X", .kind = .number, .default_number = 0.8, .step = 0.1 },
+            .{ .name = "operand_y", .label = "Operand Y", .kind = .number, .default_number = 2.6, .step = 0.1 },
+            .{ .name = "operand_z", .label = "Operand Z", .kind = .number, .default_number = 0.8, .step = 0.1 },
+            .{ .name = "cell_size", .label = "Cell size", .kind = .number, .default_number = 0.5, .min = 0.01, .step = 0.05 },
+            .{ .name = "chunk_cells", .label = "Chunk cells", .kind = .unsigned_integer, .default_unsigned = 16, .min = 1 },
+            .{ .name = "view_radius", .label = "View radius", .kind = .unsigned_integer, .default_unsigned = 3, .min = 0 },
+            .{ .name = "lod_full", .label = "Full-detail LOD radius", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0 },
+            .{ .name = "lod_coarse", .label = "Coarse LOD radius", .kind = .unsigned_integer, .default_unsigned = 2, .min = 0 },
+            .{ .name = "sharp_edges", .label = "Sharp edges", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1 },
+            .{ .name = "upload_budget", .label = "Uploads per frame", .kind = .unsigned_integer, .default_unsigned = 2, .min = 1 },
+            .{ .name = "edit_active", .label = "Edit active", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 1 },
+            .{ .name = "edit_op", .label = "Edit operation (0 add, 1 subtract)", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 1 },
+            .{ .name = "edit_shape", .label = "Edit shape", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 4 },
+            .{ .name = "edit_size", .label = "Edit size", .kind = .number, .default_number = 0.8, .min = 0.01, .step = 0.05 },
+            .{ .name = "edit_secondary", .label = "Edit secondary", .kind = .number, .default_number = 0.35, .min = 0, .step = 0.05 },
+            .{ .name = "edit_x", .label = "Edit X", .kind = .number, .default_number = -1.2, .step = 0.1 },
+            .{ .name = "edit_y", .label = "Edit Y", .kind = .number, .default_number = 2, .step = 0.1 },
+            .{ .name = "edit_z", .label = "Edit Z", .kind = .number, .default_number = -1.2, .step = 0.1 },
+        },
+    },
+    .{
+        .name = "render.Voxel3D",
+        .label = "Voxel 3D",
+        .category = "World",
+        .fields = &.{
+            .{ .name = "shape", .label = "Shape (0 sphere, 1 box)", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1 },
+            .{ .name = "size", .label = "Size", .kind = .number, .default_number = 2, .min = 0.01, .step = 0.1 },
+            .{ .name = "center_x", .label = "Center X", .kind = .number, .default_number = 0, .step = 0.1 },
+            .{ .name = "center_y", .label = "Center Y", .kind = .number, .default_number = 2, .step = 0.1 },
+            .{ .name = "center_z", .label = "Center Z", .kind = .number, .default_number = 0, .step = 0.1 },
+            .{ .name = "voxel_size", .label = "Voxel size", .kind = .number, .default_number = 0.5, .min = 0.01, .step = 0.05 },
+            .{ .name = "chunk_voxels", .label = "Chunk voxels", .kind = .unsigned_integer, .default_unsigned = 8, .min = 1 },
+            .{ .name = "view_radius", .label = "View radius", .kind = .unsigned_integer, .default_unsigned = 4, .min = 0 },
+            .{ .name = "lod_full", .label = "Full-detail LOD radius", .kind = .unsigned_integer, .default_unsigned = 2, .min = 0 },
+            .{ .name = "lod_coarse", .label = "Coarse LOD radius", .kind = .unsigned_integer, .default_unsigned = 4, .min = 0 },
+            .{ .name = "greedy", .label = "Greedy meshing", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1 },
+            .{ .name = "upload_budget", .label = "Uploads per frame", .kind = .unsigned_integer, .default_unsigned = 2, .min = 1 },
+            .{ .name = "edit_active", .label = "Edit active", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 1 },
+            .{ .name = "edit_x", .label = "Edit X", .kind = .signed_integer, .default_integer = 0 },
+            .{ .name = "edit_y", .label = "Edit Y", .kind = .signed_integer, .default_integer = 0 },
+            .{ .name = "edit_z", .label = "Edit Z", .kind = .signed_integer, .default_integer = 0 },
+            .{ .name = "edit_solid", .label = "Edit solid", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1 },
+            .{ .name = "edit_material", .label = "Edit material", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0 },
+        },
+    },
+};
+
+pub fn componentIndex(name: []const u8) ?usize {
+    for (components, 0..) |spec, index| {
+        if (std.mem.eql(u8, spec.name, name)) return index;
+    }
+    return null;
+}
+
+/// Components a node kind creates on its own at runtime. They are present even when the
+/// authored document has no explicit field overrides for them, and cannot be removed.
+pub fn providedByKind(kind: NodeKind, component_name: []const u8) bool {
+    return switch (kind) {
+        .mesh, .prop => std.mem.eql(u8, component_name, "render.MeshInstance3D"),
+        .sprite => std.mem.eql(u8, component_name, "render.Sprite"),
+        .camera3d => std.mem.eql(u8, component_name, "render.Camera3D"),
+        .camera2d => std.mem.eql(u8, component_name, "render.Camera2D"),
+        .terrain => std.mem.eql(u8, component_name, "render.Terrain3D"),
+        .sdf => std.mem.eql(u8, component_name, "render.Sdf3D"),
+        .voxel => std.mem.eql(u8, component_name, "render.Voxel3D"),
+        else => false,
+    };
+}
+
+pub fn defaultValue(field: *const FieldSpec) component.Value {
+    return switch (field.kind) {
+        .number => .{ .f32 = @floatCast(field.default_number) },
+        .signed_integer => .{ .i64 = field.default_integer },
+        .unsigned_integer => .{ .u64 = field.default_unsigned },
+        .boolean => .{ .boolean = field.default_boolean },
+        .vector, .color => .{ .bytes = std.mem.sliceAsBytes(field.default_vector) },
+    };
+}
+
+pub fn valueEql(a: component.Value, b: component.Value) bool {
+    if (a.kind() != b.kind()) return false;
+    return switch (a) {
+        .f32 => |value| b.f32 == value,
+        .f64 => |value| b.f64 == value,
+        .i64 => |value| b.i64 == value,
+        .u64 => |value| b.u64 == value,
+        .boolean => |value| b.boolean == value,
+        .bytes => |value| std.mem.eql(u8, value, b.bytes),
+    };
+}
+
+pub fn validateValue(field: *const FieldSpec, value: component.Value) bool {
+    switch (field.kind) {
+        .number => {
+            if (value != .f32 or !std.math.isFinite(value.f32)) return false;
+            return inRange(field, value.f32);
+        },
+        .signed_integer => {
+            if (value != .i64) return false;
+            if (field.min) |min| if (@as(f64, @floatFromInt(value.i64)) < min) return false;
+            if (field.max) |max| if (@as(f64, @floatFromInt(value.i64)) > max) return false;
+            return true;
+        },
+        .unsigned_integer => {
+            if (value != .u64) return false;
+            if (field.min) |min| if (@as(f64, @floatFromInt(value.u64)) < min) return false;
+            if (field.max) |max| if (@as(f64, @floatFromInt(value.u64)) > max) return false;
+            return true;
+        },
+        .boolean => return value == .boolean,
+        .vector, .color => {
+            if (value != .bytes) return false;
+            if (value.bytes.len != field.default_vector.len * @sizeOf(f32)) return false;
+            for (field.default_vector, 0..) |_, index| {
+                const scalar = std.mem.bytesToValue(f32, value.bytes[index * @sizeOf(f32) ..][0..@sizeOf(f32)]);
+                if (!std.math.isFinite(scalar) or !inRange(field, scalar)) return false;
+            }
+            return true;
+        },
+    }
+}
+
+fn inRange(field: *const FieldSpec, value: f32) bool {
+    if (field.min) |min| if (@as(f64, value) < min) return false;
+    if (field.max) |max| if (@as(f64, value) > max) return false;
+    return true;
+}
+
+pub fn formatValue(allocator: Allocator, field: *const FieldSpec, value: component.Value) ![]u8 {
+    switch (field.kind) {
+        .number => {
+            if (value != .f32) return error.FieldTypeMismatch;
+            return std.fmt.allocPrint(allocator, "{d}", .{value.f32});
+        },
+        .signed_integer => {
+            if (value != .i64) return error.FieldTypeMismatch;
+            return std.fmt.allocPrint(allocator, "{d}", .{value.i64});
+        },
+        .unsigned_integer => {
+            if (value != .u64) return error.FieldTypeMismatch;
+            return std.fmt.allocPrint(allocator, "{d}", .{value.u64});
+        },
+        .boolean => {
+            if (value != .boolean) return error.FieldTypeMismatch;
+            return allocator.dupe(u8, if (value.boolean) "true" else "false");
+        },
+        .vector, .color => {
+            if (value != .bytes or value.bytes.len != field.default_vector.len * @sizeOf(f32)) return error.FieldTypeMismatch;
+            var output: std.ArrayList(u8) = .empty;
+            errdefer output.deinit(allocator);
+            for (field.default_vector, 0..) |_, index| {
+                if (index != 0) try output.appendSlice(allocator, ", ");
+                const scalar = std.mem.bytesToValue(f32, value.bytes[index * @sizeOf(f32) ..][0..@sizeOf(f32)]);
+                try output.print(allocator, "{d}", .{scalar});
+            }
+            return output.toOwnedSlice(allocator);
+        },
+    }
+}
+
+pub const ParsedValue = struct {
+    value: component.Value,
+    owned_bytes: ?[]u8 = null,
+
+    pub fn deinit(self: *ParsedValue, allocator: Allocator) void {
+        if (self.owned_bytes) |bytes| allocator.free(bytes);
+        self.* = undefined;
+    }
+};
+
+/// Parse inspector text into a typed reflected value. Vectors/colors are comma- or
+/// whitespace-separated and produce a native-endian f32 byte buffer owned by the result.
+pub fn parseValue(allocator: Allocator, field: *const FieldSpec, text: []const u8) !ParsedValue {
+    const trimmed = std.mem.trim(u8, text, " \t\r\n");
+    switch (field.kind) {
+        .number => {
+            const parsed = std.fmt.parseFloat(f64, trimmed) catch return error.InvalidNumber;
+            if (!std.math.isFinite(parsed)) return error.InvalidNumber;
+            const narrowed: f32 = @floatCast(parsed);
+            const value: component.Value = .{ .f32 = narrowed };
+            if (!validateValue(field, value)) return error.OutOfRange;
+            return .{ .value = value };
+        },
+        .signed_integer => {
+            const parsed = std.fmt.parseInt(i64, trimmed, 10) catch return error.InvalidNumber;
+            const value: component.Value = .{ .i64 = parsed };
+            if (!validateValue(field, value)) return error.OutOfRange;
+            return .{ .value = value };
+        },
+        .unsigned_integer => {
+            const parsed = std.fmt.parseInt(u64, trimmed, 10) catch return error.InvalidNumber;
+            const value: component.Value = .{ .u64 = parsed };
+            if (!validateValue(field, value)) return error.OutOfRange;
+            return .{ .value = value };
+        },
+        .boolean => {
+            if (std.ascii.eqlIgnoreCase(trimmed, "true") or std.mem.eql(u8, trimmed, "1") or std.ascii.eqlIgnoreCase(trimmed, "yes")) {
+                return .{ .value = .{ .boolean = true } };
+            }
+            if (std.ascii.eqlIgnoreCase(trimmed, "false") or std.mem.eql(u8, trimmed, "0") or std.ascii.eqlIgnoreCase(trimmed, "no")) {
+                return .{ .value = .{ .boolean = false } };
+            }
+            return error.InvalidBoolean;
+        },
+        .vector, .color => {
+            var tokens = std.mem.tokenizeAny(u8, trimmed, ", \t\r\n");
+            const expected = field.default_vector.len;
+            const bytes = try allocator.alloc(u8, expected * @sizeOf(f32));
+            errdefer allocator.free(bytes);
+            var count: usize = 0;
+            while (tokens.next()) |token| {
+                if (count >= expected) return error.InvalidVectorLength;
+                const parsed = std.fmt.parseFloat(f32, token) catch return error.InvalidNumber;
+                if (!std.math.isFinite(parsed)) return error.InvalidNumber;
+                std.mem.writeInt(u32, bytes[count * @sizeOf(f32) ..][0..4], @bitCast(parsed), .little);
+                count += 1;
+            }
+            if (count != expected) return error.InvalidVectorLength;
+            // The runtime stores f32 arrays as native-endian memory; supported targets are
+            // little-endian, so the explicit little-endian encoding above is byte-identical.
+            const value: component.Value = .{ .bytes = bytes };
+            if (!validateValue(field, value)) return error.OutOfRange;
+            return .{ .value = value, .owned_bytes = bytes };
+        },
+    }
+}
+
+/// Build the initial authored component with every catalogue field set to its default.
+/// Keeping explicit defaults makes an optional component's presence independent of a
+/// zero-initialised runtime component buffer.
+pub fn makeDefaultComponent(allocator: Allocator, spec: *const ComponentSpec) !model.GeneratedComponent {
+    const fields = try allocator.alloc(model.FieldValue, spec.fields.len);
+    var initialized: usize = 0;
+    errdefer {
+        for (fields[0..initialized]) |field| {
+            allocator.free(field.name);
+            if (field.value == .bytes) allocator.free(field.value.bytes);
+        }
+        allocator.free(fields);
+    }
+    for (spec.fields, 0..) |*field_spec, index| {
+        const value = defaultValue(field_spec);
+        const owned_value: component.Value = if (value == .bytes)
+            .{ .bytes = try allocator.dupe(u8, value.bytes) }
+        else
+            value;
+        errdefer if (owned_value == .bytes) allocator.free(owned_value.bytes);
+        const field_name = try allocator.dupe(u8, field_spec.name);
+        fields[index] = .{
+            .name = field_name,
+            .value = owned_value,
+        };
+        initialized = index + 1;
+    }
+    return .{
+        .name = try allocator.dupe(u8, spec.name),
+        .fields = fields,
+    };
+}
+
+pub fn freeGeneratedComponent(allocator: Allocator, component_value: *model.GeneratedComponent) void {
+    allocator.free(component_value.name);
+    for (component_value.fields) |field| {
+        allocator.free(field.name);
+        if (field.value == .bytes) allocator.free(field.value.bytes);
+    }
+    if (component_value.fields.len != 0) allocator.free(component_value.fields);
+    component_value.* = undefined;
+}
+
+const testing = std.testing;
+
+test "component catalogue matches runtime reflection field names and storage" {
+    const checks = [_]struct { spec: []const u8, T: type }{
+        .{ .spec = "render.Shear3D", .T = render.Shear3D },
+        .{ .spec = "render.MeshInstance3D", .T = render.MeshInstance3D },
+        .{ .spec = "render.Sprite", .T = render.Sprite },
+        .{ .spec = "render.Camera3D", .T = render.Camera3D },
+        .{ .spec = "render.Camera2D", .T = render.Camera2D },
+        .{ .spec = "render.Terrain3D", .T = render.Terrain3D },
+        .{ .spec = "render.Sdf3D", .T = render.Sdf3D },
+        .{ .spec = "render.Voxel3D", .T = render.Voxel3D },
+    };
+    inline for (checks) |check| {
+        const index = componentIndex(check.spec) orelse return error.UnknownComponent;
+        const spec = &components[index];
+        const metas = comptime component.fieldMetas(check.T);
+        for (spec.fields) |field| {
+            const meta = component.findField(metas, field.name) orelse {
+                std.debug.print("{s}.{s} is missing from runtime reflection\n", .{ spec.name, field.name });
+                return error.UnknownField;
+            };
+            const expected: component.FieldKind = switch (field.kind) {
+                .number => .f32,
+                .signed_integer => .i64,
+                .unsigned_integer => .u64,
+                .boolean => .boolean,
+                .vector, .color => .bytes,
+            };
+            try testing.expectEqual(expected, meta.kind);
+            if (field.kind == .vector or field.kind == .color) {
+                try testing.expectEqual(field.default_vector.len * @sizeOf(f32), meta.size);
+            }
+        }
+    }
+}
+
+test "component schema formats, parses, validates, and round-trips defaults" {
+    const shear = &components[componentIndex("render.Shear3D").?].fields[0];
+    var parsed = try parseValue(testing.allocator, shear, "0.1, -0.2 0.3,0.4,0.5,0.6");
+    defer parsed.deinit(testing.allocator);
+    try testing.expect(validateValue(shear, parsed.value));
+    const text = try formatValue(testing.allocator, shear, parsed.value);
+    defer testing.allocator.free(text);
+    var reparsed = try parseValue(testing.allocator, shear, text);
+    defer reparsed.deinit(testing.allocator);
+    try testing.expect(valueEql(parsed.value, reparsed.value));
+    try testing.expectError(error.InvalidVectorLength, parseValue(testing.allocator, shear, "1, 2, 3"));
+    try testing.expectError(error.OutOfRange, parseValue(testing.allocator, shear, "9, 0, 0, 0, 0, 0"));
+
+    const mesh_spec = &components[componentIndex("render.MeshInstance3D").?];
+    const built = try makeDefaultComponent(testing.allocator, mesh_spec);
+    defer {
+        var copy = built;
+        freeGeneratedComponent(testing.allocator, &copy);
+    }
+    for (mesh_spec.fields, 0..) |*field, index| {
+        try testing.expect(valueEql(defaultValue(field), built.fields[index].value));
+        const formatted = try formatValue(testing.allocator, field, built.fields[index].value);
+        defer testing.allocator.free(formatted);
+        var round_trip = try parseValue(testing.allocator, field, formatted);
+        defer round_trip.deinit(testing.allocator);
+        try testing.expect(valueEql(built.fields[index].value, round_trip.value));
+    }
+}

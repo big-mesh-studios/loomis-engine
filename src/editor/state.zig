@@ -255,6 +255,18 @@ pub const EditorState = struct {
         return changed;
     }
 
+    pub fn addNodeComponent(self: *EditorState, id: Id, component_value: model.GeneratedComponent) HistoryError!bool {
+        const changed = try self.history.addNodeComponent(&self.document, id, component_value);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn removeNodeComponent(self: *EditorState, id: Id, component_name: []const u8) HistoryError!bool {
+        const changed = try self.history.removeNodeComponent(&self.document, id, component_name);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
     pub fn setReference(self: *EditorState, reference: ?ReferenceImage) HistoryError!bool {
         const changed = try self.history.setReference(&self.document, reference);
         if (changed) self.dirty = true;

@@ -26,6 +26,7 @@ extern "C" void loomis_android_ime_hide(void);
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -673,6 +674,56 @@ scrollbarvertical sliderbar:hover { background-color: #587293; }
   font-size: 12dp;
   line-height: 17dp;
 }
+.component-card {
+  display: block;
+  margin-bottom: 10dp;
+  padding: 8dp;
+  border: 1dp #263143;
+  border-radius: 4dp;
+  background-color: #0c1320;
+}
+.component-head {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6dp;
+  margin-bottom: 8dp;
+}
+.component-title {
+  display: block;
+  flex: 1;
+  color: #e6ebf2;
+  font-size: 13dp;
+  font-weight: bold;
+  white-space: normal;
+}
+.component-name {
+  display: block;
+  color: #667892;
+  font-size: 10dp;
+  white-space: normal;
+}
+.component-note {
+  margin: -4dp 0 8dp 0;
+}
+.component-field-reset {
+  flex: none;
+  min-width: 28dp;
+  padding: 4dp 7dp;
+  font-size: 11dp;
+}
+.component-picker {
+  display: block;
+  margin-top: 8dp;
+  padding-top: 8dp;
+  border-top: 1dp #263143;
+}
+.component-choice {
+  display: block;
+  width: 100%;
+  margin-top: 5dp;
+  text-align: left;
+}
 .log-line {
   display: block;
   width: 100%;
@@ -963,6 +1014,10 @@ body.mobile .bar { margin-bottom: 16dp; }
               <input id="inp-visible" type="checkbox" checked="checked"/>
               <span>Visible</span>
             </label>
+          </div>
+          <div id="pane-components" class="bar">
+            <span class="bar-label">COMPONENTS</span>
+            <div id="authoring-components"></div>
           </div>
           <div id="pane-model" class="bar hidden">
             <span class="bar-label">MODEL INSTANCE</span>
@@ -1372,6 +1427,10 @@ enum CommandKind {
     NEW_SCENE_2D = 67,
     NEW_SCRIPT = 68,
     SET_AUTO_TILE_SET = 69,
+    ADD_COMPONENT = 70,
+    REMOVE_COMPONENT = 71,
+    SET_COMPONENT_FIELD = 72,
+    RESET_COMPONENT_FIELD = 73,
 };
 
 struct NodeRow {
@@ -1404,6 +1463,33 @@ struct ModelParamRow {
     std::string input_id;
     int kind = 0;
     std::string value;
+};
+
+struct AuthoringFieldRow {
+    int component_index = 0;
+    int field_index = 0;
+    int kind = 0;
+    std::string label;
+    std::string value;
+    bool overridden = false;
+    bool can_reset = false;
+    bool reset_clears = false;
+};
+
+struct AuthoringComponentRow {
+    int schema_index = 0;
+    std::string name;
+    std::string label;
+    bool removable = false;
+    std::string reason;
+    std::vector<AuthoringFieldRow> fields;
+};
+
+struct AvailableComponentRow {
+    int schema_index = 0;
+    std::string name;
+    std::string label;
+    std::string category;
 };
 
 struct Command {
@@ -1601,6 +1687,11 @@ struct UiState {
     std::string model_overrides;
     std::vector<ModelParamRow> model_params;
     std::vector<std::unique_ptr<Listener>> model_param_listeners;
+    bool has_authoring_components = false;
+    std::vector<AvailableComponentRow> available_components;
+    std::vector<AuthoringComponentRow> authoring_components;
+    std::string component_filter;
+    std::vector<std::unique_ptr<Listener>> authoring_component_listeners;
 
     int tool = 0;
     int gizmo = 1;
@@ -2166,6 +2257,128 @@ void syncModelParamsToDocument() {
     g_ui.dirty = true;
 }
 
+void renderAuthoringPicker() {
+    Rml::Element* container = byId("component-picker-list");
+    if (!container) return;
+    std::string needle = g_ui.component_filter;
+    for (char& character : needle) character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+    std::string rml;
+    for (const AvailableComponentRow& row : g_ui.available_components) {
+        if (!needle.empty()) {
+            std::string haystack = row.label + " " + row.name + " " + row.category;
+            for (char& character : haystack) character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+            if (haystack.find(needle) == std::string::npos) continue;
+        }
+        rml += "<button id=\"component-choice-" + std::to_string(row.schema_index) + "\" class=\"component-choice\">";
+        rml += escapeRml(row.label) + "<span class=\"component-name\"> " + escapeRml(row.category) + " · " + escapeRml(row.name) + "</span>";
+        rml += "</button>";
+    }
+    if (rml.empty()) rml = "<div class=\"muted\">" + std::string(g_ui.available_components.empty() ? "All authorable components are on this node." : "No matching components.") + "</div>";
+    container->SetInnerRML(rml);
+}
+
+void syncAuthoringComponentsToDocument() {
+    Rml::Element* root = byId("authoring-components");
+    if (!root) return;
+    std::string rml;
+    if (!g_ui.has_selection) {
+        rml = "<div class=\"muted\">Select a node to add or edit components.</div>";
+        root->SetInnerRML(rml);
+        g_ui.authoring_component_listeners.clear();
+        g_ui.dirty = true;
+        return;
+    }
+    for (const AuthoringComponentRow& component : g_ui.authoring_components) {
+        rml += "<div class=\"component-card\">";
+        rml += "<div class=\"component-head\"><div class=\"component-title\">" + escapeRml(component.label) +
+            "<span class=\"component-name\">" + escapeRml(component.name) + "</span></div>";
+        rml += "<button id=\"component-remove-" + std::to_string(component.schema_index) + "\" class=\"danger component-field-reset" +
+            std::string(component.removable ? "\">Remove" : " disabled\" disabled=\"disabled\">Remove") + "</button></div>";
+        if (!component.removable && !component.reason.empty()) {
+            rml += "<div class=\"muted component-note\">" + escapeRml(component.reason) + "</div>";
+        }
+        for (const AuthoringFieldRow& field : component.fields) {
+            const std::string input_id = "cf-" + std::to_string(field.component_index) + "-" + std::to_string(field.field_index);
+            const std::string reset_id = "cf-reset-" + std::to_string(field.component_index) + "-" + std::to_string(field.field_index);
+            rml += "<div class=\"field-row\"><span class=\"field-label\">" + escapeRml(field.label) + "</span>";
+            if (field.kind == 3) {
+                rml += "<input id=\"" + input_id + "\" type=\"checkbox\" class=\"field-input\"" + (field.value == "true" ? " checked=\"checked\"" : "") + "/>";
+            } else {
+                rml += "<input id=\"" + input_id + "\" type=\"text\" class=\"field-input\" value=\"" + escapeRml(field.value) + "\"/>";
+            }
+            rml += "<button id=\"" + reset_id + "\" class=\"component-field-reset" + (field.can_reset ? "\">Def" : " disabled\" disabled=\"disabled\">Def") + "</button>";
+            rml += "</div>";
+        }
+        rml += "</div>";
+    }
+    rml += "<div class=\"component-picker\"><span class=\"bar-label\">ADD COMPONENT</span>";
+    rml += "<div class=\"field-row\"><input id=\"inp-component-filter\" type=\"text\" class=\"field-input\" value=\"" + escapeRml(g_ui.component_filter) + "\" placeholder=\"Search components\"/></div>";
+    rml += "<div id=\"component-picker-list\"></div></div>";
+    root->SetInnerRML(rml);
+    g_ui.authoring_component_listeners.clear();
+
+    for (const AuthoringComponentRow& component : g_ui.authoring_components) {
+        for (const AuthoringFieldRow& field : component.fields) {
+            const std::string input_id = "cf-" + std::to_string(field.component_index) + "-" + std::to_string(field.field_index);
+            Rml::Element* input = byId(input_id.c_str());
+            if (!input) continue;
+            const int component_index = field.component_index;
+            const int field_index = field.field_index;
+            const std::string snapshot = field.value;
+            if (field.kind == 3) {
+                auto listener = std::make_unique<Listener>([component_index, field_index, snapshot](Rml::Event& event) {
+                    if (g_ui.syncing) return;
+                    const bool checked = event.GetParameter<bool>("checked", false);
+                    if ((checked ? std::string("true") : std::string("false")) == snapshot) return;
+                    pushCommand(SET_COMPONENT_FIELD, component_index, field_index, 0, 0, 0, 0, 0, 0, 0, checked ? "true" : "false");
+                });
+                input->AddEventListener(Rml::EventId::Change, listener.get());
+                g_ui.authoring_component_listeners.push_back(std::move(listener));
+            } else {
+                auto commit = [input_id, component_index, field_index, snapshot]() {
+                    if (g_ui.syncing) return;
+                    auto* current = inputById(input_id.c_str());
+                    if (!current) return;
+                    const std::string value = current->GetValue().c_str();
+                    if (value == snapshot) return;
+                    pushCommand(SET_COMPONENT_FIELD, component_index, field_index, 0, 0, 0, 0, 0, 0, 0, value);
+                };
+                auto key_listener = std::make_unique<Listener>([commit](Rml::Event& event) {
+                    const int key = event.GetParameter<int>("key_identifier", 0);
+                    if (key == Rml::Input::KI_RETURN || key == Rml::Input::KI_NUMPADENTER) commit();
+                });
+                input->AddEventListener(Rml::EventId::Keydown, key_listener.get());
+                g_ui.authoring_component_listeners.push_back(std::move(key_listener));
+                auto blur_listener = std::make_unique<Listener>([commit](Rml::Event&) { commit(); });
+                input->AddEventListener(Rml::EventId::Blur, blur_listener.get());
+                g_ui.authoring_component_listeners.push_back(std::move(blur_listener));
+            }
+        }
+    }
+    if (Rml::Element* filter = byId("inp-component-filter")) {
+        auto apply_filter = []() {
+            auto* input = inputById("inp-component-filter");
+            if (!input) return;
+            std::string next = input->GetValue().c_str();
+            if (next == g_ui.component_filter) return;
+            g_ui.component_filter = std::move(next);
+            renderAuthoringPicker();
+            g_ui.dirty = true;
+        };
+        auto change_listener = std::make_unique<Listener>([apply_filter](Rml::Event&) { apply_filter(); });
+        filter->AddEventListener(Rml::EventId::Change, change_listener.get());
+        g_ui.authoring_component_listeners.push_back(std::move(change_listener));
+        auto key_listener = std::make_unique<Listener>([apply_filter](Rml::Event& event) {
+            const int key = event.GetParameter<int>("key_identifier", 0);
+            if (key == Rml::Input::KI_RETURN || key == Rml::Input::KI_NUMPADENTER) apply_filter();
+        });
+        filter->AddEventListener(Rml::EventId::Keydown, key_listener.get());
+        g_ui.authoring_component_listeners.push_back(std::move(key_listener));
+    }
+    renderAuthoringPicker();
+    g_ui.dirty = true;
+}
+
 std::string formatNumber(double value, int decimals);
 
 void applyPanelLayout() {
@@ -2661,6 +2874,44 @@ void bindListeners() {
         }
     });
 
+    addListenerById("pane-components", Rml::EventId::Click, [](Rml::Event& event) {
+        Rml::Element* current = event.GetTargetElement();
+        Rml::Element* pane = byId("pane-components");
+        while (current != nullptr && current != pane) {
+            const std::string id = current->GetId().c_str();
+            if (id.rfind("component-choice-", 0) == 0) {
+                pushCommand(ADD_COMPONENT, std::atoi(id.c_str() + 17));
+                return;
+            }
+            if (id.rfind("component-remove-", 0) == 0) {
+                const int schema_index = std::atoi(id.c_str() + 17);
+                for (const AuthoringComponentRow& row : g_ui.authoring_components) {
+                    if (row.schema_index == schema_index && row.removable) {
+                        pushCommand(REMOVE_COMPONENT, schema_index);
+                        return;
+                    }
+                }
+                return;
+            }
+            if (id.rfind("cf-reset-", 0) == 0) {
+                int component_index = -1;
+                int field_index = -1;
+                if (std::sscanf(id.c_str(), "cf-reset-%d-%d", &component_index, &field_index) == 2) {
+                    for (const AuthoringComponentRow& row : g_ui.authoring_components) {
+                        if (row.schema_index != component_index) continue;
+                        for (const AuthoringFieldRow& field : row.fields) {
+                            if (field.field_index == field_index && field.can_reset) {
+                                pushCommand(RESET_COMPONENT_FIELD, component_index, field_index);
+                                return;
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            current = current->GetParentNode();
+        }
+    });
     addListenerById("scene-list", Rml::EventId::Scroll, [](Rml::Event&) {
         if (g_ui.syncing_scroll) return;
         syncNodesToDocument(false);
@@ -3414,6 +3665,54 @@ void loomis_ui_add_model_param(const char* name, int name_length, int kind, cons
 
 void loomis_ui_commit_model_params() {
     syncModelParamsToDocument();
+}
+
+void loomis_ui_clear_authoring_components() {
+    g_ui.available_components.clear();
+    g_ui.authoring_components.clear();
+}
+
+void loomis_ui_add_available_component(int schema_index, const char* name, int name_length, const char* label, int label_length, const char* category, int category_length) {
+    AvailableComponentRow row;
+    row.schema_index = schema_index;
+    row.name.assign(name ? name : "", name ? static_cast<size_t>(name_length) : 0);
+    row.label.assign(label ? label : "", label ? static_cast<size_t>(label_length) : 0);
+    row.category.assign(category ? category : "", category ? static_cast<size_t>(category_length) : 0);
+    g_ui.available_components.push_back(std::move(row));
+}
+
+void loomis_ui_add_authoring_component(int schema_index, const char* name, int name_length, const char* label, int label_length, int removable, const char* reason, int reason_length) {
+    AuthoringComponentRow row;
+    row.schema_index = schema_index;
+    row.name.assign(name ? name : "", name ? static_cast<size_t>(name_length) : 0);
+    row.label.assign(label ? label : "", label ? static_cast<size_t>(label_length) : 0);
+    row.removable = removable != 0;
+    row.reason.assign(reason ? reason : "", reason ? static_cast<size_t>(reason_length) : 0);
+    g_ui.authoring_components.push_back(std::move(row));
+}
+
+void loomis_ui_add_authoring_field(int component_index, int field_index, int kind, const char* label, int label_length, const char* value, int value_length, int overridden, int can_reset, int reset_clears) {
+    for (AuthoringComponentRow& component : g_ui.authoring_components) {
+        if (component.schema_index != component_index) continue;
+        AuthoringFieldRow row;
+        row.component_index = component_index;
+        row.field_index = field_index;
+        row.kind = kind;
+        row.label.assign(label ? label : "", label ? static_cast<size_t>(label_length) : 0);
+        row.value.assign(value ? value : "", value ? static_cast<size_t>(value_length) : 0);
+        row.overridden = overridden != 0;
+        row.can_reset = can_reset != 0;
+        row.reset_clears = reset_clears != 0;
+        component.fields.push_back(std::move(row));
+        return;
+    }
+}
+
+void loomis_ui_commit_authoring_components(int has_selection) {
+    const bool selection_changed = g_ui.has_authoring_components != (has_selection != 0);
+    g_ui.has_authoring_components = has_selection != 0;
+    if (selection_changed) g_ui.component_filter.clear();
+    syncAuthoringComponentsToDocument();
 }
 
 void loomis_ui_clear_scenes() {

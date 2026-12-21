@@ -36,6 +36,7 @@ pub const editor = struct {
     pub const gizmo = @import("editor/gizmo.zig");
     pub const viewport_2d = @import("editor/viewport_2d.zig");
     pub const script_runtime = @import("editor/script_runtime.zig");
+    pub const component_schema = @import("editor/component_schema.zig");
 };
 pub const history = @import("history.zig");
 pub const edits = @import("edits.zig");
@@ -104,6 +105,7 @@ test {
     _ = @import("editor/gizmo.zig");
     _ = @import("editor/viewport_2d.zig");
     _ = @import("editor/script_runtime.zig");
+    _ = @import("editor/component_schema.zig");
     _ = @import("history.zig");
     _ = @import("edits.zig");
     _ = @import("audio.zig");
