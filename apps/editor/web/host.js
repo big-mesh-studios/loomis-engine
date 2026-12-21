@@ -2042,7 +2042,9 @@
     (event) => {
       if (!ready) return;
       event.preventDefault();
-      wasm.loomis_editor_wheel(event.deltaX, event.deltaY);
+      const wheelUnit =
+        event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? Math.max(window.innerHeight, 1) : 1;
+      wasm.loomis_editor_wheel(event.deltaX * wheelUnit, event.deltaY * wheelUnit);
       requestFrame();
     },
     { passive: false },

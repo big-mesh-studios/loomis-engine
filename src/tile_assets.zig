@@ -397,11 +397,13 @@ fn sampleMask(samples: []const u8, width: usize, height: usize, x: usize, y: usi
             return data[sy * w + sx] != 0;
         }
     }.at;
+    // Sample rows use world +Y up, while tileset masks are authored top-down:
+    // bit 0 = top-left, 1 = top-right, 2 = bottom-left, 3 = bottom-right.
     var mask: u8 = 0;
-    if (occupied(samples, width, height, x, y)) mask |= 1;
-    if (occupied(samples, width, height, x + 1, y)) mask |= 2;
-    if (occupied(samples, width, height, x, y + 1)) mask |= 4;
-    if (occupied(samples, width, height, x + 1, y + 1)) mask |= 8;
+    if (occupied(samples, width, height, x, y + 1)) mask |= 1;
+    if (occupied(samples, width, height, x + 1, y + 1)) mask |= 2;
+    if (occupied(samples, width, height, x, y)) mask |= 4;
+    if (occupied(samples, width, height, x + 1, y)) mask |= 8;
     return mask;
 }
 
@@ -412,11 +414,12 @@ pub fn dualGridMask(tiles: []const u32, width: usize, height: usize, x: usize, y
             return data[sy * w + sx] != 0;
         }
     }.at;
+    // Same top-left-origin bit convention as auto-tile samples.
     var mask: u8 = 0;
-    if (occupied(tiles, width, height, x, y)) mask |= 1;
-    if (occupied(tiles, width, height, x + 1, y)) mask |= 2;
-    if (occupied(tiles, width, height, x, y + 1)) mask |= 4;
-    if (occupied(tiles, width, height, x + 1, y + 1)) mask |= 8;
+    if (occupied(tiles, width, height, x, y + 1)) mask |= 1;
+    if (occupied(tiles, width, height, x + 1, y + 1)) mask |= 2;
+    if (occupied(tiles, width, height, x, y)) mask |= 4;
+    if (occupied(tiles, width, height, x + 1, y)) mask |= 8;
     return mask;
 }
 
@@ -850,7 +853,7 @@ test "tilemap dual-grid masks, out-of-bounds samples, unassigned masks, and cust
     defer tileset.deinit();
     var grass: [16]u32 = @splat(0);
     grass[0] = 0;
-    grass[1] = 1;
+    grass[4] = 1;
     _ = try tileset.addAutoTileSet("grass", grass);
     var rock: [16]u32 = @splat(0);
     rock[15] = 16;
@@ -862,7 +865,7 @@ test "tilemap dual-grid masks, out-of-bounds samples, unassigned masks, and cust
     const rock_layer = try map.addAutoTileLayer("rock", "rock");
     _ = try map.setSourceValue(grass_layer, 0, 1);
     for ([_]u32{ 0, 1, 2, 3 }) |index| _ = try map.setSourceValue(rock_layer, index, 1);
-    try testing.expectEqual(@as(u8, 1), try map.autoMaskAt(grass_layer, 0, 0));
+    try testing.expectEqual(@as(u8, 4), try map.autoMaskAt(grass_layer, 0, 0));
     try testing.expectEqual(@as(?u32, 1), try map.resolveCell(&tileset, grass_layer, 0, 0));
     try testing.expectEqual(@as(?u32, null), try map.resolveCell(&tileset, grass_layer, 1, 1));
     try testing.expectEqual(@as(?u32, 16), try map.resolveCell(&tileset, rock_layer, 0, 0));

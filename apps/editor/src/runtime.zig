@@ -1411,7 +1411,7 @@ pub const Runtime = struct {
     }
 
     fn zoomCamera(self: *Runtime, dy: f32) void {
-        self.zoomCameraByScale(@exp(std.math.clamp(dy * 0.0015, -2.0, 2.0)));
+        self.zoomCameraByScale(@exp(std.math.clamp(dy * 0.0035, -2.0, 2.0)));
     }
 
     fn zoomCameraByScale(self: *Runtime, scale: f32) void {
@@ -1820,7 +1820,7 @@ pub const Runtime = struct {
         self.markInput();
         if (!self.state.playing and self.viewportInteractive() and self.pointInViewport(self.last_pointer[0], self.last_pointer[1]) != null) {
             if (self.camera_matches_2d) {
-                const factor = @exp(-std.math.clamp(dy * 0.0015, -2.0, 2.0));
+                const factor = @exp(-std.math.clamp(dy * 0.0035, -2.0, 2.0));
                 viewport_2d.zoomAtScreenPoint(&self.editor_camera_2d, self.viewport2D(), .{ self.last_pointer[0], self.last_pointer[1] }, factor);
                 self.camera_2d_manual = true;
                 self.redraw_requested = true;
@@ -3806,13 +3806,29 @@ pub const Runtime = struct {
             id = Id.fromWords(0xED170009, self.next_node_id);
         }
         self.next_node_id += 1;
+        var tilemap_handle: u64 = 1;
+        var atlas_columns: u64 = 4;
+        var atlas_rows: u64 = 4;
+        var tile_size: f32 = 1.0;
+        var dual_grid: u64 = 1;
+        if (self.active_tilemap_name) |map_name| {
+            if (self.findTilemap(map_name)) |map| {
+                if (map.render_handle != 0) tilemap_handle = map.render_handle;
+                tile_size = map.asset.tile_size;
+                dual_grid = 0;
+                if (self.findTileset(map.asset.tileset)) |ts| {
+                    atlas_columns = @max(ts.asset.columns(), 1);
+                    atlas_rows = @max(ts.asset.rows(), 1);
+                }
+            }
+        }
         var fields = [_]model.FieldValue{
-            .{ .name = "tilemap", .value = .{ .u64 = 1 } },
+            .{ .name = "tilemap", .value = .{ .u64 = tilemap_handle } },
             .{ .name = "layer_mask", .value = .{ .u64 = 1 } },
-            .{ .name = "atlas_columns", .value = .{ .u64 = 4 } },
-            .{ .name = "atlas_rows", .value = .{ .u64 = 4 } },
-            .{ .name = "tile_size", .value = .{ .f32 = 1.0 } },
-            .{ .name = "dual_grid", .value = .{ .u64 = 1 } },
+            .{ .name = "atlas_columns", .value = .{ .u64 = atlas_columns } },
+            .{ .name = "atlas_rows", .value = .{ .u64 = atlas_rows } },
+            .{ .name = "tile_size", .value = .{ .f32 = tile_size } },
+            .{ .name = "dual_grid", .value = .{ .u64 = dual_grid } },
         };
         var components = [_]model.GeneratedComponent{
             .{ .name = "render.TilemapRenderer", .fields = &fields },
@@ -3849,7 +3865,6 @@ pub const Runtime = struct {
 
     fn createScene2D(self: *Runtime) void {
         self.createScene();
-        self.addCamera2DNode();
         if (self.active_tilemap_name == null) {
             if (self.active_tileset_name == null and self.textures.items.len > 0) {
                 self.createTilesetFromTexture();
@@ -3863,6 +3878,30 @@ pub const Runtime = struct {
                 self.replaceOptionalName(&self.active_tileset_name, map.asset.tileset);
             }
         }
+        var initial_center = [2]f32{ 0.0, 0.0 };
+        var initial_half_height: f32 = 6.0;
+        if (self.active_tilemap_name) |map_name| {
+            if (self.findTilemap(map_name)) |map| {
+                const tile_size = map.asset.tile_size;
+                const world_w = @as(f32, @floatFromInt(map.asset.width)) * tile_size;
+                const world_h = @as(f32, @floatFromInt(map.asset.height)) * tile_size;
+                initial_center = .{ world_w * 0.5, world_h * 0.5 };
+                self.updateViewportRect();
+                const vp = self.viewport2D();
+                const aspect = viewport_2d.viewportAspect(vp);
+                const padding: f32 = 24.0;
+                const usable_w = @max(vp.width - padding * 2.0, 1.0);
+                const usable_h = @max(vp.height - padding * 2.0, 1.0);
+                const half_from_height = (world_h * 0.5) * (vp.height / usable_h);
+                const half_from_width = (world_w * 0.5) * (vp.height / usable_w) / aspect;
+                initial_half_height = std.math.clamp(
+                    @max(half_from_height, half_from_width),
+                    viewport_2d.EditorCamera2D.min_half_height,
+                    viewport_2d.EditorCamera2D.max_half_height,
+                );
+            }
+        }
+        self.addCamera2DNodeForView(initial_center, initial_half_height);
         self.addTilemapNode();
         self.camera_matches_2d = true;
         self.camera_2d_manual = false;
@@ -4993,17 +5032,21 @@ pub const Runtime = struct {
     }
 
     fn addCamera2DNode(self: *Runtime) void {
+        self.addCamera2DNodeForView(.{ 0.0, 0.0 }, 6.0);
+    }
+
+    fn addCamera2DNodeForView(self: *Runtime, initial_center: [2]f32, initial_half_height: f32) void {
         var id = Id.fromWords(0xED17000A, self.next_node_id);
         while (self.state.document.findNodeConst(id) != null) {
             self.next_node_id += 1;
             id = Id.fromWords(0xED17000A, self.next_node_id);
         }
         self.next_node_id += 1;
-        const center = [_]f32{ 0.0, 0.0 };
+        const center = [_]f32{ initial_center[0], initial_center[1] };
         const background = [_]f32{ 0.078, 0.11, 0.172, 1.0 };
         var fields = [_]model.FieldValue{
             .{ .name = "center", .value = .{ .bytes = std.mem.sliceAsBytes(&center) } },
-            .{ .name = "half_height", .value = .{ .f32 = 6.0 } },
+            .{ .name = "half_height", .value = .{ .f32 = initial_half_height } },
             .{ .name = "layer_mask", .value = .{ .u64 = 1 } },
             .{ .name = "background", .value = .{ .bytes = std.mem.sliceAsBytes(&background) } },
         };
@@ -5032,7 +5075,7 @@ pub const Runtime = struct {
         self.active_camera_node_id = id;
         self.camera_manual_override = false;
         self.authored_camera_valid = false;
-        self.editor_camera_2d = .{ .center = .{ 0, 0 }, .half_height = 6.0 };
+        self.editor_camera_2d = .{ .center = initial_center, .half_height = initial_half_height };
         self.camera_2d_manual = false;
         self.preview_dirty = true;
         self.ui_model_dirty = true;
@@ -5648,17 +5691,18 @@ pub const Runtime = struct {
         const inv_w = 1.0 / @as(f32, @floatFromInt(tileset.asset.atlas_width));
         const inv_h = 1.0 / @as(f32, @floatFromInt(tileset.asset.atlas_height));
         const uv_left = @as(f32, @floatFromInt(source_x)) * inv_w;
-        const uv_top = 1.0 - @as(f32, @floatFromInt(source_y)) * inv_h;
+        const uv_top = @as(f32, @floatFromInt(source_y)) * inv_h;
         const uv_right = @as(f32, @floatFromInt(source_x + tileset.asset.tile_width)) * inv_w;
-        const uv_bottom = 1.0 - @as(f32, @floatFromInt(source_y + tileset.asset.tile_height)) * inv_h;
+        const uv_bottom = @as(f32, @floatFromInt(source_y + tileset.asset.tile_height)) * inv_h;
         const tint = types.Color{ .r = 1, .g = 1, .b = 1, .a = alpha };
+        // Top-down textures: the bottom screen edge samples the larger v (image bottom).
         const vertices = [_]types.Vertex{
-            .{ .position = .{ bottom_left[0], bottom_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_top }, .color = tint },
-            .{ .position = .{ bottom_right[0], bottom_right[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_right, uv_top }, .color = tint },
-            .{ .position = .{ top_right[0], top_right[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_right, uv_bottom }, .color = tint },
-            .{ .position = .{ bottom_left[0], bottom_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_top }, .color = tint },
-            .{ .position = .{ top_right[0], top_right[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_right, uv_bottom }, .color = tint },
-            .{ .position = .{ top_left[0], top_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_bottom }, .color = tint },
+            .{ .position = .{ bottom_left[0], bottom_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_bottom }, .color = tint },
+            .{ .position = .{ bottom_right[0], bottom_right[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_right, uv_bottom }, .color = tint },
+            .{ .position = .{ top_right[0], top_right[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_right, uv_top }, .color = tint },
+            .{ .position = .{ bottom_left[0], bottom_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_bottom }, .color = tint },
+            .{ .position = .{ top_right[0], top_right[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_right, uv_top }, .color = tint },
+            .{ .position = .{ top_left[0], top_left[1], 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ uv_left, uv_top }, .color = tint },
         };
         self.renderer.beginOverlay(self.width, self.height);
         const projection = math.ortho(0, @floatFromInt(self.width), @floatFromInt(self.height), 0, -1, 1);
@@ -5747,7 +5791,7 @@ pub const Runtime = struct {
                                 if (tileset.asset.findAutoTileSet(layer.auto_set)) |set_index| {
                                     const dx: u8 = @intCast(hit.x - cx);
                                     const dy: u8 = @intCast(hit.y - cy);
-                                    const shift: u3 = @intCast(dx + dy * 2);
+                                    const shift: u3 = @intCast(dx + (1 - dy) * 2);
                                     const bit: u8 = @as(u8, 1) << shift;
                                     const current_mask = tilemap.asset.autoMaskAt(self.active_layer_index, ucx, ucy) catch 0;
                                     const next_mask = if (is_eraser) (current_mask & ~bit) else (current_mask | bit);

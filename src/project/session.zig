@@ -747,7 +747,7 @@ test "2d project saves and reopens tileset, layered tilemap, Camera2D, and isola
     sand_slots[15] = 2;
     _ = try tileset.addAutoTileSet("Sand", sand_slots);
     var rock_slots: [16]u32 = @splat(0);
-    rock_slots[1] = 3;
+    rock_slots[4] = 3;
     rock_slots[5] = 4;
     rock_slots[15] = 5;
     _ = try tileset.addAutoTileSet("Rock", rock_slots);
@@ -836,9 +836,10 @@ test "2d project saves and reopens tileset, layered tilemap, Camera2D, and isola
     defer testing.allocator.free(reencoded_tm);
     try testing.expectEqualSlices(u8, tilemap_bytes, reencoded_tm);
 
-    // Verify rock sample at (1, 0) sets bit 2 (top-right) on cell (0, 0) and bit 1 (top-left) on cell (1, 0).
-    try testing.expectEqual(@as(u8, 2), try reloaded_tm.autoMaskAt(rock, 0, 0));
-    try testing.expectEqual(@as(u8, 1), try reloaded_tm.autoMaskAt(rock, 1, 0));
+    // Verify rock sample at (1, 0) sets bit 8 (bottom-right) on cell (0, 0) and bit 4
+    // (bottom-left) on cell (1, 0), with sample rows ordered bottom-up in world space.
+    try testing.expectEqual(@as(u8, 8), try reloaded_tm.autoMaskAt(rock, 0, 0));
+    try testing.expectEqual(@as(u8, 4), try reloaded_tm.autoMaskAt(rock, 1, 0));
     try testing.expectEqual(@as(?u32, 3), try reloaded_tm.resolveCell(&reloaded_ts, rock, 1, 0));
     try testing.expectEqual(@as(?u32, 3), try reloaded_tm.compositedTileAt(&reloaded_ts, 1, 0));
     // Verify sand overlay falls through to grass base where unassigned/hidden.

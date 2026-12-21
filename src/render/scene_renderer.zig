@@ -150,8 +150,10 @@ pub const RenderAssets = struct {
     }
 };
 
-/// Corner occupancy mask for a dual-grid tilemap cell. Bits: 0 = (x,y), 1 = (x+1,y),
-/// 2 = (x,y+1), 3 = (x+1,y+1). Out-of-bounds samples are empty.
+/// Corner occupancy mask for a dual-grid tilemap cell. Tileset masks are top-down:
+/// 1 = top-left, 2 = top-right, 4 = bottom-left, 8 = bottom-right. With world +Y up,
+/// the cell's top edge samples row y+1 and its bottom edge row y. Out-of-bounds samples
+/// are empty.
 pub fn dualGridMask(tiles: []const u32, width: usize, height: usize, x: usize, y: usize) u8 {
     const at = struct {
         fn sample(data: []const u32, w: usize, h: usize, sx: usize, sy: usize) bool {
@@ -160,10 +162,10 @@ pub fn dualGridMask(tiles: []const u32, width: usize, height: usize, x: usize, y
         }
     }.sample;
     var mask: u8 = 0;
-    if (at(tiles, width, height, x, y)) mask |= 1;
-    if (at(tiles, width, height, x + 1, y)) mask |= 2;
-    if (at(tiles, width, height, x, y + 1)) mask |= 4;
-    if (at(tiles, width, height, x + 1, y + 1)) mask |= 8;
+    if (at(tiles, width, height, x, y + 1)) mask |= 1;
+    if (at(tiles, width, height, x + 1, y + 1)) mask |= 2;
+    if (at(tiles, width, height, x, y)) mask |= 4;
+    if (at(tiles, width, height, x + 1, y)) mask |= 8;
     return mask;
 }
 
@@ -420,9 +422,12 @@ pub const SceneRenderer = struct {
                             const column = @as(f32, @floatFromInt(atlas_index % map_renderer.atlas_columns));
                             const row = @as(f32, @floatFromInt(atlas_index / map_renderer.atlas_columns));
                             const tex_u0 = column / columns;
-                            // Decoded atlas rows are top-to-bottom, while OpenGL/WebGL UV
-                            // coordinates start at the bottom of the uploaded texture.
-                            const tex_v0 = 1.0 - (row + 1.0) / rows;
+                            // Decoded atlas rows are top-to-bottom and uploaded as top-down
+                            // textures, so v=0 is the top edge of the atlas. World +Y is up:
+                            // the quad's bottom edge samples the row's larger v (PNG bottom),
+                            // and its top edge samples the row's smaller v (PNG top).
+                            const tex_v_bottom = (row + 1.0) / rows;
+                            const tex_v_top = row / rows;
                             const lx0 = @as(f32, @floatFromInt(x)) * tile_size;
                             const ly0 = @as(f32, @floatFromInt(y)) * tile_size;
                             const lx1 = lx0 + tile_size;
@@ -441,7 +446,7 @@ pub const SceneRenderer = struct {
                                 &self.scratch,
                                 self.allocator,
                                 corners,
-                                .{ tex_u0, tex_v0, tex_u0 + 1.0 / columns, tex_v0 + 1.0 / rows },
+                                .{ tex_u0, tex_v_bottom, tex_u0 + 1.0 / columns, tex_v_top },
                                 types.white,
                             );
                         }
@@ -475,7 +480,8 @@ pub const SceneRenderer = struct {
                     const column = @as(f32, @floatFromInt(atlas_index % map_renderer.atlas_columns));
                     const row = @as(f32, @floatFromInt(atlas_index / map_renderer.atlas_columns));
                     const tex_u0 = column / columns;
-                    const tex_v0 = 1.0 - (row + 1.0) / rows;
+                    const tex_v_bottom = (row + 1.0) / rows;
+                    const tex_v_top = row / rows;
                     const x0 = @as(f32, @floatFromInt(x)) * map_renderer.tile_size;
                     const y0 = @as(f32, @floatFromInt(y)) * map_renderer.tile_size;
                     try appendQuad2D(
@@ -483,7 +489,7 @@ pub const SceneRenderer = struct {
                         self.allocator,
                         .{ x0, y0 },
                         .{ x0 + map_renderer.tile_size, y0 + map_renderer.tile_size },
-                        .{ tex_u0, tex_v0, tex_u0 + 1.0 / columns, tex_v0 + 1.0 / rows },
+                        .{ tex_u0, tex_v_bottom, tex_u0 + 1.0 / columns, tex_v_top },
                         tint,
                     );
                 }
@@ -611,10 +617,10 @@ fn sampleCornerMask(samples: []const u8, width: usize, height: usize, x: usize, 
         }
     }.occupied;
     var mask: u8 = 0;
-    if (at(samples, width, height, x, y)) mask |= 1;
-    if (at(samples, width, height, x + 1, y)) mask |= 2;
-    if (at(samples, width, height, x, y + 1)) mask |= 4;
-    if (at(samples, width, height, x + 1, y + 1)) mask |= 8;
+    if (at(samples, width, height, x, y + 1)) mask |= 1;
+    if (at(samples, width, height, x + 1, y + 1)) mask |= 2;
+    if (at(samples, width, height, x, y)) mask |= 4;
+    if (at(samples, width, height, x + 1, y)) mask |= 8;
     return mask;
 }
 
@@ -680,17 +686,17 @@ test "dual-grid tilemaps derive 16-tile corner masks and skip empty cells" {
     const full = [_]u32{ 1, 2, 3, 4 };
     try testing.expectEqual(@as(u8, 15), dualGridMask(&full, 2, 2, 0, 0));
     const bl = [_]u32{ 9, 0, 0, 0 };
-    try testing.expectEqual(@as(u8, 1), dualGridMask(&bl, 2, 2, 0, 0));
+    try testing.expectEqual(@as(u8, 4), dualGridMask(&bl, 2, 2, 0, 0));
     const br = [_]u32{ 0, 1, 0, 0 };
-    try testing.expectEqual(@as(u8, 2), dualGridMask(&br, 2, 2, 0, 0));
+    try testing.expectEqual(@as(u8, 8), dualGridMask(&br, 2, 2, 0, 0));
     const tl = [_]u32{ 0, 0, 1, 0 };
-    try testing.expectEqual(@as(u8, 4), dualGridMask(&tl, 2, 2, 0, 0));
+    try testing.expectEqual(@as(u8, 1), dualGridMask(&tl, 2, 2, 0, 0));
     const tr = [_]u32{ 0, 0, 0, 1 };
-    try testing.expectEqual(@as(u8, 8), dualGridMask(&tr, 2, 2, 0, 0));
+    try testing.expectEqual(@as(u8, 2), dualGridMask(&tr, 2, 2, 0, 0));
     // Out-of-bounds samples are empty; a lone sample on the right edge still contributes
     // to the cell to its left.
     const edge = [_]u32{ 0, 1, 0, 0 };
-    try testing.expectEqual(@as(u8, 2), dualGridMask(&edge, 2, 2, 0, 0));
+    try testing.expectEqual(@as(u8, 8), dualGridMask(&edge, 2, 2, 0, 0));
     try testing.expectEqual(@as(u8, 0), dualGridMask(&edge, 2, 2, 1, 1));
 }
 
@@ -742,8 +748,8 @@ test "render assets store authored layered tilemaps and resolve auto-tile masks"
     try assets.setAuthoredTilemap(handle, &layers);
     const map = assets.getTilemap(handle).?;
     try testing.expectEqual(@as(usize, 2), map.authored.?.layers.len);
-    try testing.expectEqual(@as(u8, 7), sampleCornerMask(samples[0..], 2, 2, 0, 0));
-    try testing.expectEqual(@as(u8, 1), sampleCornerMask(samples[0..], 2, 2, 0, 1));
+    try testing.expectEqual(@as(u8, 13), sampleCornerMask(samples[0..], 2, 2, 0, 0));
+    try testing.expectEqual(@as(u8, 4), sampleCornerMask(samples[0..], 2, 2, 0, 1));
     // Replacing frees the previous layer slice without leaking.
     try assets.setAuthoredTilemap(handle, layers[0..1]);
     try testing.expectEqual(@as(usize, 1), assets.getTilemap(handle).?.authored.?.layers.len);

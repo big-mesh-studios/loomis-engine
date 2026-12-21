@@ -139,7 +139,7 @@ fn dispatchEvent(
             }
         },
         sdl.SDL_EVENT_MOUSE_WHEEL => {
-            runtime.wheel(event.wheel.x, -event.wheel.y);
+            runtime.wheel(event.wheel.x * 100.0, -event.wheel.y * 100.0);
         },
         sdl.SDL_EVENT_WINDOW_MOUSE_LEAVE => {
             runtime.pointerLeave();
