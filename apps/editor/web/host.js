@@ -674,6 +674,51 @@
       rml._loomis_ui_commit_model_params();
     },
 
+    loomis_ui_clear_authoring_components() {
+      rml._loomis_ui_clear_authoring_components();
+    },
+
+    loomis_ui_add_available_component(schemaIndex, namePointer, nameLength, labelPointer, labelLength, categoryPointer, categoryLength) {
+      const name = copyToRml(namePointer, nameLength);
+      const label = copyToRml(labelPointer, labelLength);
+      const category = copyToRml(categoryPointer, categoryLength);
+      try {
+        rml._loomis_ui_add_available_component(schemaIndex, name, nameLength, label, labelLength, category, categoryLength);
+      } finally {
+        freeRml(name);
+        freeRml(label);
+        freeRml(category);
+      }
+    },
+
+    loomis_ui_add_authoring_component(schemaIndex, namePointer, nameLength, labelPointer, labelLength, removable, reasonPointer, reasonLength) {
+      const name = copyToRml(namePointer, nameLength);
+      const label = copyToRml(labelPointer, labelLength);
+      const reason = copyToRml(reasonPointer, reasonLength);
+      try {
+        rml._loomis_ui_add_authoring_component(schemaIndex, name, nameLength, label, labelLength, removable, reason, reasonLength);
+      } finally {
+        freeRml(name);
+        freeRml(label);
+        freeRml(reason);
+      }
+    },
+
+    loomis_ui_add_authoring_field(componentIndex, fieldIndex, kind, labelPointer, labelLength, valuePointer, valueLength, overridden, canReset, resetClears) {
+      const label = copyToRml(labelPointer, labelLength);
+      const value = copyToRml(valuePointer, valueLength);
+      try {
+        rml._loomis_ui_add_authoring_field(componentIndex, fieldIndex, kind, label, labelLength, value, valueLength, overridden, canReset, resetClears);
+      } finally {
+        freeRml(label);
+        freeRml(value);
+      }
+    },
+
+    loomis_ui_commit_authoring_components(hasSelection) {
+      rml._loomis_ui_commit_authoring_components(hasSelection);
+    },
+
     loomis_ui_set_model(hasModel, namePointer, nameLength, width, height, depth, infoPointer, infoLength, overridesPointer, overridesLength) {
       const name = copyToRml(namePointer, nameLength);
       const info = copyToRml(infoPointer, infoLength);
