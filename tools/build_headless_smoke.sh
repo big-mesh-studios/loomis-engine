@@ -13,6 +13,7 @@ deps_prefix=${LOOMIS_DEPS_PREFIX:-$HOME/.local/share/loomis}
 rmlui_prefix="$deps_prefix/rmlui/$LOOMIS_RMLUI_VERSION"
 luau_prefix="$deps_prefix/luau/$LOOMIS_LUAU_VERSION"
 cxx=${CXX:-c++}
+cc_bin=${CC:-cc}
 out="$root/zig-out/loomis_editor_headless_smoke"
 
 need_bootstrap=0
@@ -58,10 +59,10 @@ cat > "$work/tls_align.S" <<'ASM'
 .p2align 6
 .byte 0
 ASM
-clang -c "$work/tls_align.S" -o "$work/tls_align.o"
+"$cc_bin" -c "$work/tls_align.S" -o "$work/tls_align.o"
 
 # Compile stubs if zig cache object is missing/mismatched.
-clang -O2 -fPIC -c "$root/apps/editor/src/headless_stubs.c" -o "$work/headless_stubs.o"
+"$cc_bin" -O2 -fPIC -c "$root/apps/editor/src/headless_stubs.c" -o "$work/headless_stubs.o"
 
 link_args=(
   "$work/tls_align.o"

@@ -497,6 +497,10 @@ pub fn build(b: *std.Build) void {
             const rmlui_facade = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC", "-DRMLUI_STATIC_LIB" });
             rmlui_facade.addArg(b.fmt("-I{s}/include", .{rp}));
             rmlui_facade.addArg(b.fmt("-I{s}/backends", .{rp}));
+            // RmlUi may include freetype headers.
+            rmlui_facade.addArg("-I/usr/include/freetype2");
+            rmlui_facade.addArg("-I/data/data/com.termux/files/usr/include/freetype2");
+            rmlui_facade.addArg("-I/usr/local/include/freetype2");
             rmlui_facade.addArg("-c");
             rmlui_facade.addFileArg(b.path("spikes/rmlui/src/facade.cpp"));
             rmlui_facade.addArg("-o");
@@ -544,6 +548,10 @@ pub fn build(b: *std.Build) void {
             editor_facade.addArg(b.fmt("-I{s}/include", .{rp}));
             editor_facade.addArg(b.fmt("-I{s}/backends", .{rp}));
             editor_facade.addArg(b.fmt("-I{s}/include", .{prefix}));
+            // RmlUi may include freetype headers.
+            editor_facade.addArg("-I/usr/include/freetype2");
+            editor_facade.addArg("-I/data/data/com.termux/files/usr/include/freetype2");
+            editor_facade.addArg("-I/usr/local/include/freetype2");
             editor_facade.addArg("-c");
             editor_facade.addFileArg(b.path("apps/editor/src/editor_ui.cpp"));
             editor_facade.addArg("-o");
@@ -630,6 +638,10 @@ pub fn build(b: *std.Build) void {
             const smoke_facade = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC", "-DRMLUI_STATIC_LIB", "-DLOOMIS_UI_HEADLESS" });
             smoke_facade.addArg(b.fmt("-I{s}/include", .{rp}));
             smoke_facade.addArg(b.fmt("-I{s}/backends", .{rp}));
+            // RmlUi may include freetype headers.
+            smoke_facade.addArg("-I/usr/include/freetype2");
+            smoke_facade.addArg("-I/data/data/com.termux/files/usr/include/freetype2");
+            smoke_facade.addArg("-I/usr/local/include/freetype2");
             smoke_facade.addArg("-c");
             smoke_facade.addFileArg(b.path("apps/editor/src/editor_ui.cpp"));
             smoke_facade.addArg("-o");
