@@ -1695,6 +1695,7 @@ struct UiState {
     std::vector<AvailableComponentRow> available_components;
     std::vector<AuthoringComponentRow> authoring_components;
     std::string component_filter;
+    std::string rendered_authoring_signature;
     std::vector<std::unique_ptr<Listener>> authoring_component_listeners;
 
     int tool = 0;
@@ -2308,14 +2309,63 @@ void renderAuthoringPicker() {
     container->SetInnerRML(rml);
 }
 
+static void appendSignaturePart(std::string& out, const std::string& value) {
+    out.append(std::to_string(value.size()));
+    out.push_back(':');
+    out.append(value);
+    out.push_back(';');
+}
+
+static void appendSignaturePart(std::string& out, int value) {
+    out.append(std::to_string(value));
+    out.push_back(';');
+}
+
+static std::string authoringComponentsSignature() {
+    std::string out;
+    appendSignaturePart(out, g_ui.has_selection ? 1 : 0);
+    appendSignaturePart(out, g_ui.component_filter);
+    appendSignaturePart(out, static_cast<int>(g_ui.available_components.size()));
+    for (const AvailableComponentRow& row : g_ui.available_components) {
+        appendSignaturePart(out, row.schema_index);
+        appendSignaturePart(out, row.name);
+        appendSignaturePart(out, row.label);
+        appendSignaturePart(out, row.category);
+    }
+    appendSignaturePart(out, static_cast<int>(g_ui.authoring_components.size()));
+    for (const AuthoringComponentRow& component : g_ui.authoring_components) {
+        appendSignaturePart(out, component.schema_index);
+        appendSignaturePart(out, component.name);
+        appendSignaturePart(out, component.label);
+        appendSignaturePart(out, component.removable ? 1 : 0);
+        appendSignaturePart(out, component.reason);
+        appendSignaturePart(out, static_cast<int>(component.fields.size()));
+        for (const AuthoringFieldRow& field : component.fields) {
+            appendSignaturePart(out, field.component_index);
+            appendSignaturePart(out, field.field_index);
+            appendSignaturePart(out, field.kind);
+            appendSignaturePart(out, field.label);
+            appendSignaturePart(out, field.value);
+            appendSignaturePart(out, field.overridden ? 1 : 0);
+            appendSignaturePart(out, field.can_reset ? 1 : 0);
+            appendSignaturePart(out, field.reset_clears ? 1 : 0);
+        }
+    }
+    return out;
+}
+
 void syncAuthoringComponentsToDocument() {
     Rml::Element* root = byId("authoring-components");
     if (!root) return;
+    const std::string signature = authoringComponentsSignature();
+    if (signature == g_ui.rendered_authoring_signature) return;
+
     std::string rml;
     if (!g_ui.has_selection) {
         rml = "<div class=\"muted\">Select a node to add or edit components.</div>";
         root->SetInnerRML(rml);
         g_ui.authoring_component_listeners.clear();
+        g_ui.rendered_authoring_signature = signature;
         g_ui.dirty = true;
         return;
     }
@@ -2408,6 +2458,7 @@ void syncAuthoringComponentsToDocument() {
         g_ui.authoring_component_listeners.push_back(std::move(key_listener));
     }
     renderAuthoringPicker();
+    g_ui.rendered_authoring_signature = signature;
     g_ui.dirty = true;
 }
 
