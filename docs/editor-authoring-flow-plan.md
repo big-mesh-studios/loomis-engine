@@ -398,6 +398,7 @@ Every phase is expected to keep these green unless it deliberately changes the c
 - [x] Phase 2: Play debugging loop
   - [x] Starting and controlling a run: Play Here (selected camera as play camera, authored camera untouched), pause/resume, single-step, slow motion, restart, PLAYING/PAUSED viewport state, and input gating while paused
 - [ ] Phase 3: everyday editing speed
+  - [x] 3.1: multi-selection with a primary node (selection set + `selection` primary mirror), additive selection (`addToSelection`), toggle selection (`toggleNode`), `setSelection`, selection-driven tree row selected flags
 - [ ] Phase 4: asset palette and project validation
 - [ ] Phase 5: prefabs and overrides
 - [ ] Phase 6: data assets and project testing tools

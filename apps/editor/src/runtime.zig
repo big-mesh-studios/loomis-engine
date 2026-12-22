@@ -2274,7 +2274,12 @@ pub const Runtime = struct {
             .select_node => {
                 if (index >= 0 and index < @as(i32, @intCast(self.state.document.nodes.items.len))) {
                     const node = self.state.document.nodes.items[@intCast(index)];
-                    _ = self.state.selectNode(node.id);
+                    // flag != 0 requests a toggle for an already selected node.
+                    if (flag != 0) {
+                        self.state.toggleNode(node.id);
+                    } else {
+                        _ = self.state.selectNode(node.id);
+                    }
                     self.setStatusFmt("Selected {s}", .{node.name});
                 }
             },
@@ -5625,7 +5630,7 @@ pub const Runtime = struct {
 
         loomis_ui_clear_nodes();
         for (self.state.document.nodes.items) |node| {
-            const selected = if (self.state.selection) |selected_id| selected_id.eql(node.id) else false;
+            const selected = self.state.isNodeSelected(node.id);
             loomis_ui_add_node(
                 node.name.ptr,
                 @intCast(node.name.len),

@@ -62,6 +62,8 @@ pub const EditorState = struct {
     document: SceneDocument,
     history: SceneHistory,
     selection: ?Id = null,
+    /// Ordered selection set (primary first). Maintained together with `selection`.
+    selection_ids: std.ArrayListUnmanaged(Id) = .empty,
     active_panel: Panel = .inspector,
     mobile_panel: Panel = .scene,
     drawer_open: bool = false,
@@ -86,6 +88,9 @@ pub const EditorState = struct {
     pub fn deinit(self: *EditorState) void {
         self.history.deinit();
         self.document.deinit();
+        if (self.selection_ids.capacity > 0) {
+            self.allocator.free(self.selection_ids.allocatedSlice());
+        }
         self.* = undefined;
     }
 
@@ -96,7 +101,7 @@ pub const EditorState = struct {
         self.history = SceneHistory.init(self.allocator);
         self.document.deinit();
         self.document = document;
-        self.selection = null;
+        self.clearSelection();
         self.playing = false;
         self.dirty = false;
         self.drawer_open = false;
@@ -184,15 +189,91 @@ pub const EditorState = struct {
     }
 
     // ---- Selection ----
+    //
+    // The selection is a set with a primary node (the first selected id). `selection`
+    // mirrors the primary so existing single-selection consumers keep working.
 
     pub fn selectNode(self: *EditorState, id: Id) bool {
         if (self.document.findNodeConst(id) == null) return false;
+        self.selection_ids.clearRetainingCapacity();
+        self.selection_ids.append(self.allocator, id) catch {
+            self.selection = null;
+            return false;
+        };
         self.selection = id;
         return true;
     }
 
     pub fn clearSelection(self: *EditorState) void {
         self.selection = null;
+        self.selection_ids.clearRetainingCapacity();
+    }
+
+    /// True when `id` is part of the selection set.
+    pub fn isNodeSelected(self: *const EditorState, id: Id) bool {
+        return self.hasSelectionId(id);
+    }
+
+    fn hasSelectionId(self: *const EditorState, id: Id) bool {
+        for (self.selection_ids.items) |selected_id| {
+            if (selected_id.eql(id)) return true;
+        }
+        return false;
+    }
+
+    /// Selected ids in selection order (primary first).
+    pub fn selectedIds(self: *const EditorState) []const Id {
+        return self.selection_ids.items;
+    }
+
+    /// Number of nodes in the selection set.
+    pub fn selectedCount(self: *const EditorState) usize {
+        return self.selection_ids.items.len;
+    }
+
+    /// Add `id` to the selection set without replacing the primary.
+    pub fn addToSelection(self: *EditorState, id: Id) void {
+        if (self.document.findNodeConst(id) == null) return;
+        if (self.hasSelectionId(id)) return;
+        if (self.selection_ids.items.len == 0) {
+            _ = self.selectNode(id);
+            return;
+        }
+        self.selection_ids.append(self.allocator, id) catch {};
+    }
+
+    /// Toggle `id` in the selection set.
+    pub fn toggleNode(self: *EditorState, id: Id) void {
+        if (self.document.findNodeConst(id) == null) return;
+        if (!self.hasSelectionId(id)) {
+            self.addToSelection(id);
+            return;
+        }
+        for (self.selection_ids.items, 0..) |selected_id, index| {
+            if (selected_id.eql(id)) {
+                _ = self.selection_ids.orderedRemove(index);
+                break;
+            }
+        }
+        self.selection = if (self.selection_ids.items.len > 0) self.selection_ids.items[0] else null;
+    }
+
+    /// Replace the selection with exactly `ids` (duplicates and unknown ids are dropped).
+    pub fn setSelection(self: *EditorState, ids: []const Id) void {
+        self.selection_ids.clearRetainingCapacity();
+        for (ids) |id| {
+            if (self.document.findNodeConst(id) == null) continue;
+            var duplicate = false;
+            for (self.selection_ids.items) |existing| {
+                if (existing.eql(id)) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) continue;
+            self.selection_ids.append(self.allocator, id) catch break;
+        }
+        self.selection = if (self.selection_ids.items.len > 0) self.selection_ids.items[0] else null;
     }
 
     pub fn selectedNode(self: *const EditorState) ?*const SceneNode {
@@ -206,9 +287,15 @@ pub const EditorState = struct {
     }
 
     fn reconcileSelection(self: *EditorState) void {
-        if (self.selection) |id| {
-            if (self.document.findNodeConst(id) == null) self.selection = null;
+        var index: usize = 0;
+        while (index < self.selection_ids.items.len) {
+            if (self.document.findNodeConst(self.selection_ids.items[index]) == null) {
+                _ = self.selection_ids.orderedRemove(index);
+            } else {
+                index += 1;
+            }
         }
+        self.selection = if (self.selection_ids.items.len > 0) self.selection_ids.items[0] else null;
     }
 
     // ---- Document edits (all command-producing, undoable, and dirty-marking) ----
@@ -296,7 +383,7 @@ pub const EditorState = struct {
             error.NodeNotFound => return null,
             else => return err,
         };
-        self.selection = new_id;
+        _ = self.selectNode(new_id);
         self.dirty = true;
         return new_id;
     }
@@ -323,7 +410,7 @@ pub const EditorState = struct {
 
     pub fn addNode(self: *EditorState, index: usize, node: SceneNode) HistoryError!void {
         try self.history.addNode(&self.document, index, node);
-        self.selection = node.id;
+        _ = self.selectNode(node.id);
         self.dirty = true;
     }
 
@@ -613,4 +700,59 @@ test "editor state reference image edits are undoable and editor-only" {
     try testing.expect(state.document.reference == null);
     try state.undo();
     try testing.expectEqualStrings("assets/plan.png", state.document.reference.?.asset_path);
+}
+
+test "editor state multi-selection keeps a primary and an ordered selection set" {
+    var state = EditorState.init(testing.allocator);
+    defer state.deinit();
+
+    const a = Id.fromWords(200, 1);
+    const b = Id.fromWords(200, 2);
+    const c = Id.fromWords(200, 3);
+    try state.addNode(0, .{ .id = a, .name = "A", .kind = .group });
+    try state.addNode(1, .{ .id = b, .name = "B", .kind = .group });
+    try state.addNode(2, .{ .id = c, .name = "C", .kind = .group });
+
+    // selectNode replaces the selection with the single node.
+    try testing.expect(state.selectNode(a));
+    try testing.expectEqual(@as(usize, 1), state.selectedCount());
+    try testing.expectEqualStrings("A", state.selectedNode().?.name);
+    try testing.expect(!state.isNodeSelected(b));
+
+    // addToSelection appends without replacing the primary.
+    state.addToSelection(b);
+    try testing.expectEqual(@as(usize, 2), state.selectedCount());
+    try testing.expect(state.isNodeSelected(a));
+    try testing.expect(state.isNodeSelected(b));
+    try testing.expect(state.selection.?.eql(a));
+    try testing.expectEqual(@as(usize, 2), state.selectedIds().len);
+
+    // toggleNode removes the toggled id.
+    state.toggleNode(b);
+    try testing.expectEqual(@as(usize, 1), state.selectedCount());
+    try testing.expect(!state.isNodeSelected(b));
+
+    // toggleNode adds an unselected id.
+    state.toggleNode(b);
+    try testing.expectEqual(@as(usize, 2), state.selectedCount());
+
+    // toggling the primary falls back to the next selected id.
+    state.toggleNode(a);
+    try testing.expectEqual(@as(usize, 1), state.selectedCount());
+    try testing.expect(!state.isNodeSelected(a));
+    try testing.expect(state.selection.?.eql(b));
+
+    // setSelection replaces the set, drops duplicates and unknown ids.
+    state.setSelection(&.{ c, a, c, Id.fromWords(999, 9) });
+    try testing.expectEqual(@as(usize, 2), state.selectedCount());
+    try testing.expect(state.isNodeSelected(c));
+    try testing.expect(state.isNodeSelected(a));
+    try testing.expect(!state.isNodeSelected(b));
+    try testing.expect(state.selection.?.eql(c));
+
+    // Removing a selected node prunes it from the set.
+    _ = try state.removeNode(c);
+    try testing.expect(!state.isNodeSelected(c));
+    try testing.expectEqual(@as(usize, 1), state.selectedCount());
+    try testing.expect(state.isNodeSelected(a));
 }
