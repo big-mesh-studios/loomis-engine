@@ -758,6 +758,7 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
     try smokeExpect(!runtime.debugPlaying(), "smoke: play mode stops and discards fresh world");
     try smokeExpect(runtime.debugScriptInstances() == 0, "smoke: stopping play destroys script VMs");
     // Phase 2 slice: Play Here and run controls (pause, step, slow motion, restart).
+    try smokeClickId(runtime, "tab-file");
     const camera_eye_before = runtime.debugCameraEyeX();
     try smokeClickId(runtime, "btn-play-here");
     try smokeExpect(runtime.debugPlaying(), "smoke: Play Here starts play mode");

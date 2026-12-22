@@ -842,6 +842,8 @@ async function connectPage(wsUrl) {
     check(stopA === stopB, `stopping play returns to idle redraws (${stopA} -> ${stopB})`);
 
     // Phase 2 slice: Play Here and run controls (pause, step, slow motion, restart).
+    await clickId("tab-file");
+    await sleep(100);
     const beforeState = await state();
     await clickId("btn-play-here");
     await sleep(60);

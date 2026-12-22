@@ -85,6 +85,12 @@ link_args=(
   -lfreetype -lpthread
 )
 
+# Zig-produced objects may reference compiler-rt builtins (e.g. __extendxftf2).
+clang_rt_builtins=$(ls "${PREFIX:-/usr}"/lib/clang/*/lib/linux/libclang_rt.builtins-*.a 2>/dev/null | head -1 || true)
+if [ -n "$clang_rt_builtins" ]; then
+  link_args+=("$clang_rt_builtins")
+fi
+
 # libm/libdl are not standalone on Termux/bionic.
 if [ ! -f /system/bin/linker64 ] && [ -z "${TERMUX_VERSION:-}" ]; then
   link_args+=(-ldl -lm)
