@@ -1754,7 +1754,7 @@ void LoomisSystemInterface::SetClipboardText(const Rml::String& text) {
 #elif defined(__ANDROID__)
     // Android clipboard bridging is handled by the host when available; keep the in-process
     // cache so copy/paste inside the editor works without a Java glue layer.
-#else
+#elif !defined(LOOMIS_UI_HEADLESS)
     SDL_SetClipboardText(text.c_str());
 #endif
 }
