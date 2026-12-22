@@ -1,0 +1,96 @@
+const std = @import("std");
+const loomis = @import("loomis");
+const runtime_mod = @import("runtime.zig");
+const smoke = @import("smoke.zig");
+
+pub fn main(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+
+    var positional: [2][]const u8 = undefined;
+    var positional_count: usize = 0;
+    for (args[1..]) |argument| {
+        if (std.mem.eql(u8, argument, "--smoke")) continue;
+        if (positional_count < positional.len) {
+            positional[positional_count] = argument;
+            positional_count += 1;
+        }
+    }
+    const project_dir: []const u8 = if (positional_count >= 1) positional[0] else "apps/editor/project";
+    const font_path: []const u8 = if (positional_count >= 2) positional[1] else "apps/editor/assets/LatoLatin-Regular.ttf";
+
+    const manifest_path = try std.fs.path.join(arena, &.{ project_dir, "loomis.project" });
+    const manifest_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, manifest_path, arena, .limited(4 * 1024 * 1024));
+    const parsed_project = try loomis.project.Project.parse(arena, manifest_bytes);
+    if (parsed_project.scenes.items.len == 0) return error.NoScenesInProject;
+
+    var scene_files = try arena.alloc(runtime_mod.SceneFile, parsed_project.scenes.items.len);
+    for (parsed_project.scenes.items, 0..) |scene_path, index| {
+        const scene_full_path = try std.fs.path.join(arena, &.{ project_dir, scene_path });
+        const scene_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, scene_full_path, arena, .limited(32 * 1024 * 1024));
+        scene_files[index] = .{ .path = scene_path, .bytes = scene_bytes };
+    }
+    var script_files = try arena.alloc(runtime_mod.ScriptFile, parsed_project.scripts.items.len);
+    for (parsed_project.scripts.items, 0..) |script, index| {
+        const script_full_path = try std.fs.path.join(arena, &.{ project_dir, script.path });
+        const source = std.Io.Dir.cwd().readFileAlloc(init.io, script_full_path, arena, .limited(4 * 1024 * 1024)) catch try arena.dupe(u8, "");
+        script_files[index] = .{ .name = script.name, .path = script.path, .source = source };
+    }
+    var texture_files = try arena.alloc(runtime_mod.TextureFile, parsed_project.textures.items.len);
+    for (parsed_project.textures.items, 0..) |texture, index| {
+        const texture_full_path = try std.fs.path.join(arena, &.{ project_dir, texture.path });
+        const texture_bytes = std.Io.Dir.cwd().readFileAlloc(init.io, texture_full_path, arena, .limited(16 * 1024 * 1024)) catch try arena.dupe(u8, "");
+        texture_files[index] = .{ .name = texture.name, .path = texture.path, .bytes = texture_bytes };
+    }
+    var model_files = try arena.alloc(runtime_mod.ModelFile, parsed_project.models.items.len);
+    for (parsed_project.models.items, 0..) |model_file, index| {
+        const model_full_path = try std.fs.path.join(arena, &.{ project_dir, model_file.path });
+        const model_bytes = std.Io.Dir.cwd().readFileAlloc(init.io, model_full_path, arena, .limited(4 * 1024 * 1024)) catch try arena.dupe(u8, "");
+        model_files[index] = .{ .name = model_file.name, .path = model_file.path, .bytes = model_bytes };
+    }
+    var tile_files = try arena.alloc(runtime_mod.TileFile, parsed_project.tilesets.items.len + parsed_project.tilemaps.items.len);
+    var tile_index: usize = 0;
+    for (parsed_project.tilesets.items) |tile| {
+        const tile_full_path = try std.fs.path.join(arena, &.{ project_dir, tile.path });
+        const tile_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, tile_full_path, arena, .limited(16 * 1024 * 1024));
+        tile_files[tile_index] = .{ .name = tile.name, .path = tile.path, .bytes = tile_bytes };
+        tile_index += 1;
+    }
+    for (parsed_project.tilemaps.items) |tile| {
+        const tile_full_path = try std.fs.path.join(arena, &.{ project_dir, tile.path });
+        const tile_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, tile_full_path, arena, .limited(16 * 1024 * 1024));
+        tile_files[tile_index] = .{ .name = tile.name, .path = tile.path, .bytes = tile_bytes };
+        tile_index += 1;
+    }
+    var mesh_files = try arena.alloc(runtime_mod.MeshFile, parsed_project.meshes.items.len);
+    for (parsed_project.meshes.items, 0..) |mesh_file, index| {
+        const mesh_full_path = try std.fs.path.join(arena, &.{ project_dir, mesh_file.path });
+        const mesh_bytes = std.Io.Dir.cwd().readFileAlloc(init.io, mesh_full_path, arena, .limited(32 * 1024 * 1024)) catch try arena.dupe(u8, "");
+        mesh_files[index] = .{ .name = mesh_file.name, .path = mesh_file.path, .bytes = mesh_bytes, .scale = mesh_file.import.scale, .fit = mesh_file.import.fit };
+    }
+    const font_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, font_path, arena, .limited(8 * 1024 * 1024));
+
+    var runtime: runtime_mod.Runtime = undefined;
+    try runtime.initHeadless(
+        1280,
+        800,
+        1.0,
+        null,
+        project_dir,
+        manifest_bytes,
+        scene_files,
+        script_files,
+        texture_files,
+        model_files,
+        mesh_files,
+        tile_files,
+        font_bytes,
+    );
+    defer runtime.deinit();
+    runtime.setProcessIo(init.io);
+
+    smoke.run(&runtime, script_files, model_files, mesh_files, false) catch |err| {
+        std.debug.print("editor headless smoke failed: {s}\n", .{@errorName(err)});
+        return err;
+    };
+}

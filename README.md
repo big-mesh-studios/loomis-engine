@@ -42,6 +42,16 @@ Native editor:
 xvfb-run -a ./zig-out/loomis_editor_native --smoke
 ```
 
+Headless editor smoke (no SDL/GL; runs in console/Termux):
+
+```sh
+./bootstrap.sh   # provides RmlUi/Luau prefixes
+./build.sh smoke-test
+./zig-out/loomis_editor_headless_smoke apps/editor/project apps/editor/assets/LatoLatin-Regular.ttf
+```
+
+`./build.sh smoke-test` (or `tools/build_headless_smoke.sh`) builds the smoke binary. On Termux it falls back to a manual `clang++` link if Zig cannot link the final binary.
+
 Browser editor:
 
 ```sh

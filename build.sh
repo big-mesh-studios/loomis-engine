@@ -6,7 +6,7 @@
 #   native            editor-native
 #   web               editor-web
 #   android           Android arm64 debug APK (tools/build_android.sh)
-#   test              zig build test
+#   test|smoke-test   unit tests + headless editor smoke build
 #   <zig build step>  build that step, bootstrapping native/web deps when it
 #                     ends in -native or -web
 #
@@ -31,7 +31,7 @@ Targets:
   (none), native, editor-native   Build the native editor (default)
   web, editor-web                 Build the browser editor
   android                         Build the Android arm64 debug APK
-  test                            Run zig build test
+  test, smoke-test                Run unit tests and build headless editor smoke
   <other zig build step>          Build that step; names ending in -native or
                                   -web select the matching dependency set
 
@@ -173,9 +173,9 @@ case "$target" in
     require_zig
     exec "$root/tools/build_android.sh"
     ;;
-  test)
+  test|smoke-test)
     require_zig
-    exec zig build test "-Ddeps-prefix=$LOOMIS_DEPS_PREFIX" "${extra[@]}"
+    exec "$root/tools/build_headless_smoke.sh" "${extra[@]}"
     ;;
   native)
     step=editor-native

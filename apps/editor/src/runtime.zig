@@ -772,6 +772,7 @@ pub const Runtime = struct {
     renderer: rhi.Renderer = .{},
     assets: scene_renderer.RenderAssets,
     scene_renderer: scene_renderer.SceneRenderer = undefined,
+    gpu: bool = true,
     preview_camera: ?ecs.Entity = null,
     play_camera: ?ecs.Entity = null,
     width: i32 = 1100,
@@ -934,16 +935,25 @@ pub const Runtime = struct {
             tilemap.render_handle = try self.assets.addTilemap(.{ .width = tilemap.asset.width, .height = tilemap.asset.height });
         }
         self.syncAuthoredTilemaps();
-        _ = try self.assets.addMesh(&self.renderer, mesh_data.cube());
-        _ = try self.assets.addMesh(&self.renderer, mesh_data.plane());
+        if (self.gpu) {
+            _ = try self.assets.addMesh(&self.renderer, mesh_data.cube());
+            _ = try self.assets.addMesh(&self.renderer, mesh_data.plane());
+        } else {
+            // Headless smoke: register logical mesh names without GL resources.
+            try self.assets.meshes.append(self.allocator, .{ .gpu = std.mem.zeroes(rhi.GpuMesh), .bounds_radius = 0.5 });
+            try self.assets.meshes.append(self.allocator, .{ .gpu = std.mem.zeroes(rhi.GpuMesh), .bounds_radius = 0.5 });
+        }
         try self.scripts.addMeshName("cube", 1);
         try self.scripts.addMeshName("plane", 2);
         for (texture_files) |texture_file| {
             var image = decodeImage(allocator, texture_file.bytes) catch continue;
-            const handle = self.renderer.createTextureRgba(image.width, image.height, image.rgba) catch |err| {
-                image.deinit(allocator);
-                return err;
-            };
+            const handle: rhi.TextureHandle = if (self.gpu)
+                self.renderer.createTextureRgba(image.width, image.height, image.rgba) catch |err| {
+                    image.deinit(allocator);
+                    return err;
+                }
+            else
+                std.mem.zeroes(rhi.TextureHandle);
             try self.textures.append(allocator, .{
                 .name = try allocator.dupe(u8, texture_file.name),
                 .path = try allocator.dupe(u8, texture_file.path),
@@ -1071,6 +1081,45 @@ pub const Runtime = struct {
         tile_files: []const TileFile,
         font_data: []const u8,
     ) !void {
+        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, font_data, true);
+    }
+
+    pub fn initHeadless(
+        self: *Runtime,
+        width: i32,
+        height: i32,
+        dp_ratio: f32,
+        io: ?std.Io,
+        project_dir: ?[]const u8,
+        manifest_bytes: []const u8,
+        scenes: []const SceneFile,
+        script_files: []const ScriptFile,
+        texture_files: []const TextureFile,
+        model_files: []const ModelFile,
+        mesh_files: []const MeshFile,
+        tile_files: []const TileFile,
+        font_data: []const u8,
+    ) !void {
+        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, font_data, false);
+    }
+
+    fn initImpl(
+        self: *Runtime,
+        width: i32,
+        height: i32,
+        dp_ratio: f32,
+        io: ?std.Io,
+        project_dir: ?[]const u8,
+        manifest_bytes: []const u8,
+        scenes: []const SceneFile,
+        script_files: []const ScriptFile,
+        texture_files: []const TextureFile,
+        model_files: []const ModelFile,
+        mesh_files: []const MeshFile,
+        tile_files: []const TileFile,
+        font_data: []const u8,
+        gpu: bool,
+    ) !void {
         const allocator = std.heap.page_allocator;
         self.* = .{
             .allocator = allocator,
@@ -1088,10 +1137,13 @@ pub const Runtime = struct {
             .width = @max(width, 1),
             .height = @max(height, 1),
             .dp_ratio = clampDpRatio(dp_ratio),
+            .gpu = gpu,
         };
 
-        try self.renderer.init();
-        self.scene_renderer = scene_renderer.SceneRenderer.init(allocator, &self.renderer, &self.assets);
+        if (gpu) {
+            try self.renderer.init();
+            self.scene_renderer = scene_renderer.SceneRenderer.init(allocator, &self.renderer, &self.assets);
+        }
         try self.loadProjectData(
             project_dir,
             manifest_bytes,
@@ -1151,7 +1203,7 @@ pub const Runtime = struct {
             self.play.deinit();
             self.preview.deinit();
             self.overlay_vertices.deinit(self.allocator);
-            self.scene_renderer.deinit();
+            if (self.gpu) self.scene_renderer.deinit();
             self.assets.deinit();
             self.initialized = false;
         }
@@ -2084,7 +2136,8 @@ pub const Runtime = struct {
 
     pub fn needsRedraw(self: *const Runtime) bool {
         if (!self.initialized) return false;
-        return self.redraw_requested or self.state.playing or self.ui_model_dirty or self.preview_dirty or self.scene_renderer.terrainBusy() or self.scene_renderer.sdfBusy() or self.scene_renderer.voxelBusy() or loomis_ui_is_dirty() != 0;
+        const geometry_busy = self.gpu and (self.scene_renderer.terrainBusy() or self.scene_renderer.sdfBusy() or self.scene_renderer.voxelBusy());
+        return self.redraw_requested or self.state.playing or self.ui_model_dirty or self.preview_dirty or geometry_busy or loomis_ui_is_dirty() != 0;
     }
 
     pub fn frame(self: *Runtime, dt: f32) bool {
@@ -2105,7 +2158,7 @@ pub const Runtime = struct {
             self.syncUi();
             self.ui_model_dirty = false;
         }
-        self.renderViewport();
+        if (self.gpu) self.renderViewport() else self.syncHeadlessViewport();
         self.updateProfiler(frame_start_ns, clamped_dt);
         loomis_ui_invalidate();
         _ = loomis_ui_frame();
@@ -2133,6 +2186,16 @@ pub const Runtime = struct {
         }
         if (self.profile_update_elapsed < 0.2) return;
         self.profile_update_elapsed = @mod(self.profile_update_elapsed, 0.2);
+        if (!self.gpu) {
+            const text = std.fmt.bufPrint(&self.profile_text, "frame {d:.1}ms avg {d:.1} peak {d:.1} | headless", .{
+                self.profile_frame_ms,
+                self.profile_avg_ms,
+                self.profile_peak_ms,
+            }) catch self.profile_text[0..];
+            self.profile_len = text.len;
+            loomis_ui_set_profiler(text.ptr, text.len);
+            return;
+        }
         const stats = self.scene_renderer.stats;
         const text = std.fmt.bufPrint(&self.profile_text, "frame {d:.1}ms avg {d:.1} peak {d:.1} | draws {d} meshes {d}/{d} tiles {d} | terrain {d}/{d} tris {d} builds {d} | sdf {d}/{d} tris {d} builds {d} | voxel {d}/{d} tris {d} builds {d}", .{
             self.profile_frame_ms,
@@ -2991,6 +3054,7 @@ pub const Runtime = struct {
             };
             if (changed) {
                 self.preview_dirty = true;
+                self.ui_model_dirty = true;
                 self.setStatusFmt("Added behavior {s} to {s}", .{ behavior.name, node.name });
             }
             return;
@@ -3011,6 +3075,7 @@ pub const Runtime = struct {
         };
         if (changed) {
             self.preview_dirty = true;
+            self.ui_model_dirty = true;
             self.setStatusFmt("Added {s} to {s}", .{ spec.label, node.name });
         }
     }
@@ -3028,6 +3093,7 @@ pub const Runtime = struct {
             };
             if (changed) {
                 self.preview_dirty = true;
+                self.ui_model_dirty = true;
                 self.setStatusFmt("Removed behavior {s} from {s}", .{ behavior.name, node.name });
             }
             return;
@@ -3043,6 +3109,7 @@ pub const Runtime = struct {
         };
         if (changed) {
             self.preview_dirty = true;
+            self.ui_model_dirty = true;
             self.setStatusFmt("Removed {s} from {s}", .{ spec.label, node.name });
         }
     }
@@ -3069,6 +3136,7 @@ pub const Runtime = struct {
         };
         if (changed) {
             self.preview_dirty = true;
+            self.ui_model_dirty = true;
             self.setStatusFmt("Updated {s}.{s}", .{ spec.label, field.label });
         }
     }
@@ -3096,6 +3164,7 @@ pub const Runtime = struct {
             };
         if (changed) {
             self.preview_dirty = true;
+            self.ui_model_dirty = true;
             self.setStatusFmt("Reset {s}.{s}", .{ spec.label, field.label });
         }
     }
@@ -5268,7 +5337,10 @@ pub const Runtime = struct {
                 self.setStatusFmt("Clear behavior override failed: {s}", .{@errorName(err)});
                 return;
             };
-            if (changed) self.preview_dirty = true;
+            if (changed) {
+                self.preview_dirty = true;
+                self.ui_model_dirty = true;
+            }
             self.setStatusFmt("Updated {s}.{s} (default)", .{ entry.name, param.name });
             return;
         }
@@ -5278,6 +5350,7 @@ pub const Runtime = struct {
         };
         if (changed) {
             self.preview_dirty = true;
+            self.ui_model_dirty = true;
             self.setStatusFmt("Updated {s}.{s}", .{ entry.name, param.name });
         }
     }
@@ -5321,6 +5394,7 @@ pub const Runtime = struct {
         };
         if (changed) {
             self.preview_dirty = true;
+            self.ui_model_dirty = true;
             self.setStatusFmt("Reset {s}.{s}", .{ entry.name, name });
         }
     }
@@ -5601,7 +5675,12 @@ pub const Runtime = struct {
                 continue;
             };
             for (parts.items) |part| {
-                const handle = self.assets.addMesh(&self.renderer, part.data) catch continue;
+                const handle = if (self.gpu)
+                    self.assets.addMesh(&self.renderer, part.data) catch continue
+                else blk: {
+                    try self.assets.meshes.append(self.allocator, .{ .gpu = std.mem.zeroes(rhi.GpuMesh), .bounds_radius = 0.5 });
+                    break :blk @as(u32, @intCast(self.assets.meshes.items.len));
+                };
                 self.scripts.addMeshName(part.name, handle) catch {};
                 try self.meshes.append(self.allocator, .{
                     .name = try self.allocator.dupe(u8, part.name),
@@ -5810,13 +5889,20 @@ pub const Runtime = struct {
         for (parts.items, 0..) |part, part_index| {
             if (part_index < existing.items.len) {
                 const entry = &self.meshes.items[existing.items[part_index]];
-                self.assets.replaceMesh(&self.renderer, entry.handle, part.data) catch |err| {
-                    self.setStatusFmt("Mesh {s} upload failed: {s}", .{ path, @errorName(err) });
-                    return false;
-                };
+                if (self.gpu) {
+                    self.assets.replaceMesh(&self.renderer, entry.handle, part.data) catch |err| {
+                        self.setStatusFmt("Mesh {s} upload failed: {s}", .{ path, @errorName(err) });
+                        return false;
+                    };
+                }
                 self.scripts.addMeshName(part.name, entry.handle) catch {};
             } else {
-                const handle = self.assets.addMesh(&self.renderer, part.data) catch continue;
+                const handle = if (self.gpu)
+                    self.assets.addMesh(&self.renderer, part.data) catch continue
+                else blk: {
+                    self.assets.meshes.append(self.allocator, .{ .gpu = std.mem.zeroes(rhi.GpuMesh), .bounds_radius = 0.5 }) catch continue;
+                    break :blk @as(u32, @intCast(self.assets.meshes.items.len));
+                };
                 self.scripts.addMeshName(part.name, handle) catch {};
                 self.meshes.append(self.allocator, .{
                     .name = self.allocator.dupe(u8, part.name) catch continue,
@@ -6234,6 +6320,32 @@ pub const Runtime = struct {
         self.camera_2d_manual = true;
         self.redraw_requested = true;
         return true;
+    }
+
+    fn syncHeadlessViewport(self: *Runtime) void {
+        var world: *ecs.World = undefined;
+        if (self.state.playing and self.play.world() != null) {
+            world = self.play.world().?;
+        } else if (self.preview.world()) |preview_world| {
+            world = preview_world;
+        } else return;
+
+        const camera_entity = if (self.state.playing)
+            self.playCameraEntity() orelse return
+        else
+            self.previewCameraEntity() orelse return;
+
+        self.updateViewportRect();
+        if (!self.state.playing) self.syncPreviewCamera(world, camera_entity);
+        if (!self.state.playing and self.camera_matches_2d) {
+            var override_camera = comp.Camera2D{};
+            if (world.get(camera_entity, comp.Camera2D)) |camera| {
+                override_camera = camera.*;
+            }
+            override_camera.center = self.editor_camera_2d.center;
+            override_camera.half_height = self.editor_camera_2d.half_height;
+            // No GL render in headless mode.
+        }
     }
 
     fn renderViewport(self: *Runtime) void {

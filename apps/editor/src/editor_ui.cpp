@@ -10,7 +10,9 @@
 #include <RmlUi/Core/StringUtilities.h>
 #include <RmlUi/Core/TextInputContext.h>
 #include <RmlUi/Core/TextInputHandler.h>
+#ifndef LOOMIS_UI_HEADLESS
 #include <RmlUi_Renderer_GL3.h>
+#endif
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -1715,7 +1717,11 @@ struct UiState {
     Rml::ElementDocument* document = nullptr;
     std::vector<Rml::byte> font_buffer;
     std::unique_ptr<LoomisSystemInterface> system_interface;
+#ifdef LOOMIS_UI_HEADLESS
+    std::unique_ptr<Rml::RenderInterface> render_interface;
+#else
     std::unique_ptr<RenderInterface_GL3> render_interface;
+#endif
     std::unique_ptr<LoomisTextInputHandler> text_input_handler;
     std::vector<std::unique_ptr<Listener>> listeners;
     int frame_count = 0;
@@ -2024,10 +2030,27 @@ void commitModelParamById(const std::string& input_id) {
     }
 }
 
+#ifdef LOOMIS_UI_HEADLESS
+class NoopRenderInterface : public Rml::RenderInterface {
+public:
+    Rml::CompiledGeometryHandle CompileGeometry(Rml::Span<const Rml::Vertex>, Rml::Span<const int>) override { return 1; }
+    void RenderGeometry(Rml::CompiledGeometryHandle, Rml::Vector2f, Rml::TextureHandle) override {}
+    void ReleaseGeometry(Rml::CompiledGeometryHandle) override {}
+    Rml::TextureHandle LoadTexture(Rml::Vector2i& texture_dimensions, const Rml::String&) override {
+        texture_dimensions = Rml::Vector2i(1, 1);
+        return 1;
+    }
+    Rml::TextureHandle GenerateTexture(Rml::Span<const Rml::byte>, Rml::Vector2i) override { return 1; }
+    void ReleaseTexture(Rml::TextureHandle) override {}
+    void EnableScissorRegion(bool) override {}
+    void SetScissorRegion(Rml::Rectanglei) override {}
+};
+#else
 class LoomisRenderInterface : public RenderInterface_GL3 {
 public:
     Rml::TextureHandle LoadTexture(Rml::Vector2i& texture_dimensions, const Rml::String& source) override;
 };
+#endif
 
 int atlasColumns(int width, int tile_width, int margin, int spacing) {
     const long long usable = static_cast<long long>(width) - static_cast<long long>(margin) * 2;
@@ -2105,6 +2128,7 @@ std::vector<Rml::byte> buildCornerMaskGlyph(int mask) {
     return out;
 }
 
+#ifndef LOOMIS_UI_HEADLESS
 Rml::TextureHandle LoomisRenderInterface::LoadTexture(Rml::Vector2i& texture_dimensions, const Rml::String& source) {
     if (source.rfind("loomis-tile:", 0) == 0) {
         const size_t sep = source.find(':', 12);
@@ -2129,6 +2153,7 @@ Rml::TextureHandle LoomisRenderInterface::LoadTexture(Rml::Vector2i& texture_dim
     }
     return RenderInterface_GL3::LoadTexture(texture_dimensions, source);
 }
+#endif
 
 void releaseTrackedAtlasTextures() {
     if (!g_ui.render_interface) {
@@ -2283,21 +2308,6 @@ void renderAuthoringPicker() {
 void syncAuthoringComponentsToDocument() {
     Rml::Element* root = byId("authoring-components");
     if (!root) return;
-    if (g_ui.context) {
-        Rml::Element* focus = g_ui.context->GetFocusElement();
-        if (focus) {
-            const std::string focus_id = focus->GetId().c_str();
-            if (focus_id.rfind("cf-", 0) == 0) {
-                for (Rml::Element* node = focus; node != nullptr; node = node->GetParentNode()) {
-                    if (node == root) {
-                        // Don't destroy an active component field while the user is typing on mobile.
-                        g_ui.dirty = true;
-                        return;
-                    }
-                }
-            }
-        }
-    }
     std::string rml;
     if (!g_ui.has_selection) {
         rml = "<div class=\"muted\">Select a node to add or edit components.</div>";
@@ -3278,6 +3288,13 @@ bool initializeGui(int width, int height, const char* font_path, const unsigned 
     emscripten_webgl_make_context_current(g_ui.webgl_context);
 #endif
 
+#ifdef LOOMIS_UI_HEADLESS
+    g_ui.system_interface = std::make_unique<LoomisSystemInterface>();
+    g_ui.render_interface = std::make_unique<NoopRenderInterface>();
+    Rml::SetSystemInterface(g_ui.system_interface.get());
+    Rml::SetRenderInterface(g_ui.render_interface.get());
+    if (!Rml::Initialise()) return false;
+#else
     Rml::String gl_message;
     if (!RmlGL3::Initialize(&gl_message)) {
         std::fprintf(stderr, "[editor-ui] GL init failed: %s\n", gl_message.c_str());
@@ -3289,10 +3306,13 @@ bool initializeGui(int width, int height, const char* font_path, const unsigned 
         std::fprintf(stderr, "[editor-ui] GL3 render interface failed\n");
         return false;
     }
+#ifndef LOOMIS_UI_HEADLESS
     g_ui.render_interface->SetViewport(g_ui.width, g_ui.height);
+#endif
     Rml::SetSystemInterface(g_ui.system_interface.get());
     Rml::SetRenderInterface(g_ui.render_interface.get());
     if (!Rml::Initialise()) return false;
+#endif
 
     bool font_loaded = false;
     if (font_data && font_length > 0) {
@@ -3349,7 +3369,9 @@ void loomis_ui_shutdown() {
     g_ui.render_interface.reset();
     g_ui.system_interface.reset();
     g_ui.font_buffer.clear();
+#ifndef LOOMIS_UI_HEADLESS
     RmlGL3::Shutdown();
+#endif
 #ifdef __EMSCRIPTEN__
     if (g_ui.webgl_context) {
         emscripten_webgl_destroy_context(g_ui.webgl_context);
@@ -3381,7 +3403,9 @@ void loomis_ui_resize(int width, int height) {
     emscripten_set_canvas_element_size("#canvas", g_ui.width, g_ui.height);
 #endif
     if (g_ui.context) g_ui.context->SetDimensions(Rml::Vector2i(g_ui.width, g_ui.height));
+#ifndef LOOMIS_UI_HEADLESS
     if (g_ui.render_interface) g_ui.render_interface->SetViewport(g_ui.width, g_ui.height);
+#endif
     g_ui.dirty = true;
 }
 
@@ -3393,9 +3417,13 @@ int loomis_ui_frame() {
     if (!g_ui.initialized || !g_ui.context || !g_ui.render_interface) return 0;
     if (!g_ui.dirty) return 0;
     g_ui.context->Update();
+#ifndef LOOMIS_UI_HEADLESS
     g_ui.render_interface->BeginFrame();
+#endif
     g_ui.context->Render();
+#ifndef LOOMIS_UI_HEADLESS
     g_ui.render_interface->EndFrame();
+#endif
     g_ui.dirty = false;
     g_ui.frame_count += 1;
     return 1;

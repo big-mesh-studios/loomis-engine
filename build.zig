@@ -624,6 +624,70 @@ pub fn build(b: *std.Build) void {
         ).step);
     }
 
+    const editor_headless_smoke_step = b.step("editor-headless-smoke", "Build the headless Loomis editor UI smoke (no SDL/GL)");
+    if (rmlui_prefix) |rp| {
+        if (luau_prefix) |lp| {
+            const smoke_facade = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC", "-DRMLUI_STATIC_LIB", "-DLOOMIS_UI_HEADLESS" });
+            smoke_facade.addArg(b.fmt("-I{s}/include", .{rp}));
+            smoke_facade.addArg(b.fmt("-I{s}/backends", .{rp}));
+            smoke_facade.addArg("-c");
+            smoke_facade.addFileArg(b.path("apps/editor/src/editor_ui.cpp"));
+            smoke_facade.addArg("-o");
+            const smoke_facade_object = smoke_facade.addOutputFileArg("editor_ui_headless.o");
+
+            const smoke_stubs = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC" });
+            smoke_stubs.addArg("-c");
+            smoke_stubs.addFileArg(b.path("apps/editor/src/headless_stubs.c"));
+            smoke_stubs.addArg("-o");
+            const smoke_stubs_object = smoke_stubs.addOutputFileArg("headless_stubs.o");
+
+            const smoke_luau_bridge = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC" });
+            for ([_][]const u8{ "VM", "Compiler", "Ast", "Common" }) |include_dir| {
+                smoke_luau_bridge.addArg(b.fmt("-I{s}/include/{s}", .{ lp, include_dir }));
+            }
+            smoke_luau_bridge.addArg("-c");
+            smoke_luau_bridge.addFileArg(b.path("src/scripting/luau_bridge.cpp"));
+            smoke_luau_bridge.addArg("-o");
+            const smoke_luau_bridge_object = smoke_luau_bridge.addOutputFileArg("editor_luau_bridge_headless.o");
+
+            const smoke_module = b.createModule(.{
+                .root_source_file = b.path("apps/editor/src/main_headless_smoke.zig"),
+                .target = target,
+                .optimize = optimize,
+            });
+            smoke_module.addImport("loomis", loomis);
+            smoke_module.link_libc = true;
+            smoke_module.addObjectFile(smoke_facade_object);
+            smoke_module.addObjectFile(smoke_stubs_object);
+            smoke_module.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ rp, "lib", "librmlui.a" }) });
+            smoke_module.addObjectFile(smoke_luau_bridge_object);
+            for ([_][]const u8{ "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {
+                smoke_module.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ lp, "lib", b.fmt("libLuau.{s}.a", .{library}) }) });
+            }
+            addCxxRuntime(b, cxx, smoke_module);
+            // Termux/bionic does not ship standalone libm/libdl.
+            if (target.result.os.tag == .linux and target.result.abi == .android) {
+                smoke_module.addLibraryPath(.{ .cwd_relative = "/data/data/com.termux/files/usr/lib" });
+                smoke_module.addSystemIncludePath(.{ .cwd_relative = "/data/data/com.termux/files/usr/include" });
+            } else {
+                smoke_module.linkSystemLibrary("m", .{});
+                smoke_module.linkSystemLibrary("dl", .{});
+            }
+            smoke_module.linkSystemLibrary("freetype", .{});
+            const smoke_exe = b.addExecutable(.{
+                .name = "loomis_editor_headless_smoke",
+                .root_module = smoke_module,
+            });
+            editor_headless_smoke_step.dependOn(&b.addInstallArtifact(smoke_exe, .{
+                .dest_dir = .{ .override = .prefix },
+            }).step);
+        } else {
+            editor_headless_smoke_step.dependOn(&b.addFail("headless editor smoke needs a Luau prefix; run ./bootstrap.sh").step);
+        }
+    } else {
+        editor_headless_smoke_step.dependOn(&b.addFail("headless editor smoke needs an RmlUi prefix; run ./bootstrap.sh").step);
+    }
+
     // Android arm64 engine library: a static archive linked by the NDK NativeActivity host
     // into libloomis_android.so. The C glue and APK packaging live in tools/build_android.sh.
     const android_target = b.resolveTargetQuery(.{
