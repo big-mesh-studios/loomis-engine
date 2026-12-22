@@ -404,13 +404,13 @@ fn smokeDragGizmo(runtime: *runtime_mod.Runtime, axis: i32, drag_pixels: f32, ri
 fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFile, models: []const runtime_mod.ModelFile, meshes: []const runtime_mod.MeshFile) !void {
     _ = runtime.frame(0);
     _ = runtime.frame(0);
-    try smokeExpect(runtime.debugNodeCount() == 7, "smoke: seven authored nodes loaded");
+    try smokeExpect(runtime.debugNodeCount() == 8, "smoke: eight authored nodes loaded");
     try smokeExpect(runtime.debugUiRect("definition-row-0") != null, "smoke: definition tree lists built-in model definition");
     try smokeExpect(runtime.debugUiRect("definition-row-1") != null, "smoke: definition tree lists project model definition");
     try smokeExpect(runtime.debugSelectedIndex() == -1, "smoke: no initial selection");
     try smokeExpect(runtime.debugMeshesDrawn() >= 3, "smoke: real RHI viewport drew meshes");
     try smokeExpect(runtime.debugSceneCount() == 2, "smoke: two project scenes loaded");
-    try smokeExpect(runtime.debugScriptCount() == 1, "smoke: project script loaded");
+    try smokeExpect(runtime.debugScriptCount() == 2, "smoke: project scripts loaded");
 
     // Viewport picking: click the crate's projected body in the center viewport.
     const viewport_rect = runtime.debugUiRect("viewport") orelse return error.SmokeMissingElement;
@@ -558,20 +558,20 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
     try smokeClickId(runtime, "btn-reset-view");
 
     try smokeClickId(runtime, "btn-add-camera");
-    try smokeExpect(runtime.debugNodeCount() == 8 and std.mem.startsWith(u8, runtime.debugSelectedName(), "Camera"), "smoke: add camera creates camera node");
+    try smokeExpect(runtime.debugNodeCount() == 9 and std.mem.startsWith(u8, runtime.debugSelectedName(), "Camera"), "smoke: add camera creates camera node");
     try smokeExpect(@abs(runtime.debugCameraEyeX() - 8.0) < 0.2, "smoke: added camera becomes active viewport camera");
     try smokeClickId(runtime, "btn-undo");
-    try smokeExpect(runtime.debugNodeCount() == 7 and @abs(runtime.debugCameraEyeX() - 6.0) < 0.2, "smoke: undo add camera restores previous camera");
+    try smokeExpect(runtime.debugNodeCount() == 8 and @abs(runtime.debugCameraEyeX() - 6.0) < 0.2, "smoke: undo add camera restores previous camera");
     try smokeClickId(runtime, "node-row-1");
     try smokeClickId(runtime, "btn-use-camera");
     try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Active camera") != null, "smoke: use selected camera command");
 
     try smokeClickId(runtime, "btn-add-cube");
-    try smokeExpect(runtime.debugNodeCount() == 8 and std.mem.startsWith(u8, runtime.debugSelectedName(), "Cube"), "smoke: add cube command");
+    try smokeExpect(runtime.debugNodeCount() == 9 and std.mem.startsWith(u8, runtime.debugSelectedName(), "Cube"), "smoke: add cube command");
     try smokeClickId(runtime, "btn-delete-node");
-    try smokeExpect(runtime.debugNodeCount() == 7, "smoke: delete node command");
+    try smokeExpect(runtime.debugNodeCount() == 8, "smoke: delete node command");
     try smokeClickId(runtime, "btn-undo");
-    try smokeExpect(runtime.debugNodeCount() == 8, "smoke: undo delete restores node");
+    try smokeExpect(runtime.debugNodeCount() == 9, "smoke: undo delete restores node");
 
     try smokeClickId(runtime, "tab-file");
     try smokeClickId(runtime, "btn-save");
@@ -594,7 +594,7 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
         try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Reloaded mesh") != null, "smoke: manifest mesh hot reload");
     }
     try smokeClickId(runtime, "scene-row-0");
-    try smokeExpect(runtime.debugActiveScene() == 0 and runtime.debugNodeCount() == 8, "smoke: scene row switches back to main scene");
+    try smokeExpect(runtime.debugActiveScene() == 0 and runtime.debugNodeCount() == 9, "smoke: scene row switches back to main scene");
 
     // Scripts panel: list, typings, and diagnostics/hot reload state.
     try smokeClickId(runtime, "tab-scripts");
@@ -609,6 +609,141 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
         _ = runtime.reloadScriptSource(scripts[0].name, original);
         try smokeExpect(runtime.debugScriptOK(0), "smoke: valid hot reload restores script");
     }
+
+    // Script-declared behavior vertical slice: attach, tune, duplicate, play, hot reload defaults.
+    try smokeClickId(runtime, "tab-inspector");
+    try smokeClickId(runtime, "node-row-7");
+    try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Coin"), "smoke: coin node selected");
+    var pickup_entry: i32 = -1;
+    {
+        var i: i32 = 0;
+        while (i < runtime.debugBehaviorEntryCount()) : (i += 1) {
+            if (std.mem.eql(u8, runtime.debugBehaviorEntryName(i), "Pickup")) {
+                pickup_entry = i;
+                break;
+            }
+        }
+    }
+    try smokeExpect(pickup_entry >= 0, "smoke: Pickup behavior declared by script");
+    const pickup_schema = runtime.debugBehaviorSchemaIndex(pickup_entry);
+    var choice_id_buf: [48]u8 = undefined;
+    const choice_id = try std.fmt.bufPrint(&choice_id_buf, "component-choice-{d}", .{pickup_schema});
+    try smokeClickId(runtime, choice_id);
+    try smokeExpect(runtime.debugBehaviorEntryAttached(pickup_entry), "smoke: Pickup behavior attached to Coin");
+    var amount_id_buf: [48]u8 = undefined;
+    const amount_id = try std.fmt.bufPrint(&amount_id_buf, "cf-{d}-0", .{pickup_schema});
+    try smokeClickId(runtime, amount_id);
+    smokeSelectAllAndType(runtime, "3");
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Updated Pickup.amount") != null, "smoke: Pickup amount override commits");
+
+    try smokeClickId(runtime, "btn-duplicate-node");
+    try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Coin Copy"), "smoke: duplicate node selects copy");
+    var copy_pickup_entry: i32 = -1;
+    {
+        var i: i32 = 0;
+        while (i < runtime.debugBehaviorEntryCount()) : (i += 1) {
+            if (std.mem.eql(u8, runtime.debugBehaviorEntryName(i), "Pickup") and runtime.debugBehaviorEntryAttached(i)) {
+                copy_pickup_entry = i;
+                break;
+            }
+        }
+    }
+    try smokeExpect(copy_pickup_entry >= 0, "smoke: duplicated node keeps Pickup attachment");
+    const copy_pickup_schema = runtime.debugBehaviorSchemaIndex(copy_pickup_entry);
+    var copy_amount_id_buf: [48]u8 = undefined;
+    const copy_amount_id = try std.fmt.bufPrint(&copy_amount_id_buf, "cf-{d}-0", .{copy_pickup_schema});
+    try smokeClickId(runtime, copy_amount_id);
+    smokeSelectAllAndType(runtime, "7");
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Updated Pickup.amount") != null, "smoke: duplicated Pickup override commits");
+
+    try smokeClickId(runtime, "btn-play");
+    try smokeExpect(runtime.debugPlaying(), "smoke: play mode starts for behavior slice");
+    _ = runtime.frame(0.1);
+    _ = runtime.frame(0.1);
+    const coin_y = runtime.debugPlayEntityY("Coin");
+    const coin_copy_y = runtime.debugPlayEntityY("Coin Copy");
+    try smokeExpect(@abs(coin_y - 3.5) < 0.2, "smoke: Coin Pickup amount drives play position");
+    try smokeExpect(@abs(coin_copy_y - 7.5) < 0.2, "smoke: duplicated Coin keeps independent Pickup amount");
+    try smokeClickId(runtime, "btn-play");
+
+    // Default-only change updates non-overridden instance; explicit override survives hot reload.
+    try smokeClickId(runtime, "node-row-7");
+    try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Coin"), "smoke: reselect Coin for default-reset");
+    var reset_id_buf: [48]u8 = undefined;
+    const reset_id = try std.fmt.bufPrint(&reset_id_buf, "cf-reset-{d}-0", .{pickup_schema});
+    try smokeClickId(runtime, reset_id);
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Reset Pickup.amount") != null, "smoke: Pickup amount reset to default");
+    const pickup_script_source =
+        \\-- Demo authored behavior for Phase 1b vertical slice.
+        \\local base_y = nil
+        \\return loomis.behavior {
+        \\  name = "Pickup",
+        \\  params = {
+        \\    amount = { type = "number", default = 2, min = 0, step = 1, label = "Amount" },
+        \\    sound = { type = "sound", default = "blip", label = "Sound" },
+        \\  },
+        \\  on_start = function(self)
+        \\    local _, y = loomis.get_position3d(self.entity)
+        \\    base_y = y or 0
+        \\  end,
+        \\  update = function(self, _dt)
+        \\    if base_y == nil then
+        \\      local _, y = loomis.get_position3d(self.entity)
+        \\      base_y = y or 0
+        \\    end
+        \\    local x, _, z = loomis.get_position3d(self.entity)
+        \\    if x == nil then return end
+        \\    loomis.set_position3d(self.entity, x, base_y + tonumber(self.params.amount), z)
+        \\  end,
+        \\}
+    ;
+    _ = runtime.reloadScriptSource("pickup", pickup_script_source);
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Reloaded script pickup") != null, "smoke: Pickup script hot reload");
+    try smokeClickId(runtime, "btn-play");
+    _ = runtime.frame(0.1);
+    _ = runtime.frame(0.1);
+    const coin_y_default = runtime.debugPlayEntityY("Coin");
+    const coin_copy_override = runtime.debugPlayEntityY("Coin Copy");
+    try smokeExpect(@abs(coin_y_default - 2.5) < 0.2, "smoke: default-only Pickup change updates non-overridden instance");
+    try smokeExpect(@abs(coin_copy_override - 7.5) < 0.2, "smoke: explicit Pickup override survives hot reload");
+    try smokeClickId(runtime, "btn-play");
+    // restore pickup source for remaining smoke
+    const pickup_original =
+        \\-- Demo authored behavior for Phase 1b vertical slice.
+        \\-- Declares a Pickup behavior with stable typed params and lifecycle hooks.
+        \\
+        \\local base_y = nil
+        \\
+        \\return loomis.behavior {
+        \\  name = "Pickup",
+        \\  params = {
+        \\    amount = { type = "number", default = 1, min = 0, step = 1, label = "Amount" },
+        \\    sound = { type = "sound", default = "blip", label = "Sound" },
+        \\  },
+        \\
+        \\  on_start = function(self)
+        \\    local _, y = loomis.get_position3d(self.entity)
+        \\    base_y = y or 0
+        \\    loomis.log("Pickup start amount=" .. tostring(self.params.amount) .. " sound=" .. tostring(self.params.sound))
+        \\  end,
+        \\
+        \\  update = function(self, _dt)
+        \\    if base_y == nil then
+        \\      local _, y = loomis.get_position3d(self.entity)
+        \\      base_y = y or 0
+        \\    end
+        \\    local x, _, z = loomis.get_position3d(self.entity)
+        \\    if x == nil then return end
+        \\    -- Make the authored amount visible in play smokes.
+        \\    loomis.set_position3d(self.entity, x, base_y + tonumber(self.params.amount), z)
+        \\  end,
+        \\
+        \\  on_destroy = function(self)
+        \\    loomis.log("Pickup destroy amount=" .. tostring(self.params.amount))
+        \\  end,
+        \\}
+    ;
+    _ = runtime.reloadScriptSource("pickup", pickup_original);
 
     // Play mode with Luau script attached to Jelly Cube.
     try smokeClickId(runtime, "btn-play");

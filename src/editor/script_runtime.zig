@@ -20,6 +20,8 @@ const scene_mod = @import("../scene.zig");
 const scene_runtime = @import("../scene_runtime.zig");
 const luau = @import("../scripting/luau.zig");
 const script_events = @import("../scripting/events.zig");
+const behavior_schema = @import("../behavior_schema.zig");
+const scene_document = @import("../scene_document.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -36,21 +38,192 @@ pub const ScriptInput = struct {
     use_pulse: bool = false,
 };
 
+const OwnedDeclaration = struct {
+    arena: std.heap.ArenaAllocator,
+    decl: behavior_schema.Declaration,
+
+    fn destroy(self: *OwnedDeclaration, allocator: Allocator) void {
+        self.arena.deinit();
+        allocator.destroy(self);
+    }
+};
+
 pub const ScriptDefinition = struct {
     name: []u8 = &.{},
     path: []u8 = &.{},
     source: []u8 = &.{},
     valid: bool = true,
     diagnostic: []u8 = &.{},
+    declaration: ?*OwnedDeclaration = null,
 
     fn deinit(self: *ScriptDefinition, allocator: Allocator) void {
         if (self.name.len != 0) allocator.free(self.name);
         if (self.path.len != 0) allocator.free(self.path);
         if (self.source.len != 0) allocator.free(self.source);
         if (self.diagnostic.len != 0) allocator.free(self.diagnostic);
+        if (self.declaration) |declaration| declaration.destroy(allocator);
         self.* = undefined;
     }
 };
+
+pub const OwnedBehaviorParam = struct {
+    name: []u8,
+    value: ecs.Value,
+};
+
+pub const BehaviorBinding = struct {
+    entity: Entity,
+    name: []u8,
+    params: []OwnedBehaviorParam = &.{},
+    data: []OwnedBehaviorParam = &.{},
+
+    fn deinit(self: *BehaviorBinding, allocator: Allocator) void {
+        allocator.free(self.name);
+        for (self.params) |param| {
+            allocator.free(param.name);
+            freeValue(allocator, param.value);
+        }
+        if (self.params.len != 0) allocator.free(self.params);
+        for (self.data) |entry| {
+            allocator.free(entry.name);
+            freeValue(allocator, entry.value);
+        }
+        if (self.data.len != 0) allocator.free(self.data);
+        self.* = undefined;
+    }
+};
+
+const BehaviorInstance = struct {
+    entity: Entity,
+    definition_index: usize,
+    behavior_name: []u8,
+    context: *luau.Context,
+    started: bool = false,
+
+    fn deinit(self: *BehaviorInstance, allocator: Allocator) void {
+        allocator.free(self.behavior_name);
+        self.* = undefined;
+    }
+};
+
+fn sliceOf(ptr: ?[*]const u8, length: usize) []const u8 {
+    if (ptr) |pointer| return pointer[0..length];
+    return "";
+}
+
+fn freeValue(allocator: Allocator, value: ecs.Value) void {
+    if (value == .bytes) allocator.free(value.bytes);
+}
+
+fn dupeValue(allocator: Allocator, value: ecs.Value) !ecs.Value {
+    return switch (value) {
+        .bytes => |bytes| .{ .bytes = try allocator.dupe(u8, bytes) },
+        else => value,
+    };
+}
+
+const CaptureOutcome = union(enum) {
+    none,
+    invalid: []u8,
+    declaration: *OwnedDeclaration,
+};
+
+fn captureDeclaration(allocator: Allocator, context: *luau.Context) !CaptureOutcome {
+    const meta = luau.behaviorDeclaration(context) orelse return .none;
+    if (meta.error_length > 0) {
+        return .{ .invalid = try allocator.dupe(u8, sliceOf(meta.error_text, meta.error_length)) };
+    }
+    const owned = try allocator.create(OwnedDeclaration);
+    errdefer allocator.destroy(owned);
+    owned.arena = std.heap.ArenaAllocator.init(allocator);
+    errdefer owned.arena.deinit();
+    const a = owned.arena.allocator();
+    var decl = behavior_schema.Declaration{
+        .name = try a.dupe(u8, sliceOf(meta.name, meta.name_length)),
+        .label = try a.dupe(u8, sliceOf(meta.label, meta.label_length)),
+    };
+    var invalid: ?[]u8 = null;
+    if (meta.param_count == 0) {
+        decl.params = &.{};
+    } else {
+        const metas = meta.params orelse {
+            owned.arena.deinit();
+            allocator.destroy(owned);
+            return .{ .invalid = try allocator.dupe(u8, "behavior declaration metadata is corrupt") };
+        };
+        const params = try a.alloc(behavior_schema.ParamDecl, meta.param_count);
+        var parsed_count: usize = 0;
+        for (metas[0..meta.param_count]) |pm| {
+            const param_name = sliceOf(pm.name, pm.name_length);
+            const kind = std.enums.fromInt(behavior_schema.ParamKind, pm.kind) orelse {
+                invalid = try std.fmt.allocPrint(allocator, "unknown behavior parameter type for '{s}' in behavior {s}", .{ param_name, decl.name });
+                break;
+            };
+            var param = behavior_schema.ParamDecl{
+                .name = try a.dupe(u8, param_name),
+                .label = try a.dupe(u8, sliceOf(pm.label, pm.label_length)),
+                .kind = kind,
+                .default = undefined,
+                .min = if (pm.has_min != 0) pm.min_value else null,
+                .max = if (pm.has_max != 0) pm.max_value else null,
+                .step = if (pm.has_step != 0) pm.step_value else null,
+            };
+            if (pm.option_count != 0) {
+                const option_ptrs = pm.options orelse {
+                    invalid = try std.fmt.allocPrint(allocator, "enum parameter '{s}' in behavior {s} has missing options", .{ param_name, decl.name });
+                    break;
+                };
+                const option_lengths = pm.option_lengths orelse {
+                    invalid = try std.fmt.allocPrint(allocator, "enum parameter '{s}' in behavior {s} has missing options", .{ param_name, decl.name });
+                    break;
+                };
+                const options = try a.alloc([]const u8, pm.option_count);
+                for (0..pm.option_count) |option_index| {
+                    const pointer = option_ptrs[option_index];
+                    options[option_index] = try a.dupe(u8, pointer[0..option_lengths[option_index]]);
+                }
+                param.options = options;
+            }
+            if (pm.has_default != 0) {
+                switch (pm.default_kind) {
+                    1 => param.default = .{ .f64 = pm.default_number },
+                    2 => param.default = .{ .boolean = pm.default_boolean != 0 },
+                    3 => param.default = .{ .bytes = try a.dupe(u8, sliceOf(pm.default_text, pm.default_text_length)) },
+                    else => {
+                        invalid = try std.fmt.allocPrint(allocator, "parameter default has the wrong type for '{s}' in behavior {s}", .{ param_name, decl.name });
+                        break;
+                    },
+                }
+            } else {
+                param.default = switch (kind) {
+                    .number => .{ .f64 = 0 },
+                    .boolean => .{ .boolean = false },
+                    .enumeration => .{ .bytes = if (param.options.len != 0) param.options[0] else "" },
+                    else => .{ .bytes = "" },
+                };
+            }
+            params[parsed_count] = param;
+            parsed_count += 1;
+        }
+        if (invalid == null) {
+            decl.params = params[0..parsed_count];
+        }
+    }
+    if (invalid) |message| {
+        owned.arena.deinit();
+        allocator.destroy(owned);
+        return .{ .invalid = message };
+    }
+    owned.decl = decl;
+    const validation = behavior_schema.validateDeclaration(&owned.decl);
+    if (validation == .invalid) {
+        const message = try behavior_schema.formatIssue(allocator, &owned.decl, validation.invalid);
+        owned.arena.deinit();
+        allocator.destroy(owned);
+        return .{ .invalid = message };
+    }
+    return .{ .declaration = owned };
+}
 
 pub const MeshName = struct {
     name: []u8,
@@ -85,6 +258,9 @@ pub const ScriptRuntime = struct {
     definitions: ArrayList(ScriptDefinition) = .empty,
     bindings: ArrayList(Binding) = .empty,
     instances: ArrayList(Instance) = .empty,
+    behavior_bindings: ArrayList(BehaviorBinding) = .empty,
+    behavior_instances: ArrayList(BehaviorInstance) = .empty,
+    behavior_param_values: ArrayList(luau.BehaviorParamValue) = .empty,
     commands: ArrayList(ScriptCommand) = .empty,
     mesh_names: ArrayList(MeshName) = .empty,
     world: ?*World = null,
@@ -102,6 +278,11 @@ pub const ScriptRuntime = struct {
 
     pub fn deinit(self: *ScriptRuntime) void {
         self.stop();
+        self.behavior_param_values.deinit(self.allocator);
+        for (self.behavior_instances.items) |*instance| instance.deinit(self.allocator);
+        self.behavior_instances.deinit(self.allocator);
+        for (self.behavior_bindings.items) |*binding| binding.deinit(self.allocator);
+        self.behavior_bindings.deinit(self.allocator);
         for (self.definitions.items) |*definition| definition.deinit(self.allocator);
         self.definitions.deinit(self.allocator);
         self.bindings.deinit(self.allocator);
@@ -124,17 +305,72 @@ pub const ScriptRuntime = struct {
         definition.diagnostic = self.allocator.dupe(u8, text) catch &.{};
     }
 
-    fn validateDefinition(self: *ScriptRuntime, definition: *ScriptDefinition) bool {
-        @memset(&self.error_buffer, 0);
-        if (luau.validateSource(definition.name, definition.source, &self.error_buffer)) {
-            self.clearDiagnostic(definition);
-            definition.valid = true;
-            return true;
+    fn behaviorOwnerIndexExcluding(self: *const ScriptRuntime, behavior_name: []const u8, exclude_index: ?usize) ?usize {
+        for (self.definitions.items, 0..) |definition, index| {
+            if (exclude_index != null and exclude_index.? == index) continue;
+            if (!definition.valid) continue;
+            const owned = definition.declaration orelse continue;
+            if (std.mem.eql(u8, owned.decl.name, behavior_name)) return index;
         }
-        const message = std.mem.sliceTo(&self.error_buffer, 0);
-        self.setDiagnostic(definition, if (message.len != 0) message else "script compile failed");
-        definition.valid = false;
-        return false;
+        return null;
+    }
+
+    const ProbeResult = union(enum) {
+        ok: ?*OwnedDeclaration,
+        failed: []u8,
+    };
+
+    fn probeSource(
+        self: *ScriptRuntime,
+        name: []const u8,
+        source: []const u8,
+        exclude_index: ?usize,
+    ) !ProbeResult {
+        var probe_error: [512]u8 = @splat(0);
+        const probe_host = luau.Host{};
+        const context = luau.create(&probe_host, name, source, &probe_error) orelse {
+            const message = std.mem.sliceTo(&probe_error, 0);
+            return .{ .failed = try self.allocator.dupe(u8, if (message.len != 0) message else "script compile or load failed") };
+        };
+        defer luau.destroy(context);
+        switch (try captureDeclaration(self.allocator, context)) {
+            .none => return .{ .ok = null },
+            .invalid => |message| return .{ .failed = message },
+            .declaration => |declaration| {
+                if (self.behaviorOwnerIndexExcluding(declaration.decl.name, exclude_index)) |owner| {
+                    const owner_name = self.definitions.items[owner].name;
+                    const message = try std.fmt.allocPrint(self.allocator, "duplicate behavior '{s}': already declared by script {s}", .{
+                        declaration.decl.name, owner_name,
+                    });
+                    declaration.destroy(self.allocator);
+                    return .{ .failed = message };
+                }
+                return .{ .ok = declaration };
+            },
+        }
+    }
+
+    fn validateDefinition(self: *ScriptRuntime, definition: *ScriptDefinition) bool {
+        const probe = self.probeSource(definition.name, definition.source, null) catch {
+            self.setDiagnostic(definition, "script validation out of memory");
+            definition.valid = false;
+            return false;
+        };
+        switch (probe) {
+            .failed => |message| {
+                self.setDiagnostic(definition, message);
+                self.allocator.free(message);
+                definition.valid = false;
+                return false;
+            },
+            .ok => |maybe_declaration| {
+                if (definition.declaration) |old| old.destroy(self.allocator);
+                definition.declaration = maybe_declaration;
+                self.clearDiagnostic(definition);
+                definition.valid = true;
+                return true;
+            },
+        }
     }
 
     pub fn addDefinition(self: *ScriptRuntime, name: []const u8, path: []const u8, source: []const u8) !void {
@@ -197,6 +433,7 @@ pub const ScriptRuntime = struct {
             .userdata = self,
             .attach = cbAttach,
             .detach = cbDetach,
+            .sync_behaviors = cbSyncBehaviors,
         };
     }
 
@@ -239,9 +476,14 @@ pub const ScriptRuntime = struct {
     }
 
     pub fn stop(self: *ScriptRuntime) void {
+        while (self.behavior_instances.items.len != 0) {
+            self.destroyBehaviorInstanceAt(self.behavior_instances.items.len - 1);
+        }
         for (self.instances.items) |instance| luau.destroy(instance.context);
         self.instances.clearRetainingCapacity();
         self.bindings.clearRetainingCapacity();
+        for (self.behavior_bindings.items) |*binding| binding.deinit(self.allocator);
+        self.behavior_bindings.clearRetainingCapacity();
         self.commands.clearRetainingCapacity();
         self.world = null;
         self.world_ready = false;
@@ -293,6 +535,181 @@ pub const ScriptRuntime = struct {
             if (instance.entity.eql(entity)) return index;
         }
         return null;
+    }
+
+    pub fn behaviorDeclaration(self: *const ScriptRuntime, behavior_name: []const u8) ?*const behavior_schema.Declaration {
+        for (self.definitions.items) |definition| {
+            if (!definition.valid) continue;
+            const owned = definition.declaration orelse continue;
+            if (std.mem.eql(u8, owned.decl.name, behavior_name)) return &owned.decl;
+        }
+        return null;
+    }
+
+    pub fn behaviorOwnerIndex(self: *const ScriptRuntime, behavior_name: []const u8) ?usize {
+        for (self.definitions.items, 0..) |definition, index| {
+            if (!definition.valid) continue;
+            const owned = definition.declaration orelse continue;
+            if (std.mem.eql(u8, owned.decl.name, behavior_name)) return index;
+        }
+        return null;
+    }
+
+    fn bindingForBehavior(self: *ScriptRuntime, entity: Entity, behavior_name: []const u8) ?*BehaviorBinding {
+        for (self.behavior_bindings.items) |*binding| {
+            if (binding.entity.eql(entity) and std.mem.eql(u8, binding.name, behavior_name)) return binding;
+        }
+        return null;
+    }
+
+    fn behaviorInstanceIndex(self: *const ScriptRuntime, entity: Entity, behavior_name: []const u8) ?usize {
+        for (self.behavior_instances.items, 0..) |instance, index| {
+            if (instance.entity.eql(entity) and std.mem.eql(u8, instance.behavior_name, behavior_name)) return index;
+        }
+        return null;
+    }
+
+    fn buildBehaviorValues(
+        self: *ScriptRuntime,
+        binding: ?*const BehaviorBinding,
+        declaration: *const behavior_schema.Declaration,
+    ) []luau.BehaviorParamValue {
+        self.behavior_param_values.clearRetainingCapacity();
+        for (declaration.params) |*param| {
+            var override: ?ecs.Value = null;
+            if (binding) |b| {
+                for (b.params) |stored| {
+                    if (std.mem.eql(u8, stored.name, param.name)) {
+                        override = stored.value;
+                        break;
+                    }
+                }
+            }
+            const resolved = behavior_schema.resolveValue(param, override);
+            var meta = luau.BehaviorParamValue{
+                .name = param.name.ptr,
+                .name_length = param.name.len,
+                .kind = @intFromEnum(param.kind),
+                .number = 0,
+                .boolean = 0,
+                .text = null,
+                .text_length = 0,
+            };
+            switch (param.kind) {
+                .number => meta.number = switch (resolved) {
+                    .f64 => |value| value,
+                    .f32 => |value| value,
+                    .i64 => |value| @floatFromInt(value),
+                    .u64 => |value| @floatFromInt(value),
+                    else => 0,
+                },
+                .boolean => meta.boolean = if (resolved == .boolean and resolved.boolean) 1 else 0,
+                else => {
+                    if (resolved == .bytes) {
+                        meta.text = resolved.bytes.ptr;
+                        meta.text_length = resolved.bytes.len;
+                    }
+                },
+            }
+            self.behavior_param_values.append(self.allocator, meta) catch break;
+        }
+        return self.behavior_param_values.items;
+    }
+
+    fn invokeBehaviorHook(
+        self: *ScriptRuntime,
+        context: *luau.Context,
+        entity: Entity,
+        hook: c_int,
+        dt: f64,
+        binding: ?*const BehaviorBinding,
+        declaration: *const behavior_schema.Declaration,
+    ) bool {
+        const values = self.buildBehaviorValues(binding, declaration);
+        var error_buffer: [512]u8 = @splat(0);
+        const result = luau.invokeBehavior(context, entity.toBits(), hook, dt, values, &error_buffer);
+        if (result != 0) {
+            const message = std.mem.sliceTo(&error_buffer, 0);
+            if (message.len != 0) self.storeLog(message);
+        }
+        return result == 0;
+    }
+
+    fn destroyBehaviorInstanceAt(self: *ScriptRuntime, index: usize) void {
+        if (index >= self.behavior_instances.items.len) return;
+        const instance = self.behavior_instances.items[index];
+        if (instance.definition_index < self.definitions.items.len) {
+            const definition = &self.definitions.items[instance.definition_index];
+            if (definition.valid) {
+                if (definition.declaration) |owned| {
+                    const binding = self.bindingForBehavior(instance.entity, instance.behavior_name);
+                    _ = self.invokeBehaviorHook(
+                        instance.context,
+                        instance.entity,
+                        2,
+                        0,
+                        binding,
+                        &owned.decl,
+                    );
+                }
+            }
+        }
+        luau.destroy(instance.context);
+        self.allocator.free(instance.behavior_name);
+        _ = self.behavior_instances.orderedRemove(index);
+    }
+
+    fn syncBehaviorInstances(self: *ScriptRuntime) void {
+        const world = self.world orelse return;
+        var b: usize = 0;
+        while (b < self.behavior_bindings.items.len) {
+            if (!world.isAlive(self.behavior_bindings.items[b].entity)) {
+                var removed = self.behavior_bindings.orderedRemove(b);
+                removed.deinit(self.allocator);
+            } else {
+                b += 1;
+            }
+        }
+        var i: usize = 0;
+        while (i < self.behavior_instances.items.len) {
+            const instance = &self.behavior_instances.items[i];
+            const binding = self.bindingForBehavior(instance.entity, instance.behavior_name);
+            const owner = self.behaviorOwnerIndex(instance.behavior_name);
+            const valid_owner = owner != null and owner.? == instance.definition_index;
+            if (!world.isAlive(instance.entity) or binding == null or !valid_owner) {
+                self.destroyBehaviorInstanceAt(i);
+            } else {
+                i += 1;
+            }
+        }
+        for (self.behavior_bindings.items) |*binding| {
+            if (!world.isAlive(binding.entity)) continue;
+            if (self.behaviorInstanceIndex(binding.entity, binding.name) != null) continue;
+            const owner = self.behaviorOwnerIndex(binding.name) orelse continue;
+            const definition = &self.definitions.items[owner];
+            const owned = definition.declaration orelse continue;
+            const context = self.createContext(definition) orelse continue;
+            self.configureContext(context);
+            const name_copy = self.allocator.dupe(u8, binding.name) catch {
+                luau.destroy(context);
+                continue;
+            };
+            self.behavior_instances.append(self.allocator, .{
+                .entity = binding.entity,
+                .definition_index = owner,
+                .behavior_name = name_copy,
+                .context = context,
+                .started = false,
+            }) catch {
+                self.allocator.free(name_copy);
+                luau.destroy(context);
+                continue;
+            };
+            const index = self.behavior_instances.items.len - 1;
+            const instance = &self.behavior_instances.items[index];
+            instance.started = true;
+            _ = self.invokeBehaviorHook(context, instance.entity, 0, 0, binding, &owned.decl);
+        }
     }
 
     fn syncInstances(self: *ScriptRuntime) void {
@@ -348,11 +765,24 @@ pub const ScriptRuntime = struct {
     pub fn frame(self: *ScriptRuntime, dt: f32) void {
         const world = self.world orelse return;
         self.syncInstances();
+        self.syncBehaviorInstances();
         for (self.instances.items) |instance| {
             _ = luau.frame(instance.context, dt);
             _ = luau.update(instance.context, instance.entity.toBits(), dt);
         }
+        for (self.behavior_instances.items) |*instance| {
+            const binding = self.bindingForBehavior(instance.entity, instance.behavior_name);
+            const owner = self.behaviorOwnerIndex(instance.behavior_name) orelse continue;
+            if (owner != instance.definition_index) continue;
+            const definition = &self.definitions.items[owner];
+            const owned = definition.declaration orelse continue;
+            _ = luau.frame(instance.context, dt);
+            _ = self.invokeBehaviorHook(instance.context, instance.entity, 1, dt, binding, &owned.decl);
+        }
         for (self.instances.items) |instance| {
+            _ = luau.advance(instance.context, dt);
+        }
+        for (self.behavior_instances.items) |instance| {
             _ = luau.advance(instance.context, dt);
         }
         self.flushEvents(world);
@@ -395,54 +825,141 @@ pub const ScriptRuntime = struct {
                     current.textSlice(),
                 );
             }
+            for (self.behavior_instances.items) |instance| {
+                _ = luau.dispatchEvent(
+                    instance.context,
+                    current.nameSlice(),
+                    @backingInt(current.kind),
+                    current.number,
+                    current.boolean,
+                    current.textSlice(),
+                );
+            }
         }
     }
 
-    /// Validate and hot-reload a script definition. Invalid source is rejected while keeping
-    /// the previous active source/VM; diagnostics remain available for the editor UI.
+    /// Validate and hot-reload a script definition. Invalid source or declarations are
+    /// rejected while keeping the previous active source/VM and last working declaration.
     pub fn reloadScript(self: *ScriptRuntime, name: []const u8, source: []const u8) bool {
         const definition_index = self.definitionIndex(name) orelse return false;
         const definition = &self.definitions.items[definition_index];
-        @memset(&self.error_buffer, 0);
-        if (!luau.validateSource(definition.name, source, &self.error_buffer)) {
-            const message = std.mem.sliceTo(&self.error_buffer, 0);
-            self.setDiagnostic(definition, if (message.len != 0) message else "script compile failed");
-            return false;
+        const probe = self.probeSource(definition.name, source, definition_index) catch return false;
+        var new_declaration: ?*OwnedDeclaration = null;
+        switch (probe) {
+            .failed => |message| {
+                self.setDiagnostic(definition, message);
+                self.allocator.free(message);
+                return false;
+            },
+            .ok => |maybe_declaration| new_declaration = maybe_declaration,
         }
-        const new_source = self.allocator.dupe(u8, source) catch return false;
+        const new_source = self.allocator.dupe(u8, source) catch {
+            if (new_declaration) |declaration| declaration.destroy(self.allocator);
+            return false;
+        };
         const old_source = definition.source;
+        const old_declaration = definition.declaration;
+        const old_valid = definition.valid;
         definition.source = new_source;
+        definition.declaration = new_declaration;
         definition.valid = true;
         self.clearDiagnostic(definition);
 
         var failed = false;
-        var failure_message: []const u8 = "";
+        var failure_buffer: [512]u8 = @splat(0);
+        var failure_len: usize = 0;
+        const recordFailure = struct {
+            fn record(buffer: *[512]u8, length: *usize, message: []const u8) void {
+                if (message.len == 0) return;
+                const count = @min(message.len, buffer.len);
+                @memcpy(buffer[0..count], message[0..count]);
+                length.* = count;
+            }
+        }.record;
+
         for (self.instances.items) |instance| {
-            const instance_definition = &self.definitions.items[instance.definition_index];
+            if (instance.definition_index != definition_index) continue;
             var error_buffer: [512]u8 = @splat(0);
             const result = luau.reload(
                 instance.context,
-                instance_definition.name,
-                instance_definition.source,
+                definition.name,
+                definition.source,
                 instance.entity.toBits(),
                 &error_buffer,
             );
             if (result < 0) {
                 failed = true;
-                const message = std.mem.sliceTo(&error_buffer, 0);
-                if (instance.definition_index == definition_index and message.len != 0) failure_message = message;
+                recordFailure(&failure_buffer, &failure_len, std.mem.sliceTo(&error_buffer, 0));
             } else if (result == 0) {
                 _ = luau.start(instance.context, instance.entity.toBits());
             }
         }
-        if (failed and failure_message.len != 0) {
+        for (self.behavior_instances.items) |instance| {
+            if (instance.definition_index != definition_index) continue;
+            var error_buffer: [512]u8 = @splat(0);
+            const result = luau.reload(
+                instance.context,
+                definition.name,
+                definition.source,
+                instance.entity.toBits(),
+                &error_buffer,
+            );
+            if (result < 0) {
+                failed = true;
+                recordFailure(&failure_buffer, &failure_len, std.mem.sliceTo(&error_buffer, 0));
+            }
+        }
+        if (!failed) {
+            for (self.behavior_instances.items) |*instance| {
+                if (instance.definition_index != definition_index) continue;
+                const owned = definition.declaration orelse continue;
+                const binding = self.bindingForBehavior(instance.entity, instance.behavior_name);
+                _ = self.invokeBehaviorHook(instance.context, instance.entity, 0, 0, binding, &owned.decl);
+                instance.started = true;
+            }
+        }
+        if (failed) {
             definition.source = old_source;
+            definition.declaration = old_declaration;
+            definition.valid = old_valid;
+            if (new_declaration) |declaration| declaration.destroy(self.allocator);
             self.allocator.free(new_source);
-            self.setDiagnostic(definition, failure_message);
+            // Restore every live VM that may have accepted the rejected source.
+            var rollback_error: [512]u8 = @splat(0);
+            for (self.instances.items) |instance| {
+                if (instance.definition_index != definition_index) continue;
+                const result = luau.reload(
+                    instance.context,
+                    definition.name,
+                    definition.source,
+                    instance.entity.toBits(),
+                    &rollback_error,
+                );
+                if (result == 0) _ = luau.start(instance.context, instance.entity.toBits());
+            }
+            for (self.behavior_instances.items) |*instance| {
+                if (instance.definition_index != definition_index) continue;
+                const reload_result = luau.reload(
+                    instance.context,
+                    definition.name,
+                    definition.source,
+                    instance.entity.toBits(),
+                    &rollback_error,
+                );
+                if (reload_result >= 0) {
+                    if (old_declaration) |owned| {
+                        const binding = self.bindingForBehavior(instance.entity, instance.behavior_name);
+                        _ = self.invokeBehaviorHook(instance.context, instance.entity, 0, 0, binding, &owned.decl);
+                    }
+                }
+            }
+            self.setDiagnostic(definition, if (failure_len != 0) failure_buffer[0..failure_len] else "reload failed");
             return false;
         }
         self.allocator.free(old_source);
+        if (old_declaration) |declaration| declaration.destroy(self.allocator);
         if (self.world) |world| self.applyCommands(world);
+        self.syncBehaviorInstances();
         return true;
     }
 
@@ -850,6 +1367,56 @@ fn cbDetach(userdata: ?*anyopaque, world: *World, entity: Entity) anyerror!void 
     self.detachEntity(world, entity);
 }
 
+fn copyBehaviorBinding(allocator: Allocator, source: scene_runtime.BehaviorBinding) !BehaviorBinding {
+    const name = try allocator.dupe(u8, source.name);
+    var binding = BehaviorBinding{ .entity = source.entity, .name = name };
+    errdefer binding.deinit(allocator);
+    if (source.params.len != 0) {
+        binding.params = try allocator.alloc(OwnedBehaviorParam, source.params.len);
+        @memset(binding.params, .{ .name = &.{}, .value = .{ .f64 = 0 } });
+        var allocated: usize = 0;
+        errdefer for (binding.params[0..allocated]) |param| {
+            allocator.free(param.name);
+            freeValue(allocator, param.value);
+        };
+        for (source.params, 0..) |param, index| {
+            const param_name = try allocator.dupe(u8, param.name);
+            errdefer allocator.free(param_name);
+            const param_value = try dupeValue(allocator, param.value);
+            binding.params[index] = .{ .name = param_name, .value = param_value };
+            allocated += 1;
+        }
+    }
+    if (source.data.len != 0) {
+        binding.data = try allocator.alloc(OwnedBehaviorParam, source.data.len);
+        @memset(binding.data, .{ .name = &.{}, .value = .{ .f64 = 0 } });
+        var allocated: usize = 0;
+        errdefer for (binding.data[0..allocated]) |entry| {
+            allocator.free(entry.name);
+            freeValue(allocator, entry.value);
+        };
+        for (source.data, 0..) |entry, index| {
+            const entry_name = try allocator.dupe(u8, entry.name);
+            errdefer allocator.free(entry_name);
+            const entry_value = try dupeValue(allocator, entry.value);
+            binding.data[index] = .{ .name = entry_name, .value = entry_value };
+            allocated += 1;
+        }
+    }
+    return binding;
+}
+
+fn cbSyncBehaviors(userdata: ?*anyopaque, _: *World, bindings: []const scene_runtime.BehaviorBinding) anyerror!void {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return));
+    const allocator = self.allocator;
+    for (self.behavior_bindings.items) |*binding| binding.deinit(allocator);
+    self.behavior_bindings.clearRetainingCapacity();
+    for (bindings) |source| {
+        var binding = try copyBehaviorBinding(allocator, source);
+        errdefer binding.deinit(allocator);
+        try self.behavior_bindings.append(allocator, binding);
+    }
+}
 fn cbLoadModule(userdata: ?*anyopaque, name: [*:0]const u8, buffer: ?[*]u8, capacity: c_int) callconv(.c) c_int {
     const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return -1));
     const source = self.scriptSource(std.mem.sliceTo(name, 0)) orelse return -1;

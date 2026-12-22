@@ -166,6 +166,60 @@ const OwnedComponent = struct {
     }
 };
 
+fn dupeBehaviorParams(allocator: Allocator, source: []const scene_document.BehaviorParam) ![]scene_document.BehaviorParam {
+    if (source.len == 0) return &.{};
+    const result = try allocator.alloc(scene_document.BehaviorParam, source.len);
+    var filled: usize = 0;
+    errdefer {
+        for (result[0..filled]) |param| {
+            allocator.free(param.name);
+            freeValue(allocator, param.value);
+        }
+        allocator.free(result);
+    }
+    for (source, 0..) |param, index| {
+        const name = try allocator.dupe(u8, param.name);
+        errdefer allocator.free(name);
+        const value = try dupeValue(allocator, param.value);
+        result[index] = .{ .name = name, .value = value };
+        filled += 1;
+    }
+    return result;
+}
+
+fn freeBehaviorParamsOwned(allocator: Allocator, params: []const scene_document.BehaviorParam) void {
+    for (params) |param| {
+        allocator.free(param.name);
+        freeValue(allocator, param.value);
+    }
+    if (params.len != 0) allocator.free(@constCast(params));
+}
+
+/// Deep-owned copy of one behavior attachment including explicit overrides and behavior data.
+const OwnedBehavior = struct {
+    attachment: scene_document.BehaviorAttachment,
+
+    fn init(allocator: Allocator, source: scene_document.BehaviorAttachment) !OwnedBehavior {
+        const name = try allocator.dupe(u8, source.name);
+        errdefer allocator.free(name);
+        const params = try dupeBehaviorParams(allocator, source.params);
+        errdefer freeBehaviorParamsOwned(allocator, params);
+        const data = try dupeBehaviorParams(allocator, source.data);
+        return .{ .attachment = .{ .name = name, .params = params, .data = data } };
+    }
+
+    fn deinit(self: *OwnedBehavior, allocator: Allocator) void {
+        allocator.free(self.attachment.name);
+        freeBehaviorParamsOwned(allocator, self.attachment.params);
+        freeBehaviorParamsOwned(allocator, self.attachment.data);
+        self.* = undefined;
+    }
+
+    fn view(self: *const OwnedBehavior) scene_document.BehaviorAttachment {
+        return self.attachment;
+    }
+};
+
 /// Deep-owned copy of a scene node. Node slices use the history allocator, not the document
 /// arena, so removed nodes survive until their history entry is discarded.
 const OwnedNode = struct {
@@ -175,57 +229,92 @@ const OwnedNode = struct {
         var copy = source;
         copy.name = try allocator.dupe(u8, source.name);
         errdefer allocator.free(copy.name);
-        if (source.script) |script_name| {
-            copy.script = try allocator.dupe(u8, script_name);
-        } else {
-            copy.script = null;
-        }
+        copy.script = try dupeOptionalString(allocator, source.script);
         errdefer freeOptionalString(allocator, @constCast(copy.script));
-        if (source.components.len == 0) {
-            copy.components = &.{};
-            return .{ .node = copy };
-        }
-        const components = try allocator.alloc(model.GeneratedComponent, source.components.len);
-        errdefer allocator.free(components);
-        for (source.components, 0..) |comp, index| {
-            components[index] = .{
-                .name = try allocator.dupe(u8, comp.name),
-                .fields = &.{},
-            };
-        }
-        var initialized: usize = 0;
-        errdefer {
-            for (components[0..initialized]) |comp| {
-                allocator.free(comp.name);
-                for (comp.fields) |field| {
-                    allocator.free(field.name);
-                    freeValue(allocator, field.value);
+        copy.tilemap_asset = try dupeOptionalString(allocator, source.tilemap_asset);
+        errdefer freeOptionalString(allocator, @constCast(copy.tilemap_asset));
+
+        copy.behaviors = &.{};
+        if (source.behaviors.len != 0) {
+            const behaviors = try allocator.alloc(scene_document.BehaviorAttachment, source.behaviors.len);
+            var filled_behaviors: usize = 0;
+            errdefer {
+                for (behaviors[0..filled_behaviors]) |behavior| {
+                    allocator.free(behavior.name);
+                    freeBehaviorParamsOwned(allocator, behavior.params);
+                    freeBehaviorParamsOwned(allocator, behavior.data);
                 }
-                if (comp.fields.len != 0) allocator.free(comp.fields);
+                allocator.free(behaviors);
             }
+            for (source.behaviors, 0..) |behavior, index| {
+                const bname = try allocator.dupe(u8, behavior.name);
+                errdefer allocator.free(bname);
+                const params = try dupeBehaviorParams(allocator, behavior.params);
+                errdefer freeBehaviorParamsOwned(allocator, params);
+                const data = try dupeBehaviorParams(allocator, behavior.data);
+                errdefer freeBehaviorParamsOwned(allocator, data);
+                behaviors[index] = .{ .name = bname, .params = params, .data = data };
+                filled_behaviors = index + 1;
+            }
+            copy.behaviors = behaviors;
         }
-        for (source.components, 0..) |comp, index| {
-            if (comp.fields.len == 0) {
-                initialized = index + 1;
-                continue;
+
+        copy.components = &.{};
+        if (source.components.len != 0) {
+            const components = try allocator.alloc(model.GeneratedComponent, source.components.len);
+            var filled_components: usize = 0;
+            errdefer {
+                for (components[0..filled_components]) |comp| {
+                    allocator.free(comp.name);
+                    for (comp.fields) |field| {
+                        allocator.free(field.name);
+                        freeValue(allocator, field.value);
+                    }
+                    if (comp.fields.len != 0) allocator.free(comp.fields);
+                }
+                allocator.free(components);
             }
-            const fields = try allocator.alloc(model.FieldValue, comp.fields.len);
-            for (comp.fields, 0..) |field, field_index| {
-                fields[field_index] = .{
-                    .name = try allocator.dupe(u8, field.name),
-                    .value = try dupeValue(allocator, field.value),
-                };
+            for (source.components, 0..) |comp, index| {
+                const cname = try allocator.dupe(u8, comp.name);
+                errdefer allocator.free(cname);
+                var fields: []model.FieldValue = &.{};
+                if (comp.fields.len != 0) {
+                    const allocated_fields = try allocator.alloc(model.FieldValue, comp.fields.len);
+                    var filled_fields: usize = 0;
+                    errdefer {
+                        for (allocated_fields[0..filled_fields]) |field| {
+                            allocator.free(field.name);
+                            freeValue(allocator, field.value);
+                        }
+                        allocator.free(allocated_fields);
+                    }
+                    for (comp.fields, 0..) |field, field_index| {
+                        const fname = try allocator.dupe(u8, field.name);
+                        errdefer allocator.free(fname);
+                        const value = try dupeValue(allocator, field.value);
+                        allocated_fields[field_index] = .{ .name = fname, .value = value };
+                        filled_fields = field_index + 1;
+                    }
+                    fields = allocated_fields;
+                }
+                components[index] = .{ .name = cname, .fields = fields };
+                filled_components = index + 1;
             }
-            components[index].fields = fields;
-            initialized = index + 1;
+            copy.components = components;
         }
-        copy.components = components;
         return .{ .node = copy };
     }
 
     fn deinit(self: *OwnedNode, allocator: Allocator) void {
         allocator.free(self.node.name);
         freeOptionalString(allocator, if (self.node.script) |script_name| @constCast(script_name) else null);
+        freeOptionalString(allocator, if (self.node.tilemap_asset) |asset| @constCast(asset) else null);
+        for (self.node.behaviors) |behavior| {
+            allocator.free(behavior.name);
+            freeBehaviorParamsOwned(allocator, behavior.params);
+            freeBehaviorParamsOwned(allocator, behavior.data);
+        }
+        if (self.node.behaviors.len != 0) allocator.free(self.node.behaviors);
         for (self.node.components) |comp| {
             allocator.free(comp.name);
             for (comp.fields) |field| {
@@ -240,6 +329,11 @@ const OwnedNode = struct {
 };
 
 const RemovedNode = struct {
+    index: usize,
+    node: OwnedNode,
+};
+
+const AddedNode = struct {
     index: usize,
     node: OwnedNode,
 };
@@ -279,9 +373,25 @@ const Edit = union(enum) {
         before: ?OwnedComponent,
         after: ?OwnedComponent,
     },
+    set_behavior: struct {
+        id: Id,
+        behavior_name: []u8,
+        before: ?OwnedBehavior,
+        after: ?OwnedBehavior,
+        before_index: usize,
+        after_index: usize,
+    },
+    set_behavior_param: struct {
+        id: Id,
+        behavior_name: []u8,
+        param_name: []u8,
+        before: ?OwnedValue,
+        after: ?OwnedValue,
+    },
     set_reference: struct { before: ?OwnedReference, after: ?OwnedReference },
     set_model: struct { before: []u8, after: []u8 },
     add_node: struct { index: usize, node: OwnedNode },
+    duplicate_node: struct { added: []AddedNode },
     remove_node: struct { root: Id, removed: []RemovedNode },
     tilemap_patch: TilemapPatch,
 
@@ -307,6 +417,17 @@ const Edit = union(enum) {
                 if (edit.before) |*value| value.deinit(allocator);
                 if (edit.after) |*value| value.deinit(allocator);
             },
+            .set_behavior => |*edit| {
+                allocator.free(edit.behavior_name);
+                if (edit.before) |*value| value.deinit(allocator);
+                if (edit.after) |*value| value.deinit(allocator);
+            },
+            .set_behavior_param => |*edit| {
+                allocator.free(edit.behavior_name);
+                allocator.free(edit.param_name);
+                if (edit.before) |*value| value.deinit(allocator);
+                if (edit.after) |*value| value.deinit(allocator);
+            },
             .set_reference => |*edit| {
                 if (edit.before) |*ref| ref.deinit(allocator);
                 if (edit.after) |*ref| ref.deinit(allocator);
@@ -316,6 +437,10 @@ const Edit = union(enum) {
                 allocator.free(edit.after);
             },
             .add_node => |*edit| edit.node.deinit(allocator),
+            .duplicate_node => |*edit| {
+                for (edit.added) |*entry| entry.node.deinit(allocator);
+                if (edit.added.len != 0) allocator.free(edit.added);
+            },
             .remove_node => |*edit| {
                 for (edit.removed) |*removed| removed.node.deinit(allocator);
                 if (edit.removed.len != 0) allocator.free(edit.removed);
@@ -626,6 +751,169 @@ pub const SceneHistory = struct {
         return true;
     }
 
+    pub fn addNodeBehavior(
+        self: *SceneHistory,
+        document: *SceneDocument,
+        id: Id,
+        behavior_name: []const u8,
+    ) HistoryError!bool {
+        const node = document.findNode(id) orelse return error.NodeNotFound;
+        if (behavior_name.len == 0) return error.InvalidBehavior;
+        for (node.behaviors) |behavior| {
+            if (std.mem.eql(u8, behavior.name, behavior_name)) return false;
+        }
+        var after = try OwnedBehavior.init(self.allocator, .{ .name = behavior_name });
+        errdefer after.deinit(self.allocator);
+        const appended_index = node.behaviors.len;
+        const behavior_copy = try self.allocator.dupe(u8, behavior_name);
+        errdefer self.allocator.free(behavior_copy);
+        try document.putNodeBehavior(id, after.view(), null);
+        const label = try std.fmt.allocPrint(self.allocator, "Add behavior {s}", .{behavior_name});
+        defer self.allocator.free(label);
+        self.append(label, .{ .set_behavior = .{
+            .id = id,
+            .behavior_name = behavior_copy,
+            .before = null,
+            .after = after,
+            .before_index = appended_index,
+            .after_index = appended_index,
+        } }) catch |err| {
+            _ = document.removeNodeBehavior(id, behavior_name) catch {};
+            return err;
+        };
+        return true;
+    }
+
+    pub fn removeNodeBehavior(
+        self: *SceneHistory,
+        document: *SceneDocument,
+        id: Id,
+        behavior_name: []const u8,
+    ) HistoryError!bool {
+        const node = document.findNode(id) orelse return error.NodeNotFound;
+        var index: ?usize = null;
+        for (node.behaviors, 0..) |behavior, i| {
+            if (std.mem.eql(u8, behavior.name, behavior_name)) {
+                index = i;
+                break;
+            }
+        }
+        const removed_index = index orelse return false;
+        const source = node.behaviors[removed_index];
+        var before = try OwnedBehavior.init(self.allocator, source);
+        errdefer before.deinit(self.allocator);
+        const behavior_copy = try self.allocator.dupe(u8, behavior_name);
+        errdefer self.allocator.free(behavior_copy);
+        _ = try document.removeNodeBehavior(id, behavior_name);
+        const label = try std.fmt.allocPrint(self.allocator, "Remove behavior {s}", .{behavior_name});
+        defer self.allocator.free(label);
+        self.append(label, .{ .set_behavior = .{
+            .id = id,
+            .behavior_name = behavior_copy,
+            .before = before,
+            .after = null,
+            .before_index = removed_index,
+            .after_index = removed_index,
+        } }) catch |err| {
+            document.putNodeBehavior(id, before.view(), removed_index) catch {};
+            return err;
+        };
+        return true;
+    }
+
+    pub fn setNodeBehaviorParam(
+        self: *SceneHistory,
+        document: *SceneDocument,
+        id: Id,
+        behavior_name: []const u8,
+        param_name: []const u8,
+        value: Value,
+    ) HistoryError!bool {
+        const node = document.findNode(id) orelse return error.NodeNotFound;
+        var existing: ?Value = null;
+        for (node.behaviors) |behavior| {
+            if (!std.mem.eql(u8, behavior.name, behavior_name)) continue;
+            for (behavior.params) |param| {
+                if (std.mem.eql(u8, param.name, param_name)) {
+                    existing = param.value;
+                    break;
+                }
+            }
+            break;
+        }
+        if (existing) |current| {
+            if (valueEql(current, value)) return false;
+        }
+        var before: ?OwnedValue = if (existing) |current| try OwnedValue.init(self.allocator, current) else null;
+        errdefer if (before) |*owned| owned.deinit(self.allocator);
+        var after = try OwnedValue.init(self.allocator, value);
+        errdefer after.deinit(self.allocator);
+        const behavior_copy = try self.allocator.dupe(u8, behavior_name);
+        errdefer self.allocator.free(behavior_copy);
+        const param_copy = try self.allocator.dupe(u8, param_name);
+        errdefer self.allocator.free(param_copy);
+        _ = try document.setNodeBehaviorParam(id, behavior_name, param_name, value);
+        const label = try std.fmt.allocPrint(self.allocator, "Set {s}.{s}", .{ behavior_name, param_name });
+        defer self.allocator.free(label);
+        self.append(label, .{ .set_behavior_param = .{
+            .id = id,
+            .behavior_name = behavior_copy,
+            .param_name = param_copy,
+            .before = before,
+            .after = after,
+        } }) catch |err| {
+            if (before) |previous| {
+                _ = document.setNodeBehaviorParam(id, behavior_name, param_name, previous.view()) catch {};
+            } else {
+                _ = document.clearNodeBehaviorParam(id, behavior_name, param_name) catch {};
+            }
+            return err;
+        };
+        return true;
+    }
+
+    pub fn clearNodeBehaviorParam(
+        self: *SceneHistory,
+        document: *SceneDocument,
+        id: Id,
+        behavior_name: []const u8,
+        param_name: []const u8,
+    ) HistoryError!bool {
+        const node = document.findNode(id) orelse return error.NodeNotFound;
+        var existing: ?Value = null;
+        for (node.behaviors) |behavior| {
+            if (!std.mem.eql(u8, behavior.name, behavior_name)) continue;
+            for (behavior.params) |param| {
+                if (std.mem.eql(u8, param.name, param_name)) {
+                    existing = param.value;
+                    break;
+                }
+            }
+            break;
+        }
+        const current = existing orelse return false;
+        var before = try OwnedValue.init(self.allocator, current);
+        errdefer before.deinit(self.allocator);
+        const behavior_copy = try self.allocator.dupe(u8, behavior_name);
+        errdefer self.allocator.free(behavior_copy);
+        const param_copy = try self.allocator.dupe(u8, param_name);
+        errdefer self.allocator.free(param_copy);
+        _ = try document.clearNodeBehaviorParam(id, behavior_name, param_name);
+        const label = try std.fmt.allocPrint(self.allocator, "Reset {s}.{s}", .{ behavior_name, param_name });
+        defer self.allocator.free(label);
+        self.append(label, .{ .set_behavior_param = .{
+            .id = id,
+            .behavior_name = behavior_copy,
+            .param_name = param_copy,
+            .before = before,
+            .after = null,
+        } }) catch |err| {
+            _ = document.setNodeBehaviorParam(id, behavior_name, param_name, before.view()) catch {};
+            return err;
+        };
+        return true;
+    }
+
     pub fn setReference(self: *SceneHistory, document: *SceneDocument, reference: ?ReferenceImage) HistoryError!bool {
         if (referenceEql(document.reference, reference)) return false;
         var before: ?OwnedReference = if (document.reference) |image| try OwnedReference.init(self.allocator, image) else null;
@@ -684,6 +972,114 @@ pub const SceneHistory = struct {
             return err;
         };
         return count;
+    }
+
+    /// Duplicate a node and its subtree under the same parent, assigning deterministic fresh
+    /// IDs derived from `new_root_id`. Behaviors, overrides, behavior data, script attachment,
+    /// components, and tilemap asset are copied verbatim as one semantic undo step.
+    pub fn duplicateNode(
+        self: *SceneHistory,
+        document: *SceneDocument,
+        root_id: Id,
+        new_root_id: Id,
+    ) HistoryError!Id {
+        const root = document.findNodeConst(root_id) orelse return error.NodeNotFound;
+        if (new_root_id.isZero()) return error.InvalidNode;
+        if (document.findNodeConst(new_root_id) != null) return error.DuplicateNodeId;
+        const root_name = try self.allocator.dupe(u8, root.name);
+        defer self.allocator.free(root_name);
+
+        var sources: ArrayList(SceneNode) = .empty;
+        defer sources.deinit(self.allocator);
+        var mappings: ArrayList(struct { old: Id, new: Id }) = .empty;
+        defer mappings.deinit(self.allocator);
+        var insert_index: usize = 0;
+        for (document.nodes.items, 0..) |node, index| {
+            if (!document.isInSubtree(node.id, root_id)) continue;
+            try sources.append(self.allocator, node);
+            insert_index = index + 1;
+        }
+        var child_counter: usize = 0;
+        for (sources.items) |source| {
+            var mapped_id: Id = undefined;
+            if (source.id.eql(root_id)) {
+                mapped_id = new_root_id;
+            } else {
+                const old_hex = source.id.toHex();
+                var suffix: usize = 1;
+                while (true) : (suffix += 1) {
+                    var seed_buffer: [96]u8 = undefined;
+                    const seed = if (suffix == 1)
+                        old_hex[0..]
+                    else
+                        std.fmt.bufPrint(&seed_buffer, "{s}/{d}", .{ &old_hex, suffix }) catch unreachable;
+                    mapped_id = Id.derive(new_root_id, seed);
+                    var collision = document.findNodeConst(mapped_id) != null;
+                    if (!collision) {
+                        for (mappings.items) |mapping| {
+                            if (mapping.new.eql(mapped_id)) {
+                                collision = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!collision) break;
+                }
+            }
+            try mappings.append(self.allocator, .{ .old = source.id, .new = mapped_id });
+            child_counter += 1;
+        }
+
+        var added: ArrayList(AddedNode) = .empty;
+        errdefer {
+            _ = document.removeNode(new_root_id);
+            for (added.items) |*entry| entry.node.deinit(self.allocator);
+            added.deinit(self.allocator);
+        }
+        for (sources.items, 0..) |source, source_index| {
+            const mapped = mappings.items[source_index];
+            var parent: ?Id = source.parent;
+            if (!source.id.eql(root_id)) {
+                if (parent) |old_parent| {
+                    for (mappings.items) |candidate| {
+                        if (candidate.old.eql(old_parent)) {
+                            parent = candidate.new;
+                            break;
+                        }
+                    }
+                }
+            }
+            var temporary_name: ?[]u8 = null;
+            defer if (temporary_name) |name| self.allocator.free(name);
+            var copy = source;
+            copy.id = mapped.new;
+            copy.parent = parent;
+            if (source.id.eql(root_id)) {
+                temporary_name = try std.fmt.allocPrint(self.allocator, "{s} Copy", .{source.name});
+                copy.name = temporary_name.?;
+            }
+            const target_index = insert_index + added.items.len;
+            try document.insertNode(target_index, copy);
+            const inserted = document.findNodeConst(mapped.new).?;
+            var owned = try OwnedNode.init(self.allocator, inserted.*);
+            errdefer owned.deinit(self.allocator);
+            try added.append(self.allocator, .{ .index = target_index, .node = owned });
+        }
+        const prefix = "Duplicate ";
+        const label = try self.allocator.alloc(u8, prefix.len + root_name.len);
+        @memcpy(label[0..prefix.len], prefix);
+        @memcpy(label[prefix.len..], root_name);
+        defer self.allocator.free(label);
+        const added_slice = try added.toOwnedSlice(self.allocator);
+        errdefer {
+            for (added_slice) |*entry| entry.node.deinit(self.allocator);
+            self.allocator.free(added_slice);
+        }
+        self.append(label, .{ .duplicate_node = .{ .added = added_slice } }) catch |err| {
+            _ = document.removeNode(new_root_id);
+            return err;
+        };
+        return new_root_id;
     }
 
     /// Record one sparse tilemap patch entry (one brush stroke, rectangle, or flood fill).
@@ -754,11 +1150,34 @@ pub const SceneHistory = struct {
                     _ = try document.removeNodeComponent(entry.id, entry.component_name);
                 }
             },
+            .set_behavior => |entry| {
+                if (entry.before) |*value| {
+                    try document.putNodeBehavior(entry.id, value.view(), entry.before_index);
+                } else {
+                    _ = try document.removeNodeBehavior(entry.id, entry.behavior_name);
+                }
+            },
+            .set_behavior_param => |entry| {
+                if (entry.before) |value| {
+                    _ = try document.setNodeBehaviorParam(entry.id, entry.behavior_name, entry.param_name, value.view());
+                } else {
+                    _ = try document.clearNodeBehaviorParam(entry.id, entry.behavior_name, entry.param_name);
+                }
+            },
             .set_reference => |entry| try document.setReference(if (entry.before) |value| value.view() else null),
             .set_model => |entry| try self.restoreModel(document, entry.before),
             .add_node => |entry| {
                 const index = document.nodeIndex(entry.node.node.id) orelse return error.NodeNotFound;
                 _ = document.removeNodeAt(index);
+            },
+            .duplicate_node => |entry| {
+                var index = entry.added.len;
+                while (index > 0) {
+                    index -= 1;
+                    const added_entry = entry.added[index];
+                    if (added_entry.index >= document.nodes.items.len) return error.NodeNotFound;
+                    _ = document.removeNodeAt(added_entry.index);
+                }
             },
             .remove_node => |entry| {
                 for (entry.removed) |*removed_entry| {
@@ -797,9 +1216,26 @@ pub const SceneHistory = struct {
                     _ = try document.removeNodeComponent(entry.id, entry.component_name);
                 }
             },
+            .set_behavior => |entry| {
+                if (entry.after) |*value| {
+                    try document.putNodeBehavior(entry.id, value.view(), entry.after_index);
+                } else {
+                    _ = try document.removeNodeBehavior(entry.id, entry.behavior_name);
+                }
+            },
+            .set_behavior_param => |entry| {
+                if (entry.after) |value| {
+                    _ = try document.setNodeBehaviorParam(entry.id, entry.behavior_name, entry.param_name, value.view());
+                } else {
+                    _ = try document.clearNodeBehaviorParam(entry.id, entry.behavior_name, entry.param_name);
+                }
+            },
             .set_reference => |entry| try document.setReference(if (entry.after) |value| value.view() else null),
             .set_model => |entry| try self.restoreModel(document, entry.after),
             .add_node => |entry| try document.insertNode(entry.index, entry.node.node),
+            .duplicate_node => |entry| {
+                for (entry.added) |entry_added| try document.insertNode(entry_added.index, entry_added.node.node);
+            },
             .remove_node => |entry| _ = document.removeNode(entry.root),
             .tilemap_patch => |*entry| try self.applyTilemapEdit(entry, context, document, true),
         }
@@ -1014,4 +1450,52 @@ test "scene history applies sparse tilemap patches through callback context and 
     try testing.expectError(error.TilemapPatchMismatch, history.undoContext(&document, wrong_kind_context));
     map.layers.items[auto_layer].kind = .auto_tile;
     try testing.expect(history.canRedo() == false);
+}
+
+test "scene history supports behavior edits and node duplication" {
+    var doc = scene_document.SceneDocument.init(testing.allocator);
+    defer doc.deinit();
+    doc.name = "main";
+    const root = Id.fromWords(9, 1);
+    const child = Id.fromWords(9, 2);
+    try doc.addNode(.{ .id = root, .name = "Root", .kind = .group });
+    try doc.addNode(.{ .id = child, .parent = root, .name = "Coin", .kind = .mesh });
+
+    var history = SceneHistory.init(testing.allocator);
+    defer history.deinit();
+
+    try testing.expect(try history.addNodeBehavior(&doc, child, "Pickup"));
+    try testing.expect(doc.findBehaviorConst(child, "Pickup") != null);
+
+    try testing.expect(try history.setNodeBehaviorParam(&doc, child, "Pickup", "amount", .{ .f64 = 3 }));
+    const attached = doc.findBehaviorConst(child, "Pickup").?;
+    try testing.expectEqual(@as(usize, 1), attached.params.len);
+    try testing.expectEqualStrings("amount", attached.params[0].name);
+    try testing.expectEqual(@as(f64, 3), attached.params[0].value.f64);
+
+    try testing.expect(try history.clearNodeBehaviorParam(&doc, child, "Pickup", "amount"));
+    try testing.expectEqual(@as(usize, 0), doc.findBehaviorConst(child, "Pickup").?.params.len);
+
+    try history.undo(&doc); // clear
+    try testing.expectEqual(@as(f64, 3), doc.findBehaviorConst(child, "Pickup").?.params[0].value.f64);
+    try history.undo(&doc); // set
+    try testing.expectEqual(@as(usize, 0), doc.findBehaviorConst(child, "Pickup").?.params.len);
+
+    const dup_id = Id.fromWords(9, 99);
+    const created = try history.duplicateNode(&doc, child, dup_id);
+    try testing.expect(created.eql(dup_id));
+    try testing.expectEqual(@as(usize, 3), doc.nodes.items.len);
+    const copy = doc.findNodeConst(dup_id).?;
+    try testing.expectEqualStrings("Coin Copy", copy.name);
+    try testing.expect(doc.findBehaviorConst(dup_id, "Pickup") != null);
+
+    try history.undo(&doc); // duplicate
+    try testing.expect(doc.findNodeConst(dup_id) == null);
+    try history.redo(&doc); // duplicate
+    try testing.expect(doc.findNodeConst(dup_id) != null);
+
+    try testing.expect(try history.removeNodeBehavior(&doc, child, "Pickup"));
+    try testing.expect(doc.findBehaviorConst(child, "Pickup") == null);
+    try history.undo(&doc); // remove
+    try testing.expect(doc.findBehaviorConst(child, "Pickup") != null);
 }

@@ -343,13 +343,13 @@ async function connectPage(wsUrl) {
       (await cdp.evaluate("document.querySelectorAll('input,textarea,select,button').length")) === 0,
       "no DOM-rendered controls",
     );
-    check(current.nodes === 7, `7 authored nodes (got ${current.nodes})`);
+    check(current.nodes === 8, `8 authored nodes (got ${current.nodes})`);
     check((await rect("definition-row-0")) !== null, "definition tree lists built-in model definition");
     check((await rect("definition-row-1")) !== null, "definition tree lists project model definition");
     check(current.selected === -1, `no initial selection (got ${current.selected})`);
     check(current.meshesDrawn > 0, `real RHI viewport drew meshes (${current.meshesDrawn})`);
     check(current.scenes === 2, `2 project scenes loaded (got ${current.scenes})`);
-    check(current.scripts === 1 && current.scriptInfos[0].ok, "jelly script loaded and valid");
+    check(current.scripts === 2 && current.scriptInfos[0].ok && current.scriptInfos[1].ok, "project scripts loaded and valid");
     await screenshot("editor-desktop-initial.png");
 
     const idleA = await frames();
@@ -491,14 +491,14 @@ async function connectPage(wsUrl) {
     await clickId("btn-add-camera");
     current = await state();
     check(
-      current.nodes === 8 && current.name.startsWith("Camera"),
+      current.nodes === 9 && current.name.startsWith("Camera"),
       `add camera creates camera node (${JSON.stringify(current)})`,
     );
     check(Math.abs(current.cameraEyeX - 8.0) < 0.2, "added camera becomes active viewport camera");
     await clickId("btn-undo");
     current = await state();
     check(
-      current.nodes === 7 && Math.abs(current.cameraEyeX - 6.0) < 0.2,
+      current.nodes === 8 && Math.abs(current.cameraEyeX - 6.0) < 0.2,
       "undo add camera restores previous camera",
     );
     await clickId("node-row-1");
@@ -509,13 +509,13 @@ async function connectPage(wsUrl) {
     // Add/delete/undo.
     await clickId("btn-add-cube");
     current = await state();
-    check(current.nodes === 8 && current.name.startsWith("Cube"), "add cube creates and selects new node");
+    check(current.nodes === 9 && current.name.startsWith("Cube"), "add cube creates and selects new node");
     await clickId("btn-delete-node");
     current = await state();
-    check(current.nodes === 7, "delete removes selected node");
+    check(current.nodes === 8, "delete removes selected node");
     await clickId("btn-undo");
     current = await state();
-    check(current.nodes === 8, "undo restores deleted node");
+    check(current.nodes === 9, "undo restores deleted node");
 
     // Save and multi-scene switching.
     await clickId("tab-file");
@@ -533,7 +533,7 @@ async function connectPage(wsUrl) {
     const fallbackFiles = await cdp.evaluate(`(async () => {
       const root = await navigator.storage.getDirectory();
       const dir = await root.getDirectoryHandle("loomis-fallback-project");
-      const names = ["loomis.project", "scenes/main.scene", "scripts/jelly.luau", "assets/pyramid.obj"];
+      const names = ["loomis.project", "scenes/main.scene", "scripts/jelly.luau", "scripts/pickup.luau", "assets/pyramid.obj", "assets/blip.wav"];
       const result = {};
       for (const name of names) {
         const parts = name.split("/");
@@ -546,7 +546,7 @@ async function connectPage(wsUrl) {
       return result;
     })()`);
     check(
-      fallbackFiles["loomis.project"] > 0 && fallbackFiles["scenes/main.scene"] > 0 && fallbackFiles["scripts/jelly.luau"] > 0,
+      fallbackFiles["loomis.project"] > 0 && fallbackFiles["scenes/main.scene"] > 0 && fallbackFiles["scripts/jelly.luau"] > 0 && fallbackFiles["scripts/pickup.luau"] > 0 && fallbackFiles["assets/blip.wav"] > 0,
       `fallback browser storage persists complete project snapshot (${JSON.stringify(fallbackFiles)})`,
     );
     await clickId("scene-row-1");
@@ -555,7 +555,7 @@ async function connectPage(wsUrl) {
     check(current.meshesDrawn >= 3, `manifest OBJ mesh renders in second scene (${current.meshesDrawn})`);
     await clickId("scene-row-0");
     current = await state();
-    check(current.activeScene === 0 && current.nodes === 8, "scene row switches back to main scene");
+    check(current.activeScene === 0 && current.nodes === 9, "scene row switches back to main scene");
 
     // Scripts panel, typings, and live browser hot reload.
     await clickId("tab-scripts");
@@ -697,6 +697,128 @@ async function connectPage(wsUrl) {
     }
     await screenshot("editor-desktop-scripts.png");
 
+    // Script-declared behavior vertical slice.
+    await clickId("tab-inspector");
+    await clickId("node-row-7");
+    current = await state();
+    check(current.name === "Coin", `Coin node selected for behavior smoke (${JSON.stringify(current)})`);
+    const pickupChoiceId = await cdp.evaluate(`(() => {
+      const buttons = [...document.querySelectorAll('[id^="component-choice-"]')];
+      const button = buttons.find((entry) => (entry.textContent || '').includes('Pickup'));
+      return button ? button.id : '';
+    })()`);
+    check(Boolean(pickupChoiceId), `Pickup appears in Add Component picker (${pickupChoiceId})`);
+    await clickId(pickupChoiceId);
+    current = await state();
+    check(current.status.includes('Added behavior Pickup'), `Pickup attached (${current.status})`);
+
+    const amountField = async () => cdp.evaluate(`(() => {
+      const labels = [...document.querySelectorAll('.field-label')];
+      const label = labels.find((entry) => (entry.textContent || '').trim().startsWith('Amount'));
+      if (!label) return { input: '', reset: '' };
+      const row = label.parentElement;
+      const input = row ? row.querySelector('input') : null;
+      const reset = row ? row.querySelector('button') : null;
+      return { input: input ? input.id : '', reset: reset ? reset.id : '' };
+    })()`);
+    let amount = await amountField();
+    check(Boolean(amount.input), `Pickup amount field rendered (${JSON.stringify(amount)})`);
+    await clickId(amount.input);
+    await selectAllAndType("3");
+    await pressEnter();
+    current = await state();
+    check(current.status.includes('Updated Pickup.amount'), `Pickup amount override commits (${current.status})`);
+
+    await clickId("btn-duplicate-node");
+    current = await state();
+    check(current.name === "Coin Copy", `duplicate selects Coin Copy (${JSON.stringify(current)})`);
+    amount = await amountField();
+    check(Boolean(amount.input), `duplicated node has Pickup amount field (${JSON.stringify(amount)})`);
+    await clickId(amount.input);
+    await selectAllAndType("7");
+    await pressEnter();
+    current = await state();
+    check(current.status.includes('Updated Pickup.amount'), `duplicated Pickup override commits (${current.status})`);
+
+    await clickId("btn-play");
+    current = await state();
+    check(current.playing, "play mode starts for behavior slice");
+    await sleep(350);
+    const coinY = await playEntityY("Coin");
+    const coinCopyY = await playEntityY("Coin Copy");
+    check(Math.abs(coinY - 3.5) < 0.25, `Coin Pickup amount drives play position (y=${coinY})`);
+    check(Math.abs(coinCopyY - 7.5) < 0.25, `duplicated Coin keeps independent Pickup amount (y=${coinCopyY})`);
+    await clickId("btn-play");
+    current = await state();
+    check(!current.playing, "behavior slice play stops");
+
+    await clickId("node-row-7");
+    current = await state();
+    check(current.name === "Coin", `reselected Coin for default reset (${JSON.stringify(current)})`);
+    amount = await amountField();
+    check(Boolean(amount.reset), `Pickup amount reset button present (${JSON.stringify(amount)})`);
+    await clickId(amount.reset);
+    current = await state();
+    check(current.status.includes('Reset Pickup.amount'), `Pickup amount reset to default (${current.status})`);
+
+    const pickupFilePath = path.resolve(servedProject, "scripts/pickup.luau");
+    if (fs.existsSync(pickupFilePath)) {
+      const originalPickup = fs.readFileSync(pickupFilePath, "utf8");
+      try {
+        fs.writeFileSync(
+          pickupFilePath,
+          [
+            "local base_y = nil",
+            "return loomis.behavior {",
+            "  name = \"Pickup\",",
+            "  params = {",
+            "    amount = { type = \"number\", default = 2, min = 0, step = 1, label = \"Amount\" },",
+            "    sound = { type = \"sound\", default = \"blip\", label = \"Sound\" },",
+            "  },",
+            "  on_start = function(self)",
+            "    local _, y = loomis.get_position3d(self.entity)",
+            "    base_y = y or 0",
+            "  end,",
+            "  update = function(self, _dt)",
+            "    if base_y == nil then",
+            "      local _, y = loomis.get_position3d(self.entity)",
+            "      base_y = y or 0",
+            "    end",
+            "    local x, _, z = loomis.get_position3d(self.entity)",
+            "    if x == nil then return end",
+            "    loomis.set_position3d(self.entity, x, base_y + tonumber(self.params.amount), z)",
+            "  end,",
+            "}",
+            "",
+          ].join("\n"),
+        );
+        const started = Date.now();
+        let reloaded = false;
+        while (Date.now() - started < 4000) {
+          await sleep(150);
+          current = await state();
+          if (current && current.status.includes("Reloaded script pickup")) {
+            reloaded = true;
+            break;
+          }
+        }
+        check(reloaded, `browser hot reload updates Pickup behavior (${current ? current.status : ""})`);
+
+        await clickId("btn-play");
+        await sleep(350);
+        const coinDefaultY = await playEntityY("Coin");
+        const coinOverrideY = await playEntityY("Coin Copy");
+        check(Math.abs(coinDefaultY - 2.5) < 0.25, `default-only Pickup change updates non-overridden instance (y=${coinDefaultY})`);
+        check(Math.abs(coinOverrideY - 7.5) < 0.25, `explicit Pickup override survives hot reload (y=${coinOverrideY})`);
+        await clickId("btn-play");
+      } finally {
+        fs.writeFileSync(pickupFilePath, originalPickup);
+      }
+      await sleep(900);
+    } else {
+      errors.push(`served pickup script not found for behavior hot reload check: ${pickupFilePath}`);
+    }
+
     // Play mode with Luau script attached to Jelly Cube.
     await clickId("btn-play");
     current = await state();
@@ -765,12 +887,14 @@ async function connectPage(wsUrl) {
         "scenes/main.scene",
         "scenes/level2.scene",
         "scripts/jelly.luau",
+        "scripts/pickup.luau",
         "models/crate.lmdef",
         "assets/reference.ppm",
         "assets/tiles.png",
         "assets/island.tileset",
         "assets/island.tilemap",
         "assets/pyramid.obj",
+        "assets/blip.wav",
       ];
       const base = new URL("./project/", location.href);
       const root = await navigator.storage.getDirectory();
@@ -798,7 +922,7 @@ async function connectPage(wsUrl) {
       window.showDirectoryPicker = async () => dir;
       return { files: files.length, directory: dir.name };
     })()`);
-    check(prepared.files === 10, "OPFS test project prepared for folder mode");
+    check(prepared.files === 12, "OPFS test project prepared for folder mode");
     await clickId("tab-file");
     check((await rect("btn-connect-folder")) !== null, "Connect Folder button is present");
     await clickId("btn-connect-folder");
@@ -815,7 +939,7 @@ async function connectPage(wsUrl) {
       }
     }
     check(
-      folderOpened && current.nodes === 7 && current.scenes === 2 && current.scripts === 1,
+      folderOpened && current.nodes === 8 && current.scenes === 2 && current.scripts === 2,
       `Connect Folder opens project through browser folder handle (${JSON.stringify(current)})`,
     );
     await screenshot("editor-desktop-folder.png");

@@ -36,6 +36,50 @@ pub const Host = extern struct {
     load_module: ?*const fn (?*anyopaque, [*:0]const u8, ?[*]u8, c_int) callconv(.c) c_int = null,
 };
 
+pub const BehaviorParamMeta = extern struct {
+    name: ?[*]const u8,
+    name_length: usize,
+    label: ?[*]const u8,
+    label_length: usize,
+    kind: c_int,
+    has_default: c_int,
+    default_kind: c_int,
+    default_number: f64,
+    default_boolean: c_int,
+    default_text: ?[*]const u8,
+    default_text_length: usize,
+    has_min: c_int,
+    min_value: f64,
+    has_max: c_int,
+    max_value: f64,
+    has_step: c_int,
+    step_value: f64,
+    options: ?[*]const [*]const u8,
+    option_lengths: ?[*]const usize,
+    option_count: usize,
+};
+
+pub const BehaviorDeclarationMeta = extern struct {
+    name: ?[*]const u8,
+    name_length: usize,
+    label: ?[*]const u8,
+    label_length: usize,
+    error_text: ?[*]const u8,
+    error_length: usize,
+    params: ?[*]const BehaviorParamMeta,
+    param_count: usize,
+};
+
+pub const BehaviorParamValue = extern struct {
+    name: ?[*]const u8,
+    name_length: usize,
+    kind: c_int,
+    number: f64,
+    boolean: c_int,
+    text: ?[*]const u8,
+    text_length: usize,
+};
+
 pub const Context = opaque {};
 
 extern fn loomis_luau_context_create(
@@ -83,6 +127,17 @@ extern fn loomis_luau_context_reload(
 extern fn loomis_luau_context_set_budget(context: *Context, check_budget: c_int, time_budget_seconds: f64) void;
 extern fn loomis_luau_context_set_memory_budget(context: *Context, budget_bytes: f64) void;
 extern fn loomis_luau_context_destroy(context: *Context) void;
+extern fn loomis_luau_context_get_behavior_declaration(context: *Context, out: *BehaviorDeclarationMeta) c_int;
+extern fn loomis_luau_context_invoke_behavior(
+    context: *Context,
+    entity: f64,
+    hook: c_int,
+    dt: f64,
+    values: ?[*]const BehaviorParamValue,
+    value_count: usize,
+    error_buffer: [*]u8,
+    error_capacity: usize,
+) c_int;
 
 pub fn create(host: *const Host, name: []const u8, source: []const u8, error_buffer: []u8) ?*Context {
     return loomis_luau_context_create(
@@ -176,4 +231,33 @@ pub fn reload(context: *Context, name: []const u8, source: []const u8, entity: u
 
 pub fn destroy(context: *Context) void {
     loomis_luau_context_destroy(context);
+}
+
+/// Fetch the behavior declaration captured from a script's top-level chunk, if any. The
+/// returned slices are owned by the context and valid until its next reload or destroy.
+pub fn behaviorDeclaration(context: *Context) ?BehaviorDeclarationMeta {
+    var meta: BehaviorDeclarationMeta = undefined;
+    if (loomis_luau_context_get_behavior_declaration(context, &meta) == 0) return null;
+    return meta;
+}
+
+/// Invoke a behavior lifecycle hook (0 start, 1 update, 2 destroy) with resolved params.
+pub fn invokeBehavior(
+    context: *Context,
+    entity: u64,
+    hook: c_int,
+    dt: f64,
+    values: []const BehaviorParamValue,
+    error_buffer: []u8,
+) c_int {
+    return loomis_luau_context_invoke_behavior(
+        context,
+        @floatFromInt(entity),
+        hook,
+        dt,
+        if (values.len == 0) null else values.ptr,
+        values.len,
+        error_buffer.ptr,
+        error_buffer.len,
+    );
 }

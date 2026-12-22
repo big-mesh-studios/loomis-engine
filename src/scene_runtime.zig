@@ -37,13 +37,25 @@ pub const Stats = struct {
     despawned: usize = 0,
 };
 
+/// One authored behavior attachment for a reconciled entity. The slices borrow the scene
+/// document and are valid only for the duration of the binder callback.
+pub const BehaviorBinding = struct {
+    entity: Entity,
+    name: []const u8,
+    params: []const scene_document.BehaviorParam = &.{},
+    data: []const scene_document.BehaviorParam = &.{},
+};
+
 /// Host callback used to attach project scripts to reconciled entities. The engine does not
 /// dictate the script component layout (app runtimes map script names to their loaded pack
-/// and script IDs).
+/// and script IDs). Behavior attachments are delivered as a complete per-sync snapshot so
+/// the host can resolve names against loaded declarations and report unresolved ones without
+/// disturbing the authored document.
 pub const ScriptBinder = struct {
     userdata: ?*anyopaque = null,
     attach: ?*const fn (?*anyopaque, *World, Entity, []const u8) anyerror!void = null,
     detach: ?*const fn (?*anyopaque, *World, Entity) anyerror!void = null,
+    sync_behaviors: ?*const fn (?*anyopaque, *World, []const BehaviorBinding) anyerror!void = null,
 };
 
 pub const Visibility = struct {
@@ -331,7 +343,34 @@ pub const SceneRuntime = struct {
             stats.despawned += 1;
         }
 
+        try self.syncBehaviors(document);
         return stats;
+    }
+
+    fn syncBehaviors(
+        self: *SceneRuntime,
+        document: *const scene_document.SceneDocument,
+    ) !void {
+        const callback = self.binder.sync_behaviors orelse return;
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const temp = arena.allocator();
+        var bindings: ArrayList(BehaviorBinding) = .empty;
+        for (document.nodes.items) |node| {
+            if (node.kind == .reference_image) continue;
+            if (node.behaviors.len == 0) continue;
+            const entry = self.mapping.getPtr(node.id.bytes) orelse continue;
+            if (!self.world.isAlive(entry.entity)) continue;
+            for (node.behaviors) |behavior| {
+                try bindings.append(temp, .{
+                    .entity = entry.entity,
+                    .name = behavior.name,
+                    .params = behavior.params,
+                    .data = behavior.data,
+                });
+            }
+        }
+        try callback(self.binder.userdata, self.world, bindings.items);
     }
 
     fn buildSpecs(

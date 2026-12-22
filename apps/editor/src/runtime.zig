@@ -15,6 +15,7 @@ const editor = loomis.editor;
 const gizmo = editor.gizmo;
 const viewport_2d = editor.viewport_2d;
 const component_schema = editor.component_schema;
+const behavior_schema = loomis.behavior_schema;
 const script_runtime_mod = editor.script_runtime;
 const ecs = loomis.ecs;
 const scene_mod = loomis.scene;
@@ -350,6 +351,7 @@ const CommandKind = enum(c_int) {
     remove_component = 71,
     set_component_field = 72,
     reset_component_field = 73,
+    duplicate_node = 74,
     _,
 };
 
@@ -730,6 +732,12 @@ const TileStroke = struct {
     }
 };
 
+const BehaviorUiEntry = struct {
+    name: []u8,
+    declaration_index: ?usize = null,
+    attached: bool = false,
+};
+
 pub const Runtime = struct {
     allocator: Allocator,
     io: ?std.Io = null,
@@ -739,6 +747,7 @@ pub const Runtime = struct {
     preview: project.session.PlaySession,
     play: project.session.PlaySession,
     scripts: script_runtime_mod.ScriptRuntime,
+    behavior_entries: std.ArrayList(BehaviorUiEntry) = .empty,
     definitions: []model.Definition = &.{},
     model_definitions: std.ArrayList(model_definition.ParsedDefinition) = .empty,
     textures: std.ArrayList(EditorTexture) = .empty,
@@ -973,7 +982,13 @@ pub const Runtime = struct {
         }
     }
 
+    fn clearBehaviorEntries(self: *Runtime) void {
+        for (self.behavior_entries.items) |entry| self.allocator.free(entry.name);
+        self.behavior_entries.clearRetainingCapacity();
+    }
+
     fn clearProjectData(self: *Runtime) void {
+        self.clearBehaviorEntries();
         self.scripts.stop();
         self.scripts.deinit();
         self.scripts = script_runtime_mod.ScriptRuntime.init(self.allocator);
@@ -1132,6 +1147,7 @@ pub const Runtime = struct {
             loomis_ui_shutdown();
             self.clearProjectData();
             self.scripts.deinit();
+            self.behavior_entries.deinit(self.allocator);
             self.play.deinit();
             self.preview.deinit();
             self.overlay_vertices.deinit(self.allocator);
@@ -1164,9 +1180,10 @@ pub const Runtime = struct {
         self.width = @max(width, 1);
         self.height = @max(height, 1);
         if (!self.initialized) return;
+        const old_layout = self.state.layout;
         self.updateStateViewport();
         loomis_ui_resize(self.width, self.height);
-        self.ui_model_dirty = true;
+        if (self.state.layout != old_layout) self.ui_model_dirty = true;
         self.redraw_requested = true;
     }
 
@@ -1174,9 +1191,10 @@ pub const Runtime = struct {
         const clamped = clampDpRatio(ratio);
         self.dp_ratio = clamped;
         if (!self.initialized) return;
+        const old_layout = self.state.layout;
         loomis_ui_set_dp_ratio(clamped);
         self.updateStateViewport();
-        self.ui_model_dirty = true;
+        if (self.state.layout != old_layout) self.ui_model_dirty = true;
         self.redraw_requested = true;
     }
 
@@ -2332,6 +2350,7 @@ pub const Runtime = struct {
             .remove_component => self.removeSelectedComponent(index),
             .set_component_field => self.setSelectedComponentField(index, flag, text),
             .reset_component_field => self.resetSelectedComponentField(index, flag),
+            .duplicate_node => self.duplicateSelected(),
             .add_terrain => self.addTerrainNode(),
             .set_terrain_field => self.setSelectedTerrainField(index, text),
             .add_sdf => self.addSdfNode(),
@@ -2958,8 +2977,25 @@ pub const Runtime = struct {
             self.setStatus("Select a node before adding a component");
             return;
         };
-        if (schema_index < 0 or @as(usize, @intCast(schema_index)) >= component_schema.components.len) return;
-        const spec = &component_schema.components[@intCast(schema_index)];
+        if (schema_index < 0) return;
+        const requested: usize = @intCast(schema_index);
+        if (requested >= component_schema.components.len) {
+            const behavior = self.behaviorEntryAt(requested) orelse return;
+            if (behavior.attached) {
+                self.setStatusFmt("{s} is already on {s}", .{ behavior.name, node.name });
+                return;
+            }
+            const changed = self.state.addNodeBehavior(node.id, behavior.name) catch |err| {
+                self.setStatusFmt("Add behavior failed: {s}", .{@errorName(err)});
+                return;
+            };
+            if (changed) {
+                self.preview_dirty = true;
+                self.setStatusFmt("Added behavior {s} to {s}", .{ behavior.name, node.name });
+            }
+            return;
+        }
+        const spec = &component_schema.components[requested];
         if (component_schema.providedByKind(node.kind, spec.name) or self.state.document.findNodeComponentConst(node.id, spec.name) != null) {
             self.setStatusFmt("{s} is already on {s}", .{ spec.label, node.name });
             return;
@@ -2981,8 +3017,22 @@ pub const Runtime = struct {
 
     fn removeSelectedComponent(self: *Runtime, schema_index: i32) void {
         const node = self.selectedNode() orelse return;
-        if (schema_index < 0 or @as(usize, @intCast(schema_index)) >= component_schema.components.len) return;
-        const spec = &component_schema.components[@intCast(schema_index)];
+        if (schema_index < 0) return;
+        const requested: usize = @intCast(schema_index);
+        if (requested >= component_schema.components.len) {
+            const behavior = self.behaviorEntryAt(requested) orelse return;
+            if (!behavior.attached) return;
+            const changed = self.state.removeNodeBehavior(node.id, behavior.name) catch |err| {
+                self.setStatusFmt("Remove behavior failed: {s}", .{@errorName(err)});
+                return;
+            };
+            if (changed) {
+                self.preview_dirty = true;
+                self.setStatusFmt("Removed behavior {s} from {s}", .{ behavior.name, node.name });
+            }
+            return;
+        }
+        const spec = &component_schema.components[requested];
         if (component_schema.providedByKind(node.kind, spec.name)) {
             self.setStatusFmt("{s} is provided by this node kind", .{spec.label});
             return;
@@ -2999,8 +3049,13 @@ pub const Runtime = struct {
 
     fn setSelectedComponentField(self: *Runtime, schema_index: i32, field_index: i32, raw_text: []const u8) void {
         const node = self.selectedNode() orelse return;
-        if (schema_index < 0 or @as(usize, @intCast(schema_index)) >= component_schema.components.len) return;
-        const spec = &component_schema.components[@intCast(schema_index)];
+        if (schema_index < 0) return;
+        const requested: usize = @intCast(schema_index);
+        if (requested >= component_schema.components.len) {
+            self.setSelectedBehaviorField(node, requested, field_index, raw_text);
+            return;
+        }
+        const spec = &component_schema.components[requested];
         if (field_index < 0 or @as(usize, @intCast(field_index)) >= spec.fields.len) return;
         const field = &spec.fields[@intCast(field_index)];
         var parsed = component_schema.parseValue(self.allocator, field, raw_text) catch |err| {
@@ -3020,8 +3075,13 @@ pub const Runtime = struct {
 
     fn resetSelectedComponentField(self: *Runtime, schema_index: i32, field_index: i32) void {
         const node = self.selectedNode() orelse return;
-        if (schema_index < 0 or @as(usize, @intCast(schema_index)) >= component_schema.components.len) return;
-        const spec = &component_schema.components[@intCast(schema_index)];
+        if (schema_index < 0) return;
+        const requested: usize = @intCast(schema_index);
+        if (requested >= component_schema.components.len) {
+            self.resetSelectedBehaviorField(node, requested, field_index);
+            return;
+        }
+        const spec = &component_schema.components[requested];
         if (field_index < 0 or @as(usize, @intCast(field_index)) >= spec.fields.len) return;
         const field = &spec.fields[@intCast(field_index)];
         const changed = if (component_schema.providedByKind(node.kind, spec.name))
@@ -4695,7 +4755,17 @@ pub const Runtime = struct {
     }
 
     fn generateTypings(self: *Runtime) void {
-        const bytes = loomis.scripting.typings.generate(self.allocator) catch |err| {
+        var declarations: std.ArrayList(*const behavior_schema.Declaration) = .empty;
+        defer declarations.deinit(self.allocator);
+        for (self.scripts.definitions.items) |*definition| {
+            if (!definition.valid) continue;
+            const owned = definition.declaration orelse continue;
+            declarations.append(self.allocator, &owned.decl) catch {
+                self.setStatus("typings generate failed: out of memory");
+                return;
+            };
+        }
+        const bytes = loomis.scripting.typings.generateFor(self.allocator, declarations.items) catch |err| {
             self.setStatusFmt("typings generate failed: {s}", .{@errorName(err)});
             return;
         };
@@ -4913,12 +4983,378 @@ pub const Runtime = struct {
         loomis_ui_commit_model_params();
     }
 
+    fn behaviorEntryAt(self: *Runtime, schema_index: usize) ?*BehaviorUiEntry {
+        const base = component_schema.components.len;
+        if (schema_index < base) return null;
+        const index = schema_index - base;
+        if (index >= self.behavior_entries.items.len) return null;
+        return &self.behavior_entries.items[index];
+    }
+
+    fn declarationForBehaviorEntry(self: *Runtime, entry: *const BehaviorUiEntry) ?*const behavior_schema.Declaration {
+        const definition_index = entry.declaration_index orelse return null;
+        const definition = self.scripts.definitionAt(definition_index) orelse return null;
+        const owned = definition.declaration orelse return null;
+        return &owned.decl;
+    }
+
+    fn rebuildBehaviorEntries(self: *Runtime, node: ?*const scene_document.SceneNode) void {
+        self.clearBehaviorEntries();
+        const selected = node orelse return;
+        for (selected.behaviors) |attachment| {
+            var declaration_index: ?usize = null;
+            for (self.scripts.definitions.items, 0..) |definition, index| {
+                if (!definition.valid) continue;
+                const owned = definition.declaration orelse continue;
+                if (std.mem.eql(u8, owned.decl.name, attachment.name)) {
+                    declaration_index = index;
+                    break;
+                }
+            }
+            const name = self.allocator.dupe(u8, attachment.name) catch continue;
+            self.behavior_entries.append(self.allocator, .{
+                .name = name,
+                .declaration_index = declaration_index,
+                .attached = true,
+            }) catch self.allocator.free(name);
+        }
+        for (self.scripts.definitions.items, 0..) |definition, index| {
+            if (!definition.valid) continue;
+            const owned = definition.declaration orelse continue;
+            var already_listed = false;
+            for (self.behavior_entries.items) |entry| {
+                if (std.mem.eql(u8, entry.name, owned.decl.name)) {
+                    already_listed = true;
+                    break;
+                }
+            }
+            if (already_listed) continue;
+            const name = self.allocator.dupe(u8, owned.decl.name) catch continue;
+            self.behavior_entries.append(self.allocator, .{
+                .name = name,
+                .declaration_index = index,
+                .attached = false,
+            }) catch self.allocator.free(name);
+        }
+    }
+
+    fn storedBehaviorValue(attachment: *const scene_document.BehaviorAttachment, name: []const u8) ?ecs.Value {
+        for (attachment.params) |param| {
+            if (std.mem.eql(u8, param.name, name)) return param.value;
+        }
+        return null;
+    }
+
+    fn behaviorKindAcceptsValue(kind: behavior_schema.ParamKind, value: ecs.Value) bool {
+        return switch (kind) {
+            .number => value == .f64 or value == .f32 or value == .i64 or value == .u64,
+            .boolean => value == .boolean,
+            else => value == .bytes,
+        };
+    }
+
+    fn behaviorInvalidOverrideSuffix(param: *const behavior_schema.ParamDecl, value: ecs.Value) []const u8 {
+        if (!behaviorKindAcceptsValue(param.kind, value)) return " (type changed)";
+        return switch (param.kind) {
+            .enumeration => " (invalid option)",
+            .number => " (out of range)",
+            else => " (invalid)",
+        };
+    }
+
+    fn formatBehaviorRawValue(self: *Runtime, value: ecs.Value) ![]u8 {
+        return switch (value) {
+            .f32 => |number| std.fmt.allocPrint(self.allocator, "{d}", .{number}),
+            .f64 => |number| std.fmt.allocPrint(self.allocator, "{d}", .{number}),
+            .i64 => |number| std.fmt.allocPrint(self.allocator, "{d}", .{number}),
+            .u64 => |number| std.fmt.allocPrint(self.allocator, "{d}", .{number}),
+            .boolean => |flag| self.allocator.dupe(u8, if (flag) "true" else "false"),
+            .bytes => |bytes| self.allocator.dupe(u8, bytes),
+        };
+    }
+
+    fn addBehaviorFieldToUi(
+        self: *Runtime,
+        schema_index: usize,
+        field_index: usize,
+        kind: c_int,
+        label: []const u8,
+        text: []const u8,
+        overridden: bool,
+        can_reset: bool,
+        reset_clears: bool,
+    ) void {
+        _ = self;
+        loomis_ui_add_authoring_field(
+            @intCast(schema_index),
+            @intCast(field_index),
+            kind,
+            label.ptr,
+            @intCast(label.len),
+            text.ptr,
+            @intCast(text.len),
+            @intFromBool(overridden),
+            @intFromBool(can_reset),
+            @intFromBool(reset_clears),
+        );
+    }
+
+    fn addBehaviorStoredField(
+        self: *Runtime,
+        schema_index: usize,
+        field_index: usize,
+        label: []const u8,
+        suffix: []const u8,
+        value: ecs.Value,
+        can_reset: bool,
+        reset_clears: bool,
+    ) void {
+        const value_text = self.formatBehaviorRawValue(value) catch return;
+        defer self.allocator.free(value_text);
+        if (suffix.len == 0) {
+            self.addBehaviorFieldToUi(schema_index, field_index, 0, label, value_text, true, can_reset, reset_clears);
+            return;
+        }
+        const full_label = std.fmt.allocPrint(self.allocator, "{s}{s}", .{ label, suffix }) catch return;
+        defer self.allocator.free(full_label);
+        self.addBehaviorFieldToUi(schema_index, field_index, 0, full_label, value_text, true, can_reset, reset_clears);
+    }
+
+    fn syncBehaviorEntryUi(
+        self: *Runtime,
+        node: *const scene_document.SceneNode,
+        schema_index: usize,
+        entry: *const BehaviorUiEntry,
+    ) void {
+        const declaration = self.declarationForBehaviorEntry(entry);
+        const decl_label: []const u8 = if (declaration) |decl| decl.displayLabel() else entry.name;
+        const label: []const u8 = if (decl_label.len != 0) decl_label else if (entry.name.len != 0) entry.name else "Behavior";
+        if (!entry.attached) {
+            loomis_ui_add_available_component(
+                @intCast(schema_index),
+                entry.name.ptr,
+                @intCast(entry.name.len),
+                label.ptr,
+                @intCast(label.len),
+                "Behavior".ptr,
+                "Behavior".len,
+            );
+            return;
+        }
+
+        var reason: ?[]u8 = null;
+        defer if (reason) |text| self.allocator.free(text);
+        if (declaration == null) {
+            var diagnostic: []const u8 = "";
+            for (self.scripts.definitions.items) |definition| {
+                if (definition.diagnostic.len != 0) {
+                    diagnostic = definition.diagnostic;
+                    break;
+                }
+            }
+            if (diagnostic.len != 0) {
+                reason = std.fmt.allocPrint(self.allocator, "Unresolved behavior '{s}': {s}", .{ entry.name, diagnostic }) catch null;
+            } else {
+                reason = std.fmt.allocPrint(self.allocator, "Unresolved behavior '{s}': no loaded script declares it; stored values are kept.", .{entry.name}) catch null;
+            }
+        } else if (entry.declaration_index) |definition_index| {
+            if (self.scripts.definitionAt(definition_index)) |definition| {
+                if (definition.diagnostic.len != 0) {
+                    reason = std.fmt.allocPrint(self.allocator, "Script diagnostic: {s}", .{definition.diagnostic}) catch null;
+                }
+            }
+        }
+        const reason_slice: []const u8 = if (reason) |text| text else "";
+        loomis_ui_add_authoring_component(
+            @intCast(schema_index),
+            entry.name.ptr,
+            @intCast(entry.name.len),
+            label.ptr,
+            @intCast(label.len),
+            1,
+            reason_slice.ptr,
+            @intCast(reason_slice.len),
+        );
+
+        const attachment = self.state.document.findBehaviorConst(node.id, entry.name) orelse return;
+        if (declaration) |decl| {
+            for (decl.params, 0..) |*param, param_index| {
+                const stored = storedBehaviorValue(attachment, param.name);
+                var is_override = false;
+                var value: ecs.Value = undefined;
+                var suffix: []const u8 = "";
+                if (stored) |stored_value| {
+                    is_override = true;
+                    value = stored_value;
+                    if (!behavior_schema.validateOverride(param, stored_value)) {
+                        suffix = behaviorInvalidOverrideSuffix(param, stored_value);
+                    }
+                } else {
+                    value = behavior_schema.resolveValue(param, null);
+                }
+                const value_text = self.formatBehaviorRawValue(value) catch continue;
+                defer self.allocator.free(value_text);
+                var full_label: ?[]u8 = null;
+                defer if (full_label) |text| self.allocator.free(text);
+                const display_label: []const u8 = if (suffix.len == 0)
+                    param.displayLabel()
+                else blk: {
+                    full_label = std.fmt.allocPrint(self.allocator, "{s}{s}", .{ param.displayLabel(), suffix }) catch continue;
+                    break :blk full_label.?;
+                };
+                const ui_kind: c_int = if (param.kind == .boolean) 3 else 0;
+                self.addBehaviorFieldToUi(
+                    schema_index,
+                    param_index,
+                    ui_kind,
+                    display_label,
+                    value_text,
+                    is_override,
+                    is_override,
+                    true,
+                );
+            }
+            var field_index = decl.params.len;
+            for (attachment.params) |stored| {
+                if (decl.findParam(stored.name) != null) continue;
+                self.addBehaviorStoredField(schema_index, field_index, stored.name, " (removed)", stored.value, true, true);
+                field_index += 1;
+            }
+            for (attachment.data) |entry_data| {
+                self.addBehaviorStoredField(schema_index, field_index, entry_data.name, " (data)", entry_data.value, false, false);
+                field_index += 1;
+            }
+        } else {
+            var field_index: usize = 0;
+            for (attachment.params) |stored| {
+                self.addBehaviorStoredField(schema_index, field_index, stored.name, " (unresolved)", stored.value, true, true);
+                field_index += 1;
+            }
+            for (attachment.data) |entry_data| {
+                self.addBehaviorStoredField(schema_index, field_index, entry_data.name, " (data)", entry_data.value, false, false);
+                field_index += 1;
+            }
+        }
+    }
+
+    fn setSelectedBehaviorField(
+        self: *Runtime,
+        node: *scene_document.SceneNode,
+        schema_index: usize,
+        field_index: i32,
+        raw_text: []const u8,
+    ) void {
+        const entry = self.behaviorEntryAt(schema_index) orelse return;
+        if (!entry.attached) return;
+        const declaration = self.declarationForBehaviorEntry(entry) orelse {
+            self.setStatusFmt("Behavior {s} is unresolved; stored values are preserved", .{entry.name});
+            return;
+        };
+        if (field_index < 0) return;
+        const param_index: usize = @intCast(field_index);
+        if (param_index >= declaration.params.len) {
+            self.setStatusFmt("Stored {s} value is preserved; use Def to clear it", .{entry.name});
+            return;
+        }
+        const param = &declaration.params[param_index];
+        var parsed = behavior_schema.parseValue(self.allocator, param, raw_text) catch |err| {
+            self.setStatusFmt("Invalid {s}.{s}: {s}", .{ entry.name, param.name, @errorName(err) });
+            return;
+        };
+        defer parsed.deinit(self.allocator);
+        const default_value = behavior_schema.resolveValue(param, null);
+        if (behavior_schema.valueEql(parsed.value, default_value)) {
+            const changed = self.state.clearNodeBehaviorParam(node.id, entry.name, param.name) catch |err| {
+                self.setStatusFmt("Clear behavior override failed: {s}", .{@errorName(err)});
+                return;
+            };
+            if (changed) self.preview_dirty = true;
+            self.setStatusFmt("Updated {s}.{s} (default)", .{ entry.name, param.name });
+            return;
+        }
+        const changed = self.state.setNodeBehaviorParam(node.id, entry.name, param.name, parsed.value) catch |err| {
+            self.setStatusFmt("Set behavior parameter failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (changed) {
+            self.preview_dirty = true;
+            self.setStatusFmt("Updated {s}.{s}", .{ entry.name, param.name });
+        }
+    }
+
+    fn resetSelectedBehaviorField(
+        self: *Runtime,
+        node: *scene_document.SceneNode,
+        schema_index: usize,
+        field_index: i32,
+    ) void {
+        const entry = self.behaviorEntryAt(schema_index) orelse return;
+        if (!entry.attached or field_index < 0) return;
+        const field: usize = @intCast(field_index);
+        const declaration = self.declarationForBehaviorEntry(entry);
+        const attachment = self.state.document.findBehaviorConst(node.id, entry.name) orelse return;
+        var param_name: ?[]const u8 = null;
+        if (declaration) |decl| {
+            if (field < decl.params.len) {
+                param_name = decl.params[field].name;
+            } else {
+                var orphan_index = field - decl.params.len;
+                for (attachment.params) |stored| {
+                    if (decl.findParam(stored.name) != null) continue;
+                    if (orphan_index == 0) {
+                        param_name = stored.name;
+                        break;
+                    }
+                    orphan_index -= 1;
+                }
+            }
+        } else if (field < attachment.params.len) {
+            param_name = attachment.params[field].name;
+        }
+        const name = param_name orelse {
+            self.setStatusFmt("Behavior data on {s} is preserved and not reset here", .{entry.name});
+            return;
+        };
+        const changed = self.state.clearNodeBehaviorParam(node.id, entry.name, name) catch |err| {
+            self.setStatusFmt("Reset behavior parameter failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (changed) {
+            self.preview_dirty = true;
+            self.setStatusFmt("Reset {s}.{s}", .{ entry.name, name });
+        }
+    }
+
+    fn duplicateSelected(self: *Runtime) void {
+        const node = self.selectedNode() orelse {
+            self.setStatus("Select a node to duplicate");
+            return;
+        };
+        var new_id = Id.fromWords(0xED17000C, self.next_node_id);
+        while (self.state.document.findNodeConst(new_id) != null) {
+            self.next_node_id += 1;
+            new_id = Id.fromWords(0xED17000C, self.next_node_id);
+        }
+        self.next_node_id += 1;
+        const created = self.state.duplicateNode(node.id, new_id) catch |err| {
+            self.setStatusFmt("Duplicate node failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (created != null) {
+            self.preview_dirty = true;
+            self.ui_model_dirty = true;
+            self.setStatusFmt("Duplicated {s}", .{node.name});
+        }
+    }
+
     fn syncAuthoringComponentsUi(self: *Runtime) void {
         loomis_ui_clear_authoring_components();
         const node = self.state.selectedNode() orelse {
+            self.clearBehaviorEntries();
             loomis_ui_commit_authoring_components(0);
             return;
         };
+        self.rebuildBehaviorEntries(node);
         for (&component_schema.components, 0..) |*spec, schema_index| {
             const provided = component_schema.providedByKind(node.kind, spec.name);
             const authored = self.state.document.findNodeComponentConst(node.id, spec.name);
@@ -4976,6 +5412,9 @@ pub const Runtime = struct {
                     @intFromBool(provided),
                 );
             }
+        }
+        for (self.behavior_entries.items, 0..) |*entry, entry_index| {
+            self.syncBehaviorEntryUi(node, component_schema.components.len + entry_index, entry);
         }
         loomis_ui_commit_authoring_components(1);
     }
@@ -6373,6 +6812,25 @@ pub const Runtime = struct {
             }
         }
         return std.math.nan(f64);
+    }
+
+    pub fn debugBehaviorEntryCount(self: *const Runtime) i32 {
+        return @intCast(self.behavior_entries.items.len);
+    }
+
+    pub fn debugBehaviorEntryName(self: *const Runtime, index: i32) []const u8 {
+        if (index < 0 or index >= self.behavior_entries.items.len) return "";
+        return self.behavior_entries.items[@intCast(index)].name;
+    }
+
+    pub fn debugBehaviorEntryAttached(self: *const Runtime, index: i32) bool {
+        if (index < 0 or index >= self.behavior_entries.items.len) return false;
+        return self.behavior_entries.items[@intCast(index)].attached;
+    }
+
+    pub fn debugBehaviorSchemaIndex(self: *const Runtime, index: i32) i32 {
+        if (index < 0 or index >= self.behavior_entries.items.len) return -1;
+        return @intCast(component_schema.components.len + @as(usize, @intCast(index)));
     }
 };
 

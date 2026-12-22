@@ -20,7 +20,8 @@ const ArrayList = std.ArrayList;
 const Value = component.Value;
 
 pub const magic = "LMSCENE1";
-pub const format_version: u32 = 2;
+pub const format_version: u32 = 3;
+pub const previous_format_version: u32 = 2;
 pub const legacy_format_version: u32 = 1;
 
 pub const NodeKind = enum(u8) {
@@ -39,6 +40,22 @@ pub const NodeKind = enum(u8) {
     voxel = 12,
 };
 
+/// One stored behavior parameter, either an explicit parameter override or behavior-owned
+/// authored data. Absent parameter overrides use the declaration default and are not stored.
+pub const BehaviorParam = struct {
+    name: []const u8,
+    value: component.Value,
+};
+
+pub const BehaviorAttachment = struct {
+    /// Behavior name declared by `loomis.behavior`/`loomis.register_component`.
+    name: []const u8,
+    /// Explicit parameter overrides only; omitted values take the declaration default.
+    params: []const BehaviorParam = &.{},
+    /// Behavior-owned authored data serialized with the scene document.
+    data: []const BehaviorParam = &.{},
+};
+
 pub const SceneNode = struct {
     id: Id,
     parent: ?Id = null,
@@ -54,6 +71,8 @@ pub const SceneNode = struct {
     model_instance: ?Id = null,
     /// For `.tilemap` nodes: the project tilemap asset name.
     tilemap_asset: ?[]const u8 = null,
+    /// Script-declared behavior attachments in authored order.
+    behaviors: []const BehaviorAttachment = &.{},
     components: []const model.GeneratedComponent = &.{},
 };
 
@@ -76,6 +95,9 @@ pub const Error = error{
     HierarchyCycle,
     InvalidNode,
     InvalidComponent,
+    InvalidBehavior,
+    DuplicateBehavior,
+    BehaviorNotFound,
     InvalidReference,
 };
 
@@ -146,6 +168,7 @@ pub const SceneDocument = struct {
             copy.script = try allocator.dupe(u8, script_name);
         }
         copy.components = try copyComponents(allocator, node.components);
+        copy.behaviors = try copyBehaviors(allocator, node.behaviors);
         const clamped = @min(index, self.nodes.items.len);
         try self.nodes.insert(allocator, clamped, copy);
     }
@@ -220,6 +243,271 @@ pub const SceneDocument = struct {
         } else {
             node.script = null;
         }
+    }
+
+    pub fn findBehavior(self: *SceneDocument, id: Id, behavior_name: []const u8) ?*BehaviorAttachment {
+        const node = self.findNode(id) orelse return null;
+        for (node.behaviors) |*behavior| {
+            if (std.mem.eql(u8, behavior.name, behavior_name)) return @constCast(behavior);
+        }
+        return null;
+    }
+
+    pub fn findBehaviorConst(self: *const SceneDocument, id: Id, behavior_name: []const u8) ?*const BehaviorAttachment {
+        const node = self.findNodeConst(id) orelse return null;
+        for (node.behaviors) |*behavior| {
+            if (std.mem.eql(u8, behavior.name, behavior_name)) return behavior;
+        }
+        return null;
+    }
+
+    /// Attach a behavior by name with no explicit overrides. Duplicate attachments are rejected.
+    pub fn addNodeBehavior(self: *SceneDocument, id: Id, behavior_name: []const u8) Error!bool {
+        if (behavior_name.len == 0) return error.InvalidBehavior;
+        const node = self.findNode(id) orelse return error.NodeNotFound;
+        for (node.behaviors) |existing| {
+            if (std.mem.eql(u8, existing.name, behavior_name)) return false;
+        }
+        const allocator = self.arena.allocator();
+        const next = try allocator.alloc(BehaviorAttachment, node.behaviors.len + 1);
+        @memcpy(next[0..node.behaviors.len], node.behaviors);
+        next[node.behaviors.len] = .{
+            .name = try allocator.dupe(u8, behavior_name),
+        };
+        node.behaviors = next;
+        return true;
+    }
+
+    pub fn removeNodeBehavior(self: *SceneDocument, id: Id, behavior_name: []const u8) Error!bool {
+        if (behavior_name.len == 0) return error.InvalidBehavior;
+        const node = self.findNode(id) orelse return error.NodeNotFound;
+        var found: ?usize = null;
+        for (node.behaviors, 0..) |behavior, index| {
+            if (std.mem.eql(u8, behavior.name, behavior_name)) {
+                found = index;
+                break;
+            }
+        }
+        const index = found orelse return false;
+        if (node.behaviors.len == 1) {
+            node.behaviors = &.{};
+            return true;
+        }
+        const allocator = self.arena.allocator();
+        const next = try allocator.alloc(BehaviorAttachment, node.behaviors.len - 1);
+        var write: usize = 0;
+        for (node.behaviors, 0..) |behavior, i| {
+            if (i == index) continue;
+            next[write] = behavior;
+            write += 1;
+        }
+        node.behaviors = next;
+        return true;
+    }
+
+    /// Replace or insert a behavior attachment at an authored index (or append when `index`
+    /// is null). The document copies the attachment, so callers retain ownership of inputs.
+    pub fn putNodeBehavior(
+        self: *SceneDocument,
+        id: Id,
+        behavior: BehaviorAttachment,
+        index: ?usize,
+    ) Error!void {
+        if (behavior.name.len == 0) return error.InvalidBehavior;
+        for (behavior.params, 0..) |param, i| {
+            if (param.name.len == 0) return error.InvalidBehavior;
+            for (behavior.params[0..i]) |earlier| {
+                if (std.mem.eql(u8, earlier.name, param.name)) return error.InvalidBehavior;
+            }
+        }
+        for (behavior.data, 0..) |entry, i| {
+            if (entry.name.len == 0) return error.InvalidBehavior;
+            for (behavior.data[0..i]) |earlier| {
+                if (std.mem.eql(u8, earlier.name, entry.name)) return error.InvalidBehavior;
+            }
+        }
+        const node = self.findNode(id) orelse return error.NodeNotFound;
+        const allocator = self.arena.allocator();
+        var existing_index: ?usize = null;
+        for (node.behaviors, 0..) |existing, i| {
+            if (std.mem.eql(u8, existing.name, behavior.name)) {
+                existing_index = i;
+                break;
+            }
+        }
+        const copied = try copyBehaviors(allocator, &.{behavior});
+        const remaining_len = node.behaviors.len - @intFromBool(existing_index != null);
+        const next = try allocator.alloc(BehaviorAttachment, remaining_len + 1);
+        const target = if (index) |requested| @min(requested, next.len - 1) else if (existing_index) |existing| existing else next.len - 1;
+        var write: usize = 0;
+        for (node.behaviors, 0..) |existing, i| {
+            if (existing_index != null and i == existing_index.?) continue;
+            if (write == target) {
+                next[write] = copied[0];
+                write += 1;
+            }
+            next[write] = existing;
+            write += 1;
+        }
+        if (write < next.len) {
+            next[write] = copied[0];
+            write += 1;
+        }
+        node.behaviors = next;
+    }
+
+    /// Set an explicit parameter override on an attached behavior. Returns false when the
+    /// value is identical to the stored override.
+    pub fn setNodeBehaviorParam(
+        self: *SceneDocument,
+        id: Id,
+        behavior_name: []const u8,
+        param_name: []const u8,
+        value: Value,
+    ) Error!bool {
+        if (behavior_name.len == 0) return error.InvalidBehavior;
+        if (param_name.len == 0) return error.InvalidBehavior;
+        const node = self.findNode(id) orelse return error.NodeNotFound;
+        var behavior_index: ?usize = null;
+        for (node.behaviors, 0..) |behavior, index| {
+            if (std.mem.eql(u8, behavior.name, behavior_name)) {
+                behavior_index = index;
+                break;
+            }
+        }
+        const index = behavior_index orelse return error.BehaviorNotFound;
+        const existing = node.behaviors[index];
+        const allocator = self.arena.allocator();
+        var param_index: ?usize = null;
+        for (existing.params, 0..) |param, i| {
+            if (std.mem.eql(u8, param.name, param_name)) {
+                if (valueEql(param.value, value)) return false;
+                param_index = i;
+                break;
+            }
+        }
+        const next_params = try allocator.alloc(BehaviorParam, existing.params.len + @intFromBool(param_index == null));
+        for (existing.params, 0..) |param, i| {
+            next_params[i] = .{
+                .name = param.name,
+                .value = if (param_index != null and i == param_index.?) try copyValue(allocator, value) else try copyValue(allocator, param.value),
+            };
+        }
+        if (param_index == null) {
+            next_params[existing.params.len] = .{
+                .name = try allocator.dupe(u8, param_name),
+                .value = try copyValue(allocator, value),
+            };
+        }
+        const next_behaviors = try allocator.alloc(BehaviorAttachment, node.behaviors.len);
+        @memcpy(next_behaviors, node.behaviors);
+        next_behaviors[index] = .{
+            .name = existing.name,
+            .params = next_params,
+            .data = existing.data,
+        };
+        node.behaviors = next_behaviors;
+        return true;
+    }
+
+    pub fn clearNodeBehaviorParam(
+        self: *SceneDocument,
+        id: Id,
+        behavior_name: []const u8,
+        param_name: []const u8,
+    ) Error!bool {
+        if (behavior_name.len == 0 or param_name.len == 0) return error.InvalidBehavior;
+        const node = self.findNode(id) orelse return error.NodeNotFound;
+        var behavior_index: ?usize = null;
+        for (node.behaviors, 0..) |behavior, index| {
+            if (std.mem.eql(u8, behavior.name, behavior_name)) {
+                behavior_index = index;
+                break;
+            }
+        }
+        const index = behavior_index orelse return error.BehaviorNotFound;
+        const existing = node.behaviors[index];
+        var param_index: ?usize = null;
+        for (existing.params, 0..) |param, i| {
+            if (std.mem.eql(u8, param.name, param_name)) {
+                param_index = i;
+                break;
+            }
+        }
+        const found = param_index orelse return false;
+        const allocator = self.arena.allocator();
+        const next_params = try allocator.alloc(BehaviorParam, existing.params.len - 1);
+        var write: usize = 0;
+        for (existing.params, 0..) |param, i| {
+            if (i == found) continue;
+            next_params[write] = .{
+                .name = param.name,
+                .value = try copyValue(allocator, param.value),
+            };
+            write += 1;
+        }
+        const next_behaviors = try allocator.alloc(BehaviorAttachment, node.behaviors.len);
+        @memcpy(next_behaviors, node.behaviors);
+        next_behaviors[index] = .{
+            .name = existing.name,
+            .params = next_params,
+            .data = existing.data,
+        };
+        node.behaviors = next_behaviors;
+        return true;
+    }
+
+    /// Store behavior-owned authored data. Unlike params this is not a declaration default;
+    /// history and runtime retain it verbatim.
+    pub fn setNodeBehaviorData(
+        self: *SceneDocument,
+        id: Id,
+        behavior_name: []const u8,
+        data_name: []const u8,
+        value: Value,
+    ) Error!bool {
+        if (behavior_name.len == 0 or data_name.len == 0) return error.InvalidBehavior;
+        const node = self.findNode(id) orelse return error.NodeNotFound;
+        var behavior_index: ?usize = null;
+        for (node.behaviors, 0..) |behavior, index| {
+            if (std.mem.eql(u8, behavior.name, behavior_name)) {
+                behavior_index = index;
+                break;
+            }
+        }
+        const index = behavior_index orelse return error.BehaviorNotFound;
+        const existing = node.behaviors[index];
+        const allocator = self.arena.allocator();
+        var data_index: ?usize = null;
+        for (existing.data, 0..) |entry, i| {
+            if (std.mem.eql(u8, entry.name, data_name)) {
+                if (valueEql(entry.value, value)) return false;
+                data_index = i;
+                break;
+            }
+        }
+        const next_data = try allocator.alloc(BehaviorParam, existing.data.len + @intFromBool(data_index == null));
+        for (existing.data, 0..) |entry, i| {
+            next_data[i] = .{
+                .name = entry.name,
+                .value = if (data_index != null and i == data_index.?) try copyValue(allocator, value) else try copyValue(allocator, entry.value),
+            };
+        }
+        if (data_index == null) {
+            next_data[existing.data.len] = .{
+                .name = try allocator.dupe(u8, data_name),
+                .value = try copyValue(allocator, value),
+            };
+        }
+        const next_behaviors = try allocator.alloc(BehaviorAttachment, node.behaviors.len);
+        @memcpy(next_behaviors, node.behaviors);
+        next_behaviors[index] = .{
+            .name = existing.name,
+            .params = existing.params,
+            .data = next_data,
+        };
+        node.behaviors = next_behaviors;
+        return true;
     }
 
     pub fn setNodeParent(self: *SceneDocument, id: Id, parent: ?Id) Error!void {
@@ -439,10 +727,31 @@ pub const SceneDocument = struct {
             if (node.name.len == 0) return error.InvalidNode;
             if (seen.contains(node.id.bytes)) return error.DuplicateNodeId;
             try seen.put(std.heap.page_allocator, node.id.bytes, {});
-            for (node.components) |comp| {
+            for (node.components, 0..) |comp, comp_index| {
                 if (comp.name.len == 0) return error.InvalidComponent;
+                for (node.components[0..comp_index]) |earlier| {
+                    if (std.mem.eql(u8, earlier.name, comp.name)) return error.InvalidComponent;
+                }
                 for (comp.fields) |field| {
                     if (field.name.len == 0) return error.InvalidComponent;
+                }
+            }
+            for (node.behaviors, 0..) |behavior, behavior_index| {
+                if (behavior.name.len == 0) return error.InvalidBehavior;
+                for (node.behaviors[0..behavior_index]) |earlier| {
+                    if (std.mem.eql(u8, earlier.name, behavior.name)) return error.DuplicateBehavior;
+                }
+                for (behavior.params, 0..) |param, param_index| {
+                    if (param.name.len == 0) return error.InvalidBehavior;
+                    for (behavior.params[0..param_index]) |earlier| {
+                        if (std.mem.eql(u8, earlier.name, param.name)) return error.InvalidBehavior;
+                    }
+                }
+                for (behavior.data, 0..) |entry, data_index| {
+                    if (entry.name.len == 0) return error.InvalidBehavior;
+                    for (behavior.data[0..data_index]) |earlier| {
+                        if (std.mem.eql(u8, earlier.name, entry.name)) return error.InvalidBehavior;
+                    }
                 }
             }
             if (node.kind == .model_instance and node.model_instance == null) return error.InvalidNode;
@@ -478,6 +787,18 @@ pub const SceneDocument = struct {
     }
 };
 
+fn valueEql(a: Value, b: Value) bool {
+    if (a.kind() != b.kind()) return false;
+    return switch (a) {
+        .f32 => |value| b.f32 == value,
+        .f64 => |value| b.f64 == value,
+        .i64 => |value| b.i64 == value,
+        .u64 => |value| b.u64 == value,
+        .boolean => |value| b.boolean == value,
+        .bytes => |value| std.mem.eql(u8, value, b.bytes),
+    };
+}
+
 fn copyValue(allocator: Allocator, value: Value) !Value {
     return switch (value) {
         .f32, .f64, .i64, .u64, .boolean => value,
@@ -501,6 +822,33 @@ fn copyComponents(allocator: Allocator, source: []const model.GeneratedComponent
         result[index] = .{
             .name = try allocator.dupe(u8, entry.name),
             .fields = fields,
+        };
+    }
+    return result;
+}
+
+fn copyBehaviorParams(allocator: Allocator, source: []const BehaviorParam) ![]BehaviorParam {
+    if (source.len == 0) return &.{};
+    const result = try allocator.alloc(BehaviorParam, source.len);
+    for (source, 0..) |entry, index| {
+        if (entry.name.len == 0) return error.InvalidBehavior;
+        result[index] = .{
+            .name = try allocator.dupe(u8, entry.name),
+            .value = try copyValue(allocator, entry.value),
+        };
+    }
+    return result;
+}
+
+fn copyBehaviors(allocator: Allocator, source: []const BehaviorAttachment) ![]BehaviorAttachment {
+    if (source.len == 0) return &.{};
+    const result = try allocator.alloc(BehaviorAttachment, source.len);
+    for (source, 0..) |entry, index| {
+        if (entry.name.len == 0) return error.InvalidBehavior;
+        result[index] = .{
+            .name = try allocator.dupe(u8, entry.name),
+            .params = try copyBehaviorParams(allocator, entry.params),
+            .data = try copyBehaviorParams(allocator, entry.data),
         };
     }
     return result;
@@ -602,6 +950,23 @@ const Writer = struct {
         }
     }
 
+    fn writeBehaviorParams(self: *Writer, params: []const BehaviorParam) !void {
+        try self.writeU32(@intCast(params.len));
+        for (params) |param| {
+            try self.writeString(param.name);
+            try self.writeValue(param.value);
+        }
+    }
+
+    fn writeBehaviors(self: *Writer, behaviors: []const BehaviorAttachment) !void {
+        try self.writeU32(@intCast(behaviors.len));
+        for (behaviors) |behavior| {
+            try self.writeString(behavior.name);
+            try self.writeBehaviorParams(behavior.params);
+            try self.writeBehaviorParams(behavior.data);
+        }
+    }
+
     fn finish(self: *Writer) ![]u8 {
         return self.bytes.toOwnedSlice(self.allocator);
     }
@@ -678,6 +1043,33 @@ const Reader = struct {
         };
     }
 
+    fn readBehaviorParams(self: *Reader, allocator: Allocator) ![]BehaviorParam {
+        const count = try self.readU32();
+        if (count > self.bytes.len) return error.CorruptSceneDocument;
+        const params = try allocator.alloc(BehaviorParam, count);
+        for (params) |*param| {
+            param.* = .{
+                .name = try self.readString(),
+                .value = try self.readValue(),
+            };
+        }
+        return params;
+    }
+
+    fn readBehaviors(self: *Reader, allocator: Allocator) ![]BehaviorAttachment {
+        const count = try self.readU32();
+        if (count > self.bytes.len) return error.CorruptSceneDocument;
+        const behaviors = try allocator.alloc(BehaviorAttachment, count);
+        for (behaviors) |*behavior| {
+            behavior.* = .{
+                .name = try self.readString(),
+                .params = try self.readBehaviorParams(allocator),
+                .data = try self.readBehaviorParams(allocator),
+            };
+        }
+        return behaviors;
+    }
+
     fn readComponents(self: *Reader, allocator: Allocator) ![]model.GeneratedComponent {
         const count = try self.readU32();
         if (count > self.bytes.len) return error.CorruptSceneDocument;
@@ -740,6 +1132,7 @@ pub fn encode(allocator: Allocator, document: *const SceneDocument, definitions:
             try writer.writeU8(0);
         }
         try writer.writeComponents(node.components);
+        try writer.writeBehaviors(node.behaviors);
     }
 
     if (document.reference) |image| {
@@ -766,7 +1159,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
     var reader: Reader = .{ .bytes = bytes };
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.BadSceneDocumentMagic;
     const encoded_version = try reader.readU32();
-    if (encoded_version != format_version and encoded_version != legacy_format_version) return error.UnsupportedSceneDocumentVersion;
+    if (encoded_version != format_version and encoded_version != previous_format_version and encoded_version != legacy_format_version) return error.UnsupportedSceneDocumentVersion;
 
     var document = SceneDocument.init(allocator);
     {
@@ -798,7 +1191,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
             if (has_model_instance > 1) return error.CorruptSceneDocument;
             const model_instance: ?Id = if (has_model_instance == 1) try reader.readId() else null;
             var tilemap_asset: ?[]const u8 = null;
-            if (encoded_version == format_version) {
+            if (encoded_version >= 2) {
                 const has_tilemap_asset = try reader.readU8();
                 if (has_tilemap_asset > 1) return error.CorruptSceneDocument;
                 if (has_tilemap_asset == 1) {
@@ -807,6 +1200,8 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
             }
             _ = scratch.reset(.retain_capacity);
             const components = try reader.readComponents(temp);
+            _ = scratch.reset(.retain_capacity);
+            const behaviors = if (encoded_version >= 3) try reader.readBehaviors(temp) else &[_]BehaviorAttachment{};
             try document.insertNode(document.nodes.items.len, .{
                 .id = id,
                 .parent = parent,
@@ -817,6 +1212,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
                 .script = script_name,
                 .model_instance = model_instance,
                 .tilemap_asset = tilemap_asset,
+                .behaviors = behaviors,
                 .components = components,
             });
         }
@@ -1019,4 +1415,75 @@ test "scene document v2 stores tilemap node asset references and v1 still decode
     @memcpy(version_slice, version_buffer[0..4]);
     var legacy_document = try decode(testing.allocator, legacy, &.{});
     defer legacy_document.deinit();
+}
+
+
+test "scene document v3 round-trips behavior attachments and preserves unresolved values" {
+    var document = SceneDocument.init(testing.allocator);
+    defer document.deinit();
+    const id = Id.fromWords(60, 1);
+    try document.addNode(.{ .id = id, .name = "Coin", .kind = .mesh });
+    try testing.expect(try document.addNodeBehavior(id, "Pickup"));
+    try testing.expect(!try document.addNodeBehavior(id, "Pickup"));
+    try testing.expect(try document.setNodeBehaviorParam(id, "Pickup", "amount", .{ .f64 = 3 }));
+    try testing.expect(!try document.setNodeBehaviorParam(id, "Pickup", "amount", .{ .f64 = 3 }));
+    try testing.expect(try document.setNodeBehaviorParam(id, "Pickup", "stale_removed", .{ .bytes = "keep" }));
+    try testing.expect(try document.setNodeBehaviorData(id, "Pickup", "tag", .{ .bytes = "gold" }));
+    // Unresolved behavior attachments are still valid authored data.
+    try testing.expect(try document.addNodeBehavior(id, "MissingBehavior"));
+    try testing.expect(try document.setNodeBehaviorParam(id, "MissingBehavior", "x", .{ .f64 = 9 }));
+
+    const encoded = try encode(testing.allocator, &document, &.{});
+    defer testing.allocator.free(encoded);
+    try testing.expectEqual(@as(u32, 3), std.mem.readInt(u32, encoded[magic.len .. magic.len + 4][0..4], .little));
+
+    var restored = try decode(testing.allocator, encoded, &.{});
+    defer restored.deinit();
+    try testing.expectEqual(@as(usize, 2), restored.findNodeConst(id).?.behaviors.len);
+    const pickup = restored.findBehaviorConst(id, "Pickup").?;
+    try testing.expectEqual(@as(usize, 2), pickup.params.len);
+    try testing.expectEqual(@as(f64, 3), pickup.params[0].value.f64);
+    try testing.expectEqualStrings("stale_removed", pickup.params[1].name);
+    try testing.expectEqualStrings("gold", pickup.data[0].value.bytes);
+    const missing = restored.findBehaviorConst(id, "MissingBehavior").?;
+    try testing.expectEqual(@as(f64, 9), missing.params[0].value.f64);
+
+    // Clear override then remove attachment.
+    try testing.expect(try restored.clearNodeBehaviorParam(id, "Pickup", "amount"));
+    try testing.expect(!try restored.clearNodeBehaviorParam(id, "Pickup", "amount"));
+    try testing.expect(try restored.removeNodeBehavior(id, "Pickup"));
+    try testing.expect(!try restored.removeNodeBehavior(id, "Pickup"));
+}
+
+test "scene document decodes v2 documents without per-node behavior data" {
+    var writer: Writer = .{ .allocator = testing.allocator };
+    defer writer.deinit();
+    try writer.raw(magic);
+    try writer.writeU32(previous_format_version);
+    try writer.writeString("legacy-v2");
+    try writer.writeU32(1);
+    const id = Id.fromWords(61, 1);
+    try writer.writeId(id);
+    try writer.writeU8(0);
+    try writer.writeString("Root");
+    try writer.writeU8(@backingInt(NodeKind.group));
+    try writer.writeBool(true);
+    try writer.writeTransform(.{});
+    try writer.writeU8(0); // no script
+    try writer.writeU8(0); // no model instance
+    try writer.writeU8(0); // no tilemap asset
+    try writer.writeU32(0); // no components
+    try writer.writeU8(0); // no reference
+    var model_writer: Writer = .{ .allocator = testing.allocator };
+    defer model_writer.deinit();
+    const model_bytes = try model_io.encode(testing.allocator, &(model.Document.init(testing.allocator)), &.{});
+    defer testing.allocator.free(model_bytes);
+    try writer.writeU32(@intCast(model_bytes.len));
+    try writer.raw(model_bytes);
+    const bytes = try writer.bytes.toOwnedSlice(testing.allocator);
+    defer testing.allocator.free(bytes);
+    var decoded = try decode(testing.allocator, bytes, &.{});
+    defer decoded.deinit();
+    try testing.expectEqualStrings("legacy-v2", decoded.name);
+    try testing.expect(decoded.findNodeConst(id).?.behaviors.len == 0);
 }

@@ -8,6 +8,8 @@
 #include "lualib.h"
 #include "luacode.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -48,6 +50,50 @@ typedef struct LoomisScriptHost {
     void (*set_hud_panel)(void* userdata, const char* label, double value, double max);
     int (*load_module)(void* userdata, const char* name, char* buffer, int capacity);
 } LoomisScriptHost;
+
+typedef struct LoomisBehaviorParamMeta {
+    const char* name;
+    size_t name_length;
+    const char* label;
+    size_t label_length;
+    int kind;
+    int has_default;
+    int default_kind;
+    double default_number;
+    int default_boolean;
+    const char* default_text;
+    size_t default_text_length;
+    int has_min;
+    double min_value;
+    int has_max;
+    double max_value;
+    int has_step;
+    double step_value;
+    const char* const* options;
+    const size_t* option_lengths;
+    size_t option_count;
+} LoomisBehaviorParamMeta;
+
+typedef struct LoomisBehaviorDeclarationMeta {
+    const char* name;
+    size_t name_length;
+    const char* label;
+    size_t label_length;
+    const char* error;
+    size_t error_length;
+    const LoomisBehaviorParamMeta* params;
+    size_t param_count;
+} LoomisBehaviorDeclarationMeta;
+
+typedef struct LoomisBehaviorParamValue {
+    const char* name;
+    size_t name_length;
+    int kind;
+    double number;
+    int boolean;
+    const char* text;
+    size_t text_length;
+} LoomisBehaviorParamValue;
 
 struct LoomisEventSubscription {
     int id;
@@ -94,6 +140,32 @@ static void* loomis_lua_alloc(void* userdata, void* pointer, size_t old_size, si
     return result;
 }
 
+struct LoomisBehaviorParamData {
+    std::string name;
+    std::string label;
+    int kind = -1;
+    bool has_default = false;
+    int default_kind = 0;
+    double default_number = 0.0;
+    bool default_boolean = false;
+    std::string default_text;
+    bool has_min = false;
+    double min_value = 0.0;
+    bool has_max = false;
+    double max_value = 0.0;
+    bool has_step = false;
+    double step_value = 0.0;
+    std::vector<std::string> options;
+};
+
+struct LoomisBehaviorData {
+    bool present = false;
+    std::string error;
+    std::string name;
+    std::string label;
+    std::vector<LoomisBehaviorParamData> params;
+};
+
 typedef struct LoomisLuauContext {
     lua_State* state;
     LoomisScriptHost host;
@@ -117,6 +189,14 @@ typedef struct LoomisLuauContext {
     LoomisAllocator allocator;
     std::vector<LoomisEventSubscription> subscriptions;
     std::vector<LoomisCoroutineEntry> coroutines;
+    LoomisBehaviorData behavior;
+    int behavior_start_ref;
+    int behavior_update_ref;
+    int behavior_destroy_ref;
+    std::vector<LoomisBehaviorParamMeta> behavior_param_meta;
+    std::vector<const char*> behavior_option_ptrs;
+    std::vector<size_t> behavior_option_lengths;
+    LoomisBehaviorDeclarationMeta behavior_meta;
 } LoomisLuauContext;
 
 static LoomisLuauContext* context_from_upvalue(lua_State* state) {
@@ -839,6 +919,183 @@ static void set_error(char* buffer, size_t capacity, const char* message) {
     buffer[capacity - 1] = '\0';
 }
 
+static std::string lua_optional_string(lua_State* state, int table_index, const char* key, bool* present = nullptr) {
+    if (present) *present = false;
+    lua_getfield(state, table_index, key);
+    std::string result;
+    if (lua_type(state, -1) == LUA_TSTRING) {
+        size_t length = 0;
+        const char* text = lua_tolstring(state, -1, &length);
+        if (text) result.assign(text, length);
+        if (present) *present = true;
+    }
+    lua_pop(state, 1);
+    return result;
+}
+
+static int map_behavior_param_kind(const std::string& raw) {
+    std::string type;
+    type.reserve(raw.size());
+    for (char ch : raw) type.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    if (type == "number" || type == "float") return 0;
+    if (type == "boolean" || type == "bool") return 1;
+    if (type == "string") return 2;
+    if (type == "enum" || type == "enumeration" || type == "choice" || type == "options") return 3;
+    if (type == "sound") return 4;
+    if (type == "texture") return 5;
+    if (type == "mesh") return 6;
+    if (type == "model") return 7;
+    if (type == "script") return 8;
+    return -1;
+}
+
+static LoomisBehaviorParamData capture_behavior_param(lua_State* state, int table_index, const std::string& name) {
+    LoomisBehaviorParamData param;
+    param.name = name;
+    if (lua_type(state, table_index) != LUA_TTABLE) {
+        param.kind = -1;
+        return param;
+    }
+    param.label = lua_optional_string(state, table_index, "label");
+    bool has_type = false;
+    const std::string raw_type = lua_optional_string(state, table_index, "type", &has_type);
+    if (has_type) param.kind = map_behavior_param_kind(raw_type);
+
+    lua_getfield(state, table_index, "default");
+    if (!lua_isnil(state, -1)) {
+        param.has_default = true;
+        const int type = lua_type(state, -1);
+        if (type == LUA_TNUMBER) {
+            param.default_kind = 1;
+            param.default_number = lua_tonumber(state, -1);
+        } else if (type == LUA_TBOOLEAN) {
+            param.default_kind = 2;
+            param.default_boolean = lua_toboolean(state, -1) != 0;
+        } else if (type == LUA_TSTRING) {
+            param.default_kind = 3;
+            size_t length = 0;
+            const char* text = lua_tolstring(state, -1, &length);
+            if (text) param.default_text.assign(text, length);
+        } else {
+            param.default_kind = 4;
+        }
+    }
+    lua_pop(state, 1);
+
+    const char* constraint_keys[3] = { "min", "max", "step" };
+    for (int i = 0; i < 3; ++i) {
+        lua_getfield(state, table_index, constraint_keys[i]);
+        if (!lua_isnil(state, -1)) {
+            double value = std::nan("");
+            if (lua_type(state, -1) == LUA_TNUMBER) value = lua_tonumber(state, -1);
+            if (i == 0) {
+                param.has_min = true;
+                param.min_value = value;
+            } else if (i == 1) {
+                param.has_max = true;
+                param.max_value = value;
+            } else {
+                param.has_step = true;
+                param.step_value = value;
+            }
+        }
+        lua_pop(state, 1);
+    }
+
+    const char* option_keys[3] = { "options", "values", "choices" };
+    for (int i = 0; i < 3 && param.options.empty(); ++i) {
+        lua_getfield(state, table_index, option_keys[i]);
+        if (lua_type(state, -1) == LUA_TTABLE) {
+            const int option_count = static_cast<int>(lua_objlen(state, -1));
+            for (int j = 0; j < option_count; ++j) {
+                lua_rawgeti(state, -1, j + 1);
+                std::string option;
+                if (lua_type(state, -1) == LUA_TSTRING) {
+                    size_t length = 0;
+                    const char* text = lua_tolstring(state, -1, &length);
+                    if (text) option.assign(text, length);
+                }
+                lua_pop(state, 1);
+                param.options.push_back(std::move(option));
+            }
+        }
+        lua_pop(state, 1);
+    }
+    return param;
+}
+
+static int ref_behavior_field(lua_State* state, int table_index, const char* primary, const char* alias) {
+    lua_getfield(state, table_index, primary);
+    if (lua_isfunction(state, -1)) return lua_ref(state, -1);
+    lua_pop(state, 1);
+    if (alias) {
+        lua_getfield(state, table_index, alias);
+        if (lua_isfunction(state, -1)) return lua_ref(state, -1);
+        lua_pop(state, 1);
+    }
+    return LUA_NOREF;
+}
+
+static void capture_behavior_declaration(lua_State* state, LoomisLuauContext* context) {
+    if (!context) return;
+    if (context->behavior.present) {
+        context->behavior.error = "script declares more than one behavior";
+        return;
+    }
+    context->behavior = LoomisBehaviorData{};
+    context->behavior.present = true;
+    if (lua_gettop(state) < 1 || !lua_istable(state, 1)) {
+        context->behavior.error = "behavior declaration must be a table";
+        return;
+    }
+    const int table_index = 1;
+    context->behavior.name = lua_optional_string(state, table_index, "name");
+    context->behavior.label = lua_optional_string(state, table_index, "label");
+    lua_getfield(state, table_index, "params");
+    if (lua_type(state, -1) == LUA_TTABLE) {
+        const int params_index = lua_gettop(state);
+        lua_pushnil(state);
+        while (lua_next(state, params_index) != 0) {
+            // Stack: ... params key value
+            std::string key;
+            if (lua_type(state, -2) == LUA_TSTRING) {
+                size_t length = 0;
+                const char* text = lua_tolstring(state, -2, &length);
+                if (text) key.assign(text, length);
+            }
+            if (key.empty()) {
+                context->behavior.error = "behavior parameter ids must be non-empty strings";
+            } else {
+                context->behavior.params.push_back(capture_behavior_param(state, lua_gettop(state), key));
+            }
+            lua_pop(state, 1); // value, keep key for lua_next
+        }
+        lua_pop(state, 1); // params table
+    } else if (!lua_isnil(state, -1)) {
+        context->behavior.error = "behavior params must be a table";
+        lua_pop(state, 1);
+    } else {
+        lua_pop(state, 1);
+    }
+    // Stable declaration ordering makes generated typings and diagnostics deterministic.
+    std::sort(context->behavior.params.begin(), context->behavior.params.end(),
+        [](const LoomisBehaviorParamData& a, const LoomisBehaviorParamData& b) { return a.name < b.name; });
+    context->behavior_start_ref = ref_behavior_field(state, table_index, "start", "on_start");
+    context->behavior_update_ref = ref_behavior_field(state, table_index, "update", nullptr);
+    context->behavior_destroy_ref = ref_behavior_field(state, table_index, "destroy", "on_destroy");
+}
+
+static int script_behavior_decl(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    if (context) capture_behavior_declaration(state, context);
+    if (lua_gettop(state) >= 1) {
+        lua_pushvalue(state, 1);
+        return 1;
+    }
+    lua_pushnil(state);
+    return 1;
+}
+
 static void register_function(lua_State* state, LoomisLuauContext* context, const char* name, lua_CFunction function) {
     lua_pushlightuserdata(state, context);
     lua_pushcclosure(state, function, name, 1);
@@ -885,6 +1142,9 @@ void* loomis_luau_context_create(
     context->save_ref = LUA_NOREF;
     context->load_ref = LUA_NOREF;
     context->require_cache_ref = LUA_NOREF;
+    context->behavior_start_ref = LUA_NOREF;
+    context->behavior_update_ref = LUA_NOREF;
+    context->behavior_destroy_ref = LUA_NOREF;
     context->elapsed = 0.0;
     context->delta = 0.0;
     context->active_thread = nullptr;
@@ -946,6 +1206,8 @@ void* loomis_luau_context_create(
     register_function(state, context, "dt", script_dt);
     register_function(state, context, "start", script_start);
     register_function(state, context, "cancel", script_cancel);
+    register_function(state, context, "behavior", script_behavior_decl);
+    register_function(state, context, "register_component", script_behavior_decl);
     register_yieldable_function(state, context, "wait", script_wait, script_wait_continuation);
     lua_setglobal(state, "loomis");
 
@@ -1033,8 +1295,10 @@ void* loomis_luau_context_create(
         delete context;
         return nullptr;
     }
-    if (!lua_istable(state, -1)) {
-        set_error(error, error_capacity, "script must return a table");
+    if (!lua_istable(state, -1) && !(context->behavior.present && lua_isnil(state, -1))) {
+        set_error(error, error_capacity, context->behavior.present
+            ? "script must return a table or nil"
+            : "script must return a table");
         lua_close(state);
         delete context;
         return nullptr;
@@ -1048,13 +1312,15 @@ void* loomis_luau_context_create(
         &context->save_ref,
         &context->load_ref,
     };
-    const int table_index = lua_gettop(state);
-    for (int i = 0; i < 6; ++i) {
-        lua_getfield(state, table_index, lifecycle_names[i]);
-        if (lua_isfunction(state, -1)) {
-            *lifecycle_refs[i] = lua_ref(state, -1);
+    if (lua_istable(state, -1)) {
+        const int table_index = lua_gettop(state);
+        for (int i = 0; i < 6; ++i) {
+            lua_getfield(state, table_index, lifecycle_names[i]);
+            if (lua_isfunction(state, -1)) {
+                *lifecycle_refs[i] = lua_ref(state, -1);
+            }
+            lua_pop(state, 1);
         }
-        lua_pop(state, 1);
     }
     return context;
 }
@@ -1284,6 +1550,17 @@ int loomis_luau_context_reload(
         lua_settop(state, stack_base);
     }
 
+    // New code may declare a new behavior. Capture into a fresh declaration and restore the
+    // previous working declaration and lifecycle refs if any part of reload fails.
+    LoomisBehaviorData old_behavior = std::move(context->behavior);
+    context->behavior = LoomisBehaviorData{};
+    const int old_behavior_start_ref = context->behavior_start_ref;
+    const int old_behavior_update_ref = context->behavior_update_ref;
+    const int old_behavior_destroy_ref = context->behavior_destroy_ref;
+    context->behavior_start_ref = LUA_NOREF;
+    context->behavior_update_ref = LUA_NOREF;
+    context->behavior_destroy_ref = LUA_NOREF;
+
     // New code must load current module sources, not tables cached by the previous generation.
     const int old_require_cache_ref = context->require_cache_ref;
     lua_newtable(state);
@@ -1298,6 +1575,13 @@ int loomis_luau_context_reload(
         }
         if (context->require_cache_ref != LUA_NOREF) lua_unref(state, context->require_cache_ref);
         context->require_cache_ref = old_require_cache_ref;
+        if (context->behavior_start_ref != LUA_NOREF) lua_unref(state, context->behavior_start_ref);
+        if (context->behavior_update_ref != LUA_NOREF) lua_unref(state, context->behavior_update_ref);
+        if (context->behavior_destroy_ref != LUA_NOREF) lua_unref(state, context->behavior_destroy_ref);
+        context->behavior = std::move(old_behavior);
+        context->behavior_start_ref = old_behavior_start_ref;
+        context->behavior_update_ref = old_behavior_update_ref;
+        context->behavior_destroy_ref = old_behavior_destroy_ref;
         if (saved_state_ref != LUA_NOREF) lua_unref(state, saved_state_ref);
         copy_reload_error(context, error, error_capacity, message);
         return -1;
@@ -1323,20 +1607,22 @@ int loomis_luau_context_reload(
     begin_guard(context);
     int chunk_status = lua_pcall(state, 0, 1, handler_index);
     end_guard(context);
-    if (chunk_status != LUA_OK || !lua_istable(state, -1)) {
+    if (chunk_status != LUA_OK || (!lua_istable(state, -1) && !(context->behavior.present && lua_isnil(state, -1)))) {
         std::string copy = chunk_status != LUA_OK
             ? (lua_tostring(state, -1) ? lua_tostring(state, -1) : "script error")
-            : "script must return a table";
+            : (context->behavior.present ? "script must return a table or nil" : "script must return a table");
         int no_refs[6] = { LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF };
         return fail_reload(copy.c_str(), no_refs, 0);
     }
     const char* names[6] = { "update", "on_start", "on_destroy", "on_frame", "on_save_state", "on_load_state" };
     int new_refs[6] = { LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF };
-    const int table_index = lua_gettop(state);
-    for (int i = 0; i < 6; ++i) {
-        lua_getfield(state, table_index, names[i]);
-        if (lua_isfunction(state, -1)) new_refs[i] = lua_ref(state, -1);
-        lua_pop(state, 1);
+    if (lua_istable(state, -1)) {
+        const int table_index = lua_gettop(state);
+        for (int i = 0; i < 6; ++i) {
+            lua_getfield(state, table_index, names[i]);
+            if (lua_isfunction(state, -1)) new_refs[i] = lua_ref(state, -1);
+            lua_pop(state, 1);
+        }
     }
     // Drop the handler and module table, leaving a clean stack for the load hook.
     lua_settop(state, stack_base);
@@ -1385,6 +1671,9 @@ int loomis_luau_context_reload(
         if (*old_refs[i] != LUA_NOREF) lua_unref(state, *old_refs[i]);
         *old_refs[i] = new_refs[i];
     }
+    if (old_behavior_start_ref != LUA_NOREF) lua_unref(state, old_behavior_start_ref);
+    if (old_behavior_update_ref != LUA_NOREF) lua_unref(state, old_behavior_update_ref);
+    if (old_behavior_destroy_ref != LUA_NOREF) lua_unref(state, old_behavior_destroy_ref);
     if (saved_state_ref != LUA_NOREF) lua_unref(state, saved_state_ref);
     lua_settop(state, stack_base);
     return used_load_hook;
@@ -1451,6 +1740,132 @@ void loomis_luau_context_set_budget(void* opaque_context, int check_budget, doub
     context->check_budget = check_budget > 0 ? check_budget : 0;
     context->time_budget = (std::isfinite(time_budget) && time_budget > 0.0) ? time_budget : 0.0;
     configure_guard(context);
+}
+
+int loomis_luau_context_get_behavior_declaration(void* opaque_context, LoomisBehaviorDeclarationMeta* out) {
+    LoomisLuauContext* context = static_cast<LoomisLuauContext*>(opaque_context);
+    if (!context) return 0;
+    if (out) {
+        context->behavior_param_meta.clear();
+        context->behavior_option_ptrs.clear();
+        context->behavior_option_lengths.clear();
+        size_t total_options = 0;
+        for (const auto& param : context->behavior.params) total_options += param.options.size();
+        context->behavior_param_meta.reserve(context->behavior.params.size());
+        context->behavior_option_ptrs.reserve(total_options);
+        context->behavior_option_lengths.reserve(total_options);
+        for (const auto& param : context->behavior.params) {
+            LoomisBehaviorParamMeta meta{};
+            meta.name = param.name.c_str();
+            meta.name_length = param.name.size();
+            meta.label = param.label.c_str();
+            meta.label_length = param.label.size();
+            meta.kind = param.kind;
+            meta.has_default = param.has_default ? 1 : 0;
+            meta.default_kind = param.default_kind;
+            meta.default_number = param.default_number;
+            meta.default_boolean = param.default_boolean ? 1 : 0;
+            meta.default_text = param.default_text.c_str();
+            meta.default_text_length = param.default_text.size();
+            meta.has_min = param.has_min ? 1 : 0;
+            meta.min_value = param.min_value;
+            meta.has_max = param.has_max ? 1 : 0;
+            meta.max_value = param.max_value;
+            meta.has_step = param.has_step ? 1 : 0;
+            meta.step_value = param.step_value;
+            meta.options = nullptr;
+            meta.option_lengths = nullptr;
+            meta.option_count = param.options.size();
+            if (!param.options.empty()) {
+                meta.options = context->behavior_option_ptrs.data() + context->behavior_option_ptrs.size();
+                meta.option_lengths = context->behavior_option_lengths.data() + context->behavior_option_lengths.size();
+                for (const auto& option : param.options) {
+                    context->behavior_option_ptrs.push_back(option.c_str());
+                    context->behavior_option_lengths.push_back(option.size());
+                }
+            }
+            context->behavior_param_meta.push_back(meta);
+        }
+        // Pointers into behavior_option_ptrs/option_lengths may have moved while pushing, so fix up offsets.
+        size_t cursor = 0;
+        for (size_t i = 0; i < context->behavior_param_meta.size(); ++i) {
+            const size_t count = context->behavior.params[i].options.size();
+            if (count == 0) continue;
+            context->behavior_param_meta[i].options = context->behavior_option_ptrs.data() + cursor;
+            context->behavior_param_meta[i].option_lengths = context->behavior_option_lengths.data() + cursor;
+            cursor += count;
+        }
+        out->name = context->behavior.name.c_str();
+        out->name_length = context->behavior.name.size();
+        out->label = context->behavior.label.c_str();
+        out->label_length = context->behavior.label.size();
+        out->error = context->behavior.error.c_str();
+        out->error_length = context->behavior.error.size();
+        out->params = context->behavior_param_meta.empty() ? nullptr : context->behavior_param_meta.data();
+        out->param_count = context->behavior_param_meta.size();
+    }
+    return context->behavior.present ? 1 : 0;
+}
+
+int loomis_luau_context_invoke_behavior(
+    void* opaque_context,
+    double entity,
+    int hook,
+    double dt,
+    const LoomisBehaviorParamValue* values,
+    size_t value_count,
+    char* error,
+    size_t error_capacity) {
+    LoomisLuauContext* context = static_cast<LoomisLuauContext*>(opaque_context);
+    if (!context || !context->state) return -1;
+    lua_State* state = context->state;
+    int ref = LUA_NOREF;
+    int argument_count = 1;
+    switch (hook) {
+        case 0: ref = context->behavior_start_ref; break;
+        case 1: ref = context->behavior_update_ref; argument_count = 2; break;
+        case 2: ref = context->behavior_destroy_ref; break;
+        default: return -1;
+    }
+    if (ref == LUA_NOREF) return 0;
+    const int stack_top = lua_gettop(state);
+    lua_pushcfunction(state, script_traceback, "_traceback");
+    const int handler_index = lua_gettop(state);
+    // self = { entity = <handle>, params = { [id] = value, ... } }
+    lua_createtable(state, 0, 2);
+    const int self_index = lua_gettop(state);
+    lua_pushnumber(state, entity);
+    lua_setfield(state, self_index, "entity");
+    lua_createtable(state, static_cast<int>(value_count), 0);
+    const int params_index = lua_gettop(state);
+    for (size_t i = 0; i < value_count; ++i) {
+        const LoomisBehaviorParamValue& value = values[i];
+        lua_pushlstring(state, value.name ? value.name : "", value.name ? value.name_length : 0);
+        switch (value.kind) {
+            case 0: lua_pushnumber(state, value.number); break;
+            case 1: lua_pushboolean(state, value.boolean != 0 ? 1 : 0); break;
+            default:
+                lua_pushlstring(state, value.text ? value.text : "", value.text ? value.text_length : 0);
+                break;
+        }
+        lua_settable(state, params_index);
+    }
+    lua_setfield(state, self_index, "params");
+    lua_getref(state, ref);
+    lua_pushvalue(state, self_index);
+    if (argument_count == 2) lua_pushnumber(state, dt);
+    begin_guard(context);
+    const int status = lua_pcall(state, argument_count, 0, handler_index);
+    end_guard(context);
+    if (status != LUA_OK) {
+        const char* message = lua_tostring(state, -1);
+        if (error && error_capacity > 0) set_error(error, error_capacity, message ? message : "behavior lifecycle failed");
+        log_lua_error(context, "Luau behavior lifecycle failed", state);
+    } else if (error && error_capacity > 0) {
+        error[0] = '\0';
+    }
+    lua_settop(state, stack_top);
+    return status == LUA_OK ? 0 : -1;
 }
 
 void loomis_luau_context_destroy(void* opaque_context) {

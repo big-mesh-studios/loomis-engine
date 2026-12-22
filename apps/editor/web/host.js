@@ -138,6 +138,248 @@
     return gl.getProgramInfoLog(program) || "(no program info log)";
   }
 
+  // Behavior metadata and invocation values cross between the engine wasm memory and the
+  // Luau wasm module. Both sides use the same fixed C ABI, but pointers are module-local, so
+  // every string, option list, and parameter record is copied explicitly.
+  const luauBehaviorScratch = new Map();
+
+  function releaseLuauBehaviorScratch(context) {
+    const entry = luauBehaviorScratch.get(context);
+    if (!entry) return;
+    if (wasm && wasm.loomis_free) wasm.loomis_free(entry.pointer, entry.size);
+    luauBehaviorScratch.delete(context);
+  }
+
+  function readLuauBytes(pointer, length) {
+    if (!luau || !pointer || !length) return new Uint8Array(0);
+    return new Uint8Array(luau.HEAPU8.buffer, pointer, length).slice();
+  }
+
+  function engineBehaviorDeclaration(context, outPointer) {
+    if (!luau || !wasm || !context || !outPointer) return 0;
+    releaseLuauBehaviorScratch(context);
+    const metaPointer = luau._malloc(32);
+    if (!metaPointer) return 0;
+    try {
+      if (!luau._loomis_luau_context_get_behavior_declaration(context, metaPointer)) return 0;
+      const source = new DataView(luau.HEAPU8.buffer);
+      const readPointer = (offset) => source.getUint32(offset, true);
+      const readLength = (offset) => source.getUint32(offset, true);
+      const declaration = {
+        name: readLuauBytes(readPointer(metaPointer), readLength(metaPointer + 4)),
+        label: readLuauBytes(readPointer(metaPointer + 8), readLength(metaPointer + 12)),
+        error: readLuauBytes(readPointer(metaPointer + 16), readLength(metaPointer + 20)),
+        params: [],
+      };
+      const paramsPointer = readPointer(metaPointer + 24);
+      const paramCount = readLength(metaPointer + 28);
+      for (let index = 0; index < paramCount; index += 1) {
+        const base = paramsPointer + index * 112;
+        const optionsPointer = readPointer(base + 96);
+        const optionLengthsPointer = readPointer(base + 100);
+        const optionCount = readLength(base + 104);
+        const options = [];
+        for (let option = 0; option < optionCount; option += 1) {
+          const textPointer = readPointer(optionsPointer + option * 4);
+          const textLength = readLength(optionLengthsPointer + option * 4);
+          options.push(readLuauBytes(textPointer, textLength));
+        }
+        declaration.params.push({
+          name: readLuauBytes(readPointer(base), readLength(base + 4)),
+          label: readLuauBytes(readPointer(base + 8), readLength(base + 12)),
+          kind: source.getInt32(base + 16, true),
+          hasDefault: source.getInt32(base + 20, true) !== 0,
+          defaultKind: source.getInt32(base + 24, true),
+          defaultNumber: source.getFloat64(base + 32, true),
+          defaultBoolean: source.getInt32(base + 40, true) !== 0,
+          defaultText: readLuauBytes(readPointer(base + 44), readLength(base + 48)),
+          hasMin: source.getInt32(base + 52, true) !== 0,
+          minValue: source.getFloat64(base + 56, true),
+          hasMax: source.getInt32(base + 64, true) !== 0,
+          maxValue: source.getFloat64(base + 72, true),
+          hasStep: source.getInt32(base + 80, true) !== 0,
+          stepValue: source.getFloat64(base + 88, true),
+          options,
+        });
+      }
+
+      // Pack the declaration, parameter records, option tables, and strings into one engine
+      // allocation. The owner frees it on the next declaration query or context destroy.
+      let cursor = 32 + declaration.params.length * 112;
+      const align = (alignment) => {
+        cursor = (cursor + alignment - 1) & ~(alignment - 1);
+      };
+      const optionLayouts = [];
+      for (const param of declaration.params) {
+        if (param.options.length === 0) {
+          optionLayouts.push(null);
+          continue;
+        }
+        align(4);
+        const pointers = cursor;
+        cursor += param.options.length * 4;
+        align(4);
+        const lengths = cursor;
+        cursor += param.options.length * 4;
+        optionLayouts.push({ pointers, lengths, stringOffsets: [] });
+      }
+      const placed = [];
+      const place = (text) => {
+        const bytes = text || new Uint8Array(0);
+        const entry = { text: bytes, offset: cursor };
+        cursor += bytes.length;
+        placed.push(entry);
+        return entry;
+      };
+      const name = place(declaration.name);
+      const label = place(declaration.label);
+      const error = place(declaration.error);
+      for (const param of declaration.params) {
+        param.namePlace = place(param.name);
+        param.labelPlace = place(param.label);
+        param.defaultPlace = place(param.defaultText);
+      }
+      for (let index = 0; index < declaration.params.length; index += 1) {
+        const layout = optionLayouts[index];
+        if (!layout) continue;
+        for (const option of declaration.params[index].options) layout.stringOffsets.push(place(option));
+      }
+
+      const blockSize = Math.max(cursor, 1);
+      const block = wasm.loomis_alloc(blockSize);
+      if (!block) return 0;
+      luauBehaviorScratch.set(context, { pointer: block, size: blockSize });
+      for (const entry of placed) {
+        if (entry.text.length > 0) {
+          new Uint8Array(memory.buffer, block + entry.offset, entry.text.length).set(entry.text);
+        }
+      }
+      const target = new DataView(memory.buffer);
+      const stringPointer = (placed) => (placed.text.length > 0 ? block + placed.offset : 0);
+      target.setUint32(outPointer, stringPointer(name), true);
+      target.setUint32(outPointer + 4, name.text.length, true);
+      target.setUint32(outPointer + 8, stringPointer(label), true);
+      target.setUint32(outPointer + 12, label.text.length, true);
+      target.setUint32(outPointer + 16, stringPointer(error), true);
+      target.setUint32(outPointer + 20, error.text.length, true);
+      target.setUint32(outPointer + 24, declaration.params.length > 0 ? block + 32 : 0, true);
+      target.setUint32(outPointer + 28, declaration.params.length, true);
+
+      for (let index = 0; index < declaration.params.length; index += 1) {
+        const param = declaration.params[index];
+        const base = block + 32 + index * 112;
+        const layout = optionLayouts[index];
+        target.setUint32(base, stringPointer(param.namePlace), true);
+        target.setUint32(base + 4, param.name.length, true);
+        target.setUint32(base + 8, stringPointer(param.labelPlace), true);
+        target.setUint32(base + 12, param.label.length, true);
+        target.setInt32(base + 16, param.kind, true);
+        target.setInt32(base + 20, param.hasDefault ? 1 : 0, true);
+        target.setInt32(base + 24, param.defaultKind, true);
+        target.setFloat64(base + 32, param.defaultNumber, true);
+        target.setInt32(base + 40, param.defaultBoolean ? 1 : 0, true);
+        target.setUint32(base + 44, stringPointer(param.defaultPlace), true);
+        target.setUint32(base + 48, param.defaultText.length, true);
+        target.setInt32(base + 52, param.hasMin ? 1 : 0, true);
+        target.setFloat64(base + 56, param.minValue, true);
+        target.setInt32(base + 64, param.hasMax ? 1 : 0, true);
+        target.setFloat64(base + 72, param.maxValue, true);
+        target.setInt32(base + 80, param.hasStep ? 1 : 0, true);
+        target.setFloat64(base + 88, param.stepValue, true);
+        target.setUint32(base + 96, layout ? block + layout.pointers : 0, true);
+        target.setUint32(base + 100, layout ? block + layout.lengths : 0, true);
+        target.setUint32(base + 104, param.options.length, true);
+        if (layout) {
+          for (let option = 0; option < param.options.length; option += 1) {
+            const placed = layout.stringOffsets[option];
+            target.setUint32(block + layout.pointers + option * 4, stringPointer(placed), true);
+            target.setUint32(block + layout.lengths + option * 4, placed.text.length, true);
+          }
+        }
+      }
+      return 1;
+    } finally {
+      luau._free(metaPointer);
+    }
+  }
+
+  function invokeLuauBehavior(context, entity, hook, dt, valuesPointer, valueCount, errorPointer, errorCapacity) {
+    if (!luau || !wasm || !context) return -1;
+    const count = Math.max(valueCount, 0);
+    const valuesInLuau = count > 0 ? luau._malloc(count * 40) : 0;
+    const allocatedStrings = [];
+    const capacity = Math.max(errorCapacity, 256);
+    const errorInLuau = luau._malloc(capacity);
+    if ((count > 0 && !valuesInLuau) || !errorInLuau) {
+      if (valuesInLuau) luau._free(valuesInLuau);
+      if (errorInLuau) luau._free(errorInLuau);
+      return -1;
+    }
+    try {
+      const source = new DataView(memory.buffer);
+      const target = new DataView(luau.HEAPU8.buffer);
+      for (let index = 0; index < count; index += 1) {
+        const input = valuesPointer + index * 40;
+        const output = valuesInLuau + index * 40;
+        const namePointer = source.getUint32(input, true);
+        const nameLength = source.getUint32(input + 4, true);
+        const textPointer = source.getUint32(input + 28, true);
+        const textLength = source.getUint32(input + 32, true);
+        const name = readEngineBytes(namePointer, nameLength);
+        const text = readEngineBytes(textPointer, textLength);
+        const nameInLuau = name.length > 0 ? luau._malloc(name.length) : 0;
+        const textInLuau = text.length > 0 ? luau._malloc(text.length) : 0;
+        if ((name.length > 0 && !nameInLuau) || (text.length > 0 && !textInLuau)) {
+          if (nameInLuau) luau._free(nameInLuau);
+          if (textInLuau) luau._free(textInLuau);
+          return -1;
+        }
+        if (nameInLuau) {
+          luau.HEAPU8.set(name, nameInLuau);
+          allocatedStrings.push(nameInLuau);
+        }
+        if (textInLuau) {
+          luau.HEAPU8.set(text, textInLuau);
+          allocatedStrings.push(textInLuau);
+        }
+        target.setUint32(output, nameInLuau, true);
+        target.setUint32(output + 4, name.length, true);
+        target.setInt32(output + 8, source.getInt32(input + 8, true), true);
+        target.setFloat64(output + 16, source.getFloat64(input + 16, true), true);
+        target.setInt32(output + 24, source.getInt32(input + 24, true), true);
+        target.setUint32(output + 28, textInLuau, true);
+        target.setUint32(output + 32, text.length, true);
+      }
+      const status = luau._loomis_luau_context_invoke_behavior(
+        context,
+        entity,
+        hook,
+        dt,
+        valuesInLuau,
+        count,
+        errorInLuau,
+        capacity,
+      );
+      if (errorPointer && errorCapacity > 0) {
+        let end = 0;
+        while (end < capacity && luau.HEAPU8[errorInLuau + end] !== 0) end += 1;
+        const max = Math.min(end, errorCapacity - 1);
+        if (max > 0) new Uint8Array(memory.buffer, errorPointer, max).set(luau.HEAPU8.subarray(errorInLuau, errorInLuau + max));
+        new Uint8Array(memory.buffer, errorPointer + max, 1)[0] = 0;
+      }
+      return status;
+    } finally {
+      for (const pointer of allocatedStrings) luau._free(pointer);
+      if (valuesInLuau) luau._free(valuesInLuau);
+      luau._free(errorInLuau);
+    }
+  }
+
+  function readEngineBytes(pointer, length) {
+    if (!pointer || !length) return new Uint8Array(0);
+    return new Uint8Array(memory.buffer, pointer, length).slice();
+  }
+
   // Engine RHI imports plus RmlUi facade forwarding. The facade accepts (pointer, length)
   // strings; crossing between the two wasm memories copies exact bytes only.
   const imports = {
@@ -1066,7 +1308,16 @@
       return ok;
     },
 
+    loomis_luau_context_get_behavior_declaration(context, outPointer) {
+      return engineBehaviorDeclaration(context, outPointer);
+    },
+
+    loomis_luau_context_invoke_behavior(context, entity, hook, dt, valuesPointer, valueCount, errorPointer, errorCapacity) {
+      return invokeLuauBehavior(context, entity, hook, dt, valuesPointer, valueCount, errorPointer, errorCapacity);
+    },
+
     loomis_luau_context_destroy(context) {
+      releaseLuauBehaviorScratch(context);
       if (luau && context) luau._loomis_luau_context_destroy(context);
     },
 

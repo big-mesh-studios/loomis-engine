@@ -860,6 +860,7 @@ body.mobile .bar { margin-bottom: 16dp; }
         <button id="btn-add-sdf">+ SDF</button>
         <button id="btn-add-voxel">+ Voxel</button>
         <button id="btn-add-tilemap">+ Tile</button>
+        <button id="btn-duplicate-node">Duplicate</button>
         <button id="btn-delete-node" class="danger">Delete</button>
       </div>
     </aside>
@@ -1431,6 +1432,7 @@ enum CommandKind {
     REMOVE_COMPONENT = 71,
     SET_COMPONENT_FIELD = 72,
     RESET_COMPONENT_FIELD = 73,
+    DUPLICATE_NODE = 74,
 };
 
 struct NodeRow {
@@ -2269,8 +2271,9 @@ void renderAuthoringPicker() {
             for (char& character : haystack) character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
             if (haystack.find(needle) == std::string::npos) continue;
         }
+        const std::string display_label = row.label.empty() ? (row.name.empty() ? std::string("Component") : row.name) : row.label;
         rml += "<button id=\"component-choice-" + std::to_string(row.schema_index) + "\" class=\"component-choice\">";
-        rml += escapeRml(row.label) + "<span class=\"component-name\"> " + escapeRml(row.category) + " · " + escapeRml(row.name) + "</span>";
+        rml += escapeRml(display_label) + "<span class=\"component-name\"> " + escapeRml(row.category) + " · " + escapeRml(row.name) + "</span>";
         rml += "</button>";
     }
     if (rml.empty()) rml = "<div class=\"muted\">" + std::string(g_ui.available_components.empty() ? "All authorable components are on this node." : "No matching components.") + "</div>";
@@ -2280,6 +2283,21 @@ void renderAuthoringPicker() {
 void syncAuthoringComponentsToDocument() {
     Rml::Element* root = byId("authoring-components");
     if (!root) return;
+    if (g_ui.context) {
+        Rml::Element* focus = g_ui.context->GetFocusElement();
+        if (focus) {
+            const std::string focus_id = focus->GetId().c_str();
+            if (focus_id.rfind("cf-", 0) == 0) {
+                for (Rml::Element* node = focus; node != nullptr; node = node->GetParentNode()) {
+                    if (node == root) {
+                        // Don't destroy an active component field while the user is typing on mobile.
+                        g_ui.dirty = true;
+                        return;
+                    }
+                }
+            }
+        }
+    }
     std::string rml;
     if (!g_ui.has_selection) {
         rml = "<div class=\"muted\">Select a node to add or edit components.</div>";
@@ -2290,11 +2308,12 @@ void syncAuthoringComponentsToDocument() {
     }
     for (const AuthoringComponentRow& component : g_ui.authoring_components) {
         rml += "<div class=\"component-card\">";
-        rml += "<div class=\"component-head\"><div class=\"component-title\">" + escapeRml(component.label) +
+        const std::string component_label = component.label.empty() ? (component.name.empty() ? std::string("Component") : component.name) : component.label;
+        rml += "<div class=\"component-head\"><div class=\"component-title\">" + escapeRml(component_label) +
             "<span class=\"component-name\">" + escapeRml(component.name) + "</span></div>";
         rml += "<button id=\"component-remove-" + std::to_string(component.schema_index) + "\" class=\"danger component-field-reset" +
             std::string(component.removable ? "\">Remove" : " disabled\" disabled=\"disabled\">Remove") + "</button></div>";
-        if (!component.removable && !component.reason.empty()) {
+        if (!component.reason.empty()) {
             rml += "<div class=\"muted component-note\">" + escapeRml(component.reason) + "</div>";
         }
         for (const AuthoringFieldRow& field : component.fields) {
@@ -3081,6 +3100,7 @@ void bindListeners() {
             if (input) pushCommand(SET_TILESET_FIELD, field, 0, 0, 0, 0, 0, 0, 0, 0, input->GetValue().c_str());
         });
     }
+    addListenerById("btn-duplicate-node", Rml::EventId::Click, [](Rml::Event&) { pushCommand(DUPLICATE_NODE); });
     addListenerById("btn-delete-node", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REMOVE_NODE); });
     addListenerById("btn-apply", Rml::EventId::Click, [](Rml::Event&) { queueTransformFromFields(); });
     addListenerById("btn-reset", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RESET_TRANSFORM); });

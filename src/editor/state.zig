@@ -267,6 +267,40 @@ pub const EditorState = struct {
         return changed;
     }
 
+    pub fn addNodeBehavior(self: *EditorState, id: Id, behavior_name: []const u8) HistoryError!bool {
+        const changed = try self.history.addNodeBehavior(&self.document, id, behavior_name);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn removeNodeBehavior(self: *EditorState, id: Id, behavior_name: []const u8) HistoryError!bool {
+        const changed = try self.history.removeNodeBehavior(&self.document, id, behavior_name);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn setNodeBehaviorParam(self: *EditorState, id: Id, behavior_name: []const u8, param_name: []const u8, value: Value) HistoryError!bool {
+        const changed = try self.history.setNodeBehaviorParam(&self.document, id, behavior_name, param_name, value);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn clearNodeBehaviorParam(self: *EditorState, id: Id, behavior_name: []const u8, param_name: []const u8) HistoryError!bool {
+        const changed = try self.history.clearNodeBehaviorParam(&self.document, id, behavior_name, param_name);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn duplicateNode(self: *EditorState, id: Id, new_root_id: Id) HistoryError!?Id {
+        const new_id = self.history.duplicateNode(&self.document, id, new_root_id) catch |err| switch (err) {
+            error.NodeNotFound => return null,
+            else => return err,
+        };
+        self.selection = new_id;
+        self.dirty = true;
+        return new_id;
+    }
+
     pub fn setReference(self: *EditorState, reference: ?ReferenceImage) HistoryError!bool {
         const changed = try self.history.setReference(&self.document, reference);
         if (changed) self.dirty = true;

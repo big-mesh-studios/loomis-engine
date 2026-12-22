@@ -28,6 +28,7 @@ pub const model_io = @import("model_io.zig");
 pub const model_definition = @import("model_definition.zig");
 pub const scene = @import("scene.zig");
 pub const scene_document = @import("scene_document.zig");
+pub const behavior_schema = @import("behavior_schema.zig");
 pub const tile_assets = @import("tile_assets.zig");
 pub const scene_runtime = @import("scene_runtime.zig");
 pub const editor = struct {
@@ -98,6 +99,7 @@ test {
     _ = @import("model_definition.zig");
     _ = @import("scene.zig");
     _ = @import("scene_document.zig");
+    _ = @import("behavior_schema.zig");
     _ = @import("tile_assets.zig");
     _ = @import("scene_runtime.zig");
     _ = @import("editor/state.zig");
