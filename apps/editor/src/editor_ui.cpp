@@ -17,7 +17,7 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <emscripten/html5.h>
-#elif !defined(__ANDROID__)
+#elif !defined(__ANDROID__) && !defined(LOOMIS_UI_HEADLESS)
 #include <SDL3/SDL.h>
 #endif
 
@@ -1767,7 +1767,7 @@ void LoomisSystemInterface::GetClipboardText(Rml::String& text) {
         clipboard = text;
         return;
     }
-#elif !defined(__ANDROID__)
+#elif !defined(__ANDROID__) && !defined(LOOMIS_UI_HEADLESS)
     if (char* raw = SDL_GetClipboardText()) {
         text = raw;
         SDL_free(raw);
@@ -1786,7 +1786,7 @@ void LoomisSystemInterface::ActivateKeyboard(Rml::Vector2f caret_position, float
     (void)caret_position;
     (void)line_height;
     loomis_android_ime_show();
-#else
+#elif !defined(LOOMIS_UI_HEADLESS)
     if (!g_ui.native_window) return;
     SDL_Window* window = static_cast<SDL_Window*>(g_ui.native_window);
     SDL_Rect rect{
@@ -1797,6 +1797,9 @@ void LoomisSystemInterface::ActivateKeyboard(Rml::Vector2f caret_position, float
     };
     SDL_SetTextInputArea(window, &rect, 0);
     SDL_StartTextInput(window);
+#else
+    (void)caret_position;
+    (void)line_height;
 #endif
 }
 
@@ -1804,7 +1807,7 @@ void LoomisSystemInterface::DeactivateKeyboard() {
 #if defined(__EMSCRIPTEN__)
 #elif defined(__ANDROID__)
     loomis_android_ime_hide();
-#else
+#elif !defined(LOOMIS_UI_HEADLESS)
     if (g_ui.native_window) SDL_StopTextInput(static_cast<SDL_Window*>(g_ui.native_window));
 #endif
 }
