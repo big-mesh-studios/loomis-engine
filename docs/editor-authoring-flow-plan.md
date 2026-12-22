@@ -392,7 +392,7 @@ Every phase is expected to keep these green unless it deliberately changes the c
 
 ## Progress log
 
-- [ ] Phase 1: schema-driven inspector and behavior parameters
+- [x] Phase 1: schema-driven inspector and behavior parameters
   - [x] 1a: component catalogue, generated Add Component inspector, add/remove/reset with whole-component undo
   - [x] 1b: script-declared behaviors and parameter overrides
 - [ ] Phase 2: Play debugging loop
