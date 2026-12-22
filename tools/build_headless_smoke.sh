@@ -27,14 +27,19 @@ if [ "$need_bootstrap" -ne 0 ]; then
 fi
 
 mkdir -p "$root/zig-out"
+work_dir="${TMPDIR:-$root/.zig-cache}/loomis-headless-link"
+mkdir -p "$work_dir"
 
 # First try the normal Zig build path (works on standard Linux).
-if zig build editor-headless-smoke -Ddeps-prefix="$deps_prefix" "$@"; then
+build_log="$work_dir/zig-build.log"
+if zig build editor-headless-smoke -Ddeps-prefix="$deps_prefix" "$@" 2>&1 | tee "$build_log"; then
   echo "Built $out"
   exit 0
 fi
 
-echo "zig build link failed; attempting manual link fallback..." >&2
+echo "zig build failed; showing error context..." >&2
+grep -B20 -A5 "error:" "$build_log" | tail -60 >&2 || tail -40 "$build_log" >&2 || true
+echo "attempting manual link fallback..." >&2
 
 # Collect newest compiled objects from the Zig cache.
 zcu=$(ls -t "$root"/.zig-cache/o/*/loomis_editor_headless_smoke_zcu.o 2>/dev/null | head -1 || true)
