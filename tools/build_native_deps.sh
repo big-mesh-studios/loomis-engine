@@ -67,23 +67,6 @@ fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/loomis-native-deps.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-if ! sdl3_ready; then
-  echo "Building SDL3 $LOOMIS_SDL3_VERSION..."
-  sdl3_src="$work/SDL3-$LOOMIS_SDL3_VERSION"
-  sdl3_build="$work/sdl3-build"
-  git clone --depth 1 --branch "release-$LOOMIS_SDL3_VERSION" --quiet \
-    https://github.com/libsdl-org/SDL.git "$sdl3_src"
-  cmake -S "$sdl3_src" -B "$sdl3_build" -G Ninja \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX="$sdl3_prefix" \
-    -DSDL_SHARED=ON \
-    -DSDL_STATIC=OFF \
-    -DSDL_TESTS=OFF \
-    -DSDL_EXAMPLES=OFF >/dev/null
-  cmake --build "$sdl3_build" -j "$jobs"
-  cmake --install "$sdl3_build" >/dev/null
-fi
-
 if ! luau_ready; then
   echo "Building Luau $LOOMIS_LUAU_VERSION (native static libraries)..."
   luau_src="$work/luau-$LOOMIS_LUAU_VERSION"
@@ -135,7 +118,24 @@ if ! rmlui_ready; then
   cp "$rmlui_build/librmlui.a" "$rmlui_prefix/lib/librmlui.a"
 fi
 
-echo "native dependencies ready under $native_root:"
+if ! sdl3_ready; then
+  echo "Building SDL3 $LOOMIS_SDL3_VERSION..."
+  sdl3_src="$work/SDL3-$LOOMIS_SDL3_VERSION"
+  sdl3_build="$work/sdl3-build"
+  git clone --depth 1 --branch "release-$LOOMIS_SDL3_VERSION" --quiet \
+    https://github.com/libsdl-org/SDL.git "$sdl3_src"
+  cmake -S "$sdl3_src" -B "$sdl3_build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$sdl3_prefix" \
+    -DSDL_SHARED=ON \
+    -DSDL_STATIC=OFF \
+    -DSDL_TESTS=OFF \
+    -DSDL_EXAMPLES=OFF >/dev/null
+  cmake --build "$sdl3_build" -j "$jobs"
+  cmake --install "$sdl3_build" >/dev/null
+fi
+
+echo "native dependencies ready under $native_root":"
 echo "  SDL3:  $sdl3_prefix"
 echo "  RmlUi: $rmlui_prefix"
 echo "  Luau:  $luau_prefix"

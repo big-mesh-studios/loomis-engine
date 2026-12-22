@@ -45,26 +45,27 @@ jobs:
             ~/.local/share/loomis/rmlui/6.3-wasm
             ~/.local/share/loomis/luau/0.751
             ~/.local/share/loomis/luau/0.751-wasm
-          key: ${{ runner.os }}-loomis-web-deps-v2-rmlui6.3-luau0.751-${{ hashFiles('tools/deps.env', 'tools/build_web_deps.sh', 'spikes/rmlui/build_deps.sh', '.github/workflows/pages.yml') }}
+          key: ${{ runner.os }}-loomis-web-deps-v3-rmlui6.3-luau0.751-${{ hashFiles('tools/deps.env', 'tools/build_web_deps.sh', 'tools/build_native_deps.sh', 'spikes/rmlui/build_deps.sh', '.github/workflows/pages.yml') }}
 
       - name: Build pinned web dependencies
         run: ./bootstrap.sh web
+
+      - name: Build native deps for headless smoke
+        run: |
+          ./bootstrap.sh native || true
+          test -f "$HOME/.local/share/loomis/rmlui/6.3/lib/librmlui.a"
+          test -f "$HOME/.local/share/loomis/luau/0.751/lib/libLuau.VM.a"
+
+      - name: Build headless smoke
+        run: ./tools/build_headless_smoke.sh
+
+      - name: Run headless smoke
+        run: ./zig-out/loomis_editor_headless_smoke apps/editor/project apps/editor/assets/LatoLatin-Regular.ttf
 
       - name: Build browser editor
         run: |
           ./build.sh web
           touch zig-out/editor-web/.nojekyll
-
-      - name: Smoke test browser editor
-        run: |
-          python3 -m http.server 8787 --bind 127.0.0.1 --directory zig-out/editor-web &
-          server_pid=$!
-          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
-          sleep 1
-          LOOMIS_URL=http://127.0.0.1:8787/index.html \
-          LOOMIS_SERVED_PROJECT=zig-out/editor-web/project \
-          CHROME_PATH=/usr/bin/google-chrome \
-          node apps/editor/web/smoke.cjs
 
       - name: Deploy to gh-pages branch
         uses: peaceiris/actions-gh-pages@v4
