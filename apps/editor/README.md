@@ -98,10 +98,20 @@ facade on both native and browser targets.
 - **Asset hot reload**: project scripts, PPM/PGM textures, manifest meshes, and `.lmdef` model
   definitions are watched (native) or polled (browser); valid changes rebind/redraw while
   editing, while invalid changes report diagnostics/status and keep the previous working data.
+- **Play as a debugging loop (Phase 2 first slice)**: `Play Here` starts the forked play world
+  with the selected camera node as the play camera (falling back to the authored active camera)
+  without changing the authored camera or selection; the play-here camera override is cleared
+  on stop. The top bar gains Pause/Resume, Step, Slow, and Restart controls. Pausing stops
+  simulation time and script timers together (script keyboard input is disabled while paused
+  and script input is cleared), single-step advances one fixed simulation step and forces
+  paused, slow motion cycles 1x -> 0.5x -> 0.25x -> 1x, and restart rebuilds a fresh fork with
+  reset timing. The viewport mode pill reports EDIT MODE / PLAYING / PAUSED, and continuous
+  redraw/scheduling follows the run only while it is running (not while paused).
 - **Native host** (`src/main_native.zig`): SDL3 window + one OpenGL 3.3 context shared by the
-  Loomis RHI wrappers and RmlUi's GL3 renderer. Edits redraw on input/resize; only play mode
-  schedules continuous frames. SDL clipboard and IME text-editing events drive the RmlUi system
-  interface/input handler, and the window's pixel/logical scale is applied as RmlUi's dp ratio.
+  Loomis RHI wrappers and RmlUi's GL3 renderer. Edits redraw on input/resize; the run
+  schedules continuous frames only while playing and not paused. SDL clipboard and IME
+  text-editing events drive the RmlUi system interface/input handler, and the window's
+  pixel/logical scale is applied as RmlUi's dp ratio.
 - **Browser host** (`web/host.js`, `web/index.html`): a minimal nonvisual JS host owns the single
   canvas WebGL2 context, supplies engine GL imports, forwards the RmlUi facade ABI to the
   co-loaded Emscripten UI module, bridges the Emscripten Luau module's typed callbacks, preloads

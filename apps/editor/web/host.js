@@ -714,6 +714,10 @@
       }
     },
 
+    loomis_ui_set_play_state(playing, paused, speed) {
+      rml._loomis_ui_set_play_state(playing, paused, speed);
+    },
+
     loomis_ui_set_status(pointer, length) {
       withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_set_status(buffer, len));
     },
@@ -3674,6 +3678,10 @@
         name,
         gizmo: wasm.loomis_editor_debug_gizmo(),
         playing: wasm.loomis_editor_debug_playing() !== 0,
+        paused: wasm.loomis_editor_debug_play_paused() !== 0,
+        timeScale: wasm.loomis_editor_debug_play_time_scale(),
+        simElapsed: wasm.loomis_editor_debug_play_sim_elapsed(),
+        playRunning: wasm.loomis_editor_debug_play_running() !== 0,
         dirty: wasm.loomis_editor_debug_dirty() !== 0,
         mobile: wasm.loomis_editor_debug_mobile() !== 0,
         drawer: wasm.loomis_editor_debug_drawer_open() !== 0,

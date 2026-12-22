@@ -841,6 +841,48 @@ async function connectPage(wsUrl) {
     const stopB = await frames();
     check(stopA === stopB, `stopping play returns to idle redraws (${stopA} -> ${stopB})`);
 
+    // Phase 2 slice: Play Here and run controls (pause, step, slow motion, restart).
+    const beforeState = await state();
+    await clickId("btn-play-here");
+    await sleep(60);
+    current = await state();
+    check(current && current.playing, `Play Here starts play mode (${current ? current.status : "null"})`);
+    check(current && Math.abs(current.cameraEyeX - beforeState.cameraEyeX) < 1e-6, "Play Here keeps authored camera");
+    check(current && current.playRunning, "Play Here run is running");
+    await clickId("btn-play-pause");
+    await sleep(60);
+    current = await state();
+    check(current && current.paused, "pause marks play paused");
+    check(current && !current.playRunning, "paused play is not running");
+    const simBefore = current.simElapsed;
+    await sleep(150);
+    current = await state();
+    check(current && Math.abs(current.simElapsed - simBefore) < 1e-6, "paused play freezes simulation time");
+    await clickId("btn-play-pause");
+    await sleep(60);
+    current = await state();
+    check(current && current.playRunning, "resume unpauses the play");
+    await clickId("btn-play-step");
+    await sleep(60);
+    current = await state();
+    check(current && current.paused, "single step forces paused");
+    await clickId("btn-play-restart");
+    await sleep(60);
+    current = await state();
+    check(current && current.playRunning, "restart resumes the run");
+    await clickId("btn-play-slow");
+    await sleep(60);
+    current = await state();
+    check(current && Math.abs(current.timeScale - 0.5) < 1e-6, "slow motion cycles to 0.5x");
+    await clickId("btn-play-slow");
+    await sleep(60);
+    current = await state();
+    check(current && Math.abs(current.timeScale - 0.25) < 1e-6, "slow motion cycles to 0.25x");
+    await clickId("btn-play");
+    await sleep(60);
+    current = await state();
+    check(!current.playing, "stopping Play Here discards the fork");
+
     await clickId("tab-reference");
     await screenshot("editor-desktop-reference.png");
 

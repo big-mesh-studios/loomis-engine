@@ -858,6 +858,26 @@ export fn loomis_editor_debug_dirty() i32 {
     return @intFromBool(runtime.debugDirty());
 }
 
+export fn loomis_editor_debug_play_paused() i32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.debugPlayPaused());
+}
+
+export fn loomis_editor_debug_play_time_scale() f64 {
+    if (!initialized) return 1.0;
+    return runtime.debugPlayTimeScale();
+}
+
+export fn loomis_editor_debug_play_sim_elapsed() f64 {
+    if (!initialized) return 0.0;
+    return runtime.debugPlaySimElapsed();
+}
+
+export fn loomis_editor_debug_play_running() i32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.debugPlayRunning());
+}
+
 export fn loomis_editor_debug_mobile() i32 {
     if (!initialized) return 0;
     return @intFromBool(runtime.debugMobile());

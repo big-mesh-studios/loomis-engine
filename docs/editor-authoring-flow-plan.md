@@ -395,7 +395,8 @@ Every phase is expected to keep these green unless it deliberately changes the c
 - [x] Phase 1: schema-driven inspector and behavior parameters
   - [x] 1a: component catalogue, generated Add Component inspector, add/remove/reset with whole-component undo
   - [x] 1b: script-declared behaviors and parameter overrides
-- [ ] Phase 2: Play debugging loop
+- [x] Phase 2: Play debugging loop
+  - [x] Starting and controlling a run: Play Here (selected camera as play camera, authored camera untouched), pause/resume, single-step, slow motion, restart, PLAYING/PAUSED viewport state, and input gating while paused
 - [ ] Phase 3: everyday editing speed
 - [ ] Phase 4: asset palette and project validation
 - [ ] Phase 5: prefabs and overrides

@@ -101,13 +101,6 @@ body {
   z-index: 20;
 }
 #btn-menu { display: none; }
-#top-title {
-  font-size: 15dp;
-  font-weight: bold;
-  color: #f0f5fb;
-  flex: 1;
-  white-space: nowrap;
-}
 #top-subtitle {
   font-size: 12dp;
   color: #7f90a8;
@@ -780,7 +773,6 @@ scrollbarvertical sliderbar:hover { background-color: #587293; }
 body.mobile #btn-menu { display: inline-block; }
 body.mobile .only-desktop { display: none; }
 body.mobile #topbar { padding-left: 8dp; padding-right: 8dp; gap: 8dp; }
-body.mobile #top-title { font-size: 13dp; }
 body.mobile #top-subtitle { display: none; }
 body.mobile #btn-undo, body.mobile #btn-redo { display: none; }
 body.mobile #statusbar { display: none; }
@@ -825,13 +817,16 @@ body.mobile .bar { margin-bottom: 16dp; }
 <div id="app">
   <div id="topbar">
     <button id="btn-menu">Menu</button>
-    <div id="top-title">LOOMIS EDITOR</div>
     <div id="top-subtitle" class="only-desktop">project</div>
     <div id="top-actions">
       <button id="btn-dock-side" class="only-desktop">Dock Left</button>
       <button id="btn-undo">Undo</button>
       <button id="btn-redo">Redo</button>
       <button id="btn-play" class="primary">Play</button>
+      <button id="btn-play-pause">Pause</button>
+      <button id="btn-play-step">Step</button>
+      <button id="btn-play-slow">Slow</button>
+      <button id="btn-play-restart">Restart</button>
     </div>
   </div>
 
@@ -1435,6 +1430,11 @@ enum CommandKind {
     SET_COMPONENT_FIELD = 72,
     RESET_COMPONENT_FIELD = 73,
     DUPLICATE_NODE = 74,
+    PLAY_HERE = 75,
+    PLAY_PAUSE = 76,
+    PLAY_STEP = 77,
+    PLAY_SLOW = 78,
+    PLAY_RESTART = 79,
 };
 
 struct NodeRow {
@@ -1575,6 +1575,8 @@ struct UiState {
     std::string scene = "";
     std::string status = "ready";
     bool playing = false;
+    bool paused = false;
+    double speed = 1.0;
     bool document_dirty = false;
     bool can_undo = false;
     bool can_redo = false;
@@ -2721,7 +2723,6 @@ void queueTransformFromFields() {
 void applyModelToUi() {
     if (!g_ui.document) return;
 
-    if (Rml::Element* element = byId("top-title")) element->SetInnerRML(escapeRml(g_ui.project));
     if (Rml::Element* element = byId("top-subtitle")) {
         std::string subtitle = g_ui.scene;
         if (g_ui.document_dirty) subtitle += "  ·  unsaved";
@@ -2729,7 +2730,8 @@ void applyModelToUi() {
     }
     if (Rml::Element* element = byId("status-message")) element->SetInnerRML(escapeRml(g_ui.status));
     if (Rml::Element* element = byId("log-line")) element->SetInnerRML(escapeRml(g_ui.status));
-    if (Rml::Element* element = byId("status-mode")) element->SetInnerRML(g_ui.playing ? "PLAYING" : "EDITING");
+    const char* mode_text = !g_ui.playing ? "EDITING" : (g_ui.paused ? "PAUSED" : "PLAYING");
+    if (Rml::Element* element = byId("status-mode")) element->SetInnerRML(mode_text);
     if (Rml::Element* element = byId("status-right")) element->SetInnerRML(g_ui.document_dirty ? "UNSAVED" : "RmlUi 6.3");
 
     if (Rml::Element* play = byId("btn-play")) {
@@ -2742,11 +2744,28 @@ void applyModelToUi() {
         play_here->SetClass("primary", !g_ui.playing);
         play_here->SetClass("danger", g_ui.playing);
     }
+    if (auto* pause_button = byId("btn-play-pause")) {
+        pause_button->SetInnerRML(g_ui.playing ? (g_ui.paused ? "Resume" : "Pause") : "Pause");
+        pause_button->SetClass("disabled", !g_ui.playing);
+    }
+    if (auto* step_button = byId("btn-play-step")) {
+        step_button->SetInnerRML("Step");
+        step_button->SetClass("disabled", !g_ui.playing);
+    }
+    if (auto* slow_button = byId("btn-play-slow")) {
+        slow_button->SetInnerRML("Slow");
+        slow_button->SetClass("disabled", !g_ui.playing);
+    }
+    if (auto* restart_button = byId("btn-play-restart")) {
+        restart_button->SetInnerRML("Restart");
+        restart_button->SetClass("disabled", !g_ui.playing);
+    }
     if (Rml::Element* undo = byId("btn-undo")) undo->SetClass("disabled", !g_ui.can_undo);
     if (Rml::Element* redo = byId("btn-redo")) redo->SetClass("disabled", !g_ui.can_redo);
 
     if (Rml::Element* mode = byId("view-mode")) {
-        mode->SetInnerRML(g_ui.playing ? "PLAY MODE" : "EDIT MODE");
+        const char* mode_rml = !g_ui.playing ? "EDIT MODE" : (g_ui.paused ? "PAUSED MODE" : "PLAY MODE");
+        mode->SetInnerRML(mode_rml);
         mode->SetClass("play", g_ui.playing);
     }
     if (Rml::Element* selected = byId("view-selected")) {
@@ -3170,7 +3189,11 @@ void bindListeners() {
     addListenerById("btn-reset", Rml::EventId::Click, [](Rml::Event&) { pushCommand(RESET_TRANSFORM); });
     addListenerById("btn-save", Rml::EventId::Click, [](Rml::Event&) { pushCommand(SAVE); });
     addListenerById("btn-play", Rml::EventId::Click, [](Rml::Event&) { pushCommand(TOGGLE_PLAY); });
-    addListenerById("btn-play-here", Rml::EventId::Click, [](Rml::Event&) { pushCommand(TOGGLE_PLAY); });
+    addListenerById("btn-play-here", Rml::EventId::Click, [](Rml::Event&) { pushCommand(PLAY_HERE); });
+    addListenerById("btn-play-pause", Rml::EventId::Click, [](Rml::Event&) { pushCommand(PLAY_PAUSE); });
+    addListenerById("btn-play-step", Rml::EventId::Click, [](Rml::Event&) { pushCommand(PLAY_STEP); });
+    addListenerById("btn-play-slow", Rml::EventId::Click, [](Rml::Event&) { pushCommand(PLAY_SLOW); });
+    addListenerById("btn-play-restart", Rml::EventId::Click, [](Rml::Event&) { pushCommand(PLAY_RESTART); });
     addListenerById("btn-undo", Rml::EventId::Click, [](Rml::Event&) { pushCommand(UNDO); });
     addListenerById("btn-redo", Rml::EventId::Click, [](Rml::Event&) { pushCommand(REDO); });
     addListenerById("btn-new-scene", Rml::EventId::Click, [](Rml::Event&) { pushCommand(NEW_SCENE); });
@@ -3674,6 +3697,13 @@ void loomis_ui_set_header(
     g_ui.document_dirty = dirty != 0;
     g_ui.can_undo = can_undo != 0;
     g_ui.can_redo = can_redo != 0;
+    applyModelToUi();
+}
+
+void loomis_ui_set_play_state(int playing, int paused, float speed) {
+    g_ui.playing = playing != 0;
+    g_ui.paused = paused != 0;
+    g_ui.speed = speed;
     applyModelToUi();
 }
 

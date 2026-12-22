@@ -126,6 +126,7 @@ extern fn loomis_ui_set_header(
     can_undo: c_int,
     can_redo: c_int,
 ) void;
+extern fn loomis_ui_set_play_state(playing: c_int, paused: c_int, speed: f32) void;
 extern fn loomis_ui_set_status(text: [*]const u8, length: c_int) void;
 extern fn loomis_ui_set_layout(tool: c_int, gizmo: c_int, panel: c_int, mobile_panel: c_int, drawer_open: c_int, mobile: c_int) void;
 extern fn loomis_ui_set_panel_layout(left_width: f32, right_width: f32, side_dock: c_int) void;
@@ -352,6 +353,11 @@ const CommandKind = enum(c_int) {
     set_component_field = 72,
     reset_component_field = 73,
     duplicate_node = 74,
+    play_here = 75,
+    play_pause = 76,
+    play_step = 77,
+    play_slow = 78,
+    play_restart = 79,
     _,
 };
 
@@ -775,6 +781,7 @@ pub const Runtime = struct {
     gpu: bool = true,
     preview_camera: ?ecs.Entity = null,
     play_camera: ?ecs.Entity = null,
+    play_here_camera_id: ?Id = null,
     width: i32 = 1100,
     height: i32 = 700,
     dp_ratio: f32 = 1.0,
@@ -2013,7 +2020,9 @@ pub const Runtime = struct {
     }
 
     fn scriptKey(code: c_int, down: bool, runtime: *Runtime) void {
-        if (!runtime.state.playing) return;
+        // Gameplay input is enabled only while the play runs; while paused or
+        // stopped, script keyboard input is disabled.
+        if (!runtime.state.playing or !runtime.play.isRunning()) return;
         if (code >= 32 and code < 58) {
             runtime.scripts.keyEvent(@intCast('A' + (code - 32)), down);
         } else if (code == 3) {
@@ -2137,7 +2146,16 @@ pub const Runtime = struct {
     pub fn needsRedraw(self: *const Runtime) bool {
         if (!self.initialized) return false;
         const geometry_busy = self.gpu and (self.scene_renderer.terrainBusy() or self.scene_renderer.sdfBusy() or self.scene_renderer.voxelBusy());
-        return self.redraw_requested or self.state.playing or self.ui_model_dirty or self.preview_dirty or geometry_busy or loomis_ui_is_dirty() != 0;
+        // Continuous redraw follows the run only while the play is running; a paused
+        // play still redraws when UI/input work requests it.
+        return self.redraw_requested or
+            (self.state.playing and self.play.isRunning()) or
+            self.ui_model_dirty or self.preview_dirty or geometry_busy or loomis_ui_is_dirty() != 0;
+    }
+
+    /// True while the play is started and running (not paused).
+    pub fn playRunning(self: *const Runtime) bool {
+        return self.state.playing and self.play.isPlaying() and !self.play.isPaused();
     }
 
     pub fn frame(self: *Runtime, dt: f32) bool {
@@ -2145,7 +2163,13 @@ pub const Runtime = struct {
         const frame_start_ns: i96 = if (self.process_io orelse self.io) |io| std.Io.Clock.awake.now(io).nanoseconds else 0;
         const clamped_dt = std.math.clamp(dt, 0.0, 0.05);
         self.processUiCommands();
-        if (self.state.playing) self.scripts.frame(clamped_dt);
+        // Simulation and script timers advance only while the play runs; pausing
+        // stops both together.
+        if (self.state.playing and self.play.isPlaying() and !self.play.isPaused()) {
+            const sim_dt = clamped_dt * self.play.timeScale();
+            self.play.advance(sim_dt);
+            self.scripts.frame(sim_dt);
+        }
         if (self.preview_dirty) {
             _ = self.preview.sync(&self.state.document) catch |err| {
                 self.setStatusFmt("preview sync failed: {s}", .{@errorName(err)});
@@ -2163,7 +2187,7 @@ pub const Runtime = struct {
         loomis_ui_invalidate();
         _ = loomis_ui_frame();
         self.redraw_requested = false;
-        return self.state.playing;
+        return self.playRunning();
     }
 
     fn updateProfiler(self: *Runtime, frame_start_ns: i96, dt: f32) void {
@@ -2414,6 +2438,11 @@ pub const Runtime = struct {
             .set_component_field => self.setSelectedComponentField(index, flag, text),
             .reset_component_field => self.resetSelectedComponentField(index, flag),
             .duplicate_node => self.duplicateSelected(),
+            .play_here => self.playHere(),
+            .play_pause => self.togglePlayPause(),
+            .play_step => self.stepPlay(),
+            .play_slow => self.cycleTimeScale(),
+            .play_restart => self.restartPlay(),
             .add_terrain => self.addTerrainNode(),
             .set_terrain_field => self.setSelectedTerrainField(index, text),
             .add_sdf => self.addSdfNode(),
@@ -2492,6 +2521,32 @@ pub const Runtime = struct {
         self.play.stop();
         self.state.setPlaying(false);
         self.preview_dirty = true;
+        self.play_here_camera_id = null;
+    }
+
+    /// Start the play fork (shared by Play and Play Here).
+    fn startPlayFork(self: *Runtime) bool {
+        if (!self.validatePlayTilemaps()) return false;
+        self.scripts.beginPlay();
+        self.play.stop();
+        self.play.start(&self.state.document, self.definitions, self.scripts.binder()) catch |err| {
+            self.scripts.stop();
+            self.setStatusFmt("play start failed: {s}", .{@errorName(err)});
+            return false;
+        };
+        if (self.play.world()) |world| {
+            self.scripts.bindWorld(world) catch |err| {
+                self.scripts.stop();
+                self.play.stop();
+                self.setStatusFmt("play script setup failed: {s}", .{@errorName(err)});
+                return false;
+            };
+        }
+        self.applyAuthoredTilemapsToSession(&self.play);
+        self.play_camera = null;
+        self.state.setPlaying(true);
+        self.ui_model_dirty = true;
+        return true;
     }
 
     fn togglePlay(self: *Runtime) void {
@@ -2500,27 +2555,72 @@ pub const Runtime = struct {
             self.setStatus("Stopped play mode");
             return;
         }
-        if (!self.validatePlayTilemaps()) return;
-        self.scripts.beginPlay();
-        self.play.stop();
-        self.play.start(&self.state.document, self.definitions, self.scripts.binder()) catch |err| {
-            self.scripts.stop();
-            self.setStatusFmt("play start failed: {s}", .{@errorName(err)});
-            return;
-        };
-        if (self.play.world()) |world| {
-            self.scripts.bindWorld(world) catch |err| {
-                self.scripts.stop();
-                self.play.stop();
-                self.setStatusFmt("play script setup failed: {s}", .{@errorName(err)});
-                return;
-            };
-        }
-        self.applyAuthoredTilemapsToSession(&self.play);
-        self.play_camera = null;
-        self.state.setPlaying(true);
-        self.ui_model_dirty = true;
+        self.play_here_camera_id = null;
+        if (!self.startPlayFork()) return;
         self.setStatus("Play mode: fresh forked runtime world");
+    }
+
+    /// Play Here: run the whole scene with the selected camera as the play camera.
+    /// The authored active camera choice and selection are not modified.
+    fn playHere(self: *Runtime) void {
+        // Restarting replaces any existing fork.
+        if (self.state.playing) self.stopPlay();
+        if (!self.validatePlayTilemaps()) return;
+        // Choose the play camera: the selected node when it is a camera node,
+        // otherwise the authored active camera.
+        self.play_here_camera_id = null;
+        if (self.state.selectedNode()) |node| {
+            if (node.kind == .camera3d or node.kind == .camera2d) {
+                self.play_here_camera_id = node.id;
+            }
+        }
+        if (!self.startPlayFork()) return;
+        if (self.play_here_camera_id != null) {
+            const name = self.state.document.findNodeConst(self.play_here_camera_id.?).?.name;
+            self.setStatusFmt("Play Here: camera {s} as play camera", .{name});
+        } else {
+            self.setStatus("Play Here: active camera as play camera");
+        }
+    }
+
+    fn togglePlayPause(self: *Runtime) void {
+        if (!self.state.playing) return;
+        if (self.play.isPaused()) {
+            self.play.resumeRun();
+            self.scripts.clearInput();
+            self.setStatus("Resumed play");
+        } else {
+            if (self.play.isPlaying()) self.play.pause();
+            self.scripts.clearInput();
+            self.setStatus("Paused play; simulation and script timers stopped");
+        }
+        self.ui_model_dirty = true;
+    }
+
+    fn stepPlay(self: *Runtime) void {
+        if (!self.state.playing or !self.play.isPlaying()) return;
+        self.play.stepOnce();
+        self.scripts.clearInput();
+        self.setStatus("Stepped: one simulation step applied; paused");
+        self.ui_model_dirty = true;
+    }
+
+    fn cycleTimeScale(self: *Runtime) void {
+        if (!self.state.playing or !self.play.isPlaying()) return;
+        self.play.cycleTimeScale();
+        self.setStatusFmt("Time scale {d:.2}x", .{self.play.timeScale()});
+        self.ui_model_dirty = true;
+    }
+
+    fn restartPlay(self: *Runtime) void {
+        if (!self.state.playing) return;
+        // Restart rebuilds a fresh fork and resets timing; the play-here camera
+        // override is preserved.
+        const play_here_camera_id = self.play_here_camera_id;
+        self.stopPlay();
+        self.play_here_camera_id = play_here_camera_id;
+        if (!self.startPlayFork()) return;
+        self.setStatus("Restarted play mode: fresh forked runtime world");
     }
 
     fn validatePlayTilemaps(self: *Runtime) bool {
@@ -5506,6 +5606,11 @@ pub const Runtime = struct {
             @intFromBool(self.state.canUndo()),
             @intFromBool(self.state.canRedo()),
         );
+        loomis_ui_set_play_state(
+            @intFromBool(self.state.playing),
+            @intFromBool(self.state.playing and self.play.isPaused()),
+            self.play.timeScale(),
+        );
         const status = self.statusSlice();
         loomis_ui_set_status(status.ptr, @intCast(status.len));
         loomis_ui_set_layout(
@@ -6169,6 +6274,13 @@ pub const Runtime = struct {
     }
 
     fn playCameraEntity(self: *Runtime) ?ecs.Entity {
+        // Play Here override: the selected camera node, resolved through its stable
+        // address in the play world. The authored camera choice is untouched.
+        if (self.play_here_camera_id) |id| {
+            if (self.state.document.findNodeConst(id)) |node| {
+                if (cameraEntityInSession(&self.play, node.id)) |entity| return entity;
+            }
+        }
         if (self.resolveActiveCameraNode()) |node| {
             return cameraEntityInSession(&self.play, node.id);
         }
@@ -6602,6 +6714,22 @@ pub const Runtime = struct {
 
     pub fn debugPlaying(self: *const Runtime) bool {
         return self.state.playing;
+    }
+
+    pub fn debugPlayPaused(self: *const Runtime) bool {
+        return self.state.playing and self.play.isPaused();
+    }
+
+    pub fn debugPlayTimeScale(self: *const Runtime) f32 {
+        return self.play.timeScale();
+    }
+
+    pub fn debugPlaySimElapsed(self: *const Runtime) f32 {
+        return self.play.simElapsed();
+    }
+
+    pub fn debugPlayRunning(self: *const Runtime) bool {
+        return self.playRunning();
     }
 
     pub fn debugDirty(self: *const Runtime) bool {

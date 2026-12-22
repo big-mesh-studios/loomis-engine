@@ -757,6 +757,31 @@ fn runSmoke(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFi
     try smokeClickId(runtime, "btn-play");
     try smokeExpect(!runtime.debugPlaying(), "smoke: play mode stops and discards fresh world");
     try smokeExpect(runtime.debugScriptInstances() == 0, "smoke: stopping play destroys script VMs");
+    // Phase 2 slice: Play Here and run controls (pause, step, slow motion, restart).
+    const camera_eye_before = runtime.debugCameraEyeX();
+    try smokeClickId(runtime, "btn-play-here");
+    try smokeExpect(runtime.debugPlaying(), "smoke: Play Here starts play mode");
+    try smokeExpect(@abs(runtime.debugCameraEyeX() - camera_eye_before) < 1e-6, "smoke: Play Here keeps authored camera");
+    try smokeExpect(runtime.debugPlayRunning(), "smoke: Play Here run is running");
+    try smokeClickId(runtime, "btn-play-pause");
+    try smokeExpect(runtime.debugPlayPaused(), "smoke: pause marks play paused");
+    try smokeExpect(!runtime.debugPlayRunning(), "smoke: paused play is not running");
+    const sim_elapsed_before = runtime.debugPlaySimElapsed();
+    _ = runtime.frame(0.1);
+    try smokeExpect(@abs(runtime.debugPlaySimElapsed() - sim_elapsed_before) < 1e-6, "smoke: paused play freezes simulation time");
+    try smokeClickId(runtime, "btn-play-pause");
+    try smokeExpect(runtime.debugPlayRunning(), "smoke: resume unpauses the play");
+    try smokeClickId(runtime, "btn-play-step");
+    try smokeExpect(runtime.debugPlayPaused(), "smoke: single step forces paused");
+    try smokeClickId(runtime, "btn-play-restart");
+    try smokeExpect(runtime.debugPlayRunning(), "smoke: restart resumes the run");
+    try smokeClickId(runtime, "btn-play-slow");
+    try smokeExpect(@abs(runtime.debugPlayTimeScale() - 0.5) < 1e-6, "smoke: slow motion cycles to 0.5x");
+    try smokeClickId(runtime, "btn-play-slow");
+    try smokeExpect(@abs(runtime.debugPlayTimeScale() - 0.25) < 1e-6, "smoke: slow motion cycles to 0.25x");
+    try smokeClickId(runtime, "btn-play");
+    try smokeExpect(!runtime.debugPlaying(), "smoke: stopping Play Here discards the fork");
+
 
     runtime.resize(390, 780);
     _ = runtime.frame(0);
@@ -1366,7 +1391,7 @@ pub fn main(init: std.process.Init) !void {
                 } else |_| {}
             }
         }
-        if (runtime.needsRedraw() or runtime.playing()) {
+        if (runtime.needsRedraw() or runtime.playRunning()) {
             while (sdl.SDL_PollEvent(&event)) {
                 dispatchEvent(&event, &runtime, window, &pixel_width, &pixel_height, &running);
                 if (!running) break;
@@ -1374,7 +1399,7 @@ pub fn main(init: std.process.Init) !void {
             if (!running) break;
 
             const now = sdl.SDL_GetTicks();
-            const delta_seconds: f32 = if (runtime.playing())
+            const delta_seconds: f32 = if (runtime.playRunning())
                 @as(f32, @floatFromInt(@min(now -% previous_ticks, 50))) / 1000.0
             else
                 0;
@@ -1382,7 +1407,7 @@ pub fn main(init: std.process.Init) !void {
             _ = runtime.frame(delta_seconds);
             _ = sdl.SDL_GL_SwapWindow(window);
 
-            if (runtime.playing() and !runtime.needsRedraw()) {
+            if (runtime.playRunning() and !runtime.needsRedraw()) {
                 if (sdl.SDL_WaitEventTimeout(&event, 16)) {
                     dispatchEvent(&event, &runtime, window, &pixel_width, &pixel_height, &running);
                 }

@@ -483,6 +483,15 @@ pub const PlaySession = struct {
     allocator: Allocator,
     runtime: ?*Runtime = null,
 
+    /// Play timing state. Reset on start/stop; paused freezes simulation time and script
+    /// timers together (the editor runtime stops calling `scripts.frame` while paused).
+    paused: bool = false,
+    time_scale: f32 = 1.0,
+    sim_elapsed: f32 = 0.0,
+
+    /// One fixed simulation step (seconds of simulated time).
+    pub const fixed_step: f32 = 1.0 / 60.0;
+
     pub const Runtime = struct {
         world: World,
         scene: scene_runtime.SceneRuntime,
@@ -495,6 +504,66 @@ pub const PlaySession = struct {
     pub fn deinit(self: *PlaySession) void {
         self.stop();
         self.* = undefined;
+    }
+
+    /// Reset play timing (used on start and on stop/restart).
+    pub fn resetTiming(self: *PlaySession) void {
+        self.paused = false;
+        self.time_scale = 1.0;
+        self.sim_elapsed = 0.0;
+    }
+
+    pub fn isPaused(self: *const PlaySession) bool {
+        return self.paused;
+    }
+
+    /// True when a play world exists and is not paused.
+    pub fn isRunning(self: *const PlaySession) bool {
+        return self.runtime != null and !self.paused;
+    }
+
+    pub fn timeScale(self: *const PlaySession) f32 {
+        return self.time_scale;
+    }
+
+    pub fn simElapsed(self: *const PlaySession) f32 {
+        return self.sim_elapsed;
+    }
+
+    /// Advance simulated time by `dt` (the caller scales `dt` by the time scale).
+    pub fn advance(self: *PlaySession, dt: f32) void {
+        if (self.paused or dt <= 0.0) return;
+        self.sim_elapsed += dt;
+    }
+
+    pub fn pause(self: *PlaySession) void {
+        self.paused = true;
+    }
+
+    pub fn resumeRun(self: *PlaySession) void {
+        self.paused = false;
+    }
+
+    pub fn togglePause(self: *PlaySession) void {
+        self.paused = !self.paused;
+    }
+
+    /// Single-step: advance exactly one fixed simulation step and force paused.
+    pub fn stepOnce(self: *PlaySession) void {
+        if (self.runtime == null) return;
+        self.sim_elapsed += fixed_step;
+        self.paused = true;
+    }
+
+    /// Cycle slow motion: 1x -> 0.5x -> 0.25x -> 1x.
+    pub fn cycleTimeScale(self: *PlaySession) void {
+        if (self.time_scale > 0.5) {
+            self.time_scale = 0.5;
+        } else if (self.time_scale > 0.25) {
+            self.time_scale = 0.25;
+        } else {
+            self.time_scale = 1.0;
+        }
     }
 
     pub fn start(
@@ -511,6 +580,7 @@ pub const PlaySession = struct {
         runtime.scene = try scene_runtime.SceneRuntime.init(self.allocator, &runtime.world, definitions, binder);
         errdefer runtime.scene.deinit();
         _ = try runtime.scene.sync(document);
+        self.resetTiming();
         self.runtime = runtime;
     }
 
@@ -520,6 +590,7 @@ pub const PlaySession = struct {
         runtime.world.deinit();
         self.allocator.destroy(runtime);
         self.runtime = null;
+        self.resetTiming();
     }
 
     pub fn isPlaying(self: *const PlaySession) bool {
@@ -722,6 +793,58 @@ test "play session starts a fresh forked world and discards gameplay mutations o
     try testing.expectEqual(@as(f32, 1), play.world().?.get(box_again, render.Transform3D).?.position[0]);
     const body_entity = play.sceneRuntime().?.entityFor(Id.derive(Id.fromWords(500, 4), "body")).?;
     try testing.expectEqual(@as(f32, 4), play.world().?.get(body_entity, render.Scale3D).?.scale[0]);
+}
+
+test "play session timing supports pause, step, slow motion, and reset" {
+    const scene_bytes = try makeSessionScene(testing.allocator, false);
+    defer testing.allocator.free(scene_bytes);
+    var document = try scene_document.decode(testing.allocator, scene_bytes, &session_definitions);
+    defer document.deinit();
+
+    var play = PlaySession.init(testing.allocator);
+    defer play.deinit();
+    try play.start(&document, &session_definitions, .{});
+    try testing.expect(!play.isPaused());
+    try testing.expect(play.isRunning());
+    try testing.expectEqual(@as(f32, 1.0), play.timeScale());
+
+    play.pause();
+    try testing.expect(play.isPaused());
+    try testing.expect(!play.isRunning());
+    try testing.expectEqual(@as(f32, 0.0), play.simElapsed());
+    play.advance(0.1);
+    try testing.expectEqual(@as(f32, 0.0), play.simElapsed());
+
+    play.resumeRun();
+    try testing.expect(!play.isPaused());
+    play.advance(0.1);
+    try testing.expect(play.simElapsed() > 0.099);
+    try testing.expectEqual(@as(f32, 1.0), play.timeScale());
+
+    // Single-step advances exactly one fixed step and forces paused.
+    const before_step = play.simElapsed();
+    play.stepOnce();
+    try testing.expect(play.isPaused());
+    try testing.expect((play.simElapsed() - before_step) - PlaySession.fixed_step < 1e-6);
+    play.resumeRun();
+
+    // Slow motion cycles 1x -> 0.5x -> 0.25x -> 1x.
+    play.cycleTimeScale();
+    try testing.expectEqual(@as(f32, 0.5), play.timeScale());
+    play.cycleTimeScale();
+    try testing.expectEqual(@as(f32, 0.25), play.timeScale());
+    play.cycleTimeScale();
+    try testing.expectEqual(@as(f32, 1.0), play.timeScale());
+
+    play.resetTiming();
+    try testing.expectEqual(@as(f32, 0.0), play.simElapsed());
+    try testing.expectEqual(@as(f32, 1.0), play.timeScale());
+    try testing.expect(!play.isPaused());
+
+    play.stop();
+    try testing.expect(!play.isRunning());
+    try testing.expectEqual(@as(f32, 0.0), play.simElapsed());
+    try testing.expectEqual(@as(f32, 1.0), play.timeScale());
 }
 
 test "play session rejects starting without an active scene" {
