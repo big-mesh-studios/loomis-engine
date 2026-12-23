@@ -464,7 +464,6 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeClickId(runtime, "btn-play");
     try smokeExpect(!runtime.debugPlaying(), "smoke: stopping Play Here discards the fork");
 
-
     runtime.resize(390, 780);
     _ = runtime.frame(0);
     _ = runtime.frame(0);
@@ -573,6 +572,22 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeClickId(runtime, "btn-script-copy-path");
     _ = runtime.frame(0);
     try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Copied script path: scripts/jelly.luau"), "smoke: copy script path command reports status");
+
+    // Project folder switching: the panel asks the host for a native folder dialog, and the
+    // runtime can reopen a saved project folder from disk.
+    try smokeClickId(runtime, "tab-file");
+    try smokeClickId(runtime, "btn-connect-folder");
+    _ = runtime.frame(0);
+    try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Choose a project folder"), "smoke: Open Folder requests native folder picker");
+    try smokeExpect(runtime.takeFolderPickRequest(), "smoke: Open Folder request reaches host");
+    const project_dir = runtime.project.project_dir orelse return error.SmokeMissingProjectDir;
+    try smokeClickId(runtime, "btn-save");
+    try smokeExpect(!runtime.debugDirty(), "smoke: save before opening another project clears dirty");
+    try smokeExpect(runtime.openProjectDirectory(project_dir), "smoke: open project reloads folder from disk");
+    _ = runtime.frame(0);
+    try smokeExpect(runtime.debugNodeCount() == 8, "smoke: reopened project restores authored scene data");
+    try smokeExpect(runtime.debugSceneCount() == 2, "smoke: reopened project restores project scenes");
+    try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Opened project from folder"), "smoke: reopened project reports status");
 
     if (!gpu) return;
 
@@ -752,4 +767,3 @@ fn cookProject(io: std.Io, allocator: std.mem.Allocator, project_dir: []const u8
         .{ pack.textures.items.len, pack.meshes.items.len, pack.audios.items.len, pack.scripts.items.len, output_path, bytes.len },
     );
 }
-

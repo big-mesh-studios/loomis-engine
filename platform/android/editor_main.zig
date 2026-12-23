@@ -17,6 +17,9 @@ comptime {
 
 const Allocator = std.mem.Allocator;
 
+extern fn loomis_android_request_project_folder() void;
+extern fn loomis_android_poll_project_folder(path: [*]u8, path_cap: usize, error_text: [*]u8, error_cap: usize) c_int;
+
 var runtime: runtime_mod.Runtime = undefined;
 var initialized = false;
 var threaded_io: std.Io.Threaded = .init_single_threaded;
@@ -293,6 +296,33 @@ export fn loomis_android_editor_resize(width: i32, height: i32) callconv(.c) voi
 export fn loomis_android_editor_set_dp_ratio(ratio: f32) callconv(.c) void {
     if (!initialized) return;
     runtime.setDpRatio(ratio);
+}
+
+/// Poll host folder-picker requests and results. Called by the NativeActivity loop even while
+/// the window is not actively rendering (for example while the Storage Access Framework picker
+/// owns the foreground).
+export fn loomis_android_editor_poll() callconv(.c) void {
+    if (!initialized) return;
+    if (runtime.takeFolderPickRequest()) {
+        runtime.setHostStatus("Choose a project folder...");
+        loomis_android_request_project_folder();
+    }
+    var path: [1024]u8 = @splat(0);
+    var error_text: [256]u8 = @splat(0);
+    const result = loomis_android_poll_project_folder(&path, path.len, &error_text, error_text.len);
+    switch (result) {
+        1 => {
+            const selected = std.mem.sliceTo(path[0..], 0);
+            _ = runtime.openProjectDirectory(selected);
+        },
+        2 => runtime.setHostStatus("Folder selection canceled"),
+        3 => {
+            var message: [320]u8 = undefined;
+            const text = std.fmt.bufPrint(&message, "Folder picker failed: {s}", .{std.mem.sliceTo(error_text[0..], 0)}) catch "Folder picker failed";
+            runtime.setHostStatus(text);
+        },
+        else => {},
+    }
 }
 
 export fn loomis_android_editor_render(dt: f32) callconv(.c) void {

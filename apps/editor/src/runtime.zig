@@ -398,6 +398,101 @@ pub const TileFile = struct {
     bytes: []const u8,
 };
 
+/// Transient project data loaded from a project folder on disk. The arena owns every byte and
+/// path string; callers must deinit after handing slices to `Runtime.init` or `openProject`.
+pub const ProjectFiles = struct {
+    arena: std.heap.ArenaAllocator,
+    manifest_bytes: []const u8,
+    scenes: []SceneFile,
+    scripts: []ScriptFile,
+    textures: []TextureFile,
+    models: []ModelFile,
+    meshes: []MeshFile,
+    tiles: []TileFile,
+
+    pub fn deinit(self: *ProjectFiles) void {
+        self.arena.deinit();
+    }
+};
+
+pub fn readProjectFiles(backing: Allocator, io: std.Io, project_dir: []const u8) !ProjectFiles {
+    var arena = std.heap.ArenaAllocator.init(backing);
+    errdefer arena.deinit();
+    const allocator = arena.allocator();
+
+    const manifest_path = try std.fs.path.join(allocator, &.{ project_dir, "loomis.project" });
+    const manifest_bytes = try std.Io.Dir.cwd().readFileAlloc(io, manifest_path, allocator, .limited(4 * 1024 * 1024));
+    const parsed = try project.Project.parse(allocator, manifest_bytes);
+    if (parsed.scenes.items.len == 0) return error.NoScenesInProject;
+
+    const scenes = try allocator.alloc(SceneFile, parsed.scenes.items.len);
+    for (parsed.scenes.items, 0..) |scene_path, index| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, scene_path });
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(32 * 1024 * 1024));
+        scenes[index] = .{ .path = scene_path, .bytes = bytes };
+    }
+
+    const scripts = try allocator.alloc(ScriptFile, parsed.scripts.items.len);
+    for (parsed.scripts.items, 0..) |script, index| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, script.path });
+        const source = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(4 * 1024 * 1024)) catch try allocator.dupe(u8, "");
+        scripts[index] = .{ .name = script.name, .path = script.path, .source = source };
+    }
+
+    const textures = try allocator.alloc(TextureFile, parsed.textures.items.len);
+    for (parsed.textures.items, 0..) |texture, index| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, texture.path });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(16 * 1024 * 1024)) catch try allocator.dupe(u8, "");
+        textures[index] = .{ .name = texture.name, .path = texture.path, .bytes = bytes };
+    }
+
+    const models = try allocator.alloc(ModelFile, parsed.models.items.len);
+    for (parsed.models.items, 0..) |model_file, index| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, model_file.path });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(4 * 1024 * 1024)) catch try allocator.dupe(u8, "");
+        models[index] = .{ .name = model_file.name, .path = model_file.path, .bytes = bytes };
+    }
+
+    const tiles = try allocator.alloc(TileFile, parsed.tilesets.items.len + parsed.tilemaps.items.len);
+    var tile_index: usize = 0;
+    for (parsed.tilesets.items) |tile| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, tile.path });
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(16 * 1024 * 1024));
+        tiles[tile_index] = .{ .name = tile.name, .path = tile.path, .bytes = bytes };
+        tile_index += 1;
+    }
+    for (parsed.tilemaps.items) |tile| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, tile.path });
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(16 * 1024 * 1024));
+        tiles[tile_index] = .{ .name = tile.name, .path = tile.path, .bytes = bytes };
+        tile_index += 1;
+    }
+
+    const meshes = try allocator.alloc(MeshFile, parsed.meshes.items.len);
+    for (parsed.meshes.items, 0..) |mesh_file, index| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, mesh_file.path });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(32 * 1024 * 1024)) catch try allocator.dupe(u8, "");
+        meshes[index] = .{
+            .name = mesh_file.name,
+            .path = mesh_file.path,
+            .bytes = bytes,
+            .scale = mesh_file.import.scale,
+            .fit = mesh_file.import.fit,
+        };
+    }
+
+    return .{
+        .arena = arena,
+        .manifest_bytes = manifest_bytes,
+        .scenes = scenes,
+        .scripts = scripts,
+        .textures = textures,
+        .models = models,
+        .meshes = meshes,
+        .tiles = tiles,
+    };
+}
+
 const EditorTexture = struct {
     name: []u8,
     path: []u8,
@@ -782,6 +877,7 @@ pub const Runtime = struct {
     preview_camera: ?ecs.Entity = null,
     play_camera: ?ecs.Entity = null,
     play_here_camera_id: ?Id = null,
+    folder_pick_requested: bool = false,
     width: i32 = 1100,
     height: i32 = 700,
     dp_ratio: f32 = 1.0,
@@ -1175,6 +1271,7 @@ pub const Runtime = struct {
 
     pub fn openProject(
         self: *Runtime,
+        project_dir: ?[]const u8,
         manifest_bytes: []const u8,
         scenes: []const SceneFile,
         script_files: []const ScriptFile,
@@ -1186,7 +1283,7 @@ pub const Runtime = struct {
         if (!self.initialized) return error.EditorNotInitialized;
         self.clearProjectData();
         try self.loadProjectData(
-            null,
+            project_dir,
             manifest_bytes,
             scenes,
             script_files,
@@ -1199,6 +1296,72 @@ pub const Runtime = struct {
         self.redraw_requested = true;
         self.setStatus("Opened project from folder");
         self.syncUi();
+    }
+
+    /// Open a project folder from disk on a native host. Refuses to discard unsaved edits and
+    /// reads and validates the new folder before clearing the current project.
+    pub fn openProjectDirectory(self: *Runtime, project_dir: []const u8) bool {
+        if (!self.initialized) return false;
+        var unsaved = self.state.isDirty();
+        for (self.project.scenes.items) |entry| {
+            if (entry.dirty) {
+                unsaved = true;
+                break;
+            }
+        }
+        if (unsaved) {
+            self.setStatus("Save changes before opening another project");
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            return false;
+        }
+        if (self.state.playing) self.stopPlay();
+        const io = self.io orelse self.process_io orelse {
+            self.setStatus("Opening a project folder needs disk I/O");
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            return false;
+        };
+        var files = readProjectFiles(self.allocator, io, project_dir) catch |err| {
+            self.setStatusFmt("Open project failed: {s}", .{@errorName(err)});
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            return false;
+        };
+        defer files.deinit();
+        const dir_copy = self.allocator.dupe(u8, project_dir) catch {
+            self.setStatus("Open project failed: OutOfMemory");
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            return false;
+        };
+        defer self.allocator.free(dir_copy);
+        self.openProject(
+            dir_copy,
+            files.manifest_bytes,
+            files.scenes,
+            files.scripts,
+            files.textures,
+            files.models,
+            files.meshes,
+            files.tiles,
+        ) catch |err| {
+            self.setStatusFmt("Open project failed: {s}", .{@errorName(err)});
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            return false;
+        };
+        self.setStatus("Opened project from folder");
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        return true;
+    }
+
+    /// Native host hook: consume a request from the File panel to show the folder dialog.
+    pub fn takeFolderPickRequest(self: *Runtime) bool {
+        const requested = self.folder_pick_requested;
+        self.folder_pick_requested = false;
+        return requested;
     }
 
     pub fn deinit(self: *Runtime) void {
@@ -2719,7 +2882,8 @@ pub const Runtime = struct {
                 self.setStatus("Folder picker unavailable (use Import Files or Download ZIP)");
             }
         } else {
-            self.setStatus("Connect Folder is available in the browser editor");
+            self.folder_pick_requested = true;
+            self.setStatus("Choose a project folder...");
         }
         self.ui_model_dirty = true;
     }
@@ -5581,7 +5745,7 @@ pub const Runtime = struct {
                 loomis_ui_add_authoring_field(
                     @intCast(schema_index),
                     @intCast(field_index),
-                    @intFromEnum(field_spec.kind),
+                    @backingInt(field_spec.kind),
                     field_spec.label.ptr,
                     @intCast(field_spec.label.len),
                     value_text.ptr,

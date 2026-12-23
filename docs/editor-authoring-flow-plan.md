@@ -361,8 +361,8 @@ parameters and validation.
   are reproducible.
 - Start with assertions on runtime state and logs. Deterministic input recording/replay and
   screenshot checks are separate follow-ups once fixed-step execution is dependable.
-- Continue adding editor-native and browser smoke coverage for each feature above, including a
-  touch-oriented pass on supported Android browsers.
+- Continue adding headless editor smoke coverage for each feature above, including a
+  touch-oriented pass where host input can be simulated.
 
 **Acceptance**
 
@@ -382,7 +382,7 @@ Every phase is expected to keep these green unless it deliberately changes the c
   preservation, stable IDs, and override precedence.
 - **History tests:** every new action is one undoable command or compound command, including
   refusal/no-op cases that must not add history.
-- **Native and browser smokes:** keyboard/mouse flow, touch flow where available, folder and
+- **Headless editor smoke:** keyboard/mouse flow, touch flow where available, folder and
   fallback persistence, hot reload, and zero idle redraw.
 - **Runtime boundary:** preview/play worlds remain forks; authored data contains no runtime
   handles, Luau state, or transient entities.
@@ -392,6 +392,7 @@ Every phase is expected to keep these green unless it deliberately changes the c
 
 ## Progress log
 
+- [x] Editor project shell: project folder switching via a shared runtime folder reload, async SDL Open Folder dialog on desktop, Android SAF tree import into app-private storage, and headless smoke coverage
 - [x] Phase 1: schema-driven inspector and behavior parameters
   - [x] 1a: component catalogue, generated Add Component inspector, add/remove/reset with whole-component undo
   - [x] 1b: script-declared behaviors and parameter overrides

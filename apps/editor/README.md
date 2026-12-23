@@ -159,34 +159,25 @@ the individual `-Dsdl3-prefix`, `-Drmlui-prefix`, `-Dluau-prefix`,
 ## Smoke tests
 
 ```sh
-# Native scripted state/input/render smoke (needs an X display; xvfb works)
-xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/loomis_editor_native --smoke
-
-# Browser interaction smoke via Chrome DevTools Protocol (no Playwright dependency)
-LOOMIS_URL=http://127.0.0.1:8787/index.html \
-LOOMIS_SERVED_PROJECT=zig-out/editor-web/project \
-LOOMIS_SHOT_DIR=/tmp \
-node apps/editor/web/smoke.cjs
+# Headless scripted UI smoke (no SDL/GL; runs in console/Termux)
+./build.sh smoke-test
+./zig-out/loomis_editor_headless_smoke apps/editor/project apps/editor/assets/LatoLatin-Regular.ttf
 ```
 
-Both smokes cover: no DOM controls, real RHI mesh draw counts, idle redraw = 0, viewport
-picking, selection, rename/transform edits, undo/redo, move/scale/rotate gizmo drags, camera
-orbit/zoom/reset/add/use, definition tree (built-in + project `.lmdef`) + model
-parameters/overrides with snapshot undo, add/delete, save, multi-scene switching including a
-manifest OBJ mesh, scripts panel, typings, invalid/valid script hot reload, texture/model/mesh
-hot reload, Luau play-mode updates and fork discard, the mobile drawer/inspector flow, folder
-projects, high-DPI canvas/layout/pointer scaling, system clipboard copy/paste, IME
-preedit/commit, soft-keyboard `beforeinput` editing, divider resizing/side docking, virtualized
-scene-list scrolling, configurable external-editor launch, browser path-copy fallback, OPFS
-fallback reopen, project ZIP download, and file import. Screenshots are written to
-`LOOMIS_SHOT_DIR`.
+The headless smoke covers the editor UI logic without a display: selection, rename/transform
+edits, undo/redo, gizmo drags, camera orbit/zoom/reset/add/use, definition tree (built-in +
+project `.lmdef`) + model parameters/overrides with snapshot undo, add/delete, save,
+multi-scene switching, scripts panel, typings, invalid/valid script hot reload, texture/model/
+mesh hot reload, Luau play-mode updates and fork discard, the mobile drawer/inspector flow,
+project folder switching, divider resizing/side docking, virtualized scene-list scrolling,
+configurable external-editor launch, soft-keyboard editing, and tilemap authoring.
 
 ## Publishing to GitHub Pages
 
 `.github/workflows/pages.yml` runs on pushes to `main` (and manually via `workflow_dispatch`):
 it provisions Zig 0.17.1 and Emscripten 3.1.74, builds/caches the pinned RmlUi 6.3 and Luau 0.751
-prefixes with `./bootstrap.sh web`, builds `editor-web` with `./build.sh web`, runs the browser
-smoke test, and publishes `zig-out/editor-web` to the `gh-pages` branch with
+prefixes, runs the headless smoke test, builds `editor-web` with `./build.sh web`, and publishes
+`zig-out/editor-web` to the `gh-pages` branch with
 `peaceiris/actions-gh-pages`. Enable
 **Settings → Pages → Deploy from a branch → `gh-pages` / `/(root)`** once in the repository
 settings to serve it.
@@ -202,12 +193,14 @@ and script + texture hot reload on both targets.
 Phase 5.1 polish is complete for the desktop/browser editor flow: DPR, IME, clipboard,
 resizable/dockable panels, virtualized lists, fallback browser persistence, configurable external
 editor launch, nested/expression-capable `.lmdef` generators, and generic definition parameters
-are all implemented and covered by the smoke suites. The browser editor is published to GitHub
+are all implemented and covered by the headless smoke suite. The browser editor is published to GitHub
 Pages by `.github/workflows/pages.yml` on pushes to main. The NativeActivity Android editor
 target (`platform/android/`, GLES3 RHI + native RmlUi GL3 chrome + Luau) is built by
 `.github/workflows/android.yml` with `./bootstrap.sh android` and `./build.sh android`
 (`tools/build_android_deps.sh` / `tools/build_android.sh`); it bundles `apps/editor/project`
-and the Lato font as APK assets and supports touch/DPR input,
-basic soft-keyboard text entry/deletion, panel drag scrolling, and an in-memory clipboard. It
-follows the device orientation and supports portrait and landscape. Richer IME composition and
-viewport touch gestures remain future polish.
+and the Lato font as APK assets and supports touch/DPR input, basic soft-keyboard text
+entry/deletion, panel drag scrolling, and an in-memory clipboard. Open Folder uses the Android
+Storage Access Framework tree picker, copies the selected project into app-private storage as
+`opened_project`, and reopens that copy on the next launch; saves stay in the Android copy and
+are not written back to the original folder. It follows the device orientation and supports
+portrait and landscape. Richer IME composition and viewport touch gestures remain future polish.

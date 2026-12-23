@@ -1299,14 +1299,14 @@ body.mobile .bar { margin-bottom: 16dp; }
             </div>
           </div>
           <div class="bar">
-            <span class="bar-label">PROJECT FOLDER (BROWSER)</span>
+            <span class="bar-label">PROJECT FOLDER</span>
             <div class="bar-actions">
-              <button id="btn-connect-folder">Connect Folder</button>
+              <button id="btn-connect-folder">Open Folder</button>
               <button id="btn-import-project">Import Files</button>
               <button id="btn-download-project">Download ZIP</button>
             </div>
           </div>
-          <div class="muted">Connect Folder opens a writable project folder through the browser File System Access API; without it, Import Files and Download ZIP work in any browser and saves persist in browser storage. Native builds use the project path on disk.</div>
+          <div class="muted">Open Folder switches to a project folder: on desktop native it opens a folder from disk, on Android it copies the chosen folder into app storage, and in browsers it connects a writable folder through the File System Access API. Without it, Import Files and Download ZIP work in any browser and saves persist in browser storage.</div>
           <div id="log-line" class="log-line">ready</div>
         </div>
 

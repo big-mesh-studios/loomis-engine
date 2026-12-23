@@ -30,6 +30,7 @@
 
 extern int loomis_android_editor_init(const char *project_dir, const char *font_path, int width, int height, float dp_ratio);
 extern void loomis_android_editor_shutdown(void);
+extern void loomis_android_editor_poll(void);
 extern void loomis_android_editor_resize(int width, int height);
 extern void loomis_android_editor_set_dp_ratio(float ratio);
 extern void loomis_android_editor_render(float dt);
@@ -60,6 +61,7 @@ struct engine_state {
     int animating;
     int engine_initialized;
     int assets_ready;
+    int project_is_imported;
     float dp_ratio;
     double last_time;
     float last_pinch_distance;
@@ -111,6 +113,58 @@ static void call_activity_void_method(const char *method_name) {
         LOGE("EditorActivity.%s failed", method_name);
     }
     (*env)->DeleteLocalRef(env, cls);
+}
+
+static pthread_mutex_t g_folder_pick_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int g_folder_pick_result = 0; /* 0 none, 1 picked, 2 canceled, 3 error */
+static char g_folder_pick_path[1024];
+static char g_folder_pick_error[256];
+
+static void set_folder_pick_result(int result, const char *path, const char *error_text) {
+    pthread_mutex_lock(&g_folder_pick_mutex);
+    g_folder_pick_result = result;
+    snprintf(g_folder_pick_path, sizeof(g_folder_pick_path), "%s", path ? path : "");
+    snprintf(g_folder_pick_error, sizeof(g_folder_pick_error), "%s", error_text ? error_text : "");
+    pthread_mutex_unlock(&g_folder_pick_mutex);
+}
+
+void loomis_android_request_project_folder(void) {
+    call_activity_void_method("openProjectFolderPicker");
+}
+
+int loomis_android_poll_project_folder(char *path, size_t path_cap, char *error_text, size_t error_cap) {
+    int result = 0;
+    pthread_mutex_lock(&g_folder_pick_mutex);
+    result = g_folder_pick_result;
+    if (result != 0) {
+        if (path && path_cap > 0) snprintf(path, path_cap, "%s", g_folder_pick_path);
+        if (error_text && error_cap > 0) snprintf(error_text, error_cap, "%s", g_folder_pick_error);
+        g_folder_pick_result = 0;
+        g_folder_pick_path[0] = '\0';
+        g_folder_pick_error[0] = '\0';
+    }
+    pthread_mutex_unlock(&g_folder_pick_mutex);
+    return result;
+}
+
+JNIEXPORT void JNICALL Java_dev_loomis_android_EditorActivity_nativeProjectFolderReady(JNIEnv *env, jclass clazz, jstring path) {
+    (void)clazz;
+    const char *chars = path ? (*env)->GetStringUTFChars(env, path, NULL) : NULL;
+    set_folder_pick_result(1, chars ? chars : "", NULL);
+    if (chars) (*env)->ReleaseStringUTFChars(env, path, chars);
+}
+
+JNIEXPORT void JNICALL Java_dev_loomis_android_EditorActivity_nativeProjectFolderFailed(JNIEnv *env, jclass clazz, jstring message) {
+    (void)clazz;
+    const char *chars = message ? (*env)->GetStringUTFChars(env, message, NULL) : NULL;
+    set_folder_pick_result(3, NULL, chars ? chars : "unknown error");
+    if (chars) (*env)->ReleaseStringUTFChars(env, message, chars);
+}
+
+JNIEXPORT void JNICALL Java_dev_loomis_android_EditorActivity_nativeProjectFolderCancelled(JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    set_folder_pick_result(2, NULL, NULL);
 }
 
 void loomis_android_ime_show(void) {
@@ -258,17 +312,30 @@ static void prepare_assets(struct engine_state *state) {
         return;
     }
     mkdir(internal, 0755);
-    snprintf(state->project_dir, sizeof(state->project_dir), "%s/project", internal);
+    char imported_dir[1024];
+    char imported_manifest[1200];
+    snprintf(imported_dir, sizeof(imported_dir), "%s/opened_project", internal);
+    snprintf(imported_manifest, sizeof(imported_manifest), "%s/loomis.project", imported_dir);
+    struct stat imported_stat;
+    const int has_imported = stat(imported_manifest, &imported_stat) == 0 && S_ISREG(imported_stat.st_mode);
+    state->project_is_imported = has_imported;
+    if (has_imported) {
+        snprintf(state->project_dir, sizeof(state->project_dir), "%s", imported_dir);
+    } else {
+        snprintf(state->project_dir, sizeof(state->project_dir), "%s/project", internal);
+    }
     snprintf(state->font_path, sizeof(state->font_path), "%s/LatoLatin-Regular.ttf", internal);
     AAssetManager *manager = state->app->activity->assetManager;
     if (manager) {
-        copy_asset_manifest(manager, "project.manifest", "project", state->project_dir);
+        if (!has_imported) {
+            copy_asset_manifest(manager, "project.manifest", "project", state->project_dir);
+        }
         copy_asset_file(manager, "LatoLatin-Regular.ttf", state->font_path, 1);
     } else {
         LOGE("asset manager unavailable");
     }
     state->assets_ready = 1;
-    LOGI("editor project at %s", state->project_dir);
+    LOGI("editor project at %s%s", state->project_dir, has_imported ? " (imported)" : "");
 }
 
 static float current_dp_ratio(struct android_app *app) {
@@ -350,7 +417,17 @@ static int create_egl(struct engine_state *state) {
     if (state->height <= 0) state->height = 720;
     state->dp_ratio = current_dp_ratio(state->app);
     prepare_assets(state);
-    if (!loomis_android_editor_init(state->project_dir, state->font_path, state->width, state->height, state->dp_ratio)) {
+    int init_ok = loomis_android_editor_init(state->project_dir, state->font_path, state->width, state->height, state->dp_ratio);
+    if (!init_ok && state->project_is_imported) {
+        LOGE("imported project failed to load; falling back to bundled project");
+        char manifest[1200];
+        snprintf(manifest, sizeof(manifest), "%s/loomis.project", state->project_dir);
+        remove(manifest);
+        state->assets_ready = 0;
+        prepare_assets(state);
+        init_ok = loomis_android_editor_init(state->project_dir, state->font_path, state->width, state->height, state->dp_ratio);
+    }
+    if (!init_ok) {
         LOGE("loomis_android_editor_init failed");
         return 0;
     }
@@ -672,6 +749,7 @@ void android_main(struct android_app *app) {
             if (app->destroyRequested != 0) break;
         }
         flush_native_input(&state);
+        if (state.engine_initialized) loomis_android_editor_poll();
         if (state.animating && state.surface != EGL_NO_SURFACE && state.engine_initialized) {
             if (eglMakeCurrent(state.display, state.surface, state.surface, state.context)) {
                 const double now = now_seconds();

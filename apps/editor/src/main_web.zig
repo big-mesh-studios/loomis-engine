@@ -400,7 +400,7 @@ export fn loomis_editor_reopen_project() i32 {
             .bytes = tile_asset.bytes,
         };
     }
-    runtime.openProject(preload_manifest, scene_files, script_files, texture_files, model_files, mesh_files, tile_files) catch |err| {
+    runtime.openProject(null, preload_manifest, scene_files, script_files, texture_files, model_files, mesh_files, tile_files) catch |err| {
         setError(err);
         freePreload();
         return 0;
