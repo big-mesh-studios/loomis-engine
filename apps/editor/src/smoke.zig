@@ -90,7 +90,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeExpect(runtime.debugUiRect("definition-row-1") != null, "smoke: definition tree lists project model definition");
     try smokeExpect(runtime.debugSelectedIndex() == -1, "smoke: no initial selection");
     if (gpu) try smokeExpect(runtime.debugMeshesDrawn() >= 3, "smoke: real RHI viewport drew meshes");
-    try smokeExpect(runtime.debugSceneCount() == 2, "smoke: two project scenes loaded");
+    try smokeExpect(runtime.debugSceneCount() == 3, "smoke: three project scenes loaded");
     try smokeExpect(runtime.debugScriptCount() == 2, "smoke: project scripts loaded");
 
     // Viewport picking: click the crate's projected body in the center viewport.
@@ -586,7 +586,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeExpect(runtime.openProjectDirectory(project_dir), "smoke: open project reloads folder from disk");
     _ = runtime.frame(0);
     try smokeExpect(runtime.debugNodeCount() == 8, "smoke: reopened project restores authored scene data");
-    try smokeExpect(runtime.debugSceneCount() == 2, "smoke: reopened project restores project scenes");
+    try smokeExpect(runtime.debugSceneCount() == 3, "smoke: reopened project restores project scenes");
     try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Opened project from folder"), "smoke: reopened project reports status");
 
     if (!gpu) return;
