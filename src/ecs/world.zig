@@ -262,6 +262,16 @@ pub const World = struct {
     /// Register a plain-data component under a stable serialization name. Re-registering the
     /// same type with the same name returns its existing ID.
     pub fn registerComponent(self: *World, comptime T: type, name: []const u8) Error!ComponentId {
+        return self.registerComponentImpl(T, name, false);
+    }
+
+    /// Register a derived component that is excluded from snapshots and must be rebuilt from
+    /// authoritative state after restore/fork (for example resolved UI layout bounds).
+    pub fn registerRuntimeComponent(self: *World, comptime T: type, name: []const u8) Error!ComponentId {
+        return self.registerComponentImpl(T, name, true);
+    }
+
+    fn registerComponentImpl(self: *World, comptime T: type, name: []const u8, runtime_only: bool) Error!ComponentId {
         comptime if (!isPlainData(T)) {
             @compileError("ECS components must be plain data; use assets, resources, or handles for owned allocations: " ++ @typeName(T));
         };
@@ -270,7 +280,8 @@ pub const World = struct {
 
         const type_name = @typeName(T);
         if (self.component_by_type.get(type_name)) |existing| {
-            if (std.mem.eql(u8, self.components.items[@backingInt(existing)].name, name)) {
+            const existing_meta = self.components.items[@backingInt(existing)];
+            if (std.mem.eql(u8, existing_meta.name, name) and existing_meta.runtime_only == runtime_only) {
                 return existing;
             }
             return error.TypeAlreadyRegistered;
@@ -298,6 +309,7 @@ pub const World = struct {
             .size = @sizeOf(T),
             .alignment = @alignOf(T),
             .fields = component.fieldMetas(T),
+            .runtime_only = runtime_only,
         });
         errdefer _ = self.components.pop();
 
@@ -1065,4 +1077,34 @@ test "component column growth preserves values beyond the initial capacity" {
             try testing.expectEqual(@as(f32, @floatFromInt(index)), world.get(entity, Position).?.x);
         }
     }
+}
+
+test "hierarchy preserves sibling order across detach and reattach" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    const root = try world.spawn();
+    const a = try world.spawn();
+    const b = try world.spawn();
+    const c = try world.spawn();
+    const d = try world.spawn();
+    for ([_]Entity{ a, b, c, d }) |child| try world.setParent(child, root);
+
+    var children = world.childrenOf(root);
+    try testing.expectEqual(@as(usize, 4), children.len);
+    try testing.expect(children[0].eql(a) and children[1].eql(b) and children[2].eql(c) and children[3].eql(d));
+
+    try world.clearParent(b);
+    children = world.childrenOf(root);
+    try testing.expectEqual(@as(usize, 3), children.len);
+    try testing.expect(children[0].eql(a) and children[1].eql(c) and children[2].eql(d));
+
+    try world.setParent(b, root);
+    children = world.childrenOf(root);
+    try testing.expectEqual(@as(usize, 4), children.len);
+    try testing.expect(children[0].eql(a) and children[1].eql(c) and children[2].eql(d) and children[3].eql(b));
+
+    try world.despawn(c);
+    children = world.childrenOf(root);
+    try testing.expectEqual(@as(usize, 3), children.len);
+    try testing.expect(children[0].eql(a) and children[1].eql(d) and children[2].eql(b));
 }

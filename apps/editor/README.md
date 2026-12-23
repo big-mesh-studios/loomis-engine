@@ -172,6 +172,17 @@ mesh hot reload, Luau play-mode updates and fork discard, the mobile drawer/insp
 project folder switching, divider resizing/side docking, virtualized scene-list scrolling,
 configurable external-editor launch, soft-keyboard editing, and tilemap authoring.
 
+## UI components
+
+The editor authoring catalogue (`src/editor/component_schema.zig`) includes the shared UI
+components: `ui.Root`, `ui.Layout`, `ui.Style`, and `ui.Bounds` (under the `UI` category).
+To add one to an entity, select a node in the scene graph/inspector, open the authoring
+components list, and click the matching available entry (for example `UI Bounds`). The
+component is added to the node's authored components; use the node's parent/child
+relationships (as with any other component) to compose UI trees. `ui.Root` (Enabled) and
+`ui.Style` (Background RGBA) expose editable fields today; `ui.Layout` and `ui.Bounds`
+are placeholders until their full field sets are authored.
+
 ## Publishing to GitHub Pages
 
 `.github/workflows/pages.yml` runs on pushes to `main` (and manually via `workflow_dispatch`):

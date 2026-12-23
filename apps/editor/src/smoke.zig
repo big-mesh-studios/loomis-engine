@@ -710,6 +710,50 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     smokeSelectAllAndType(runtime, "0");
     _ = runtime.frame(0);
     try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Updated tilemap.dual_grid") != null, "smoke: tilemap dual-grid toggle commits");
+
+    // ECS UI HUD slice: bottom-right anchored colored rectangle in the editor (non-playing) world.
+    const hud_world = runtime.preview.world() orelse return error.SmokeMissingElement;
+    const hud_root = try hud_world.spawn();
+    const hud_badge = try hud_world.spawn();
+    try hud_world.set(hud_root, loomis.ui.components.Root{});
+    try hud_world.set(hud_root, loomis.ui.components.Layout{
+        .width = .{ .percent = 100 },
+        .height = .{ .percent = 100 },
+    });
+    try hud_world.set(hud_badge, loomis.ui.components.Layout{
+        .position = .absolute,
+        .width = .{ .px = 160 },
+        .height = .{ .px = 40 },
+        .right = .{ .px = 20 },
+        .bottom = .{ .px = 20 },
+    });
+    try hud_world.set(hud_badge, loomis.ui.components.Style{
+        .background = .{ .r = 1, .g = 0, .b = 0, .a = 1 },
+    });
+    try hud_world.setParent(hud_badge, hud_root);
+    _ = runtime.frame(0.1);
+    _ = runtime.frame(0.1);
+    const badge_bounds = hud_world.get(hud_badge, loomis.ui.components.Bounds) orelse
+        return error.SmokeMissingHudBounds;
+    const vp_w: i32 = runtime.debugViewportWidth();
+    const vp_h: i32 = runtime.debugViewportHeight();
+    try smokeExpect(@abs(badge_bounds.rect.x + badge_bounds.rect.width - (@as(f32, @floatFromInt(vp_w)) - 20.0)) < 0.01, "smoke: HUD badge anchored to bottom-right");
+    try smokeExpect(@abs(badge_bounds.rect.y + badge_bounds.rect.height - (@as(f32, @floatFromInt(vp_h)) - 20.0)) < 0.01, "smoke: HUD badge bottom inset applied");
+    try smokeExpect(@abs(badge_bounds.rect.width - 160.0) < 0.01 and @abs(badge_bounds.rect.height - 40.0) < 0.01, "smoke: HUD badge size");
+    try smokeExpect(runtime.debugNodeCount() == 8, "smoke: eight authored nodes still loaded");
+    try smokeExpect(runtime.debugScriptCount() == 2, "smoke: two scripts still loaded");
+    // DPR change reflows the logical layout: viewport halves, insets stay.
+    runtime.setDpRatio(2.0);
+    _ = runtime.frame(0.1);
+    _ = runtime.frame(0.1);
+    const scaled_bounds = hud_world.get(hud_badge, loomis.ui.components.Bounds) orelse
+        return error.SmokeMissingHudBounds;
+    const logical_w: f32 = @as(f32, @floatFromInt(vp_w)) / runtime.dp_ratio;
+    const logical_h: f32 = @as(f32, @floatFromInt(vp_h)) / runtime.dp_ratio;
+    try smokeExpect(@abs(scaled_bounds.rect.x + scaled_bounds.rect.width - (logical_w - 20.0)) < 0.01, "smoke: HUD badge reflows with DPR");
+    try smokeExpect(@abs(scaled_bounds.rect.y + scaled_bounds.rect.height - (logical_h - 20.0)) < 0.01, "smoke: HUD badge reflows with DPR (y)");
+    runtime.setDpRatio(1.0);
+    _ = runtime.frame(0.1);
 }
 
 fn cookProject(io: std.Io, allocator: std.mem.Allocator, project_dir: []const u8, parsed: *const loomis.project.Project, output_path: []const u8) !void {

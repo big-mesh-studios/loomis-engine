@@ -67,12 +67,15 @@ pub const Hierarchy = struct {
     pub fn detach(self: *Hierarchy, allocator: Allocator, child: Entity) void {
         const removed_parent = self.parents.fetchRemove(child.index) orelse return;
         const list = self.children.getPtr(removed_parent.value.index) orelse return;
-        for (list.items, 0..) |candidate, index| {
-            if (candidate.index != child.index) continue;
-            list.items[index] = list.items[list.items.len - 1];
-            list.items.len -= 1;
-            break;
+        // Sibling order is the UI layout and draw order (matching Bevy's ordered
+        // `Children` relationship), so removal must not swap the last child into the hole.
+        var write: usize = 0;
+        for (list.items) |candidate| {
+            if (candidate.index == child.index) continue;
+            list.items[write] = candidate;
+            write += 1;
         }
+        list.items.len = write;
         if (list.items.len == 0) {
             var removed = self.children.fetchRemove(removed_parent.value.index).?;
             removed.value.deinit(allocator);

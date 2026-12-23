@@ -1487,3 +1487,71 @@ test "scene document decodes v2 documents without per-node behavior data" {
     try testing.expectEqualStrings("legacy-v2", decoded.name);
     try testing.expect(decoded.findNodeConst(id).?.behaviors.len == 0);
 }
+
+fn hasNodeComponent(node: *const SceneNode, name: []const u8) bool {
+    for (node.components) |comp| {
+        if (std.mem.eql(u8, comp.name, name)) return true;
+    }
+    return false;
+}
+
+fn findAuthoredField(node: *const SceneNode, component_name: []const u8, field_name: []const u8) ?Value {
+    for (node.components) |comp| {
+        if (!std.mem.eql(u8, comp.name, component_name)) continue;
+        for (comp.fields) |field| {
+            if (std.mem.eql(u8, field.name, field_name)) return field.value;
+        }
+    }
+    return null;
+}
+
+test "ui demo scene file decodes with UI components and parent link" {
+    const path = "apps/editor/project/scenes/ui_demo.scene";
+    const max_file_bytes: usize = 32 * 1024 * 1024;
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(max_file_bytes));
+    defer testing.allocator.free(bytes);
+    var document = try decode(testing.allocator, bytes, &.{});
+    defer document.deinit();
+    try testing.expectEqual(@as(usize, 2), document.nodes.items.len);
+
+    var root_id: ?Id = null;
+    var found_root = false;
+    var found_panel = false;
+    var root_node: ?SceneNode = null;
+    var panel_node: ?SceneNode = null;
+    for (document.nodes.items) |node| {
+        if (std.mem.eql(u8, node.name, "UI Root")) {
+            found_root = true;
+            root_id = node.id;
+            root_node = node;
+            try testing.expect(node.parent == null);
+            try testing.expect(hasNodeComponent(&node, "ui.Root"));
+            try testing.expect(hasNodeComponent(&node, "ui.Layout"));
+        }
+        if (std.mem.eql(u8, node.name, "HUD Panel")) {
+            found_panel = true;
+            panel_node = node;
+            try testing.expect(node.parent != null);
+            if (node.parent) |parent_id| {
+                try testing.expect(root_id != null);
+                try testing.expect(root_id.?.eql(parent_id));
+            }
+            try testing.expect(hasNodeComponent(&node, "ui.Layout"));
+            try testing.expect(hasNodeComponent(&node, "ui.Style"));
+            try testing.expect(hasNodeComponent(&node, "ui.Bounds"));
+        }
+    }
+    try testing.expect(found_root);
+    try testing.expect(found_panel);
+    const root = root_node.?;
+    const root_enabled = findAuthoredField(&root, "ui.Root", "enabled");
+    try testing.expect(root_enabled != null);
+    try testing.expect(root_enabled.?.boolean);
+    const panel = panel_node.?;
+    const panel_background = findAuthoredField(&panel, "ui.Style", "background");
+    try testing.expect(panel_background != null);
+    // Background RGBA is stored as four f32 values (16 bytes).
+    const expected_background = std.mem.sliceAsBytes(&[_]f32{ 0.18, 0.22, 0.32, 0.92 });
+    try testing.expectEqual(@as(usize, @sizeOf(f32) * 4), panel_background.?.bytes.len);
+    try testing.expect(std.mem.eql(u8, expected_background, panel_background.?.bytes));
+}

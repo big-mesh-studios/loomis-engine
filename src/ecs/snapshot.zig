@@ -22,7 +22,7 @@ const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 
 pub const magic = "LMSNAP01";
-pub const format_version: u32 = 2;
+pub const format_version: u32 = 3;
 
 const Writer = struct {
     allocator: Allocator,
@@ -146,11 +146,13 @@ pub fn encode(allocator: Allocator, world: *const World) ![]u8 {
 
     var section_count: u32 = 0;
     for (world.components.items) |meta| {
+        if (meta.runtime_only) continue;
         if (world.column(meta.id).len() != 0) section_count += 1;
     }
     try writer.writeU32(section_count);
 
     for (world.components.items) |meta| {
+        if (meta.runtime_only) continue;
         const col = world.column(meta.id);
         if (col.len() == 0) continue;
         try writer.writeString(meta.name);
@@ -171,24 +173,37 @@ pub fn encode(allocator: Allocator, world: *const World) ![]u8 {
         }
     }
 
+    // Hierarchy is parent-grouped so each parent's child list preserves sibling order.
+    // Parents are sorted by entity index to keep the byte stream deterministic.
     const parents = world.hierarchy.parents;
-    try writer.writeU32(@intCast(parents.count()));
-    var links: ArrayList(struct { child_index: u32, parent: Entity }) = .empty;
-    defer links.deinit(allocator);
-    var iterator = parents.iterator();
-    while (iterator.next()) |entry| {
-        try links.append(allocator, .{ .child_index = entry.key_ptr.*, .parent = entry.value_ptr.* });
+    var parent_entities: ArrayList(Entity) = .empty;
+    defer parent_entities.deinit(allocator);
+    var parent_iterator = parents.valueIterator();
+    while (parent_iterator.next()) |parent| {
+        var seen = false;
+        for (parent_entities.items) |existing| {
+            if (existing.eql(parent.*)) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) try parent_entities.append(allocator, parent.*);
     }
-    std.mem.sort(@TypeOf(links.items[0]), links.items, {}, struct {
-        fn lessThan(_: void, a: @TypeOf(links.items[0]), b: @TypeOf(links.items[0])) bool {
-            return a.child_index < b.child_index;
+    std.mem.sort(Entity, parent_entities.items, {}, struct {
+        fn lessThan(_: void, a: Entity, b: Entity) bool {
+            return a.index < b.index;
         }
     }.lessThan);
-    for (links.items) |link| {
-        try writer.writeU32(link.child_index);
-        try writer.writeU32(world.entityAtSlot(link.child_index).generation);
-        try writer.writeU32(link.parent.index);
-        try writer.writeU32(link.parent.generation);
+    try writer.writeU32(@intCast(parent_entities.items.len));
+    for (parent_entities.items) |parent| {
+        try writer.writeU32(parent.index);
+        try writer.writeU32(parent.generation);
+        const children = world.hierarchy.childrenOf(parent);
+        try writer.writeU32(@intCast(children.len));
+        for (children) |child| {
+            try writer.writeU32(child.index);
+            try writer.writeU32(child.generation);
+        }
     }
 
     var resources: ArrayList(resource.ResourceView) = .empty;
@@ -243,6 +258,7 @@ pub fn decode(allocator: Allocator, world: *World, bytes: []const u8) !void {
 
         const component_id = world.componentIdByName(component_name) orelse return error.UnknownSnapshotComponent;
         const meta = world.componentMeta(component_id);
+        if (meta.runtime_only) return error.RuntimeOnlySnapshotComponent;
 
         const saved_fields = try allocator.alloc(FieldMeta, saved_field_count);
         defer allocator.free(saved_fields);
@@ -281,11 +297,15 @@ pub fn decode(allocator: Allocator, world: *World, bytes: []const u8) !void {
         _ = saved_size;
     }
 
-    const link_count = try reader.readU32();
-    for (0..link_count) |_| {
-        const child: Entity = .{ .index = try reader.readU32(), .generation = try reader.readU32() };
+    const parent_count = try reader.readU32();
+    for (0..parent_count) |_| {
         const parent: Entity = .{ .index = try reader.readU32(), .generation = try reader.readU32() };
-        try world.setParent(child, parent);
+        const child_count = try reader.readU32();
+        if (child_count > slot_count) return error.CorruptSnapshot;
+        for (0..child_count) |_| {
+            const child: Entity = .{ .index = try reader.readU32(), .generation = try reader.readU32() };
+            try world.setParent(child, parent);
+        }
     }
 
     const resource_count = try reader.readU32();
@@ -461,4 +481,59 @@ test "snapshot captures and restores present resources deterministically" {
     var unknown = World.init(testing.allocator);
     defer unknown.deinit();
     try testing.expectError(error.UnknownSnapshotResource, decode(testing.allocator, &unknown, first));
+}
+
+const Authoritative = struct { count: u32 };
+const Derived = struct { value: u32 };
+
+test "snapshot preserves sibling order and omits runtime-only components" {
+    var source = World.init(testing.allocator);
+    defer source.deinit();
+    _ = try source.registerComponent(Authoritative, "test.Authoritative");
+    _ = try source.registerRuntimeComponent(Derived, "test.Derived");
+
+    const root = try source.spawn();
+    const a = try source.spawn();
+    const b = try source.spawn();
+    const c = try source.spawn();
+    try source.set(root, Authoritative{ .count = 3 });
+    try source.set(root, Derived{ .value = 99 });
+    try source.setParent(a, root);
+    try source.setParent(b, root);
+    try source.setParent(c, root);
+    try source.clearParent(b);
+    try source.setParent(b, root); // order is now a, c, b
+
+    const bytes = try encode(testing.allocator, &source);
+    defer testing.allocator.free(bytes);
+
+    var restored = World.init(testing.allocator);
+    defer restored.deinit();
+    _ = try restored.registerComponent(Authoritative, "test.Authoritative");
+    _ = try restored.registerRuntimeComponent(Derived, "test.Derived");
+    try decode(testing.allocator, &restored, bytes);
+
+    const children = restored.childrenOf(root);
+    try testing.expectEqual(@as(usize, 3), children.len);
+    try testing.expect(children[0].eql(a) and children[1].eql(c) and children[2].eql(b));
+    try testing.expectEqual(@as(u32, 3), restored.get(root, Authoritative).?.count);
+    try testing.expect(restored.get(root, Derived) == null);
+
+    const reencoded = try encode(testing.allocator, &restored);
+    defer testing.allocator.free(reencoded);
+    try testing.expectEqualSlices(u8, bytes, reencoded);
+
+    // A snapshot that contains a component later registered runtime-only is rejected.
+    var authored = World.init(testing.allocator);
+    defer authored.deinit();
+    _ = try authored.registerComponent(Derived, "test.Derived");
+    const authored_entity = try authored.spawn();
+    try authored.set(authored_entity, Derived{ .value = 5 });
+    const bad_bytes = try encode(testing.allocator, &authored);
+    defer testing.allocator.free(bad_bytes);
+
+    var rejecting = World.init(testing.allocator);
+    defer rejecting.deinit();
+    _ = try rejecting.registerRuntimeComponent(Derived, "test.Derived");
+    try testing.expectError(error.RuntimeOnlySnapshotComponent, decode(testing.allocator, &rejecting, bad_bytes));
 }

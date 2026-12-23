@@ -73,6 +73,12 @@ pub const world = struct {
     pub const voxel = @import("world/voxel.zig");
     pub const jobs = @import("world/jobs.zig");
 };
+pub const ui = struct {
+    pub const layout = @import("ui/layout.zig");
+    pub const components = @import("ui/components.zig");
+    pub const world = @import("ui/world.zig");
+    pub const renderer = @import("ui/renderer.zig");
+};
 pub const render = struct {
     pub const math = @import("render/math.zig");
     pub const types = @import("render/types.zig");
@@ -129,6 +135,10 @@ test {
     _ = @import("world/sdf.zig");
     _ = @import("world/voxel.zig");
     _ = @import("world/jobs.zig");
+    _ = @import("ui/layout.zig");
+    _ = @import("ui/components.zig");
+    _ = @import("ui/world.zig");
+    _ = @import("ui/renderer.zig");
     _ = @import("render/math.zig");
     _ = @import("render/rhi.zig");
     _ = @import("render/components.zig");

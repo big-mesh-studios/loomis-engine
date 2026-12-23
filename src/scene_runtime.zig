@@ -22,6 +22,7 @@ const math = @import("render/math.zig");
 const scene = @import("scene.zig");
 const scene_document = @import("scene_document.zig");
 const model = @import("model.zig");
+const ui_components = @import("ui/components.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -131,6 +132,10 @@ const ComponentIds = struct {
     material: ComponentId,
     visibility: ComponentId,
     name: ComponentId,
+    ui_root: ComponentId,
+    ui_layout: ComponentId,
+    ui_style: ComponentId,
+    ui_bounds: ComponentId,
 };
 
 pub const SceneRuntime = struct {
@@ -166,6 +171,10 @@ pub const SceneRuntime = struct {
             .material = try world.registerComponent(scene.MaterialName, "loomis.scene.MaterialName"),
             .visibility = try world.registerComponent(Visibility, "loomis.scene.Visibility"),
             .name = try world.registerComponent(SceneName, "loomis.scene.SceneName"),
+            .ui_root = try world.registerComponent(ui_components.Root, "ui.Root"),
+            .ui_layout = try world.registerComponent(ui_components.Layout, "ui.Layout"),
+            .ui_style = try world.registerComponent(ui_components.Style, "ui.Style"),
+            .ui_bounds = try world.registerRuntimeComponent(ui_components.Bounds, "ui.Bounds"),
         };
         return .{
             .allocator = allocator,
@@ -546,6 +555,10 @@ pub const SceneRuntime = struct {
             writeStructBytes(scratch, render.Sdf3D{});
         } else if (component_id == self.ids.voxel) {
             writeStructBytes(scratch, render.Voxel3D{});
+        } else if (component_id == self.ids.ui_root) {
+            writeStructBytes(scratch, ui_components.Root{});
+        } else if (component_id == self.ids.ui_layout) {
+            writeStructBytes(scratch, ui_components.Layout{});
         }
     }
 };
@@ -958,4 +971,39 @@ test "scene bridge handles 2D transforms, component removal, script detach, and 
     var runtime_b = try SceneRuntime.init(testing.allocator, &world_b, &bridge_definitions, .{});
     defer runtime_b.deinit();
     try testing.expectError(error.MissingScriptBinder, runtime_b.sync(&document_b));
+}
+
+test "ui demo scene syncs through the scene runtime bridge" {
+    const path = "apps/editor/project/scenes/ui_demo.scene";
+    const max_file_bytes: usize = 32 * 1024 * 1024;
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(max_file_bytes));
+    defer testing.allocator.free(bytes);
+    var document = try scene_document.decode(testing.allocator, bytes, &.{});
+    defer document.deinit();
+
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    var scene_runtime = try SceneRuntime.init(testing.allocator, &world, &.{}, .{});
+    defer scene_runtime.deinit();
+
+    const stats = try scene_runtime.sync(&document);
+    try testing.expectEqual(@as(usize, 2), stats.spawned);
+    try testing.expectEqual(@as(usize, 2), world.entityCount());
+
+    // "HUD Panel" must be parented under "UI Root", and the runtime must resolve
+    // ui.Bounds (runtime-only) on the HUD Panel entity.
+    var root_id: ?Id = null;
+    var panel_id: ?Id = null;
+    for (document.nodes.items) |node| {
+        if (std.mem.eql(u8, node.name, "UI Root")) root_id = node.id;
+        if (std.mem.eql(u8, node.name, "HUD Panel")) panel_id = node.id;
+    }
+    try testing.expect(root_id != null);
+    try testing.expect(panel_id != null);
+    const root_entity = scene_runtime.entityFor(root_id.?) orelse return error.MissingRootEntity;
+    const panel_entity = scene_runtime.entityFor(panel_id.?) orelse return error.MissingPanelEntity;
+    const parent = world.parentOf(panel_entity) orelse return error.MissingPanelParent;
+    try testing.expect(parent.eql(root_entity));
+    const bounds_id = world.componentIdByName("ui.Bounds") orelse return error.MissingBoundsId;
+    try testing.expect(world.getWithId(panel_entity, bounds_id) != null);
 }

@@ -182,6 +182,34 @@ pub const components = [_]ComponentSpec{
             .{ .name = "edit_material", .label = "Edit material", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0 },
         },
     },
+    .{
+        .name = "ui.Root",
+        .label = "UI Root",
+        .category = "UI",
+        .fields = &.{
+            .{ .name = "enabled", .label = "Enabled", .kind = .boolean, .default_boolean = true },
+        },
+    },
+    .{
+        .name = "ui.Style",
+        .label = "UI Style",
+        .category = "UI",
+        .fields = &.{
+            .{ .name = "background", .label = "Background RGBA", .kind = .color, .default_vector = &.{ 0, 0, 0, 0 }, .min = 0, .max = 1, .step = 0.01 },
+        },
+    },
+    .{
+        .name = "ui.Layout",
+        .label = "UI Layout",
+        .category = "UI",
+        .fields = &.{},
+    },
+    .{
+        .name = "ui.Bounds",
+        .label = "UI Bounds",
+        .category = "UI",
+        .fields = &.{},
+    },
 };
 
 pub fn componentIndex(name: []const u8) ?usize {
@@ -192,7 +220,7 @@ pub fn componentIndex(name: []const u8) ?usize {
 }
 
 /// Components a node kind creates on its own at runtime. They are present even when the
-/// authored document has no explicit field overrides for them, and cannot be removed.
+/// authored document has no explicit field overrides for them; they can still be removed.
 pub fn providedByKind(kind: NodeKind, component_name: []const u8) bool {
     return switch (kind) {
         .mesh, .prop => std.mem.eql(u8, component_name, "render.MeshInstance3D"),
@@ -470,5 +498,35 @@ test "component schema formats, parses, validates, and round-trips defaults" {
         var round_trip = try parseValue(testing.allocator, field, formatted);
         defer round_trip.deinit(testing.allocator);
         try testing.expect(valueEql(built.fields[index].value, round_trip.value));
+    }
+}
+
+test "ui components are registered in the authoring catalogue" {
+    const ui_names = [_][]const u8{ "ui.Root", "ui.Style", "ui.Layout", "ui.Bounds" };
+    for (ui_names) |name| {
+        if (componentIndex(name) == null) {
+            std.debug.print("missing catalogue entry for {s}\n", .{name});
+            return error.UnknownComponent;
+        }
+    }
+    // ui.Root and ui.Style carry editable fields; ui.Layout and ui.Bounds are runtime-shaped.
+    const root_index = componentIndex("ui.Root").?;
+    try testing.expectEqual(@as(usize, 1), components[root_index].fields.len);
+    const style_index = componentIndex("ui.Style").?;
+    try testing.expectEqual(@as(usize, 1), components[style_index].fields.len);
+    const layout_index = componentIndex("ui.Layout").?;
+    try testing.expectEqual(@as(usize, 0), components[layout_index].fields.len);
+    const bounds_index = componentIndex("ui.Bounds").?;
+    try testing.expectEqual(@as(usize, 0), components[bounds_index].fields.len);
+
+    // Default component creation works for every UI entry.
+    for (&components) |*spec| {
+        if (!std.mem.startsWith(u8, spec.name, "ui.")) continue;
+        const built = try makeDefaultComponent(testing.allocator, spec);
+        defer {
+            var copy = built;
+            freeGeneratedComponent(testing.allocator, &copy);
+        }
+        try testing.expect(std.mem.eql(u8, spec.name, built.name));
     }
 }

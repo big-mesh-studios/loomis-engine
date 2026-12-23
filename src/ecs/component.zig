@@ -51,6 +51,9 @@ pub const ComponentMeta = struct {
     size: usize,
     alignment: usize,
     fields: []const FieldMeta,
+    /// Derived/runtime-only components are rebuilt deterministically from authoritative state
+    /// and are excluded from world snapshots.
+    runtime_only: bool = false,
 };
 
 /// Generate field metadata from a plain-data component type using Zig's compile-time type

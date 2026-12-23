@@ -3329,7 +3329,7 @@ pub const Runtime = struct {
             return;
         }
         const spec = &component_schema.components[requested];
-        if (component_schema.providedByKind(node.kind, spec.name) or self.state.document.findNodeComponentConst(node.id, spec.name) != null) {
+        if (self.state.document.findNodeComponentConst(node.id, spec.name) != null) {
             self.setStatusFmt("{s} is already on {s}", .{ spec.label, node.name });
             return;
         }
@@ -3368,10 +3368,6 @@ pub const Runtime = struct {
             return;
         }
         const spec = &component_schema.components[requested];
-        if (component_schema.providedByKind(node.kind, spec.name)) {
-            self.setStatusFmt("{s} is provided by this node kind", .{spec.label});
-            return;
-        }
         const changed = self.state.removeNodeComponent(node.id, spec.name) catch |err| {
             self.setStatusFmt("Remove component failed: {s}", .{@errorName(err)});
             return;
@@ -5713,14 +5709,14 @@ pub const Runtime = struct {
                 );
                 continue;
             }
-            const reason: []const u8 = if (provided) "Provided by this node kind and cannot be removed." else "";
+            const reason: []const u8 = "";
             loomis_ui_add_authoring_component(
                 @intCast(schema_index),
                 spec.name.ptr,
                 @intCast(spec.name.len),
                 spec.label.ptr,
                 @intCast(spec.label.len),
-                @intFromBool(!provided),
+                @intFromBool(true),
                 reason.ptr,
                 @intCast(reason.len),
             );
@@ -6603,66 +6599,92 @@ pub const Runtime = struct {
         return true;
     }
 
+    fn updateUiLayout(self: *Runtime, world: *ecs.World) void {
+        const scale = @max(self.dp_ratio, 0.001);
+        const logical = loomis.ui.layout.Size{
+            .width = @max(@as(f32, @floatFromInt(self.viewport_rect[2])) / scale, 1.0),
+            .height = @max(@as(f32, @floatFromInt(self.viewport_rect[3])) / scale, 1.0),
+        };
+        _ = loomis.ui.world.update(self.allocator, world, logical) catch return;
+    }
+
+    fn drawUiHud(self: *Runtime, world: *const ecs.World) void {
+        const viewport = loomis.ui.renderer.Viewport{
+            .x = self.viewport_rect[0],
+            .y = self.viewport_rect[1],
+            .width = self.viewport_rect[2],
+            .height = self.viewport_rect[3],
+            .frame_width = self.width,
+            .frame_height = self.height,
+            .dp_ratio = self.dp_ratio,
+        };
+        loomis.ui.renderer.draw(self.allocator, &self.renderer, world, viewport) catch return;
+    }
+
     fn syncHeadlessViewport(self: *Runtime) void {
         var world: *ecs.World = undefined;
-        if (self.state.playing and self.play.world() != null) {
-            world = self.play.world().?;
+        var is_play_world = false;
+        if (self.play.world()) |play_world| {
+            world = play_world;
+            is_play_world = true;
         } else if (self.preview.world()) |preview_world| {
             world = preview_world;
         } else return;
 
-        const camera_entity = if (self.state.playing)
-            self.playCameraEntity() orelse return
-        else
-            self.previewCameraEntity() orelse return;
-
         self.updateViewportRect();
-        if (!self.state.playing) self.syncPreviewCamera(world, camera_entity);
-        if (!self.state.playing and self.camera_matches_2d) {
-            var override_camera = comp.Camera2D{};
-            if (world.get(camera_entity, comp.Camera2D)) |camera| {
-                override_camera = camera.*;
-            }
-            override_camera.center = self.editor_camera_2d.center;
-            override_camera.half_height = self.editor_camera_2d.half_height;
-            // No GL render in headless mode.
+        // Lay out UI trees in the selected world (play world or preview world), so the
+        // HUD is updated in non-playing mode as well.
+        self.updateUiLayout(world);
+        if (!is_play_world) {
+            const camera_entity = self.previewCameraEntity() orelse return;
+            self.syncPreviewCamera(world, camera_entity);
         }
     }
 
     fn renderViewport(self: *Runtime) void {
         var world: *ecs.World = undefined;
-        if (self.state.playing and self.play.world() != null) {
-            world = self.play.world().?;
+        var is_play_world = false;
+        if (self.play.world()) |play_world| {
+            world = play_world;
+            is_play_world = true;
         } else if (self.preview.world()) |preview_world| {
             world = preview_world;
         } else return;
 
-        const camera_entity = if (self.state.playing)
-            self.playCameraEntity() orelse return
-        else
-            self.previewCameraEntity() orelse return;
-
         self.updateViewportRect();
+        // Lay out UI trees in the selected world (play world or preview world), so the
+        // HUD is updated in non-playing mode as well.
+        self.updateUiLayout(world);
         const rx = self.viewport_rect[0];
         const ry = self.viewport_rect[1];
         const rw = self.viewport_rect[2];
         const rh = self.viewport_rect[3];
-        if (!self.state.playing) self.syncPreviewCamera(world, camera_entity);
-        if (!self.state.playing and self.camera_matches_2d) {
-            var override_camera = comp.Camera2D{};
-            if (world.get(camera_entity, comp.Camera2D)) |camera| {
-                override_camera = camera.*;
+        if (!is_play_world) {
+            // Preview path: sync camera state, render the scene region, chrome overlays,
+            // then the UI HUD.
+            const camera_entity = self.previewCameraEntity() orelse return;
+            self.syncPreviewCamera(world, camera_entity);
+            if (self.camera_matches_2d) {
+                var override_camera = comp.Camera2D{};
+                if (world.get(camera_entity, comp.Camera2D)) |camera| {
+                    override_camera = camera.*;
+                }
+                override_camera.center = self.editor_camera_2d.center;
+                override_camera.half_height = self.editor_camera_2d.half_height;
+                self.scene_renderer.renderCameraRegionWith2DOverride(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null, override_camera) catch return;
+            } else {
+                self.scene_renderer.renderCameraRegion(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null) catch return;
             }
-            override_camera.center = self.editor_camera_2d.center;
-            override_camera.half_height = self.editor_camera_2d.half_height;
-            self.scene_renderer.renderCameraRegionWith2DOverride(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null, override_camera) catch return;
-        } else {
-            self.scene_renderer.renderCameraRegion(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null) catch return;
-        }
-        if (!self.state.playing) {
             self.drawReferenceOverlay(rx, ry, rw, rh);
             self.drawGizmoOverlay(rx, ry, rw, rh);
             self.drawTilemapOverlay(rx, ry, rw, rh);
+            self.drawUiHud(world);
+        } else {
+            // Play world: render the scene with the play camera when available, then draw the HUD.
+            if (self.playCameraEntity()) |camera_entity| {
+                self.scene_renderer.renderCameraRegion(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null) catch return;
+            }
+            self.drawUiHud(world);
         }
     }
 
@@ -7019,6 +7041,10 @@ pub const Runtime = struct {
 
     pub fn debugViewportWidth(self: *const Runtime) i32 {
         return self.viewport_rect[2];
+    }
+
+    pub fn debugViewportHeight(self: *const Runtime) i32 {
+        return self.viewport_rect[3];
     }
 
     pub fn debugViewportX(self: *const Runtime) i32 {

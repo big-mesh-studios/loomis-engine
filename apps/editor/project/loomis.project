@@ -2,6 +2,7 @@ loomis_project = 1
 name = Loomis Editor Demo
 scene = scenes/main.scene
 scene = scenes/level2.scene
+scene = scenes/ui_demo.scene
 script = jelly = scripts/jelly.luau
 script = pickup = scripts/pickup.luau
 model = crate = models/crate.lmdef
