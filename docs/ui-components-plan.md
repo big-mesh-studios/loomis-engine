@@ -101,22 +101,30 @@ first, then viewport/game input, so the two worlds never share focus.
 ### 2. Proposed UI components
 
 Names are proposed and should be finalized with tests before implementation. Start small and
-grow only against the feature checklist:
+grow only against the feature checklist. UI nodes compose through the existing ECS hierarchy:
+a control is an entity carrying layout/style/state components, and its content is child
+entities. For example, a button-like control is a container entity with `ui.Layout`,
+`ui.Style`, and `ui.Button`, with a child entity carrying `ui.Text` for its label. Widget
+components hold state and semantics, not embedded content.
 
 - `ui.Root` — root marker, viewport anchoring/scale, optional theme reference.
-- `ui.Layout` — display/flex direction/wrap, justification/alignment, width/height and
-  min/max sizing modes, flex grow/shrink/basis, margin/padding/gap, absolute/fixed/relative
-  position with insets, z-index, box sizing, overflow, visibility and opacity.
+- `ui.Layout` — required on every laid-out node. Proposed fields cover display/flex
+  direction/wrap, justification/alignment, width/height and min/max sizing modes, flex
+  grow/shrink/basis, margin/padding/gap, absolute/fixed/relative position with insets and
+  normalized anchors, order/z-index, box sizing, overflow, visibility and opacity. The first
+  implementation supports only the small subset listed under Milestone 1.
 - `ui.Style` — background color, border color/width, corner radius, and the small set of
   draw properties needed by current panels. Theme presets provide role/state styling; there
   is no textual stylesheet or selector cascade.
 - `ui.Text` — fixed-capacity inline UTF-8 text (or a stable text-asset ID for longer/localized
   strings), font asset ID, pixel size, line height, color, alignment, wrapping, and overflow
-  behavior. Dynamic HUD strings are written through ECS/script APIs and are snapshotted with
+  behavior. It is normally a leaf entity carrying `ui.Layout` + `ui.Text` as a child of a
+  container. Dynamic HUD strings are written through ECS/script APIs and are snapshotted with
   the component. Truncation is explicit and diagnosed.
 - `ui.Image` — texture ID, tint, source UV rectangle, and fit/stretch mode. Tile/mask preview
   textures are resolved through an engine texture provider keyed by tile asset and generation.
-- `ui.Button` — disabled/selected/toggle state for button and tab-like controls.
+- `ui.Button` — button/tab marker plus disabled/selected/toggle state; label/icon children
+  are separate entities.
 - `ui.Toggle` — checkbox state (`checked`, `disabled`).
 - `ui.Range` — slider value, min, max, step, disabled.
 - `ui.TextInput` — bounded UTF-8 value, placeholder, disabled/read-only state, and input
@@ -135,20 +143,51 @@ selection/caret, IME composition, and atlas/draw handles. Rebuilding these from 
 state must produce identical layout and draw output; only the authoritative component fields
 go into snapshots.
 
-### 3. Layout and editing flow
+### 3. Layout engine and editing flow
 
-Before finalizing `ui.Layout` and its sizing/positioning fields, investigate Bevy UI for
-inspiration and borrow vocabulary rather than code where it fits the small scope here:
-responsive length/percentage units (logical pixels, percent of parent, viewport-relative
-width/height/min/max), flex direction/grow/shrink/basis/alignment, absolute placement with
-edge insets, and normalized anchor positioning so controls like a bottom-right HUD button
-reflow automatically as the viewport or DPR changes. Decide which subset earns its keep
-against the feature checklist; do not pull in a general layout engine or CSS model.
+The layout engine comes first because every UI consumer depends on its output. Keep its core
+a pure, deterministic, headless module in `src/ui/layout.zig` with no ECS, RHI, or platform
+dependencies:
+
+- Input: viewport logical size, a forest of layout nodes with parent/child links, sibling
+  order, `ui.Layout` values, and a leaf content-measure callback (later supplied by the
+  text/font system).
+- Output: resolved logical-pixel rectangles, clip rectangles, subtree bounds/scroll extents,
+  and deterministic traversal/draw order. Layout output is derived runtime state, never ECS
+  component fields or snapshot data.
+
+The ECS adapter builds that tree from the existing world hierarchy (`World.setParent` /
+`childrenOf`) and `ui.Root`/`ui.Layout` entities. `ui.Root` anchors a screen-space tree to
+the viewport; child entities compose controls and content, such as a button container with a
+`ui.Text` child. UI layout owns placement and ignores scene `Transform3D`/model transforms;
+an invalid UI parent relationship is rejected or diagnosed, never silently inherited. Settle
+sibling ordering before implementing row/column flex: the current hierarchy detach
+swap-removes children, so either make hierarchy child order stable or add an explicit layout
+order field with a deterministic tie-break.
+
+Before finalizing `ui.Layout` and its sizing/positioning fields, take inspiration from Bevy
+UI and borrow vocabulary rather than code where it fits the small scope here: responsive
+length/percentage units (logical pixels, percent of parent, viewport-relative width/height),
+flex direction/grow/shrink/basis/alignment, absolute placement with edge insets, and
+normalized anchor positioning so controls like a bottom-right HUD button reflow automatically
+as the viewport or DPR changes. Decide which subset earns its keep against the feature
+checklist; do not pull in a general layout engine or CSS model. Start with logical `px`,
+`%`, `vw`, and `vh` sizing plus min/max constraints; margin/padding/gap; row/column flex with
+grow/shrink/basis and justify/align; absolute/fixed placement with insets and anchors;
+visibility; and overflow clipping. Measure intrinsic leaf content through the callback from
+day one so text and images can become `auto`-sized children without changing the layout API.
+Grid, wrapping, and full CSS/Taffy behavior stay out until a concrete screen needs them.
+
+Coordinates are logical pixels with a top-left origin; DPR conversion happens when producing
+physical draw/clip rectangles and mapping input. A viewport resize reflows from the same
+component inputs, which is how a bottom-right HUD item stays in the bottom-right at any
+resolution.
 
 The UI host has deterministic headless layout: measure children bottom-up, arrange
 top-down, resolve absolute/fixed offsets and scroll containers, then produce hit rectangles
-and a draw list. Start with layout of dirty trees rather than adding an incremental cache
-before profiling shows a need. Change ticks/invalidation can avoid relayout while idle.
+and a draw list. Start with full recomputation of dirty trees rather than adding an
+incremental cache before profiling shows a need. Change ticks/invalidation can avoid relayout
+while idle.
 
 Editor chrome flow:
 
@@ -233,12 +272,14 @@ editor mutation code from inside layout or rendering.
 New code should live behind clear boundaries so later removal is mechanical:
 
 - `src/ui/components.zig` — plain-data UI components and reflection metadata.
-- `src/ui/layout.zig` — tree traversal, measure/arrange, scroll extents, hit shapes.
+- `src/ui/layout.zig` — pure layout engine: tree representation, measure/arrange,
+  resolved rects/clips, scroll extents, and hit geometry. No ECS/RHI dependencies.
 - `src/ui/input.zig` — focus, pointer/keyboard routing, text editing/IME/clipboard state.
 - `src/ui/text.zig` — font atlas, measurement, wrapping, glyph runs (with RHI texture upload).
 - `src/ui/renderer.zig` (extending/replacing `src/render/ui.zig`) — UI draw-list extraction
   and batching through RHI.
-- `src/ui/world.zig` — helper for registering/driving a UI tree on a `World`, shared by the
+- `src/ui/world.zig` — ECS adapter: builds the layout tree from `World` hierarchy and
+  `ui.Root`/`ui.Layout`, stores derived results outside components, and is shared by the
   simulation and transient editor worlds.
 - `apps/editor/src/editor_ui.zig` — new Zig editor chrome builder, view-model sync, and
   action mapping. It replaces the C++ facade, not `EditorState`/history/commands.
@@ -265,33 +306,58 @@ is complete.
 Exit: every current RmlUi feature and editor interaction has a target component/system or an
 explicit justified drop.
 
-### 1. Plain-data UI components, world helper, and headless layout
+### 1. Layout engine and UI component foundations (headless)
 
-- Add the initial `ui.*` components with reflection and plain-data tests, plus registration
-  and snapshot round-trip tests.
-- Implement deterministic layout, scrolling geometry, hit testing, z-order, and a test font
-  metrics provider; add the transient editor UI world helper.
-- Verify derived layout can be discarded and rebuilt identically after snapshot restore.
+- Build the pure `src/ui/layout.zig` engine first: input tree/viewport/measure hook and
+  resolved rects/clips/order; add deterministic golden tests for the initial Bevy-inspired
+  subset (row/column flex, justify/align, grow/shrink/basis, gap, margin/padding, px/%/vw/vh,
+  min/max, absolute/insets/anchors, overflow clipping, visibility, viewport resize, and
+  DPR-independent logical coordinates).
+- Add initial plain-data `ui.Root` and `ui.Layout` components with reflection, defaults, and
+  plain-data tests; register them through the simulation component path
+  (`src/scene_runtime.zig`) and snapshot round-trip tests.
+- Implement the ECS tree adapter over `World.setParent`/`childrenOf` and
+  `ui.Root`/`ui.Layout`, including child composition and a settled sibling-ordering rule.
+  Keep resolved layout in runtime-only storage: discarding it and rebuilding after snapshot
+  restore/fork must produce identical output, and no derived rects/clips may enter snapshots.
+- Define the composition contract used later by text and widgets (container entities with
+  child content), and keep intrinsic text measurement behind a replaceable test provider.
 
-Exit: headless tests cover flex/column/row, gaps, fixed/percentage sizing, absolute/fixed
-positioning, borders/padding, overflow/scroll, clipping, and hit testing. No rendering or
-platform dependency is required.
+Exit: headless tests cover the layout subset, ECS parent/child composition, bottom-right
+anchored/flexed nodes repositioning on viewport resize, derived-state rebuild after snapshot
+restore, and prove no layout output enters snapshots. No rendering or platform dependency is
+required.
 
-### 2. RHI UI rendering and text/font pipeline
+### 2. Solid HUD rectangle rendering (first visible slice)
 
-- Add RHI sampler/scissor/clip support and the UI batch/shader path; implement overlay draw
-  without clearing, viewport-region drawing, DPR scaling, and draw-list extraction.
-- Implement font asset loading, the `FontProvider`/`FontAtlas` cache with a self-contained
-  TrueType rasterizer, UTF-8 text measurement/wrapping/glyph rendering, and the tile/mask
-  texture cache.
-- Prove the pipeline on native and web in a small non-editor test HUD, including crisp text
-  at multiple DPRs, rounded/bordered panels, images, and clipping.
+- Add `ui.Style` background color and RHI UI-batch support: scissor/clip, overlay draw
+  without clearing the scene, viewport-region rendering, logical-to-physical DPR mapping, and
+  a runtime-only draw list from resolved layout.
+- Render a colored `ui.Root` + `ui.Layout` + `ui.Style` HUD rectangle in play mode clipped to
+  the game viewport (no text, widgets, or input yet). Prove a bottom-right anchored rectangle
+  reflows on viewport resize and high-DPI scale on native and web.
+- Keep the editor on RmlUi; this is an engine/HUD slice only. Draw lists are asserted
+  headlessly and native/web smoke checks pixels and state.
 
-Exit: the test HUD renders on native and browser through the shared RHI with no RmlUi types
-or GL backends. Layout and draw-list tests are headless; native/web smoke verifies pixels/state
-and asset loading.
+Exit: a colored HUD rectangle renders over the scene through the shared RHI with no RmlUi
+types or GL backends, and headless layout/draw-list tests plus native/web smoke pass.
 
-### 3. Widgets, input, and text editing
+### 3. Text/font pipeline and content components
+
+- Implement font asset loading and the `FontProvider`/`FontAtlas` cache with a self-contained
+  TrueType rasterizer, UTF-8 measurement/wrapping/glyph rendering, and text metrics wired
+  into the layout measure hook.
+- Add `ui.Text` as a laid-out leaf (for example a label child inside a rectangle proves
+  button-like composition), `ui.Image` plus the tile/mask texture cache, and rounded/bordered
+  shape support.
+- Prove the pipeline on native and web in the non-editor test HUD, including crisp text at
+  multiple DPRs, clipped viewports, and nested text children.
+
+Exit: the test HUD renders text, shapes, and images through the shared RHI with no RmlUi
+types or GL backends. Layout/measurement and draw-list tests are headless; native/web smoke
+verifies pixels/state and asset loading.
+
+### 4. Widgets, input, and text editing
 
 - Implement button/tab, toggle, range, text input, scroll view, splitter drag, focus
   navigation, hover/active/disabled/selected states, and generic action/event emission.
@@ -302,35 +368,34 @@ and asset loading.
 Exit: headless interaction tests cover all widget behaviors and event order. Native and web
 smoke cover keyboard/clipboard/IME, DPR, touch scroll, and confirm no idle redraws.
 
-### 4. Game HUD components and scripting
+### 5. Game HUD authoring, scripting, and play lifecycle
 
-- Register UI components for simulation worlds, expose them through authoring schema,
-  scripts/typings, and scene serialization; add a `ui.Root` screen-space pass after the game
-  scene, clipped to the game viewport.
-- Route play-mode HUD input through simulation-safe events so scripts update HUD components;
-  verify snapshots/restores, play forks, and deterministic ordering include only authoritative
-  UI component data, not derived layout/input state.
-- Add a small sample HUD (text plus buttons/range/value display) and tests for rebuild after
-  restore/fork.
+- Expose the UI components for simulation worlds through authoring schema, scripts/typings,
+  and scene serialization; keep the `ui.Root` screen-space pass after the game scene clipped
+  to the game viewport. Verify snapshots/restores, play forks, and deterministic ordering
+  include only authoritative UI component data, not derived layout/input state.
+- Route play-mode HUD input through simulation-safe events so scripts update HUD components.
+- Add a small sample HUD (container with text child, buttons/range/value display) and tests
+  for rebuild after restore/fork.
 
 Exit: a user game can create and drive HUD entities with ECS components/scripts, and the HUD
 survives fork/snapshot/restore without relying on editor state or cached layout.
 
-### 5. New Zig editor shell behind a backend switch
+### 6. New Zig editor shell behind a backend switch
 
 Build `apps/editor/src/editor_ui.zig` from `EditorState`/session/script/tile view data into
 the transient UI world. The old RmlUi shell remains selectable until the end of this
 milestone. Add controls in vertical slices, with the new shell running behind a build/runtime
 switch for headless comparison:
 
-- **5a — Shell:** top bar, status strip, panel tabs, resizable split panels, mobile drawer and
+- **6a — Shell:** top bar, status strip, panel tabs, resizable split panels, mobile drawer and
   tabs, play/play-here controls, status/profiler text, toolbar states.
-- **5b — Lists and authoring:** scene list and scene tree, definitions/scripts panels,
+- **6b — Lists and authoring:** scene list and scene tree, definitions/scripts panels,
   generated component/field inspector, model/terrain/SDF/voxel/tilemap fields, selection and
   disabled/error states; visible-row virtualization.
-- **5c — 2D authoring and images:** tileset/tilemap palette, auto-tile strip/grid, tile/mask
+- **6c — 2D authoring and images:** tileset/tilemap palette, auto-tile strip/grid, tile/mask
   preview textures, tile layer controls, reference image overlay.
-- **5d — Input and polish:** all text commit/blur semantics, keyboard/focus traversal,
+- **6d — Input and polish:** all text commit/blur semantics, keyboard/focus traversal,
   clipboard/IME, touch/mobile behavior, tooltips/empty states, and debug rect/scroll queries.
 
 Preserve behavior and fixes accumulated in the C++ shell; do not reintroduce direct widget
@@ -341,7 +406,7 @@ Exit: the new shell matches the feature checklist and passes the headless smoke 
 native/web/Android interaction checks. Element IDs used by tests are provided by the editor
 UI test registry or replaced by equivalent assertions.
 
-### 6. Cut over and remove RmlUi
+### 7. Cut over and remove RmlUi
 
 - Make the Zig shell the only default editor UI. Delete `editor_ui.cpp`, its C ABI and all
   `loomis_ui_*` externs/calls in `apps/editor/src/runtime.zig`, RmlUi native/web/Android host
@@ -364,11 +429,12 @@ dependency.
 ## Verification
 
 - **Component/snapshot tests:** plain-data checks, reflection/catalogue agreement,
-  snapshot encode/decode, restore/fork rebuild of layout, and proof editor UI is not in game
-  snapshots.
-- **Layout/text tests:** deterministic golden cases for sizing, flex, absolute positioning,
-  clipping/scrolling, wrapping, UTF-8, truncation, DPR-selected raster sizes, and virtualized
-  index-to-row windows.
+  snapshot encode/decode, authoritative-only UI state in snapshots, restore/fork rebuild of
+  derived layout, and proof editor UI is not in game snapshots.
+- **Layout tests:** pure deterministic golden cases for sizing, flex, absolute positioning,
+  anchors, clipping/scrolling, sibling ordering, ECS parent/child composition, resize/DPR
+  independence, and derived-state rebuild. Text/layout cases add wrapping, UTF-8, truncation,
+  DPR-selected raster sizes, and virtualized index-to-row windows.
 - **Input tests:** z/clip hit testing, pointer capture, wheel/touch scroll, focus traversal,
   commit on Enter/blur, disabled/selected states, clipboard, selection/caret movement, and
   IME preedit/commit/cancel.
@@ -388,6 +454,9 @@ dependency.
 - **Scope creep toward a general UI toolkit.** Keep the feature checklist and non-goals in
   this document; reject selectors, DOM APIs, and unused effects unless a concrete editor/HUD
   requirement adds them.
+- **Layout engine scope or hierarchy coupling.** Keep the layout core pure and
+  ECS-independent, start with the small Bevy-inspired subset, and decide sibling ordering
+  before row/column flex. Reject CSS/Taffy features until a concrete screen needs them.
 - **Text quality and international input.** Font atlas/layout differences are the least
   mechanical part. Put all font behavior behind `FontProvider`, test real IME and clipboard
   paths on native/web/Android, and keep complex shaping/fallback fonts explicitly scoped out
@@ -409,3 +478,6 @@ dependency.
 - 2026-12-23: Plan written. Investigation complete; implementation not started.
 - 2026-12-23: Paused before implementation to investigate Bevy UI layout/sizing for
   inspiration (responsive units, flex/absolute placement, normalized anchors).
+- 2026-12-23: Reworked first milestone to build the pure layout engine and ECS hierarchy
+  adapter before rendering; added entity/child composition (e.g. button container with text
+  child) and split solid HUD rectangle rendering from text/font work.
