@@ -171,6 +171,10 @@ optional browser interaction smoke test.
 ## Core rules already in code
 
 - Authored data uses persistent `Id` values. Runtime `Entity` handles are never saved.
+- Authoritative game/simulation state (including script-owned persistent state and HUD/2D
+  objects) lives in plain-data ECS components or world resources so time travel, rollback, and
+  deterministic replay remain possible; renderer/audio handles and editor UI state stay
+  derived. See `docs/adr/0006-authoritative-game-state-in-ecs.md`.
 - Components are registered plain data. Use resources, assets, or handles for owned
   allocations so copying and snapshotting remain deterministic.
 - `set` and `getMut` mark a component changed at the current world tick. `get` does not.
