@@ -137,6 +137,14 @@ go into snapshots.
 
 ### 3. Layout and editing flow
 
+Before finalizing `ui.Layout` and its sizing/positioning fields, investigate Bevy UI for
+inspiration and borrow vocabulary rather than code where it fits the small scope here:
+responsive length/percentage units (logical pixels, percent of parent, viewport-relative
+width/height/min/max), flex direction/grow/shrink/basis/alignment, absolute placement with
+edge insets, and normalized anchor positioning so controls like a bottom-right HUD button
+reflow automatically as the viewport or DPR changes. Decide which subset earns its keep
+against the feature checklist; do not pull in a general layout engine or CSS model.
+
 The UI host has deterministic headless layout: measure children bottom-up, arrange
 top-down, resolve absolute/fixed offsets and scroll containers, then produce hit rectangles
 and a draw list. Start with layout of dirty trees rather than adding an incremental cache
@@ -399,3 +407,5 @@ dependency.
 ## Progress log
 
 - 2026-12-23: Plan written. Investigation complete; implementation not started.
+- 2026-12-23: Paused before implementation to investigate Bevy UI layout/sizing for
+  inspiration (responsive units, flex/absolute placement, normalized anchors).
