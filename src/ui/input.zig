@@ -89,7 +89,9 @@ pub const EditState = struct {
 
     pub fn selection(self: *const EditState) struct { start: usize, end: usize } {
         if (self.anchor) |anchor| {
-            return .{ .start = @min(anchor, self.caret), .end = @max(anchor, self.caret) };
+            const a = @min(anchor, self.len);
+            const c = @min(self.caret, self.len);
+            return .{ .start = @min(a, c), .end = @max(a, c) };
         }
         return .{ .start = self.caret, .end = self.caret };
     }
@@ -688,6 +690,7 @@ pub const InputState = struct {
         const sel = edit.selection();
         if (sel.start == sel.end) return false;
         const tail = edit.len - sel.end;
+        if (tail > edit.len or sel.start > edit.len or sel.end > edit.len) return false;
         std.mem.copyForwards(u8, edit.buffer[sel.start .. sel.start + tail], edit.buffer[sel.end..edit.len]);
         edit.len -= sel.end - sel.start;
         @memset(edit.buffer[edit.len..], 0);
@@ -820,6 +823,7 @@ pub const InputState = struct {
                     @memset(edit.buffer[edit.len..], 0);
                     edit.dirty = true;
                 }
+                edit.anchor = null;
                 return true;
             },
             key_delete => {
@@ -833,6 +837,7 @@ pub const InputState = struct {
                     @memset(edit.buffer[edit.len..], 0);
                     edit.dirty = true;
                 }
+                edit.anchor = null;
                 return true;
             },
             key_left => {
@@ -860,6 +865,7 @@ pub const InputState = struct {
                 edit.dirty = false;
                 edit.composing = false;
                 edit.preedit_len = 0;
+                edit.anchor = null;
                 return true;
             },
             key_escape => {
@@ -1162,6 +1168,36 @@ test "ui input: focus traversal and text editing commit, clipboard, selection, a
     _ = input.textInputUtf8(&world, "12ab.5");
     try testing.expectEqualStrings("12.5", input.editState(field2).?.bufferSlice());
     input.setFocus(&world, null);
+}
+
+test "ui input: click, backspace, and insert keeps selection bounds valid" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const field = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(field, components.Layout{ .position = .absolute, .left = .{ .px = 10 }, .top = .{ .px = 10 }, .width = .{ .px = 120 }, .height = .{ .px = 24 } });
+    var text_input = components.TextInput{};
+    text_input.setValue("abc");
+    try world.set(field, text_input);
+    try world.setParent(field, root);
+
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    try layoutWorld(&world, &input, 200, 100);
+    _ = input.pointerMove(&world, 100, 20);
+    try testing.expect(input.pointerDown(&world, 100, 20, 0));
+    try testing.expect(input.pointerUp(&world, 100, 20, 0));
+    try testing.expect(input.editState(field) != null);
+    _ = input.keyDown(&world, key_backspace, 0);
+    try testing.expectEqualStrings("ab", input.editState(field).?.bufferSlice());
+    _ = input.textInputUtf8(&world, "d!");
+    try testing.expectEqualStrings("abd!", input.editState(field).?.bufferSlice());
+    _ = input.keyDown(&world, key_home, 0);
+    _ = input.keyDown(&world, key_delete, 0);
+    try testing.expectEqualStrings("bd!", input.editState(field).?.bufferSlice());
 }
 
 const FakeClipboard = struct {
