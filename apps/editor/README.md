@@ -90,7 +90,19 @@ UI shell on both native and browser targets.
   fields), and a File-panel recovery section. Autosave writes per-scene copies under
   `.loomis/recovery/` without changing saved scenes or undo history; reload detects recovery
   copies, Restore is a normal document load that reports whether it differs from the saved file,
-  and explicit Save or Discard clears the copy.
+  and explicit Save or Discard clears the copy. Phase 4 adds an **Assets** panel with a
+  searchable/filterable catalog of built-ins and manifest meshes, models, textures, sounds,
+  tilesets, tilemaps, and scripts; texture/tileset/tilemap previews and missing/error states;
+  path/import metadata (`scale`/`fit`); mesh/model/tilemap placement via the Place button, drag
+  into the 2D/3D viewport at the cursor, or drag onto a tree node as a child; and behavior-flow
+  attachment for script assets. Asset-reference inspector fields (mesh handles, UI textures, and
+  behavior asset params) have a shared picker with search, Clear Field, and New Script for script
+  fields. The same panel runs **Validate Project** over the shared
+  `src/editor/project_validation.zig` checks (missing/malformed assets, scripts/behaviors,
+  removed/incompatible behavior params, invalid models/tilemaps, duplicate/missing IDs, broken
+  hierarchy, missing model/camera/reference targets); results show severity, scene, node, and
+  direct locate/open actions. Validation also runs on project load and as a non-blocking play
+  preflight warning.
 - **Scripts, diagnostics, typings, hot reload**:
   - project scripts are loaded from `loomis.project` listings (ordinary files on disk on
     native, fetched from the served project folder on web);
@@ -196,8 +208,9 @@ multi-scene switching, scripts panel, typings, invalid/valid script hot reload, 
 mesh hot reload, Luau play-mode updates and fork discard, the mobile drawer/inspector flow,
 project folder switching, divider resizing/side docking, virtualized scene-list scrolling,
 configurable external-editor launch, soft-keyboard editing, tilemap authoring, snapping/grid,
-command-palette and shortcut flows, and recovery copy write/reload/restore/discard with idle
-redraw checks.
+command-palette and shortcut flows, recovery copy write/reload/restore/discard with idle
+redraw checks, asset palette search/filter/placement/drag-drop and picker assignment, and
+project validation issue location with non-blocking play preflight.
 
 ## UI components
 

@@ -1,10 +1,10 @@
 # Loomis editor: authoring-flow plan
 
-Status: active implementation plan. Phases 1–3 are implemented (multi-selection, tree/clipboard
-operations, snapping/grid, command palette/shortcuts, and autosave recovery); Phases 4–6 are
-planned. This plan turns the current editor shell into a tight loop from an idea to a playable,
-correct scene. It builds on the existing command-driven document, reflected ECS components,
-forked play world, and script hot reload.
+Status: active implementation plan. Phases 1–4 are implemented (multi-selection, tree/clipboard
+operations, snapping/grid, command palette/shortcuts, autosave recovery, asset palette/placement,
+and shared project validation); Phases 5–6 are planned. This plan turns the current editor shell
+into a tight loop from an idea to a playable, correct scene. It builds on the existing
+command-driven document, reflected ECS components, forked play world, and script hot reload.
 The 2D tile workflow remains owned by [`editor-2d-plan.md`](editor-2d-plan.md); this plan covers
 the shared authoring features it and 3D scenes both need.
 
@@ -409,7 +409,9 @@ Every phase is expected to keep these green unless it deliberately changes the c
   - [x] 3.2: multi-selection editing: Shift/Ctrl/Cmd tree and viewport selection, touch-friendly Multi toggle, 2D/3D box selection, shared inspector with honest mixed values, one-undo multi-node component/behavior edits, relative transform field edits, primary/center pivot, multi-node gizmo move/rotate/scale, align and distribute commands, and headless smoke coverage
   - [x] 3.3: tree and clipboard operations: subtree copy/cut/paste/duplicate with persistent ID remapping across scenes, drag reparent/reorder with before/inside/after indicators, independent visibility/edit-lock with transform/drag enforcement, tree search/filter, touch reorder/outdent buttons, and smoke coverage
   - [x] 3.4: snapping (move/rotate/scale with editable increments and visible 2D/3D grids, Alt-drag bypass, field/gizmo/align integration), command palette and shortcut reference with primary-modifier shortcuts and text-entry guards, and autosave recovery copies under `.loomis/recovery/` with reload/restore/discard, explicit-save clearing, and idle-redraw smoke coverage
-- [ ] Phase 4: asset palette and project validation
+- [x] Phase 4: asset palette and project validation
+  - [x] 4.1: asset palette/placement: searchable/filterable catalog over built-ins and manifest meshes, models, textures, sounds, tilesets, tilemaps, and scripts; texture/tileset/tilemap previews and missing/error states; mesh/model/tilemap placement via button, drag into the viewport with cursor-world placement, or drag onto a tree node; script drops attach behaviors (or script bindings) without creating bare nodes; shared asset picker for mesh/texture/behavior asset fields with clear and script create-new actions, paths, and import metadata; placement/model-node history is one undo step
+  - [x] 4.2: shared project validation: `editor.project_validation` checks missing/malformed assets, missing/invalid scripts and behaviors, removed/incompatible behavior params, invalid model definitions/tilemaps, duplicate/missing node IDs, broken hierarchy/cycles, missing model targets, unresolved mesh/tilemap references, missing reference textures, and missing cameras; Assets panel results list with severity/scene/node and one-action locate/open; project-load validation, play preflight warning, and headless tests share the same checks
 - [ ] Phase 5: prefabs and overrides
 - [ ] Phase 6: data assets and project testing tools
 

@@ -28,6 +28,7 @@ pub const Panel = enum {
     reference,
     file,
     scripts,
+    assets,
 };
 
 pub const GizmoMode = enum {
@@ -456,6 +457,20 @@ pub const EditorState = struct {
 
     pub fn addNode(self: *EditorState, index: usize, node: SceneNode) HistoryError!void {
         try self.history.addNode(&self.document, index, node);
+        _ = self.selectNode(node.id);
+        self.dirty = true;
+    }
+
+    pub fn addModelNode(
+        self: *EditorState,
+        definitions: []const model.Definition,
+        index: usize,
+        node: SceneNode,
+        instance_id: Id,
+        definition: *const model.Definition,
+        label: []const u8,
+    ) HistoryError!void {
+        try self.history.addModelNode(&self.document, definitions, index, node, instance_id, definition, label);
         _ = self.selectNode(node.id);
         self.dirty = true;
     }

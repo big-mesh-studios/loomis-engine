@@ -18,6 +18,7 @@ const viewport_2d = editor.viewport_2d;
 const component_schema = editor.component_schema;
 const behavior_schema = loomis.behavior_schema;
 const script_runtime_mod = editor.script_runtime;
+const validation_mod = editor.project_validation;
 const ecs = loomis.ecs;
 const scene_mod = loomis.scene;
 const render = loomis.render;
@@ -744,6 +745,42 @@ const RecoveryEntry = struct {
 
 const autosave_interval_seconds: f32 = 2.0;
 
+const AssetCatalogEntry = struct {
+    kind: validation_mod.AssetKind,
+    name: []u8,
+    path: []u8,
+    status: validation_mod.AssetStatus,
+    detail: []u8,
+
+    fn deinit(self: *AssetCatalogEntry, allocator: Allocator) void {
+        allocator.free(self.name);
+        allocator.free(self.path);
+        allocator.free(self.detail);
+        self.* = undefined;
+    }
+};
+
+const AssetDropTarget = enum { none, viewport, tree };
+
+const AssetDrag = struct {
+    asset_index: usize,
+    start_x: f32,
+    start_y: f32,
+    active: bool = false,
+    target: AssetDropTarget = .none,
+    target_node_id: ?Id = null,
+    target_rect: ?[4]f32 = null,
+};
+
+const AssetPickerState = struct {
+    kind: validation_mod.AssetKind,
+    schema_index: u32,
+    field_index: u32,
+    query: [128]u8 = @splat(0),
+    query_len: usize = 0,
+    focus_pending: bool = true,
+};
+
 const PlayEdit = struct {
     authored_id: Id,
     kind: PlayEditKind,
@@ -831,6 +868,16 @@ pub const Runtime = struct {
     shortcuts_open: bool = false,
     recoveries: std.ArrayListUnmanaged(RecoveryEntry) = .empty,
     autosave_elapsed: f32 = 0,
+    asset_catalog: std.ArrayListUnmanaged(AssetCatalogEntry) = .empty,
+    asset_catalog_dirty: bool = true,
+    asset_query: [128]u8 = @splat(0),
+    asset_query_len: usize = 0,
+    asset_kind_filter: u8 = 0,
+    selected_asset: ?usize = null,
+    asset_drag: ?AssetDrag = null,
+    asset_picker: ?AssetPickerState = null,
+    validation_report: ?validation_mod.Report = null,
+    validation_ran: bool = false,
     pause_on_script_error: bool = false,
     folder_pick_requested: bool = false,
     width: i32 = 1100,
@@ -1053,6 +1100,8 @@ pub const Runtime = struct {
         try self.preview.start(&self.state.document, self.definitions, script_binder);
         self.applyAuthoredTilemapsToSession(&self.preview);
         self.ensureTileSelections();
+        self.asset_catalog_dirty = true;
+        _ = self.validateProjectInternal(false);
     }
 
     fn replaceOptionalName(self: *Runtime, slot: *?[]u8, value: []const u8) void {
@@ -1090,6 +1139,17 @@ pub const Runtime = struct {
         @memset(&self.palette_query, 0);
         self.focus_palette_query_pending = false;
         self.shortcuts_open = false;
+        self.clearAssetCatalog();
+        self.asset_catalog_dirty = true;
+        self.asset_query_len = 0;
+        @memset(&self.asset_query, 0);
+        self.asset_kind_filter = 0;
+        self.selected_asset = null;
+        self.asset_drag = null;
+        self.asset_picker = null;
+        if (self.validation_report) |*report| report.deinit();
+        self.validation_report = null;
+        self.validation_ran = false;
         self.play_selection = null;
         self.scripts.stop();
         self.scripts.deinit();
@@ -1390,6 +1450,517 @@ pub const Runtime = struct {
         self.setStatusFmt("Discarded recovery copy for {s}", .{scene_path});
     }
 
+    fn clearAssetCatalog(self: *Runtime) void {
+        for (self.asset_catalog.items) |*entry| entry.deinit(self.allocator);
+        self.asset_catalog.clearRetainingCapacity();
+    }
+
+    fn addCatalogEntry(
+        self: *Runtime,
+        kind: validation_mod.AssetKind,
+        name: []const u8,
+        path: []const u8,
+        status: validation_mod.AssetStatus,
+        detail: []const u8,
+    ) void {
+        const name_copy = self.allocator.dupe(u8, name) catch return;
+        const path_copy = self.allocator.dupe(u8, path) catch {
+            self.allocator.free(name_copy);
+            return;
+        };
+        const detail_copy = self.allocator.dupe(u8, detail) catch {
+            self.allocator.free(name_copy);
+            self.allocator.free(path_copy);
+            return;
+        };
+        self.asset_catalog.append(self.allocator, .{
+            .kind = kind,
+            .name = name_copy,
+            .path = path_copy,
+            .status = status,
+            .detail = detail_copy,
+        }) catch {
+            self.allocator.free(name_copy);
+            self.allocator.free(path_copy);
+            self.allocator.free(detail_copy);
+        };
+    }
+
+    fn projectFileExists(self: *Runtime, relative_path: []const u8) bool {
+        if (builtin.target.os.tag == .freestanding) return true;
+        const io = self.io orelse return true;
+        const directory = self.project.project_dir orelse return true;
+        const full_path = std.fs.path.join(self.allocator, &.{ directory, relative_path }) catch return true;
+        defer self.allocator.free(full_path);
+        std.Io.Dir.cwd().access(io, full_path, .{}) catch return false;
+        return true;
+    }
+
+    fn rebuildAssetCatalog(self: *Runtime) void {
+        self.clearAssetCatalog();
+        self.asset_catalog_dirty = false;
+
+        self.addCatalogEntry(.mesh, "cube", "(built-in)", .ok, "Built-in cube primitive");
+        self.addCatalogEntry(.mesh, "plane", "(built-in)", .ok, "Built-in plane primitive");
+        for (self.project.manifest.meshes.items) |asset| {
+            var part_count: usize = 0;
+            for (self.meshes.items) |mesh| {
+                if (std.mem.eql(u8, mesh.base_name, asset.name)) part_count += 1;
+            }
+            var detail_buffer: [160]u8 = undefined;
+            var detail: []const u8 = "missing or malformed mesh file";
+            var status = validation_mod.AssetStatus.invalid;
+            if (part_count > 0) {
+                status = .ok;
+                if (asset.import.fit) |fit| {
+                    detail = std.fmt.bufPrint(&detail_buffer, "{d} part(s), import fit {d:.3}", .{ part_count, fit }) catch "imported mesh";
+                } else {
+                    detail = std.fmt.bufPrint(&detail_buffer, "{d} part(s), import scale {d:.3}", .{ part_count, asset.import.scale }) catch "imported mesh";
+                }
+            }
+            self.addCatalogEntry(.mesh, asset.name, asset.path, status, detail);
+        }
+
+        self.addCatalogEntry(.model, "editor-box", "(built-in)", .ok, "Built-in parametric box");
+        for (self.project.manifest.models.items) |asset| {
+            var detail_buffer: [160]u8 = undefined;
+            var detail: []const u8 = "missing or malformed model definition";
+            var status = validation_mod.AssetStatus.invalid;
+            for (self.model_definitions.items) |parsed| {
+                if (!std.mem.eql(u8, parsed.name, asset.name)) continue;
+                status = .ok;
+                detail = std.fmt.bufPrint(&detail_buffer, "{d} parameter(s), {d} node template(s)", .{ parsed.specs.len, parsed.nodes.len }) catch "model definition";
+                break;
+            }
+            self.addCatalogEntry(.model, asset.name, asset.path, status, detail);
+        }
+
+        for (self.project.manifest.textures.items) |asset| {
+            var detail_buffer: [160]u8 = undefined;
+            var detail: []const u8 = "missing or malformed image";
+            var status = validation_mod.AssetStatus.invalid;
+            for (self.textures.items) |texture| {
+                if (!std.mem.eql(u8, texture.name, asset.name) and !std.mem.eql(u8, texture.path, asset.path)) continue;
+                if (texture.width == 0 or texture.height == 0) break;
+                status = .ok;
+                detail = std.fmt.bufPrint(&detail_buffer, "{d}x{d} texture", .{ texture.width, texture.height }) catch "texture";
+                break;
+            }
+            self.addCatalogEntry(.texture, asset.name, asset.path, status, detail);
+        }
+
+        for (self.project.manifest.sounds.items) |asset| {
+            const status: validation_mod.AssetStatus = if (self.projectFileExists(asset.path)) .ok else .missing;
+            self.addCatalogEntry(.sound, asset.name, asset.path, status, if (status == .ok) "Manifest sound asset" else "sound file not found");
+        }
+
+        for (self.project.manifest.tilesets.items) |asset| {
+            var detail_buffer: [200]u8 = undefined;
+            var detail: []const u8 = "missing or invalid tileset asset";
+            var status = validation_mod.AssetStatus.invalid;
+            if (self.findTileset(asset.name)) |tileset| {
+                tileset.asset.validate() catch |err| {
+                    detail = std.fmt.bufPrint(&detail_buffer, "tileset validation failed: {s}", .{@errorName(err)}) catch "invalid tileset";
+                    self.addCatalogEntry(.tileset, asset.name, asset.path, status, detail);
+                    continue;
+                };
+                if (self.findEditorTexture(tileset.asset.atlas_texture) == null) {
+                    detail = std.fmt.bufPrint(&detail_buffer, "missing atlas texture '{s}'", .{tileset.asset.atlas_texture}) catch "missing atlas texture";
+                } else {
+                    status = .ok;
+                    detail = std.fmt.bufPrint(&detail_buffer, "{d} tile(s), {d}x{d} cells, atlas {s}", .{
+                        tileset.asset.tileCount(),
+                        tileset.asset.tile_width,
+                        tileset.asset.tile_height,
+                        tileset.asset.atlas_texture,
+                    }) catch "tileset";
+                }
+            }
+            self.addCatalogEntry(.tileset, asset.name, asset.path, status, detail);
+        }
+
+        for (self.project.manifest.tilemaps.items) |asset| {
+            var detail_buffer: [200]u8 = undefined;
+            var detail: []const u8 = "missing or invalid tilemap asset";
+            var status = validation_mod.AssetStatus.invalid;
+            if (self.findTilemap(asset.name)) |tilemap| {
+                var invalid_reason: ?[]const u8 = null;
+                tilemap.asset.validate() catch |err| {
+                    detail = std.fmt.bufPrint(&detail_buffer, "tilemap validation failed: {s}", .{@errorName(err)}) catch "invalid tilemap";
+                    invalid_reason = detail;
+                };
+                if (invalid_reason == null) {
+                    if (self.findTileset(tilemap.asset.tileset)) |tileset| {
+                        tilemap.asset.validateAgainstTileset(&tileset.asset) catch |err| {
+                            detail = std.fmt.bufPrint(&detail_buffer, "tilemap/tileset mismatch: {s}", .{@errorName(err)}) catch "invalid tilemap";
+                            invalid_reason = detail;
+                        };
+                        if (invalid_reason == null and self.findEditorTexture(tileset.asset.atlas_texture) == null) {
+                            detail = std.fmt.bufPrint(&detail_buffer, "missing atlas texture '{s}'", .{tileset.asset.atlas_texture}) catch "missing atlas texture";
+                            invalid_reason = detail;
+                        }
+                    } else {
+                        detail = std.fmt.bufPrint(&detail_buffer, "missing tileset '{s}'", .{tilemap.asset.tileset}) catch "missing tileset";
+                        invalid_reason = detail;
+                    }
+                }
+                if (invalid_reason == null) {
+                    status = .ok;
+                    detail = std.fmt.bufPrint(&detail_buffer, "{d}x{d} cells, tile size {d:.2}, tileset {s}", .{
+                        tilemap.asset.width,
+                        tilemap.asset.height,
+                        tilemap.asset.tile_size,
+                        tilemap.asset.tileset,
+                    }) catch "tilemap";
+                }
+            }
+            self.addCatalogEntry(.tilemap, asset.name, asset.path, status, detail);
+        }
+
+        for (self.project.manifest.scripts.items) |asset| {
+            var detail_buffer: [240]u8 = undefined;
+            var detail: []const u8 = "script file missing or not loaded";
+            var status = validation_mod.AssetStatus.missing;
+            if (self.scripts.definitionIndex(asset.name)) |index| {
+                if (self.scripts.definitionAt(index)) |definition| {
+                    if (!definition.valid or definition.diagnostic.len != 0) {
+                        status = .invalid;
+                        detail = if (definition.diagnostic.len > 0) definition.diagnostic else "script validation failed";
+                    } else if (definition.source.len == 0) {
+                        status = .missing;
+                        detail = "script file missing or empty";
+                    } else {
+                        status = .ok;
+                        detail = std.fmt.bufPrint(&detail_buffer, "{d} bytes, {s}", .{ definition.source.len, asset.path }) catch "Luau script";
+                    }
+                }
+            }
+            self.addCatalogEntry(.script, asset.name, asset.path, status, detail);
+        }
+    }
+
+    fn ensureAssetCatalog(self: *Runtime) void {
+        if (self.asset_catalog_dirty) self.rebuildAssetCatalog();
+    }
+
+    fn assetQuerySlice(self: *Runtime) []const u8 {
+        if (self.editor_shell) |*shell| {
+            if (shell.keys.get("asset-search")) |entity| {
+                if (shell.input.edit) |*edit| {
+                    if (edit.entity.eql(entity)) return edit.bufferSlice();
+                }
+            }
+        }
+        return self.asset_query[0..self.asset_query_len];
+    }
+
+    fn pickerQuerySlice(self: *Runtime) []const u8 {
+        if (self.asset_picker) |*picker| {
+            if (self.editor_shell) |*shell| {
+                if (shell.keys.get("asset-picker-query")) |entity| {
+                    if (shell.input.edit) |*edit| {
+                        if (edit.entity.eql(entity)) return edit.bufferSlice();
+                    }
+                }
+            }
+            return picker.query[0..picker.query_len];
+        }
+        return "";
+    }
+
+    fn setAssetQuery(self: *Runtime, text: []const u8) void {
+        const length = @min(text.len, self.asset_query.len - 1);
+        @memset(&self.asset_query, 0);
+        @memcpy(self.asset_query[0..length], text[0..length]);
+        self.asset_query_len = length;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn setAssetPickerQuery(self: *Runtime, text: []const u8) void {
+        const picker = if (self.asset_picker) |*value| value else return;
+        const length = @min(text.len, picker.query.len - 1);
+        @memset(&picker.query, 0);
+        @memcpy(picker.query[0..length], text[0..length]);
+        picker.query_len = length;
+        if (self.editor_shell) |*shell| {
+            if (shell.keys.get("asset-picker-query")) |entity| {
+                if (shell.input.edit) |*edit| {
+                    if (edit.entity.eql(entity)) {
+                        const edit_length = @min(text.len, edit.buffer.len - 1);
+                        @memset(&edit.buffer, 0);
+                        @memcpy(edit.buffer[0..edit_length], text[0..edit_length]);
+                        edit.len = edit_length;
+                        edit.caret = edit_length;
+                        edit.anchor = null;
+                        edit.dirty = false;
+                    }
+                }
+            }
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn validateProjectInternal(self: *Runtime, announce: bool) usize {
+        self.ensureAssetCatalog();
+        const scene_count = self.project.sceneCount();
+        if (scene_count == 0) return 0;
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const allocator = arena_state.allocator();
+        const scenes = allocator.alloc(*const scene_document.SceneDocument, scene_count) catch return 0;
+        const scene_paths = allocator.alloc([]const u8, scene_count) catch return 0;
+        const active = @min(self.project.active_scene, scene_count - 1);
+        for (0..scene_count) |index| {
+            const entry = &self.project.scenes.items[index];
+            scene_paths[index] = entry.path;
+            scenes[index] = if (index == active) &self.state.document else &entry.document;
+        }
+        const assets = allocator.alloc(validation_mod.AssetInfo, self.asset_catalog.items.len) catch return 0;
+        for (self.asset_catalog.items, 0..) |entry, index| {
+            assets[index] = .{
+                .kind = entry.kind,
+                .name = entry.name,
+                .path = entry.path,
+                .status = entry.status,
+                .detail = entry.detail,
+            };
+        }
+        var handles: std.ArrayList(validation_mod.MeshHandleInfo) = .empty;
+        handles.append(allocator, .{ .handle = 1, .asset_name = "cube", .part_name = "cube" }) catch {};
+        handles.append(allocator, .{ .handle = 2, .asset_name = "plane", .part_name = "plane" }) catch {};
+        for (self.meshes.items) |mesh| {
+            handles.append(allocator, .{
+                .handle = mesh.handle,
+                .asset_name = mesh.base_name,
+                .part_name = mesh.name,
+            }) catch {};
+        }
+        const report = validation_mod.validate(self.allocator, .{
+            .scene_paths = scene_paths,
+            .scenes = scenes,
+            .definitions = self.definitions,
+            .scripts = self.scripts.definitions.items,
+            .assets = assets,
+            .mesh_handles = handles.items,
+        }) catch |err| {
+            if (announce) self.setStatusFmt("Validation failed: {s}", .{@errorName(err)});
+            return 0;
+        };
+        if (self.validation_report) |*old| old.deinit();
+        self.validation_report = report;
+        self.validation_ran = true;
+        const errors = self.validation_report.?.errorCount();
+        const warnings = self.validation_report.?.warningCount();
+        if (announce) {
+            if (errors == 0 and warnings == 0) {
+                self.setStatus("Validation: no issues found");
+            } else {
+                self.setStatusFmt("Validation: {d} error(s), {d} warning(s)", .{ errors, warnings });
+            }
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        return errors + warnings;
+    }
+
+    fn resolveValidationIssue(self: *Runtime, issue_index: i32) void {
+        const report = if (self.validation_report) |*value| value else return;
+        if (issue_index < 0 or @as(usize, @intCast(issue_index)) >= report.issues.len) return;
+        const issue = report.issues[@intCast(issue_index)];
+        if (issue.scene_index) |scene_index| {
+            if (scene_index < self.project.sceneCount()) {
+                if (scene_index != self.project.active_scene) {
+                    self.switchScene(@intCast(scene_index));
+                    if (self.project.active_scene != scene_index) return;
+                }
+                if (issue.node_id) |node_id| {
+                    if (self.state.document.findNodeConst(node_id) != null) {
+                        _ = self.state.selectNode(node_id);
+                        self.state.active_panel = .inspector;
+                        self.ui_model_dirty = true;
+                        self.redraw_requested = true;
+                        const node_name = if (issue.node_name.len > 0) issue.node_name else "node";
+                        self.setStatusFmt("Located {s} in {s}", .{ node_name, if (issue.scene_path.len > 0) issue.scene_path else "scene" });
+                        return;
+                    }
+                }
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+                self.setStatusFmt("Opened {s} for validation issue", .{if (issue.scene_path.len > 0) issue.scene_path else "scene"});
+                return;
+            }
+        }
+        if (issue.asset_kind) |kind| {
+            for (self.asset_catalog.items, 0..) |entry, index| {
+                if (entry.kind == kind and std.mem.eql(u8, entry.name, issue.asset_name)) {
+                    self.selected_asset = index;
+                    self.state.active_panel = .assets;
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    self.setStatusFmt("Selected asset {s} ({s})", .{ entry.name, entry.kind.label() });
+                    return;
+                }
+            }
+        }
+        self.setStatus("Validation issue could not be located");
+    }
+
+    fn validateProjectAction(self: *Runtime) void {
+        _ = self.validateProjectInternal(true);
+    }
+
+    fn preflightPlayValidation(self: *Runtime) usize {
+        return self.validateProjectInternal(false);
+    }
+
+    fn openAssetPicker(self: *Runtime, schema_index: u32, field_index: u32, kind: validation_mod.AssetKind) void {
+        self.closeOverlayInput();
+        self.asset_picker = .{
+            .kind = kind,
+            .schema_index = schema_index,
+            .field_index = field_index,
+        };
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Choose a {s} asset", .{kind.label()});
+    }
+
+    fn closeAssetPicker(self: *Runtime) void {
+        self.closeOverlayInput();
+        self.asset_picker = null;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn componentFieldAssetKind(component_name: []const u8, field_name: []const u8) ?validation_mod.AssetKind {
+        if (std.mem.eql(u8, component_name, "render.MeshInstance3D") and std.mem.eql(u8, field_name, "mesh")) return .mesh;
+        if (std.mem.eql(u8, component_name, "ui.Image") and std.mem.eql(u8, field_name, "texture")) return .texture;
+        if (std.mem.eql(u8, component_name, "ui.Text") and std.mem.eql(u8, field_name, "font")) return .texture;
+        return null;
+    }
+
+    fn behaviorParamAssetKind(kind: behavior_schema.ParamKind) ?validation_mod.AssetKind {
+        return switch (kind) {
+            .sound => .sound,
+            .texture => .texture,
+            .mesh => .mesh,
+            .model => .model,
+            .script => .script,
+            else => null,
+        };
+    }
+
+    fn meshHandleForAsset(self: *Runtime, asset_name: []const u8) ?u32 {
+        if (std.mem.eql(u8, asset_name, "cube")) return 1;
+        if (std.mem.eql(u8, asset_name, "plane")) return 2;
+        for (self.meshes.items) |mesh| {
+            if (std.mem.eql(u8, mesh.base_name, asset_name)) return mesh.handle;
+        }
+        return null;
+    }
+
+    fn pickAssetFromPicker(self: *Runtime, catalog_index: i32) void {
+        const picker = if (self.asset_picker) |*value| value.* else return;
+        if (catalog_index < 0) return;
+        self.ensureAssetCatalog();
+        const requested: usize = @intCast(catalog_index);
+        if (requested >= self.asset_catalog.items.len) return;
+        const entry = &self.asset_catalog.items[requested];
+        if (entry.kind != picker.kind) {
+            self.setStatusFmt("Expected a {s} asset", .{picker.kind.label()});
+            return;
+        }
+        if (entry.status != .ok) {
+            self.setStatusFmt("Asset {s} is unavailable ({s})", .{ entry.name, if (entry.status == .missing) "missing" else "invalid" });
+            return;
+        }
+        var value_buffer: [64]u8 = undefined;
+        const schema_index: i32 = @intCast(picker.schema_index);
+        const field_index: i32 = @intCast(picker.field_index);
+        if (schema_index >= 0 and @as(usize, @intCast(schema_index)) < component_schema.components.len) {
+            const spec = &component_schema.components[@intCast(schema_index)];
+            if (field_index < 0 or @as(usize, @intCast(field_index)) >= spec.fields.len) return;
+            const field = &spec.fields[@intCast(field_index)];
+            if (!std.mem.eql(u8, spec.name, "render.MeshInstance3D") or !std.mem.eql(u8, field.name, "mesh")) {
+                if (entry.kind != .texture) {
+                    self.setStatusFmt("No picker assignment is available for {s}.{s}", .{ spec.name, field.name });
+                    return;
+                }
+            }
+            if (std.mem.eql(u8, spec.name, "render.MeshInstance3D") and std.mem.eql(u8, field.name, "mesh")) {
+                const handle = self.meshHandleForAsset(entry.name) orelse {
+                    self.setStatusFmt("Mesh asset {s} has no loaded render handle", .{entry.name});
+                    return;
+                };
+                const text = std.fmt.bufPrint(&value_buffer, "{d}", .{handle}) catch return;
+                self.setSelectedComponentField(schema_index, field_index, text);
+            } else if (std.mem.eql(u8, spec.name, "ui.Image") and std.mem.eql(u8, field.name, "texture")) {
+                const texture_id = loomis.ui.texture.idFromName(entry.name);
+                const text = std.fmt.bufPrint(&value_buffer, "{d}", .{texture_id}) catch return;
+                self.setSelectedComponentField(schema_index, field_index, text);
+            } else if (std.mem.eql(u8, spec.name, "ui.Text") and std.mem.eql(u8, field.name, "font")) {
+                const texture_id = loomis.ui.texture.idFromName(entry.name);
+                const text = std.fmt.bufPrint(&value_buffer, "{d}", .{texture_id}) catch return;
+                self.setSelectedComponentField(schema_index, field_index, text);
+            } else {
+                self.setStatusFmt("No picker assignment is available for {s}.{s}", .{ spec.name, field.name });
+                return;
+            }
+        } else {
+            self.setSelectedComponentField(schema_index, field_index, entry.name);
+        }
+        self.closeAssetPicker();
+        self.setStatusFmt("Assigned {s} asset {s}", .{ entry.kind.label(), entry.name });
+    }
+
+    fn findAssetCatalogIndex(self: *Runtime, kind: validation_mod.AssetKind, name: []const u8) ?usize {
+        self.ensureAssetCatalog();
+        for (self.asset_catalog.items, 0..) |entry, index| {
+            if (entry.kind == kind and std.mem.eql(u8, entry.name, name)) return index;
+        }
+        return null;
+    }
+
+    fn createAssetFromPicker(self: *Runtime) void {
+        const picker = if (self.asset_picker) |value| value else return;
+        if (picker.kind != .script) {
+            self.setStatus("Create-new is available for script fields");
+            return;
+        }
+        var serial: usize = 1;
+        var name_buffer: [64]u8 = undefined;
+        while (serial < 1000) : (serial += 1) {
+            const candidate = std.fmt.bufPrint(&name_buffer, "new_script_{d}", .{serial}) catch return;
+            if (self.scripts.definitionIndex(candidate) != null) continue;
+            self.createScript(candidate);
+            if (self.scripts.definitionIndex(candidate) == null) return;
+            self.asset_catalog_dirty = true;
+            self.ensureAssetCatalog();
+            if (self.findAssetCatalogIndex(.script, candidate)) |catalog_index| {
+                self.pickAssetFromPicker(@intCast(catalog_index));
+            }
+            return;
+        }
+        self.setStatus("Could not allocate a new script name");
+    }
+
+    fn clearAssetField(self: *Runtime) void {
+        const picker = if (self.asset_picker) |value| value else return;
+        var value_buffer: [8]u8 = undefined;
+        const schema_index: i32 = @intCast(picker.schema_index);
+        const field_index: i32 = @intCast(picker.field_index);
+        if (schema_index >= 0 and @as(usize, @intCast(schema_index)) < component_schema.components.len) {
+            const text = std.fmt.bufPrint(&value_buffer, "0", .{}) catch "0";
+            self.setSelectedComponentField(schema_index, field_index, text);
+        } else {
+            self.setSelectedComponentField(schema_index, field_index, "");
+        }
+        self.closeAssetPicker();
+        self.setStatus("Cleared asset reference");
+    }
+
     pub fn init(
         self: *Runtime,
         width: i32,
@@ -1466,6 +2037,9 @@ pub const Runtime = struct {
         };
         self.node_clipboard = editor.history.Clipboard.init(allocator);
         self.recoveries = .empty;
+        self.asset_catalog = .empty;
+        self.asset_catalog_dirty = true;
+        self.validation_report = null;
         self.ui_fonts = try loomis.ui.text.FontProvider.init(allocator, font_data);
         self.ui_textures = loomis.ui.texture.TextureProvider.init(allocator);
         self.ui_previews = loomis.ui.texture.PreviewCache.init(allocator, &self.ui_textures) catch null;
@@ -1602,6 +2176,9 @@ pub const Runtime = struct {
         if (self.initialized) {
             self.clearProjectData();
             self.recoveries.deinit(self.allocator);
+            self.asset_catalog.deinit(self.allocator);
+            if (self.validation_report) |*report| report.deinit();
+            self.validation_report = null;
             if (self.node_clipboard) |*clipboard| clipboard.deinit();
             self.node_clipboard = null;
             self.scripts.deinit();
@@ -2176,6 +2753,7 @@ pub const Runtime = struct {
                     .value = formatted,
                     .can_reset = true,
                     .mixed = !all_equal,
+                    .asset_kind = componentFieldAssetKind(spec.name, field_spec.name),
                 };
             }
             var reason: []const u8 = "";
@@ -2237,6 +2815,7 @@ pub const Runtime = struct {
                         .value = value_text,
                         .can_reset = true,
                         .mixed = !all_equal,
+                        .asset_kind = behaviorParamAssetKind(param.kind),
                     });
                 }
             } else {
@@ -2412,6 +2991,7 @@ pub const Runtime = struct {
                         .label = field_spec.label,
                         .value = formatted,
                         .can_reset = authored_value != null and (!provided or !is_default),
+                        .asset_kind = componentFieldAssetKind(spec.name, field_spec.name),
                     };
                 }
                 try component_list.append(arena, .{
@@ -2486,6 +3066,7 @@ pub const Runtime = struct {
                                 .label = full_label,
                                 .value = value_text,
                                 .can_reset = is_override,
+                                .asset_kind = behaviorParamAssetKind(param.kind),
                             });
                         }
                         var orphan_index: u32 = @intCast(decl.params.len);
@@ -2637,6 +3218,99 @@ pub const Runtime = struct {
             }
         }
 
+        self.ensureAssetCatalog();
+        const asset_filter_query = self.assetQuerySlice();
+        var visible_asset_count: usize = 0;
+        for (self.asset_catalog.items) |*entry| {
+            if (self.asset_kind_filter != 0 and @backingInt(entry.kind) != self.asset_kind_filter - 1) continue;
+            if (!assetMatchesQuery(entry, asset_filter_query)) continue;
+            visible_asset_count += 1;
+        }
+        const asset_rows = try arena.alloc(editor_ui_mod.AssetRow, visible_asset_count);
+        var asset_write: usize = 0;
+        for (self.asset_catalog.items, 0..) |*entry, catalog_index| {
+            if (self.asset_kind_filter != 0 and @backingInt(entry.kind) != self.asset_kind_filter - 1) continue;
+            if (!assetMatchesQuery(entry, asset_filter_query)) continue;
+            asset_rows[asset_write] = .{
+                .index = @intCast(catalog_index),
+                .kind = entry.kind,
+                .name = entry.name,
+                .path = entry.path,
+                .detail = entry.detail,
+                .status = entry.status,
+                .preview_id = self.assetPreviewId(entry),
+                .selected = if (self.selected_asset) |selected| selected == catalog_index else false,
+            };
+            asset_write += 1;
+        }
+        var picker_rows: []const editor_ui_mod.AssetRow = &.{};
+        var picker_query: []const u8 = "";
+        var picker_kind: validation_mod.AssetKind = .mesh;
+        if (self.asset_picker) |*picker| {
+            picker_kind = picker.kind;
+            picker_query = self.pickerQuerySlice();
+            var picker_count: usize = 0;
+            for (self.asset_catalog.items) |*entry| {
+                if (entry.kind != picker.kind) continue;
+                if (!assetMatchesQuery(entry, picker_query)) continue;
+                picker_count += 1;
+            }
+            const allocated = try arena.alloc(editor_ui_mod.AssetRow, picker_count);
+            var picker_write: usize = 0;
+            for (self.asset_catalog.items, 0..) |*entry, catalog_index| {
+                if (entry.kind != picker.kind) continue;
+                if (!assetMatchesQuery(entry, picker_query)) continue;
+                allocated[picker_write] = .{
+                    .index = @intCast(catalog_index),
+                    .kind = entry.kind,
+                    .name = entry.name,
+                    .path = entry.path,
+                    .detail = entry.detail,
+                    .status = entry.status,
+                    .preview_id = self.assetPreviewId(entry),
+                    .selected = false,
+                };
+                picker_write += 1;
+            }
+            picker_rows = allocated;
+        }
+        var selected_asset_index: i32 = -1;
+        var selected_asset_name: []const u8 = "";
+        var selected_asset_kind: []const u8 = "";
+        var selected_asset_path: []const u8 = "";
+        var selected_asset_detail: []const u8 = "";
+        var selected_asset_status: validation_mod.AssetStatus = .ok;
+        if (self.selected_asset) |index| {
+            if (index < self.asset_catalog.items.len) {
+                const entry = &self.asset_catalog.items[index];
+                selected_asset_index = @intCast(index);
+                selected_asset_name = entry.name;
+                selected_asset_kind = entry.kind.label();
+                selected_asset_path = entry.path;
+                selected_asset_detail = entry.detail;
+                selected_asset_status = entry.status;
+            }
+        }
+        var validation_rows: []const editor_ui_mod.ValidationRow = &.{};
+        var validation_errors: u32 = 0;
+        var validation_warnings: u32 = 0;
+        if (self.validation_report) |*report| {
+            validation_errors = @intCast(report.errorCount());
+            validation_warnings = @intCast(report.warningCount());
+            const rows = try arena.alloc(editor_ui_mod.ValidationRow, report.issues.len);
+            for (report.issues, 0..) |issue, issue_index| {
+                rows[issue_index] = .{
+                    .index = @intCast(issue_index),
+                    .severity = issue.severity,
+                    .message = issue.message,
+                    .scene_path = issue.scene_path,
+                    .node_name = issue.node_name,
+                    .field_hint = issue.field_hint,
+                };
+            }
+            validation_rows = rows;
+        }
+
         const active_recovery = self.activeRecovery();
         return .{
             .project_name = self.project.manifest.name,
@@ -2675,6 +3349,23 @@ pub const Runtime = struct {
             .recovery_available = active_recovery != null,
             .recovery_differs = if (active_recovery) |entry| entry.differs_from_saved else false,
             .recovery_scene = if (active_recovery) |entry| entry.scene_path else "",
+            .asset_query = asset_filter_query,
+            .asset_kind_filter = self.asset_kind_filter,
+            .asset_rows = asset_rows,
+            .selected_asset = selected_asset_index,
+            .selected_asset_name = selected_asset_name,
+            .selected_asset_kind = selected_asset_kind,
+            .selected_asset_path = selected_asset_path,
+            .selected_asset_detail = selected_asset_detail,
+            .selected_asset_status = selected_asset_status,
+            .asset_picker_open = self.asset_picker != null,
+            .asset_picker_kind = picker_kind,
+            .asset_picker_query = picker_query,
+            .picker_asset_rows = picker_rows,
+            .validation_rows = validation_rows,
+            .validation_ran = self.validation_ran,
+            .validation_errors = validation_errors,
+            .validation_warnings = validation_warnings,
             .node_count = self.state.document.nodes.items.len,
             .script_count = self.scripts.definitions.items.len,
             .nodes = node_rows,
@@ -2697,6 +3388,7 @@ pub const Runtime = struct {
     fn syncEditorShell(self: *Runtime) void {
         if (self.editor_shell) |*shell| {
             self.syncTilemapUi();
+            self.ensureAssetCatalog();
             var arena_state = std.heap.ArenaAllocator.init(self.allocator);
             defer arena_state.deinit();
             const view = self.buildEditorShellView(arena_state.allocator()) catch return;
@@ -2705,6 +3397,12 @@ pub const Runtime = struct {
             if (self.focus_palette_query_pending and self.command_palette_open) {
                 self.focus_palette_query_pending = false;
                 _ = shell.focusKey("palette-query");
+            }
+            if (self.asset_picker) |*picker| {
+                if (picker.focus_pending) {
+                    picker.focus_pending = false;
+                    _ = shell.focusKey("asset-picker-query");
+                }
             }
         }
     }
@@ -2918,6 +3616,19 @@ pub const Runtime = struct {
         }
     }
 
+    fn shellTextNeedsLiveFilter(self: *Runtime) bool {
+        if (self.command_palette_open) return true;
+        if (self.asset_picker != null) return true;
+        if (self.editor_shell) |*shell| {
+            if (shell.input.edit) |*edit| {
+                if (shell.keys.get("asset-search")) |entity| {
+                    if (edit.entity.eql(entity)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     fn handleGlobalShortcut(self: *Runtime, key: c_int, modifiers: c_int) bool {
         if (self.activeTextInput() != null) return false;
         const primary = (modifiers & (loomis.ui.input.modifier_ctrl | loomis.ui.input.modifier_gui)) != 0;
@@ -3104,6 +3815,34 @@ pub const Runtime = struct {
             .save_recovery => self.saveRecoveryNow(),
             .restore_recovery => self.restoreRecovery(),
             .discard_recovery => self.discardRecovery(),
+            .select_asset => |asset_index| self.selectAsset(@intCast(@min(asset_index, @as(u32, std.math.maxInt(i32))))),
+            .refresh_assets => {
+                self.asset_catalog_dirty = true;
+                self.ensureAssetCatalog();
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+                self.setStatusFmt("Refreshed asset palette ({d} assets)", .{self.asset_catalog.items.len});
+            },
+            .set_asset_query => |value| self.setAssetQuery(value.slice()),
+            .clear_asset_query => self.setAssetQuery(""),
+            .set_asset_filter => |filter| {
+                self.asset_kind_filter = @min(filter, 7);
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+                self.setStatus(if (self.asset_kind_filter == 0) "Asset filter: all" else "Asset filter updated");
+            },
+            .place_selected_asset => self.placeSelectedAsset(),
+            .validate_project => self.validateProjectAction(),
+            .resolve_validation_issue => |issue_index| self.resolveValidationIssue(@intCast(@min(issue_index, @as(u32, std.math.maxInt(i32))))),
+            .open_asset_picker => |picker| self.openAssetPicker(picker.schema_index, picker.field_index, picker.kind),
+            .close_asset_picker => {
+                self.closeAssetPicker();
+                self.setStatus("Asset picker closed");
+            },
+            .set_asset_picker_query => |value| self.setAssetPickerQuery(value.slice()),
+            .pick_asset_from_picker => |asset_index| self.pickAssetFromPicker(@intCast(@min(asset_index, @as(u32, std.math.maxInt(i32))))),
+            .clear_asset_field => self.clearAssetField(),
+            .create_asset_from_picker => self.createAssetFromPicker(),
             .align_selection => |align_action| self.applyShellCommandWithFlag(.align_selection, align_action.axis, align_action.mode, ""),
             .distribute_selection => |axis| self.applyShellCommand(.distribute_selection, axis),
             .copy_nodes => self.applyShellCommand(.copy_nodes, 0),
@@ -3594,6 +4333,92 @@ pub const Runtime = struct {
         self.renderer.drawBatch(self.overlay_vertices.items, self.renderer.solidTexture(), screen, false);
     }
 
+    fn updateAssetDrag(self: *Runtime, x: f32, y: f32) void {
+        const drag = &(self.asset_drag orelse return);
+        drag.target = .none;
+        drag.target_node_id = null;
+        drag.target_rect = null;
+        if (self.pointInViewport(x, y) != null) {
+            drag.target = .viewport;
+            const rect = self.viewport_rect;
+            drag.target_rect = .{ @floatFromInt(rect[0]), @floatFromInt(rect[1]), @floatFromInt(rect[2]), @floatFromInt(rect[3]) };
+            return;
+        }
+        const shell = if (self.editor_shell) |*value| value else return;
+        const point = self.shellPointerCoords(x, y);
+        const hit = shell.nodeRowHit(point[0], point[1]) orelse return;
+        if (hit.node_index >= self.state.document.nodes.items.len) return;
+        const node = self.state.document.nodes.items[hit.node_index];
+        drag.target = .tree;
+        drag.target_node_id = node.id;
+        const scale = @max(self.dp_ratio, 0.001);
+        drag.target_rect = .{
+            hit.rect.x * scale,
+            hit.rect.y * scale,
+            hit.rect.width * scale,
+            hit.rect.height * scale,
+        };
+    }
+
+    fn finishAssetDrag(self: *Runtime, drag: AssetDrag, x: f32, y: f32) void {
+        if (drag.target == .none) {
+            self.setStatus("Asset drop cancelled");
+            return;
+        }
+        var parent: ?Id = null;
+        var position = self.defaultPlacementPosition();
+        var target_node: ?Id = null;
+        if (drag.target == .viewport) {
+            position = self.viewportDropPosition(x, y) orelse position;
+        } else if (drag.target == .tree) {
+            const node_id = drag.target_node_id orelse {
+                self.setStatus("Asset drop target is unavailable");
+                return;
+            };
+            const node = self.state.document.findNodeConst(node_id) orelse {
+                self.setStatus("Asset drop target no longer exists");
+                return;
+            };
+            target_node = node.id;
+            if (self.asset_catalog.items.len > drag.asset_index and self.asset_catalog.items[drag.asset_index].kind == .script) {
+                parent = node.parent;
+            } else {
+                parent = node.id;
+            }
+            position = node.transform.position;
+        }
+        self.placeAsset(drag.asset_index, parent, position, target_node);
+    }
+
+    fn drawAssetDropOverlay(self: *Runtime) void {
+        if (self.state.playing) return;
+        const drag = self.asset_drag orelse return;
+        if (!drag.active or drag.target == .none) return;
+        const rect = drag.target_rect orelse return;
+        if (rect[2] <= 1 or rect[3] <= 1) return;
+        self.overlay_vertices.clearRetainingCapacity();
+        const fill = types.Color{ .r = 0.35, .g = 0.88, .b = 1.0, .a = 0.14 };
+        const border = types.Color{ .r = 0.35, .g = 0.88, .b = 1.0, .a = 0.95 };
+        const thickness = @max(2.0, self.dp_ratio * 2.0);
+        appendOverlayQuad(
+            &self.overlay_vertices,
+            self.allocator,
+            .{ .x = rect[0], .y = rect[1] },
+            .{ .x = rect[0] + rect[2], .y = rect[1] },
+            .{ .x = rect[0] + rect[2], .y = rect[1] + rect[3] },
+            .{ .x = rect[0], .y = rect[1] + rect[3] },
+            fill,
+        );
+        appendOverlayLine(&self.overlay_vertices, self.allocator, .{ .x = rect[0], .y = rect[1] }, .{ .x = rect[0] + rect[2], .y = rect[1] }, thickness, border);
+        appendOverlayLine(&self.overlay_vertices, self.allocator, .{ .x = rect[0] + rect[2], .y = rect[1] }, .{ .x = rect[0] + rect[2], .y = rect[1] + rect[3] }, thickness, border);
+        appendOverlayLine(&self.overlay_vertices, self.allocator, .{ .x = rect[0] + rect[2], .y = rect[1] + rect[3] }, .{ .x = rect[0], .y = rect[1] + rect[3] }, thickness, border);
+        appendOverlayLine(&self.overlay_vertices, self.allocator, .{ .x = rect[0], .y = rect[1] + rect[3] }, .{ .x = rect[0], .y = rect[1] }, thickness, border);
+        if (self.overlay_vertices.items.len == 0) return;
+        self.renderer.beginOverlay(self.width, self.height);
+        const screen = math.ortho(0, @floatFromInt(self.width), @floatFromInt(self.height), 0, -1, 1);
+        self.renderer.drawBatch(self.overlay_vertices.items, self.renderer.solidTexture(), screen, false);
+    }
+
     fn rotatePointAroundAxis(position: [3]f32, pivot: [3]f32, axis_index: usize, radians: f32) [3]f32 {
         var p = [3]f32{ position[0] - pivot[0], position[1] - pivot[1], position[2] - pivot[2] };
         const c = @cos(radians);
@@ -4042,6 +4867,18 @@ pub const Runtime = struct {
                 return;
             }
         }
+        if (self.asset_drag) |*drag| {
+            const threshold = @max(6.0 * self.dp_ratio, 4.0);
+            if (!drag.active and (@abs(x - drag.start_x) > threshold or @abs(y - drag.start_y) > threshold)) {
+                drag.active = true;
+                if (self.editor_shell) |*shell| shell.cancelPointer();
+            }
+            if (drag.active) {
+                self.updateAssetDrag(x, y);
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(x, y);
             const consumed = shell.pointerMove(point[0], point[1]);
@@ -4050,7 +4887,7 @@ pub const Runtime = struct {
                 self.redraw_requested = true;
                 return;
             }
-            if (self.command_palette_open or self.shortcuts_open) {
+            if (self.command_palette_open or self.shortcuts_open or self.asset_picker != null) {
                 self.redraw_requested = true;
                 return;
             }
@@ -4113,9 +4950,19 @@ pub const Runtime = struct {
         self.pointer_modifiers = modifiers;
         self.last_pointer = .{ x, y };
         self.markInput();
-        if (!self.state.playing and button == 0 and !self.command_palette_open and !self.shortcuts_open) {
+        if (!self.state.playing and button == 0 and !self.command_palette_open and !self.shortcuts_open and self.asset_picker == null) {
             if (self.editor_shell) |*shell| {
                 const point = self.shellPointerCoords(x, y);
+                if (shell.assetRowHit(point[0], point[1])) |hit| {
+                    self.ensureAssetCatalog();
+                    if (hit.asset_index < self.asset_catalog.items.len) {
+                        self.asset_drag = .{
+                            .asset_index = hit.asset_index,
+                            .start_x = x,
+                            .start_y = y,
+                        };
+                    }
+                }
                 if (shell.nodeRowHit(point[0], point[1])) |hit| {
                     if (hit.node_index < self.state.document.nodes.items.len) {
                         const node = self.state.document.nodes.items[hit.node_index];
@@ -4138,7 +4985,7 @@ pub const Runtime = struct {
                 self.redraw_requested = true;
                 return;
             }
-            if (self.command_palette_open or self.shortcuts_open) {
+            if (self.command_palette_open or self.shortcuts_open or self.asset_picker != null) {
                 self.redraw_requested = true;
                 return;
             }
@@ -4260,6 +5107,14 @@ pub const Runtime = struct {
                 return;
             }
         }
+        if (self.asset_drag) |drag| {
+            self.asset_drag = null;
+            if (drag.active) {
+                self.finishAssetDrag(drag, x, y);
+                self.ui_model_dirty = true;
+                return;
+            }
+        }
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(x, y);
             const consumed = shell.pointerUp(point[0], point[1], button);
@@ -4268,7 +5123,7 @@ pub const Runtime = struct {
                 self.redraw_requested = true;
                 return;
             }
-            if (self.command_palette_open or self.shortcuts_open) {
+            if (self.command_palette_open or self.shortcuts_open or self.asset_picker != null) {
                 self.redraw_requested = true;
                 return;
             }
@@ -4361,7 +5216,7 @@ pub const Runtime = struct {
                 self.redraw_requested = true;
                 return;
             }
-            if (self.command_palette_open or self.shortcuts_open) {
+            if (self.command_palette_open or self.shortcuts_open or self.asset_picker != null) {
                 self.redraw_requested = true;
                 return;
             }
@@ -4531,6 +5386,17 @@ pub const Runtime = struct {
                 return;
             }
         }
+        if (self.asset_picker != null) {
+            if (key == loomis.ui.input.key_escape) {
+                self.closeAssetPicker();
+                self.setStatus("Asset picker closed");
+                return;
+            }
+            if (self.activeTextInput() == null) {
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (self.handleGlobalShortcut(key, modifiers)) {
             self.redraw_requested = true;
             return;
@@ -4538,7 +5404,7 @@ pub const Runtime = struct {
         if (self.editor_shell) |*shell| {
             if (shell.keyDown(key, modifiers)) {
                 self.processShellActions();
-                if (self.command_palette_open) self.ui_model_dirty = true;
+                if (self.shellTextNeedsLiveFilter()) self.ui_model_dirty = true;
                 self.redraw_requested = true;
                 return;
             }
@@ -4582,7 +5448,7 @@ pub const Runtime = struct {
             if (shell.input.edit != null) {
                 if (shell.textInputCodepoint(@intCast(codepoint & 0x1FFFFF))) {
                     self.processShellActions();
-                    if (self.command_palette_open) self.ui_model_dirty = true;
+                    if (self.shellTextNeedsLiveFilter()) self.ui_model_dirty = true;
                     self.redraw_requested = true;
                     return;
                 }
@@ -4620,7 +5486,7 @@ pub const Runtime = struct {
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 shell.imeUpdate(text);
-                if (self.command_palette_open) self.ui_model_dirty = true;
+                if (self.shellTextNeedsLiveFilter()) self.ui_model_dirty = true;
                 self.redraw_requested = true;
                 return;
             }
@@ -4638,7 +5504,7 @@ pub const Runtime = struct {
             if (shell.input.edit != null) {
                 shell.imeCommit(text);
                 self.processShellActions();
-                if (self.command_palette_open) self.ui_model_dirty = true;
+                if (self.shellTextNeedsLiveFilter()) self.ui_model_dirty = true;
                 self.redraw_requested = true;
                 return;
             }
@@ -4691,7 +5557,7 @@ pub const Runtime = struct {
             if (shell.input.edit != null) {
                 if (shell.textInputUtf8(text)) {
                     self.processShellActions();
-                    if (self.command_palette_open) self.ui_model_dirty = true;
+                    if (self.shellTextNeedsLiveFilter()) self.ui_model_dirty = true;
                     self.markInput();
                     self.redraw_requested = true;
                     return;
@@ -5174,12 +6040,12 @@ pub const Runtime = struct {
             .set_tree_filter => self.setTreeFilter(text),
             .clear_tree_filter => self.clearTreeFilter(),
             .set_panel => {
-                const panel_index: usize = @intCast(@max(0, @min(index, 5)));
+                const panel_index: usize = @intCast(@max(0, @min(index, 6)));
                 self.state.setPanel(@fromBackingInt(@intCast(panel_index)));
                 self.setStatusFmt("Panel: {s}", .{@tagName(self.state.active_panel)});
             },
             .set_mobile_panel => {
-                const panel_index: usize = @intCast(@max(0, @min(index, 5)));
+                const panel_index: usize = @intCast(@max(0, @min(index, 6)));
                 self.state.setMobilePanel(@fromBackingInt(@intCast(panel_index)));
                 self.setStatusFmt("Panel: {s}", .{@tagName(self.state.mobile_panel)});
             },
@@ -5595,8 +6461,13 @@ pub const Runtime = struct {
             return;
         }
         self.play_here_camera_id = null;
+        const preflight_issues = self.preflightPlayValidation();
         if (!self.startPlayFork()) return;
-        self.setStatus("Play mode: fresh forked runtime world");
+        if (preflight_issues > 0) {
+            self.setStatusFmt("Play mode: fresh forked runtime world ({d} validation issue(s) in Assets)", .{preflight_issues});
+        } else {
+            self.setStatus("Play mode: fresh forked runtime world");
+        }
     }
 
     /// Play Here: run the whole scene with the selected camera as the play camera.
@@ -5604,6 +6475,7 @@ pub const Runtime = struct {
     fn playHere(self: *Runtime) void {
         // Restarting replaces any existing fork.
         if (self.state.playing) self.stopPlay();
+        const preflight_issues = self.preflightPlayValidation();
         if (!self.validatePlayTilemaps()) return;
         // Choose the play camera: the selected node when it is a camera node,
         // otherwise the authored active camera.
@@ -5626,9 +6498,17 @@ pub const Runtime = struct {
         }
         if (self.play_here_camera_id != null) {
             const name = self.state.document.findNodeConst(self.play_here_camera_id.?).?.name;
-            self.setStatusFmt("Play Here: camera {s} as play camera", .{name});
+            if (preflight_issues > 0) {
+                self.setStatusFmt("Play Here: camera {s} as play camera ({d} validation issue(s) in Assets)", .{ name, preflight_issues });
+            } else {
+                self.setStatusFmt("Play Here: camera {s} as play camera", .{name});
+            }
         } else {
-            self.setStatus("Play Here: active camera as play camera");
+            if (preflight_issues > 0) {
+                self.setStatusFmt("Play Here: active camera as play camera ({d} validation issue(s) in Assets)", .{preflight_issues});
+            } else {
+                self.setStatus("Play Here: active camera as play camera");
+            }
         }
     }
 
@@ -5769,6 +6649,7 @@ pub const Runtime = struct {
         name: []const u8,
         bytes: []const u8,
     ) !void {
+        self.asset_catalog_dirty = true;
         if (self.project.findTileAsset(name)) |existing| {
             if (!existing.dirty and std.mem.eql(u8, existing.bytes, bytes)) return;
             try self.project.replaceTileAssetBytes(name, bytes);
@@ -7633,6 +8514,7 @@ pub const Runtime = struct {
     }
 
     fn createTilesetFromTexture(self: *Runtime) void {
+        self.asset_catalog_dirty = true;
         const texture = if (self.textures.items.len == 0) null else &self.textures.items[0];
         const atlas = texture orelse {
             self.setStatus("Import an atlas image before creating a tileset");
@@ -7661,6 +8543,7 @@ pub const Runtime = struct {
     }
 
     fn ensureAuthoringTilemap(self: *Runtime, tileset_name: []const u8) void {
+        self.asset_catalog_dirty = true;
         if (self.tilemaps.items.len > 0) return;
         var asset = tile_assets.Tilemap.init(self.allocator, tileset_name, 32, 24, 1) catch return;
         errdefer asset.deinit();
@@ -8042,6 +8925,7 @@ pub const Runtime = struct {
     }
 
     fn createScript(self: *Runtime, raw_name: []const u8) void {
+        self.asset_catalog_dirty = true;
         const requested = std.mem.trim(u8, raw_name, " \t\r\n");
         const name = if (requested.len == 0) "new_script" else requested;
         for (name) |char| {
@@ -8097,6 +8981,7 @@ pub const Runtime = struct {
     }
 
     pub fn reloadScriptSource(self: *Runtime, name: []const u8, source: []const u8) bool {
+        self.asset_catalog_dirty = true;
         const ok = self.scripts.reloadScript(name, source);
         self.ui_model_dirty = true;
         self.redraw_requested = true;
@@ -8339,6 +9224,333 @@ pub const Runtime = struct {
         };
         self.preview_dirty = true;
         self.setStatusFmt("Added {s}", .{name});
+    }
+
+    fn defaultParentId(self: *const Runtime) ?Id {
+        for (self.state.document.nodes.items) |node| {
+            if (node.parent == null) return node.id;
+        }
+        return null;
+    }
+
+    fn defaultPlacementPosition(self: *const Runtime) [3]f32 {
+        if (self.camera_matches_2d) {
+            return .{ self.editor_camera_2d.center[0], self.editor_camera_2d.center[1], 0.0 };
+        }
+        return .{ self.camera_target[0], 0.0, self.camera_target[2] };
+    }
+
+    fn viewportDropPosition(self: *Runtime, x: f32, y: f32) ?[3]f32 {
+        if (self.camera_matches_2d) {
+            const world = viewport_2d.screenToWorld(self.editor_camera_2d, self.viewport2D(), .{ x, y });
+            return .{ world[0], world[1], 0.0 };
+        }
+        const camera = self.currentCamera3D() orelse return null;
+        const local = self.pointInViewport(x, y) orelse return null;
+        const rect = self.viewport_rect;
+        if (rect[2] <= 1 or rect[3] <= 1) return null;
+        const width: f32 = @floatFromInt(rect[2]);
+        const height: f32 = @floatFromInt(rect[3]);
+        const ray = gizmo.buildRay(camera.eye, camera.target, camera.up, camera.fov_degrees, width / height, local, .{ .width = width, .height = height });
+        if (@abs(ray.direction[1]) > 0.0001) {
+            const t = -ray.origin[1] / ray.direction[1];
+            if (t >= 0 and t < 10000) {
+                return .{
+                    ray.origin[0] + ray.direction[0] * t,
+                    0.0,
+                    ray.origin[2] + ray.direction[2] * t,
+                };
+            }
+        }
+        return .{ self.camera_target[0], 0.0, self.camera_target[2] };
+    }
+
+    fn allocateModelInstanceId(self: *Runtime, prefix: u32) Id {
+        var id = Id.fromWords(prefix, self.next_node_id);
+        while (true) {
+            var collision = false;
+            for (self.state.document.models.instances.items) |instance| {
+                if (instance.id.eql(id)) {
+                    collision = true;
+                    break;
+                }
+            }
+            if (!collision) break;
+            self.next_node_id += 1;
+            id = Id.fromWords(prefix, self.next_node_id);
+        }
+        self.next_node_id += 1;
+        return id;
+    }
+
+    fn assetPreviewId(self: *Runtime, entry: *const AssetCatalogEntry) u32 {
+        switch (entry.kind) {
+            .texture => {
+                if (self.findEditorTexture(entry.name)) |texture| return loomis.ui.texture.idFromName(texture.name);
+                if (self.findEditorTexture(entry.path)) |texture| return loomis.ui.texture.idFromName(texture.name);
+                return 0;
+            },
+            .tileset => {
+                const tileset = self.findTileset(entry.name) orelse return 0;
+                if (self.findEditorTexture(tileset.asset.atlas_texture)) |texture| {
+                    return loomis.ui.texture.idFromName(texture.name);
+                }
+                if (self.ui_previews) |*previews| {
+                    if (previews.tileTextureId(1)) |id| return id;
+                }
+                return 0;
+            },
+            .tilemap => {
+                const tilemap = self.findTilemap(entry.name) orelse return 0;
+                const tileset = self.findTileset(tilemap.asset.tileset) orelse return 0;
+                if (self.findEditorTexture(tileset.asset.atlas_texture)) |texture| {
+                    return loomis.ui.texture.idFromName(texture.name);
+                }
+                if (self.ui_previews) |*previews| {
+                    if (previews.tileTextureId(1)) |id| return id;
+                }
+                return 0;
+            },
+            else => return 0,
+        }
+    }
+
+    fn assetMatchesQuery(entry: *const AssetCatalogEntry, query: []const u8) bool {
+        return containsIgnoreCase(entry.name, query) or
+            containsIgnoreCase(entry.path, query) or
+            containsIgnoreCase(entry.kind.label(), query) or
+            containsIgnoreCase(entry.detail, query);
+    }
+
+    fn selectAsset(self: *Runtime, index: i32) void {
+        if (index < 0) return;
+        self.ensureAssetCatalog();
+        const requested: usize = @intCast(index);
+        if (requested >= self.asset_catalog.items.len) return;
+        self.selected_asset = requested;
+        const entry = &self.asset_catalog.items[requested];
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Asset {s} ({s}): {s}{s}", .{
+            entry.name,
+            entry.kind.label(),
+            entry.path,
+            if (entry.status == .ok) "" else if (entry.status == .missing) " [missing]" else " [invalid]",
+        });
+    }
+
+    fn placeAsset(self: *Runtime, catalog_index: usize, parent: ?Id, position: [3]f32, target_node: ?Id) void {
+        self.ensureAssetCatalog();
+        if (catalog_index >= self.asset_catalog.items.len) return;
+        const entry = &self.asset_catalog.items[catalog_index];
+        if (entry.status != .ok) {
+            self.setStatusFmt("Cannot place unavailable {s} asset {s}", .{ entry.kind.label(), entry.name });
+            return;
+        }
+        switch (entry.kind) {
+            .script => {
+                const node_id = target_node orelse blk: {
+                    const selected = self.selectedNode() orelse {
+                        self.setStatus("Select a node before attaching a script asset");
+                        return;
+                    };
+                    break :blk selected.id;
+                };
+                const node = self.state.document.findNode(node_id) orelse return;
+                if (node.locked) {
+                    self.setStatus("Node is locked");
+                    return;
+                }
+                const definition_index = self.scripts.definitionIndex(entry.name) orelse {
+                    self.setStatusFmt("Script asset {s} is not loaded", .{entry.name});
+                    return;
+                };
+                const definition = self.scripts.definitionAt(definition_index) orelse return;
+                if (!definition.valid or definition.diagnostic.len != 0) {
+                    self.setStatusFmt("Script {s} is invalid: {s}", .{ entry.name, if (definition.diagnostic.len > 0) definition.diagnostic else "validation failed" });
+                    return;
+                }
+                if (definition.declaration) |owned| {
+                    const behavior_name = owned.decl.name;
+                    const changed = self.state.addNodeBehavior(node_id, behavior_name) catch |err| {
+                        self.setStatusFmt("Attach behavior failed: {s}", .{@errorName(err)});
+                        return;
+                    };
+                    if (changed) {
+                        self.preview_dirty = true;
+                        self.setStatusFmt("Attached behavior {s} from {s} to {s}", .{ behavior_name, entry.name, node.name });
+                    } else {
+                        self.setStatusFmt("{s} already has behavior {s}", .{ node.name, behavior_name });
+                    }
+                } else {
+                    const changed = self.state.setNodeScript(node_id, definition.name) catch |err| {
+                        self.setStatusFmt("Attach script failed: {s}", .{@errorName(err)});
+                        return;
+                    };
+                    if (changed) {
+                        self.preview_dirty = true;
+                        self.setStatusFmt("Attached script {s} to {s}", .{ definition.name, node.name });
+                    }
+                }
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+            },
+            .mesh => {
+                const handle = self.meshHandleForAsset(entry.name) orelse {
+                    self.setStatusFmt("Mesh asset {s} has no loaded render handle", .{entry.name});
+                    return;
+                };
+                const node_id = self.allocateNodeId(0xED17000B);
+                const serial = self.next_node_id;
+                const node_name = std.fmt.allocPrint(self.allocator, "{s} {d}", .{ entry.name, serial }) catch return;
+                defer self.allocator.free(node_name);
+                const tint = [4]f32{ 0.82, 0.82, 0.88, 1.0 };
+                var fields = [_]model.FieldValue{
+                    .{ .name = "mesh", .value = .{ .u64 = handle } },
+                    .{ .name = "tint", .value = .{ .bytes = std.mem.sliceAsBytes(&tint) } },
+                    .{ .name = "layer_mask", .value = .{ .u64 = 2 } },
+                };
+                var components = [_]model.GeneratedComponent{
+                    .{ .name = "render.MeshInstance3D", .fields = &fields },
+                };
+                const node = scene_document.SceneNode{
+                    .id = node_id,
+                    .parent = parent orelse self.defaultParentId(),
+                    .name = node_name,
+                    .kind = .mesh,
+                    .transform = .{ .position = position },
+                    .components = &components,
+                };
+                self.state.addNode(self.state.document.nodes.items.len, node) catch |err| {
+                    self.setStatusFmt("Place mesh failed: {s}", .{@errorName(err)});
+                    return;
+                };
+                self.preview_dirty = true;
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+                self.setStatusFmt("Placed mesh {s}", .{entry.name});
+            },
+            .model => {
+                const definition = model.findDefinition(self.definitions, entry.name) orelse {
+                    self.setStatusFmt("Model definition {s} is not loaded", .{entry.name});
+                    return;
+                };
+                const node_id = self.allocateNodeId(0xED17000C);
+                const instance_id = self.allocateModelInstanceId(0xED170020);
+                const serial = self.next_node_id;
+                const node_name = std.fmt.allocPrint(self.allocator, "{s} {d}", .{ entry.name, serial }) catch return;
+                defer self.allocator.free(node_name);
+                const node = scene_document.SceneNode{
+                    .id = node_id,
+                    .parent = parent orelse self.defaultParentId(),
+                    .name = node_name,
+                    .kind = .model_instance,
+                    .model_instance = instance_id,
+                    .transform = .{ .position = position },
+                };
+                self.state.addModelNode(
+                    self.definitions,
+                    self.state.document.nodes.items.len,
+                    node,
+                    instance_id,
+                    definition,
+                    "Place model instance",
+                ) catch |err| {
+                    self.setStatusFmt("Place model failed: {s}", .{@errorName(err)});
+                    return;
+                };
+                self.preview_dirty = true;
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+                self.setStatusFmt("Placed model {s}", .{entry.name});
+            },
+            .tilemap => {
+                var tilemap_handle: u64 = 1;
+                var atlas_columns: u64 = 4;
+                var atlas_rows: u64 = 4;
+                var tile_size: f32 = 1.0;
+                if (self.findTilemap(entry.name)) |map| {
+                    if (map.render_handle != 0) tilemap_handle = map.render_handle;
+                    tile_size = map.asset.tile_size;
+                    if (self.findTileset(map.asset.tileset)) |tileset| {
+                        atlas_columns = @max(tileset.asset.columns(), 1);
+                        atlas_rows = @max(tileset.asset.rows(), 1);
+                    }
+                }
+                var fields = [_]model.FieldValue{
+                    .{ .name = "tilemap", .value = .{ .u64 = tilemap_handle } },
+                    .{ .name = "layer_mask", .value = .{ .u64 = 1 } },
+                    .{ .name = "atlas_columns", .value = .{ .u64 = atlas_columns } },
+                    .{ .name = "atlas_rows", .value = .{ .u64 = atlas_rows } },
+                    .{ .name = "tile_size", .value = .{ .f32 = tile_size } },
+                    .{ .name = "dual_grid", .value = .{ .u64 = 0 } },
+                };
+                var components = [_]model.GeneratedComponent{
+                    .{ .name = "render.TilemapRenderer", .fields = &fields },
+                };
+                const node_id = self.allocateNodeId(0xED17000D);
+                const serial = self.next_node_id;
+                const node_name = std.fmt.allocPrint(self.allocator, "{s} {d}", .{ entry.name, serial }) catch return;
+                defer self.allocator.free(node_name);
+                const node = scene_document.SceneNode{
+                    .id = node_id,
+                    .parent = parent orelse self.defaultParentId(),
+                    .name = node_name,
+                    .kind = .tilemap,
+                    .tilemap_asset = entry.name,
+                    .transform = .{ .position = position },
+                    .components = &components,
+                };
+                self.state.addNode(self.state.document.nodes.items.len, node) catch |err| {
+                    self.setStatusFmt("Place tilemap failed: {s}", .{@errorName(err)});
+                    return;
+                };
+                self.replaceOptionalName(&self.active_tilemap_name, entry.name);
+                if (self.findTilemap(entry.name)) |map| {
+                    self.replaceOptionalName(&self.active_tileset_name, map.asset.tileset);
+                }
+                self.preview_dirty = true;
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+                self.setStatusFmt("Placed tilemap {s}", .{entry.name});
+            },
+            .texture => {
+                const node = self.selectedNode() orelse {
+                    self.setStatus("Select a node with ui.Image or use Pick on a texture field");
+                    return;
+                };
+                if (node.locked) {
+                    self.setStatus("Node is locked");
+                    return;
+                }
+                if (self.state.document.findNodeComponentConst(node.id, "ui.Image") == null) {
+                    self.setStatus("Select a node with ui.Image or use Pick on a texture field");
+                    return;
+                }
+                const texture_id = loomis.ui.texture.idFromName(entry.name);
+                const changed = self.state.setNodeField(node.id, "ui.Image", "texture", .{ .u64 = texture_id }) catch |err| {
+                    self.setStatusFmt("Assign texture failed: {s}", .{@errorName(err)});
+                    return;
+                };
+                if (changed) {
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    self.setStatusFmt("Assigned texture {s} to {s}", .{ entry.name, node.name });
+                }
+            },
+            .sound, .tileset => {
+                self.setStatusFmt("{s} assets are assigned through reference fields or the tile palette", .{entry.kind.pluralLabel()});
+            },
+        }
+    }
+
+    fn placeSelectedAsset(self: *Runtime) void {
+        const index = self.selected_asset orelse {
+            self.setStatus("Select an asset to place");
+            return;
+        };
+        const target = if (self.state.selectedNode()) |node| node.id else null;
+        self.placeAsset(index, null, self.defaultPlacementPosition(), target);
     }
 
     fn removeSelected(self: *Runtime) void {
@@ -9101,6 +10313,7 @@ pub const Runtime = struct {
         self.setStatusFmt("Updated camera2d.{s}", .{label});
     }
     pub fn reloadMeshSource(self: *Runtime, path: []const u8, bytes: []const u8) bool {
+        self.asset_catalog_dirty = true;
         var existing: std.ArrayList(usize) = .empty;
         defer existing.deinit(self.allocator);
         for (self.meshes.items, 0..) |mesh, index| {
@@ -9153,6 +10366,7 @@ pub const Runtime = struct {
     }
 
     pub fn reloadModelDefinition(self: *Runtime, name: []const u8, source: []const u8) bool {
+        self.asset_catalog_dirty = true;
         if (builtin_definitions.len > self.definitions.len) return false;
         var definition_index: ?usize = null;
         for (self.definitions, 0..) |definition, index| {
@@ -9194,6 +10408,7 @@ pub const Runtime = struct {
     }
 
     pub fn reloadTextureSource(self: *Runtime, path: []const u8, bytes: []const u8) bool {
+        self.asset_catalog_dirty = true;
         var image = decodeImage(self.allocator, bytes) catch {
             self.setStatusFmt("Texture {s} reload failed (invalid PPM/PGM/PNG)", .{path});
             return false;
@@ -9864,6 +11079,7 @@ pub const Runtime = struct {
         }
         self.drawEditorShell();
         self.drawTreeDropOverlay();
+        self.drawAssetDropOverlay();
     }
 
     fn drawTileGhostQuad(
@@ -10264,6 +11480,104 @@ pub const Runtime = struct {
     pub fn debugRecoveryDiffers(self: *const Runtime) bool {
         const entry = self.activeRecovery() orelse return false;
         return entry.differs_from_saved;
+    }
+
+    pub fn debugAssetCount(self: *Runtime) i32 {
+        self.ensureAssetCatalog();
+        return @intCast(self.asset_catalog.items.len);
+    }
+
+    pub fn debugVisibleAssetCount(self: *Runtime) i32 {
+        self.ensureAssetCatalog();
+        const query = self.assetQuerySlice();
+        var count: usize = 0;
+        for (self.asset_catalog.items) |*entry| {
+            if (self.asset_kind_filter != 0 and @backingInt(entry.kind) != self.asset_kind_filter - 1) continue;
+            if (!assetMatchesQuery(entry, query)) continue;
+            count += 1;
+        }
+        return @intCast(count);
+    }
+
+    pub fn debugAssetIndexByName(self: *Runtime, kind_label: []const u8, name: []const u8) i32 {
+        self.ensureAssetCatalog();
+        const kind = validation_mod.AssetKind.parseLabel(kind_label) orelse return -1;
+        for (self.asset_catalog.items, 0..) |entry, index| {
+            if (entry.kind == kind and std.mem.eql(u8, entry.name, name)) return @intCast(index);
+        }
+        return -1;
+    }
+
+    pub fn debugAssetStatus(self: *Runtime, index: i32) i32 {
+        self.ensureAssetCatalog();
+        if (index < 0 or @as(usize, @intCast(index)) >= self.asset_catalog.items.len) return -1;
+        return switch (self.asset_catalog.items[@intCast(index)].status) {
+            .ok => 0,
+            .missing => 1,
+            .invalid => 2,
+        };
+    }
+
+    pub fn debugSelectedAssetName(self: *Runtime) []const u8 {
+        self.ensureAssetCatalog();
+        const index = self.selected_asset orelse return "";
+        if (index >= self.asset_catalog.items.len) return "";
+        return self.asset_catalog.items[index].name;
+    }
+
+    pub fn debugAssetPickerOpen(self: *const Runtime) bool {
+        return self.asset_picker != null;
+    }
+
+    pub fn debugSelectedKind(self: *const Runtime) []const u8 {
+        const node = self.state.selectedNode() orelse return "";
+        return @tagName(node.kind);
+    }
+
+    pub fn debugNodeBehaviorCount(self: *const Runtime, index: i32) i32 {
+        if (index < 0 or @as(usize, @intCast(index)) >= self.state.document.nodes.items.len) return -1;
+        return @intCast(self.state.document.nodes.items[@intCast(index)].behaviors.len);
+    }
+
+    pub fn debugNodeHasBehavior(self: *const Runtime, index: i32, name: []const u8) bool {
+        if (index < 0 or @as(usize, @intCast(index)) >= self.state.document.nodes.items.len) return false;
+        for (self.state.document.nodes.items[@intCast(index)].behaviors) |behavior| {
+            if (std.mem.eql(u8, behavior.name, name)) return true;
+        }
+        return false;
+    }
+
+    pub fn debugValidationIssueCount(self: *const Runtime) i32 {
+        const report = if (self.validation_report) |*value| value else return 0;
+        return @intCast(report.issueCount());
+    }
+
+    pub fn debugValidationErrorCount(self: *const Runtime) i32 {
+        const report = if (self.validation_report) |*value| value else return 0;
+        return @intCast(report.errorCount());
+    }
+
+    pub fn debugValidationWarningCount(self: *const Runtime) i32 {
+        const report = if (self.validation_report) |*value| value else return 0;
+        return @intCast(report.warningCount());
+    }
+
+    pub fn debugValidationMessage(self: *const Runtime, index: i32) []const u8 {
+        const report = if (self.validation_report) |*value| value else return "";
+        if (index < 0 or @as(usize, @intCast(index)) >= report.issues.len) return "";
+        return report.issues[@intCast(index)].message;
+    }
+
+    pub fn debugValidationSceneIndex(self: *const Runtime, index: i32) i32 {
+        const report = if (self.validation_report) |*value| value else return -1;
+        if (index < 0 or @as(usize, @intCast(index)) >= report.issues.len) return -1;
+        return if (report.issues[@intCast(index)].scene_index) |scene_index| @intCast(scene_index) else -1;
+    }
+
+    pub fn debugValidationNodeName(self: *const Runtime, index: i32) []const u8 {
+        const report = if (self.validation_report) |*value| value else return "";
+        if (index < 0 or @as(usize, @intCast(index)) >= report.issues.len) return "";
+        return report.issues[@intCast(index)].node_name;
     }
 
     pub fn debugMultiSelect(self: *const Runtime) bool {

@@ -526,6 +526,12 @@ const Edit = union(enum) {
     set_reference: struct { before: ?OwnedReference, after: ?OwnedReference },
     set_model: struct { before: []u8, after: []u8 },
     add_node: struct { index: usize, node: OwnedNode },
+    add_model_node: struct {
+        index: usize,
+        node: OwnedNode,
+        before_model: []u8,
+        after_model: []u8,
+    },
     duplicate_node: struct { added: []AddedNode },
     remove_node: struct { root: Id, removed: []RemovedNode },
     remove_nodes: struct { roots: []Id, removed: []RemovedNode },
@@ -588,6 +594,11 @@ const Edit = union(enum) {
                 allocator.free(edit.after);
             },
             .add_node => |*edit| edit.node.deinit(allocator),
+            .add_model_node => |*edit| {
+                edit.node.deinit(allocator);
+                allocator.free(edit.before_model);
+                allocator.free(edit.after_model);
+            },
             .duplicate_node => |*edit| {
                 for (edit.added) |*entry| entry.node.deinit(allocator);
                 if (edit.added.len != 0) allocator.free(edit.added);
@@ -1312,6 +1323,51 @@ pub const SceneHistory = struct {
         };
     }
 
+    /// Insert a model-instance node and its embedded model-document instance as one undoable
+    /// edit. Undo removes the node and restores the previous model snapshot.
+    pub fn addModelNode(
+        self: *SceneHistory,
+        document: *SceneDocument,
+        definitions: []const model.Definition,
+        index: usize,
+        node: SceneNode,
+        instance_id: Id,
+        definition: *const model.Definition,
+        label: []const u8,
+    ) HistoryError!void {
+        if (document.findNodeConst(node.id) != null) return error.DuplicateNodeId;
+        self.definitions = definitions;
+        const before = try model_io.encode(self.allocator, &document.models, definitions);
+        errdefer self.allocator.free(before);
+        document.addModelInstance(instance_id, definition, &.{}) catch |err| return err;
+        const after = model_io.encode(self.allocator, &document.models, definitions) catch |err| {
+            self.restoreModel(document, before) catch {};
+            return err;
+        };
+        errdefer self.allocator.free(after);
+        const clamped = @min(index, document.nodes.items.len);
+        document.insertNode(clamped, node) catch |err| {
+            self.restoreModel(document, before) catch {};
+            return err;
+        };
+        var owned = OwnedNode.init(self.allocator, node) catch |err| {
+            _ = document.removeNode(node.id);
+            self.restoreModel(document, before) catch {};
+            return err;
+        };
+        self.append(label, .{ .add_model_node = .{
+            .index = clamped,
+            .node = owned,
+            .before_model = before,
+            .after_model = after,
+        } }) catch |err| {
+            _ = document.removeNode(node.id);
+            self.restoreModel(document, before) catch {};
+            owned.deinit(self.allocator);
+            return err;
+        };
+    }
+
     pub fn removeNode(self: *SceneHistory, document: *SceneDocument, id: Id) HistoryError!usize {
         if (document.findNode(id) == null) return 0;
         var removed: ArrayList(RemovedNode) = .empty;
@@ -1822,6 +1878,11 @@ pub const SceneHistory = struct {
                 const index = document.nodeIndex(entry.node.node.id) orelse return error.NodeNotFound;
                 _ = document.removeNodeAt(index);
             },
+            .add_model_node => |entry| {
+                const index = document.nodeIndex(entry.node.node.id) orelse return error.NodeNotFound;
+                _ = document.removeNodeAt(index);
+                try self.restoreModel(document, entry.before_model);
+            },
             .duplicate_node => |entry| {
                 var index = entry.added.len;
                 while (index > 0) {
@@ -1905,6 +1966,10 @@ pub const SceneHistory = struct {
             .set_reference => |entry| try document.setReference(if (entry.after) |value| value.view() else null),
             .set_model => |entry| try self.restoreModel(document, entry.after),
             .add_node => |entry| try document.insertNode(entry.index, entry.node.node),
+            .add_model_node => |entry| {
+                try self.restoreModel(document, entry.after_model);
+                try document.insertNode(entry.index, entry.node.node);
+            },
             .duplicate_node => |entry| {
                 for (entry.added) |entry_added| try document.insertNode(entry_added.index, entry_added.node.node);
             },

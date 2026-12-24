@@ -1504,6 +1504,239 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         _ = runtime.frame(0);
     }
 
+    // Phase 4: asset palette/placement, asset picker, and shared project validation.
+    {
+        const io = runtime.process_io orelse return error.SmokeMissingIo;
+        const allocator = std.heap.page_allocator;
+        const original_project_dir = try allocator.dupe(u8, runtime.project.project_dir orelse return error.SmokeMissingProjectDir);
+        defer allocator.free(original_project_dir);
+        const temp_project_dir = ".zig-cache/tmp/loomis-editor-smoke-phase4";
+        defer std.Io.Dir.cwd().deleteTree(io, temp_project_dir) catch {};
+        const saved_io = runtime.io;
+        defer runtime.setDiskIo(saved_io);
+        try smokeCopyTree(io, allocator, original_project_dir, temp_project_dir);
+        runtime.setDiskIo(io);
+
+        const cwd = std.Io.Dir.cwd();
+        const manifest_path = try std.fs.path.join(allocator, &.{ temp_project_dir, "loomis.project" });
+        defer allocator.free(manifest_path);
+        const original_manifest = try cwd.readFileAlloc(io, manifest_path, allocator, .limited(1024 * 1024));
+        defer allocator.free(original_manifest);
+        const extended_manifest = try std.fmt.allocPrint(allocator, "{s}\ntexture = missing_texture = assets/missing.png\nscript = missing_script = scripts/missing.luau\nmodel = missing_model = models/missing.lmdef\nmesh = missing_mesh = assets/missing.obj\nsound = missing_sound = assets/missing.wav\n", .{original_manifest});
+        defer allocator.free(extended_manifest);
+        try cwd.writeFile(io, .{ .sub_path = manifest_path, .data = extended_manifest });
+
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: phase4 temp project opens");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugAssetCount() == 18, "smoke: asset palette indexes built-ins and manifest assets");
+        const missing_texture_index = runtime.debugAssetIndexByName("texture", "missing_texture");
+        const missing_sound_index = runtime.debugAssetIndexByName("sound", "missing_sound");
+        try smokeExpect(missing_texture_index >= 0 and runtime.debugAssetStatus(missing_texture_index) != 0, "smoke: missing texture asset has error state");
+        try smokeExpect(missing_sound_index >= 0 and runtime.debugAssetStatus(missing_sound_index) == 1, "smoke: missing sound file is detected");
+        try smokeExpect(runtime.debugValidationErrorCount() >= 5, "smoke: project-load validation reports missing referenced assets");
+
+        try smokeClickId(runtime, "tab-assets");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "asset-search");
+        smokeSelectAllAndType(runtime, "missing");
+        try smokeExpect(runtime.debugVisibleAssetCount() == 5, "smoke: asset palette search finds missing assets");
+        try smokeClickId(runtime, "asset-row-0");
+        try smokeExpect(std.mem.eql(u8, runtime.debugSelectedAssetName(), "missing_mesh"), "smoke: asset row selects missing mesh asset");
+        try smokeClickId(runtime, "btn-asset-clear-search");
+        try smokeExpect(runtime.debugVisibleAssetCount() == 18, "smoke: clearing asset search restores all assets");
+        try smokeClickId(runtime, "asset-filter-script");
+        try smokeExpect(runtime.debugVisibleAssetCount() == 4, "smoke: asset kind filter isolates scripts");
+        try smokeClickId(runtime, "asset-filter-all");
+
+        // Mesh asset: place via button, then drag into the viewport; both are undoable.
+        try smokeClickId(runtime, "asset-search");
+        smokeSelectAllAndType(runtime, "pyramid");
+        try smokeExpect(runtime.debugVisibleAssetCount() == 1, "smoke: asset search narrows to pyramid mesh");
+        try smokeClickId(runtime, "asset-row-0");
+        try smokeExpect(std.mem.eql(u8, runtime.debugSelectedAssetName(), "pyramid"), "smoke: pyramid mesh asset selected");
+        const baseline_nodes = runtime.debugNodeCount();
+        try smokeClickId(runtime, "btn-asset-place");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeCount() == baseline_nodes + 1 and std.mem.eql(u8, runtime.debugSelectedKind(), "mesh") and std.mem.startsWith(u8, runtime.debugSelectedName(), "pyramid"), "smoke: Place creates a selected mesh node");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeCount() == baseline_nodes, "smoke: undo removes placed mesh asset");
+        runtime.scrollUiElementIntoView("asset-row-0");
+        _ = runtime.frame(0);
+        const asset_row_rect = runtime.debugUiRect("asset-row-0") orelse return error.SmokeMissingElement;
+        const phase4_viewport_rect = runtime.debugUiRect("viewport") orelse return error.SmokeMissingElement;
+        smokeDragScreen(
+            runtime,
+            @as(f32, @floatFromInt(asset_row_rect[0] + @divTrunc(asset_row_rect[2], 2))),
+            @as(f32, @floatFromInt(asset_row_rect[1] + @divTrunc(asset_row_rect[3], 2))),
+            @as(f32, @floatFromInt(phase4_viewport_rect[0] + @divTrunc(phase4_viewport_rect[2], 2))),
+            @as(f32, @floatFromInt(phase4_viewport_rect[1] + @divTrunc(phase4_viewport_rect[3], 2))),
+        );
+        try smokeExpect(runtime.debugNodeCount() == baseline_nodes + 1 and std.mem.eql(u8, runtime.debugSelectedKind(), "mesh"), "smoke: dragging mesh asset into viewport places node at cursor");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeCount() == baseline_nodes, "smoke: undo removes viewport-dropped mesh asset");
+
+        // Model and tilemap assets create their proper node kinds with one undo step.
+        try smokeClickId(runtime, "asset-search");
+        smokeSelectAllAndType(runtime, "crate");
+        try smokeExpect(runtime.debugVisibleAssetCount() == 1, "smoke: asset search finds crate model");
+        try smokeClickId(runtime, "asset-row-0");
+        try smokeClickId(runtime, "btn-asset-place");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeCount() == baseline_nodes + 1 and std.mem.eql(u8, runtime.debugSelectedKind(), "model_instance") and std.mem.startsWith(u8, runtime.debugSelectedName(), "crate"), "smoke: placing model asset creates model_instance node");
+        try smokeClickId(runtime, "tab-inspector");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugUiRect("inp-mw") != null, "smoke: placed model opens parametric model inspector");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeCount() == baseline_nodes, "smoke: model placement and embedded instance undo together");
+        try smokeClickId(runtime, "tab-assets");
+        try smokeClickId(runtime, "asset-search");
+        smokeSelectAllAndType(runtime, "island_map");
+        try smokeExpect(runtime.debugVisibleAssetCount() == 1, "smoke: asset search finds island tilemap");
+        try smokeClickId(runtime, "asset-row-0");
+        try smokeClickId(runtime, "btn-asset-place");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeCount() == baseline_nodes + 1 and std.mem.eql(u8, runtime.debugSelectedKind(), "tilemap") and std.mem.startsWith(u8, runtime.debugSelectedName(), "island_map"), "smoke: placing tilemap asset creates tilemap node");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeCount() == baseline_nodes, "smoke: undo removes placed tilemap");
+
+        // Script asset drag attaches through the behavior flow instead of creating a bare node.
+        try smokeClickId(runtime, "asset-search");
+        smokeSelectAllAndType(runtime, "pickup");
+        try smokeExpect(runtime.debugVisibleAssetCount() == 1, "smoke: asset search finds pickup behavior script");
+        runtime.scrollUiElementIntoView("asset-row-0");
+        _ = runtime.frame(0);
+        const script_row_rect = runtime.debugUiRect("asset-row-0") orelse return error.SmokeMissingElement;
+        const crate_row_rect = runtime.debugUiRect("node-row-3") orelse return error.SmokeMissingElement;
+        smokeDragScreen(
+            runtime,
+            @as(f32, @floatFromInt(script_row_rect[0] + @divTrunc(script_row_rect[2], 2))),
+            @as(f32, @floatFromInt(script_row_rect[1] + @divTrunc(script_row_rect[3], 2))),
+            @as(f32, @floatFromInt(crate_row_rect[0] + @divTrunc(crate_row_rect[2], 2))),
+            @as(f32, @floatFromInt(crate_row_rect[1] + @divTrunc(crate_row_rect[3], 2))),
+        );
+        try smokeExpect(runtime.debugNodeHasBehavior(3, "Pickup") and runtime.debugNodeCount() == baseline_nodes, "smoke: script asset drop attaches behavior without creating node");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugNodeHasBehavior(3, "Pickup"), "smoke: undo removes attached behavior");
+
+        // Inspector component asset picker: clear and replace a mesh handle.
+        try smokeClickId(runtime, "node-row-4");
+        try smokeClickId(runtime, "tab-inspector");
+        const mesh_schema = runtime.debugComponentSchemaIndex("render.MeshInstance3D");
+        try smokeExpect(mesh_schema >= 0, "smoke: mesh component schema available for picker");
+        const selected_mesh_index = runtime.debugSelectedIndex();
+        const mesh_handle_before = runtime.debugNodeFieldNumber(selected_mesh_index, "render.MeshInstance3D", "mesh");
+        var pick_key_buffer: [64]u8 = undefined;
+        const pick_key = try std.fmt.bufPrint(&pick_key_buffer, "cf-pick-{d}-0", .{mesh_schema});
+        try smokeClickId(runtime, pick_key);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugAssetPickerOpen() and runtime.debugUiRect("asset-picker-panel") != null, "smoke: mesh field opens asset picker");
+        try smokeClickId(runtime, "btn-asset-picker-clear-field");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugAssetPickerOpen() and runtime.debugNodeFieldNumber(selected_mesh_index, "render.MeshInstance3D", "mesh") == 0, "smoke: asset picker clear empties mesh reference");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, pick_key);
+        _ = runtime.frame(0);
+        runtime.textInputUtf8("pyramid");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "picker-asset-0");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugAssetPickerOpen() and runtime.debugNodeFieldNumber(selected_mesh_index, "render.MeshInstance3D", "mesh") > 2.0, "smoke: asset picker replaces mesh reference without typing a path");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(@abs(runtime.debugNodeFieldNumber(selected_mesh_index, "render.MeshInstance3D", "mesh") - mesh_handle_before) < 0.001, "smoke: asset picker assignment undoes as one history entry");
+
+        // Behavior asset picker (sound parameter on an attached Pickup behavior).
+        try smokeClickId(runtime, "tab-assets");
+        try smokeClickId(runtime, "asset-search");
+        smokeSelectAllAndType(runtime, "pickup");
+        runtime.scrollUiElementIntoView("asset-row-0");
+        _ = runtime.frame(0);
+        const script_row_rect2 = runtime.debugUiRect("asset-row-0") orelse return error.SmokeMissingElement;
+        const coin_row_rect = runtime.debugUiRect("node-row-7") orelse return error.SmokeMissingElement;
+        smokeDragScreen(
+            runtime,
+            @as(f32, @floatFromInt(script_row_rect2[0] + @divTrunc(script_row_rect2[2], 2))),
+            @as(f32, @floatFromInt(script_row_rect2[1] + @divTrunc(script_row_rect2[3], 2))),
+            @as(f32, @floatFromInt(coin_row_rect[0] + @divTrunc(coin_row_rect[2], 2))),
+            @as(f32, @floatFromInt(coin_row_rect[1] + @divTrunc(coin_row_rect[3], 2))),
+        );
+        try smokeExpect(runtime.debugNodeHasBehavior(7, "Pickup"), "smoke: Pickup attached to Coin for behavior picker");
+        try smokeClickId(runtime, "node-row-7");
+        try smokeClickId(runtime, "tab-inspector");
+        _ = runtime.frame(0);
+        var pickup_schema_index: i32 = -1;
+        {
+            var behavior_index: i32 = 0;
+            while (behavior_index < runtime.debugBehaviorEntryCount()) : (behavior_index += 1) {
+                if (std.mem.eql(u8, runtime.debugBehaviorEntryName(behavior_index), "Pickup") and runtime.debugBehaviorEntryAttached(behavior_index)) {
+                    pickup_schema_index = runtime.debugBehaviorSchemaIndex(behavior_index);
+                    break;
+                }
+            }
+        }
+        try smokeExpect(pickup_schema_index >= 0, "smoke: attached Pickup behavior schema exposed");
+        var sound_pick_buffer: [64]u8 = undefined;
+        const sound_pick_id = try std.fmt.bufPrint(&sound_pick_buffer, "cf-pick-{d}-1", .{pickup_schema_index});
+        try smokeClickId(runtime, sound_pick_id);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugAssetPickerOpen() and runtime.debugUiRect("asset-picker-panel") != null, "smoke: behavior sound field opens asset picker");
+        try smokeClickId(runtime, "picker-asset-0");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugAssetPickerOpen() and std.mem.indexOf(u8, runtime.debugStatus(), "Assigned sound asset blip") != null, "smoke: asset picker assigns behavior sound parameter");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugNodeHasBehavior(7, "Pickup"), "smoke: undo removes test behavior attachment");
+
+        // Validation results locate a node issue and open its scene; play preflight warns without blocking.
+        const crate_id = runtime.state.document.nodes.items[3].id;
+        _ = try runtime.state.addNodeBehavior(crate_id, "MissingBehavior");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "tab-assets");
+        try smokeClickId(runtime, "btn-asset-validate");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugValidationErrorCount() >= 6, "smoke: Validate Project reports missing behavior issue");
+        var behavior_issue_index: i32 = -1;
+        {
+            var issue_index: i32 = 0;
+            while (issue_index < runtime.debugValidationIssueCount()) : (issue_index += 1) {
+                if (std.mem.indexOf(u8, runtime.debugValidationMessage(issue_index), "missing behavior 'MissingBehavior'") != null) {
+                    behavior_issue_index = issue_index;
+                    break;
+                }
+            }
+        }
+        try smokeExpect(behavior_issue_index >= 0 and std.mem.eql(u8, runtime.debugValidationNodeName(behavior_issue_index), "Crate"), "smoke: validation issue carries scene/node target");
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "scene-row-1");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugActiveScene() == 1, "smoke: switched away before resolving validation issue");
+        try smokeClickId(runtime, "tab-assets");
+        var issue_row_buffer: [64]u8 = undefined;
+        const issue_row_id = try std.fmt.bufPrint(&issue_row_buffer, "validation-row-{d}", .{behavior_issue_index});
+        try smokeClickId(runtime, issue_row_id);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugActiveScene() == 0 and std.mem.eql(u8, runtime.debugSelectedName(), "Crate"), "smoke: validation issue action opens scene and selects problem node");
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Located Crate"), "smoke: validation issue resolution reports location");
+        try smokeClickId(runtime, "btn-play");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPlaying() and std.mem.indexOf(u8, runtime.debugStatus(), "validation issue") != null, "smoke: play preflight warns without blocking");
+        try smokeClickId(runtime, "btn-play");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugPlaying(), "smoke: preflight-warned play stops normally");
+
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-save-all");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: phase4 scenario restores original project");
+        _ = runtime.frame(0);
+    }
+
     if (!gpu) return;
 
     // Optional world geometry: terrain only exists once an entity has render.Terrain3D.

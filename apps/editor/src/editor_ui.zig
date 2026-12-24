@@ -15,6 +15,7 @@ const components = ui.components;
 const ecs = loomis.ecs;
 const types = loomis.render.types;
 const editor = loomis.editor;
+const validation = editor.project_validation;
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -64,6 +65,27 @@ pub const ComponentFieldRow = struct {
     value: []const u8,
     can_reset: bool = false,
     mixed: bool = false,
+    asset_kind: ?validation.AssetKind = null,
+};
+
+pub const AssetRow = struct {
+    index: u32,
+    kind: validation.AssetKind,
+    name: []const u8,
+    path: []const u8,
+    detail: []const u8,
+    status: validation.AssetStatus,
+    preview_id: u32 = 0,
+    selected: bool = false,
+};
+
+pub const ValidationRow = struct {
+    index: u32,
+    severity: validation.Severity,
+    message: []const u8,
+    scene_path: []const u8,
+    node_name: []const u8,
+    field_hint: []const u8,
 };
 
 pub const ComponentRow = struct {
@@ -207,6 +229,23 @@ pub const View = struct {
     recovery_available: bool = false,
     recovery_differs: bool = false,
     recovery_scene: []const u8 = "",
+    asset_query: []const u8 = "",
+    asset_kind_filter: u8 = 0,
+    asset_rows: []const AssetRow = &.{},
+    selected_asset: i32 = -1,
+    selected_asset_name: []const u8 = "",
+    selected_asset_kind: []const u8 = "",
+    selected_asset_path: []const u8 = "",
+    selected_asset_detail: []const u8 = "",
+    selected_asset_status: validation.AssetStatus = .ok,
+    asset_picker_open: bool = false,
+    asset_picker_kind: validation.AssetKind = .mesh,
+    asset_picker_query: []const u8 = "",
+    picker_asset_rows: []const AssetRow = &.{},
+    validation_rows: []const ValidationRow = &.{},
+    validation_ran: bool = false,
+    validation_errors: u32 = 0,
+    validation_warnings: u32 = 0,
     dirty: bool = false,
     can_undo: bool = false,
     can_redo: bool = false,
@@ -241,6 +280,12 @@ pub const NodeRowHit = struct {
     row_key_index: u32,
     node_index: u32,
     y_fraction: f32,
+    rect: layout.Rect,
+};
+
+pub const AssetRowHit = struct {
+    row_key_index: u32,
+    asset_index: u32,
     rect: layout.Rect,
 };
 
@@ -414,6 +459,20 @@ pub const Action = union(enum) {
     save_recovery,
     restore_recovery,
     discard_recovery,
+    select_asset: u32,
+    refresh_assets,
+    set_asset_query: FixedText,
+    clear_asset_query,
+    set_asset_filter: u8,
+    place_selected_asset,
+    validate_project,
+    resolve_validation_issue: u32,
+    open_asset_picker: struct { schema_index: u32, field_index: u32, kind: validation.AssetKind },
+    close_asset_picker,
+    set_asset_picker_query: FixedText,
+    pick_asset_from_picker: u32,
+    clear_asset_field,
+    create_asset_from_picker,
     align_selection: struct { axis: u8, mode: u8 },
     distribute_selection: u8,
     copy_nodes,
@@ -492,6 +551,8 @@ const TextAction = union(enum) {
     tree_filter,
     snap_increment: u8,
     palette_query,
+    asset_query,
+    asset_picker_query,
 };
 
 fn makeFixedText(text: []const u8) FixedText {
@@ -510,8 +571,8 @@ fn makeFixedTextFromCopy(bytes: [components.text_capacity]u8, length: usize) Fix
     return result;
 }
 
-const desktop_tab_panels = [_]Panel{ .tools, .inspector, .reference, .file, .scripts };
-const mobile_tab_panels = [_]Panel{ .scene, .tools, .inspector, .reference, .file, .scripts };
+const desktop_tab_panels = [_]Panel{ .tools, .assets, .inspector, .reference, .file, .scripts };
+const mobile_tab_panels = [_]Panel{ .scene, .tools, .assets, .inspector, .reference, .file, .scripts };
 
 const topbar_height: f32 = 44;
 const status_height: f32 = 24;
@@ -886,6 +947,7 @@ pub const Shell = struct {
             .reference => "REFERENCE",
             .file => "FILE",
             .scripts => "SCRIPTS",
+            .assets => "ASSETS",
         };
     }
 
@@ -897,6 +959,7 @@ pub const Shell = struct {
             .reference => "Ref",
             .file => "File",
             .scripts => "Script",
+            .assets => "Assets",
         };
     }
 
@@ -1043,6 +1106,7 @@ pub const Shell = struct {
             .reference => try self.buildReferencePane(content, view),
             .file => try self.buildFilePane(content, view),
             .scripts => try self.buildScriptsPane(content, view),
+            .assets => try self.buildAssetsPane(content, view),
         }
     }
 
@@ -2053,6 +2117,17 @@ pub const Shell = struct {
                     .flex_basis = .{ .px = 0 },
                     .min_width = .{ .px = 40 },
                 });
+                if (field.asset_kind) |asset_kind| {
+                    var pick_key_buffer: [80]u8 = undefined;
+                    const pick_key = std.fmt.bufPrint(&pick_key_buffer, "cf-pick-{d}-{d}", .{ component.schema_index, field.field_index }) catch continue;
+                    _ = try self.button(pick_key, row, "Pick", .{
+                        .open_asset_picker = .{
+                            .schema_index = component.schema_index,
+                            .field_index = field.field_index,
+                            .kind = asset_kind,
+                        },
+                    }, false, false, .button, true);
+                }
                 var reset_key_buffer: [80]u8 = undefined;
                 const reset_key = std.fmt.bufPrint(&reset_key_buffer, "cf-reset-{d}-{d}", .{ component.schema_index, field.field_index }) catch continue;
                 _ = try self.button(reset_key, row, "Def", .{
@@ -2247,6 +2322,411 @@ pub const Shell = struct {
             .width = .{ .percent = 100 },
             .height = .auto,
         }, null);
+    }
+
+    fn assetKindAbbrev(kind: validation.AssetKind) []const u8 {
+        return switch (kind) {
+            .mesh => "MSH",
+            .model => "MDL",
+            .texture => "TEX",
+            .sound => "SND",
+            .tileset => "TS",
+            .tilemap => "TM",
+            .script => "SCR",
+        };
+    }
+
+    fn assetRow(self: *Shell, key: []const u8, content: Entity, display_index: usize, row: AssetRow, action: Action) !void {
+        const palette = &ui.theme.default;
+        const entity = try self.ensureEntity(key);
+        setParentIfNeeded(&self.world, entity, content);
+        try self.world.set(entity, components.Layout{
+            .position = .absolute,
+            .left = .{ .px = 0 },
+            .top = .{ .px = @as(f32, @floatFromInt(display_index)) * 44 },
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 42 },
+            .padding = .{
+                .left = .{ .px = 6 },
+                .right = .{ .px = 4 },
+            },
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 6,
+            .flex_shrink = 0,
+        });
+        try self.world.set(entity, components.Button{
+            .kind = .button,
+            .disabled = false,
+            .selected = row.selected,
+            .toggle = false,
+        });
+        try self.button_actions.put(self.allocator, entity.toBits(), action);
+
+        var thumb_key_buffer: [80]u8 = undefined;
+        if (row.preview_id != 0) {
+            const thumb_key = std.fmt.bufPrint(&thumb_key_buffer, "{s}-thumb", .{key}) catch return;
+            const thumb = try self.ensureEntity(thumb_key);
+            setParentIfNeeded(&self.world, thumb, entity);
+            try self.world.set(thumb, components.Layout{
+                .width = .{ .px = 32 },
+                .height = .{ .px = 32 },
+                .flex_shrink = 0,
+            });
+            try self.world.set(thumb, components.Image{
+                .texture = row.preview_id,
+                .fit = .contain,
+            });
+        } else {
+            const badge_key = std.fmt.bufPrint(&thumb_key_buffer, "{s}-badge", .{key}) catch return;
+            const badge = try self.container(badge_key, entity, .{
+                .width = .{ .px = 32 },
+                .height = .{ .px = 32 },
+                .flex_shrink = 0,
+                .align_items = .center,
+                .justify_content = .center,
+            }, .{
+                .background = palette.control,
+                .border = palette.control_border,
+                .border_width = 1,
+                .corner_radius = palette.radius_small,
+            });
+            var badge_text_buffer: [40]u8 = undefined;
+            const badge_text_key = std.fmt.bufPrint(&badge_text_buffer, "{s}-badge-text", .{key}) catch return;
+            _ = try self.text(badge_text_key, badge, assetKindAbbrev(row.kind), 9, palette.accent, .{
+                .width = .auto,
+                .height = .auto,
+            }, null);
+        }
+
+        var meta_buffer: [80]u8 = undefined;
+        const meta_key = std.fmt.bufPrint(&meta_buffer, "{s}-meta", .{key}) catch return;
+        const meta = try self.container(meta_key, entity, .{
+            .width = .auto,
+            .height = .auto,
+            .flex_direction = .column,
+            .justify_content = .center,
+            .gap = 0,
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+        }, null);
+        var name_buffer: [240]u8 = undefined;
+        const status_suffix: []const u8 = switch (row.status) {
+            .ok => "",
+            .missing => " [MISSING]",
+            .invalid => " [ERROR]",
+        };
+        const name_label = std.fmt.bufPrint(&name_buffer, "{s}{s}", .{ row.name, status_suffix }) catch row.name;
+        const name_color = switch (row.status) {
+            .ok => palette.text,
+            .missing, .invalid => types.Color{ .r = 0.98, .g = 0.48, .b = 0.48, .a = 1 },
+        };
+        var name_key_buffer: [80]u8 = undefined;
+        const name_key = std.fmt.bufPrint(&name_key_buffer, "{s}-name", .{key}) catch return;
+        _ = try self.text(name_key, meta, name_label, 11.5, name_color, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 16 },
+        }, null);
+        var sub_buffer: [300]u8 = undefined;
+        const sub_label = if (row.detail.len > 0)
+            std.fmt.bufPrint(&sub_buffer, "{s} - {s}", .{ row.path, row.detail }) catch row.path
+        else
+            row.path;
+        var sub_key_buffer: [80]u8 = undefined;
+        const sub_key = std.fmt.bufPrint(&sub_key_buffer, "{s}-sub", .{key}) catch return;
+        _ = try self.text(sub_key, meta, sub_label, 10, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 14 },
+        }, null);
+    }
+
+    fn buildAssetsPane(self: *Shell, parent: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        const heading_row = try self.container("assets-heading-row", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.text("assets-heading", heading_row, "ASSET PALETTE", 12.5, palette.text, .{
+            .width = .auto,
+            .height = .auto,
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+        }, null);
+        _ = try self.button("btn-assets-refresh", heading_row, "Refresh", .refresh_assets, false, false, .button, true);
+        const search_row = try self.container("asset-search-row", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.textInputField("asset-search", search_row, view.asset_query, .asset_query, .{
+            .width = .auto,
+            .height = .{ .px = 22 },
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+            .min_width = .{ .px = 50 },
+        });
+        _ = try self.button("btn-asset-clear-search", search_row, "Clear", .clear_asset_query, false, view.asset_query.len == 0, .button, true);
+        const filter_defs = [_]struct { id: []const u8, label: []const u8, value: u8 }{
+            .{ .id = "asset-filter-all", .label = "All", .value = 0 },
+            .{ .id = "asset-filter-mesh", .label = "Mesh", .value = 1 },
+            .{ .id = "asset-filter-model", .label = "Model", .value = 2 },
+            .{ .id = "asset-filter-texture", .label = "Tex", .value = 3 },
+            .{ .id = "asset-filter-sound", .label = "Sound", .value = 4 },
+            .{ .id = "asset-filter-tileset", .label = "Tiles", .value = 5 },
+            .{ .id = "asset-filter-tilemap", .label = "Map", .value = 6 },
+            .{ .id = "asset-filter-script", .label = "Script", .value = 7 },
+        };
+        var filter_index: usize = 0;
+        while (filter_index < 2) : (filter_index += 1) {
+            var row_key_buffer: [40]u8 = undefined;
+            const row_key = std.fmt.bufPrint(&row_key_buffer, "asset-filter-row-{d}", .{filter_index}) catch continue;
+            const filter_row = try self.container(row_key, parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            for (filter_defs[filter_index * 4 .. filter_index * 4 + 4]) |filter_def| {
+                _ = try self.button(filter_def.id, filter_row, filter_def.label, .{ .set_asset_filter = filter_def.value }, view.asset_kind_filter == filter_def.value, false, .button, true);
+            }
+        }
+        const list_style = components.Style{
+            .background = palette.input_background,
+            .border = palette.input_border,
+            .border_width = 1,
+            .corner_radius = palette.radius_small,
+        };
+        const list = try self.beginVirtualList(
+            "asset-list",
+            parent,
+            view.asset_rows.len,
+            44,
+            .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = 238 },
+                .overflow = .hidden,
+                .flex_shrink = 0,
+            },
+            list_style,
+            238,
+        );
+        var index = list.first;
+        while (index < list.last) : (index += 1) {
+            const row = view.asset_rows[index];
+            var key_buffer: [48]u8 = undefined;
+            const key = std.fmt.bufPrint(&key_buffer, "asset-row-{d}", .{index}) catch continue;
+            try self.assetRow(key, list.content, index, row, .{ .select_asset = row.index });
+        }
+        if (view.asset_rows.len == 0) {
+            _ = try self.text("asset-list-empty", parent, "No assets match this search/filter.", 11, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        }
+
+        _ = try self.text("asset-selected-heading", parent, "SELECTED ASSET", 12, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        var selected_buffer: [420]u8 = undefined;
+        const selected_text = if (view.selected_asset >= 0) blk: {
+            const status_label: []const u8 = switch (view.selected_asset_status) {
+                .ok => "ok",
+                .missing => "missing",
+                .invalid => "invalid",
+            };
+            break :blk std.fmt.bufPrint(&selected_buffer, "{s} '{s}' [{s}]\n{s}\n{s}", .{
+                view.selected_asset_kind,
+                view.selected_asset_name,
+                status_label,
+                view.selected_asset_path,
+                if (view.selected_asset_detail.len > 0) view.selected_asset_detail else "No additional import metadata.",
+            }) catch view.selected_asset_name;
+        } else "Select an asset to inspect its path, preview, import metadata, and placement actions.";
+        _ = try self.text("asset-selected-info", parent, selected_text, 11, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        const asset_actions = try self.container("asset-actions", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        const selected_is_script = std.mem.eql(u8, view.selected_asset_kind, "script");
+        const selected_is_placeable = std.mem.eql(u8, view.selected_asset_kind, "mesh") or
+            std.mem.eql(u8, view.selected_asset_kind, "model") or
+            std.mem.eql(u8, view.selected_asset_kind, "tilemap") or selected_is_script;
+        _ = try self.button("btn-asset-place", asset_actions, if (selected_is_script) "Attach Behavior" else "Place", .place_selected_asset, false, view.selected_asset < 0 or view.selected_asset_status != .ok or !selected_is_placeable, .button, true);
+        _ = try self.button("btn-asset-validate", asset_actions, "Validate Project", .validate_project, false, false, .button, true);
+
+        _ = try self.text("validation-heading", parent, "PROJECT VALIDATION", 12, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        var summary_buffer: [160]u8 = undefined;
+        const summary = if (view.validation_ran)
+            std.fmt.bufPrint(&summary_buffer, "{d} error(s), {d} warning(s)", .{ view.validation_errors, view.validation_warnings }) catch "Validation complete"
+        else
+            "Not run yet. Validate checks assets, scripts, behaviors, references, and hierarchy.";
+        _ = try self.text("validation-summary", parent, summary, 11, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        if (view.validation_rows.len > 0) {
+            const issue_list = try self.beginVirtualList(
+                "validation-list",
+                parent,
+                view.validation_rows.len,
+                34,
+                .{
+                    .width = .{ .percent = 100 },
+                    .height = .{ .px = 180 },
+                    .overflow = .hidden,
+                    .flex_shrink = 0,
+                },
+                list_style,
+                180,
+            );
+            index = issue_list.first;
+            while (index < issue_list.last) : (index += 1) {
+                const row = view.validation_rows[index];
+                var key_buffer: [48]u8 = undefined;
+                const key = std.fmt.bufPrint(&key_buffer, "validation-row-{d}", .{index}) catch continue;
+                var location_buffer: [320]u8 = undefined;
+                const location = if (row.node_name.len > 0)
+                    std.fmt.bufPrint(&location_buffer, "{s} / {s}: {s}", .{ row.scene_path, row.node_name, row.message }) catch row.message
+                else if (row.scene_path.len > 0)
+                    std.fmt.bufPrint(&location_buffer, "{s}: {s}", .{ row.scene_path, row.message }) catch row.message
+                else
+                    row.message;
+                var label_buffer: [360]u8 = undefined;
+                const label = if (row.severity == .error_issue)
+                    std.fmt.bufPrint(&label_buffer, "[ERROR] {s}", .{location}) catch location
+                else
+                    std.fmt.bufPrint(&label_buffer, "[WARN] {s}", .{location}) catch location;
+                const color = if (row.severity == .error_issue)
+                    types.Color{ .r = 0.98, .g = 0.48, .b = 0.48, .a = 1 }
+                else
+                    types.Color{ .r = 0.95, .g = 0.78, .b = 0.38, .a = 1 };
+                try self.listRow(key, issue_list.content, index, issue_list.row_height, label, .{ .resolve_validation_issue = row.index }, false, 0, color);
+            }
+        } else if (view.validation_ran) {
+            _ = try self.text("validation-clean", parent, "No validation issues found.", 11, types.Color{ .r = 0.5, .g = 0.9, .b = 0.62, .a = 1 }, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        }
+    }
+
+    fn buildAssetPickerOverlay(self: *Shell, root: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        const backdrop = try self.container("asset-picker-backdrop", root, .{
+            .position = .absolute,
+            .left = .{ .px = 0 },
+            .top = .{ .px = 0 },
+            .width = .{ .percent = 100 },
+            .height = .{ .percent = 100 },
+            .flex_direction = .column,
+            .align_items = .center,
+            .padding = .{ .top = .{ .px = 54 } },
+        }, .{
+            .background = ui.theme.withAlpha(types.Color{ .r = 0.02, .g = 0.03, .b = 0.05, .a = 1 }, 0.62),
+            .border_width = 0,
+            .corner_radius = 0,
+        });
+        const panel = try self.container("asset-picker-panel", backdrop, .{
+            .width = .{ .px = 540 },
+            .max_width = .{ .percent = 92 },
+            .height = .auto,
+            .flex_direction = .column,
+            .padding = .{
+                .left = .{ .px = 10 },
+                .right = .{ .px = 10 },
+                .top = .{ .px = 10 },
+                .bottom = .{ .px = 10 },
+            },
+            .gap = 6,
+        }, stylePanel(palette));
+        const header = try self.container("asset-picker-header", panel, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 26 },
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 6,
+            .flex_shrink = 0,
+        }, null);
+        var title_buffer: [80]u8 = undefined;
+        const title = std.fmt.bufPrint(&title_buffer, "PICK {s}", .{view.asset_picker_kind.pluralLabel()}) catch "PICK ASSET";
+        _ = try self.text("asset-picker-heading", header, title, 12.5, palette.text, .{
+            .width = .auto,
+            .height = .{ .px = 18 },
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+        }, null);
+        _ = try self.button("btn-asset-picker-close", header, "Close", .close_asset_picker, false, false, .button, true);
+        const query_row = try self.container("asset-picker-query-row", panel, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.textInputField("asset-picker-query", query_row, view.asset_picker_query, .asset_picker_query, .{
+            .width = .auto,
+            .height = .{ .px = 24 },
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+            .min_width = .{ .px = 80 },
+        });
+        _ = try self.button("btn-asset-picker-clear-query", query_row, "Clear", .{ .set_asset_picker_query = makeFixedText("") }, false, view.asset_picker_query.len == 0, .button, true);
+        if (view.asset_picker_kind == .script) {
+            _ = try self.button("btn-asset-picker-new", query_row, "New Script", .create_asset_from_picker, false, false, .button, true);
+        }
+        _ = try self.button("btn-asset-picker-clear-field", query_row, "Clear Field", .clear_asset_field, false, false, .button, true);
+        const list_style = components.Style{
+            .background = palette.input_background,
+            .border = palette.input_border,
+            .border_width = 1,
+            .corner_radius = palette.radius_small,
+        };
+        const list = try self.beginVirtualList(
+            "asset-picker-list",
+            panel,
+            view.picker_asset_rows.len,
+            44,
+            .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = 280 },
+                .overflow = .hidden,
+                .flex_shrink = 0,
+            },
+            list_style,
+            280,
+        );
+        var index = list.first;
+        while (index < list.last) : (index += 1) {
+            const row = view.picker_asset_rows[index];
+            var key_buffer: [48]u8 = undefined;
+            const key = std.fmt.bufPrint(&key_buffer, "picker-asset-{d}", .{index}) catch continue;
+            try self.assetRow(key, list.content, index, row, .{ .pick_asset_from_picker = row.index });
+        }
+        if (view.picker_asset_rows.len == 0) {
+            _ = try self.text("asset-picker-empty", panel, "No matching assets for this field.", 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = 28 },
+            }, null);
+        }
     }
 
     fn buildScriptsPane(self: *Shell, parent: Entity, view: View) !void {
@@ -2828,6 +3308,7 @@ pub const Shell = struct {
                 .reference => "m-tab-reference",
                 .file => "m-tab-file",
                 .scripts => "m-tab-scripts",
+                .assets => "m-tab-assets",
             };
             _ = try self.button(key, mobile_tabs, panelTabLabel(tab_panel), .{ .select_mobile_panel = tab_panel }, view.mobile_panel == tab_panel, false, .tab, view.mobile);
         }
@@ -2859,7 +3340,8 @@ pub const Shell = struct {
 
         if (view.command_palette_open) try self.buildPaletteOverlay(root, view);
         if (view.shortcuts_open) try self.buildShortcutsOverlay(root, view);
-        var root_children: [6]Entity = undefined;
+        if (view.asset_picker_open) try self.buildAssetPickerOverlay(root, view);
+        var root_children: [7]Entity = undefined;
         root_children[0] = self.keys.get("topbar").?;
         root_children[1] = body;
         root_children[2] = mobile_tabs;
@@ -2873,6 +3355,12 @@ pub const Shell = struct {
         }
         if (view.shortcuts_open) {
             if (self.keys.get("shortcuts-backdrop")) |overlay| {
+                root_children[root_child_count] = overlay;
+                root_child_count += 1;
+            }
+        }
+        if (view.asset_picker_open) {
+            if (self.keys.get("asset-picker-backdrop")) |overlay| {
                 root_children[root_child_count] = overlay;
                 root_child_count += 1;
             }
@@ -3036,6 +3524,12 @@ pub const Shell = struct {
                         .palette_query => {
                             self.actions.append(self.allocator, .{ .set_palette_query = makeFixedTextFromCopy(copy, length) }) catch {};
                         },
+                        .asset_query => {
+                            self.actions.append(self.allocator, .{ .set_asset_query = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
+                        .asset_picker_query => {
+                            self.actions.append(self.allocator, .{ .set_asset_picker_query = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
                     }
                 },
                 .scroll => self.needs_resync = true,
@@ -3088,6 +3582,33 @@ pub const Shell = struct {
     pub fn cancelTextInput(self: *Shell) void {
         self.input.cancelEdit();
         self.input.clearEvents();
+    }
+
+    pub fn assetRowHit(self: *const Shell, x: f32, y: f32) ?AssetRowHit {
+        var iterator = self.keys.iterator();
+        while (iterator.next()) |entry| {
+            const key = entry.key_ptr.*;
+            if (!std.mem.startsWith(u8, key, "asset-row-")) continue;
+            const parsed = std.fmt.parseInt(u32, key["asset-row-".len..], 10) catch continue;
+            const entity = entry.value_ptr.*;
+            const bounds = self.world.get(entity, components.Bounds) orelse continue;
+            if (!bounds.laid_out or !bounds.visible) continue;
+            const rect = bounds.rect;
+            if (x < rect.x or x >= rect.x + rect.width or y < rect.y or y >= rect.y + rect.height) continue;
+            const clip = bounds.clip;
+            if (x < clip.x or x >= clip.x + clip.width or y < clip.y or y >= clip.y + clip.height) continue;
+            const action = self.button_actions.get(entity.toBits()) orelse continue;
+            const asset_index = switch (action) {
+                .select_asset => |catalog_index| catalog_index,
+                else => continue,
+            };
+            return .{
+                .row_key_index = parsed,
+                .asset_index = asset_index,
+                .rect = rect,
+            };
+        }
+        return null;
     }
 
     pub fn nodeRowHit(self: *const Shell, x: f32, y: f32) ?NodeRowHit {
@@ -3178,6 +3699,9 @@ pub const Shell = struct {
             .{ .prefix = "definition-row-", .list_key = "definition-list", .row_height = 22 },
             .{ .prefix = "scene-row-", .list_key = "scene-file-list", .row_height = 24 },
             .{ .prefix = "script-row-", .list_key = "script-list", .row_height = 24 },
+            .{ .prefix = "asset-row-", .list_key = "asset-list", .row_height = 44 },
+            .{ .prefix = "picker-asset-", .list_key = "asset-picker-list", .row_height = 44 },
+            .{ .prefix = "validation-row-", .list_key = "validation-list", .row_height = 34 },
         };
         for (lists) |entry| {
             if (!std.mem.startsWith(u8, key, entry.prefix)) continue;

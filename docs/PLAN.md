@@ -564,7 +564,8 @@ gizmos, reference overlay, model parameters/overrides, multi-selection and box s
 authoring and auto-tile materials, project scenes/files, external-IDE script launch/diagnostics/
 typings, telemetry/profiler readout, virtualized lists, resizable/docked panels, mobile drawer,
 DPR/pointer scaling, clipboard, browser IME/soft-keyboard, folder-backed and OPFS/ZIP project
-persistence, hot reload, and project-defined model generators. Authoring-flow progress is tracked
+persistence, hot reload, project-defined model generators, the Phase 4 asset palette/placement
+flow, and shared project validation. Authoring-flow progress is tracked
 in [`editor-authoring-flow-plan.md`](editor-authoring-flow-plan.md); the 2D tile workflow is
 tracked in [`editor-2d-plan.md`](editor-2d-plan.md).
 
