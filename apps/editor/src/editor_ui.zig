@@ -27,6 +27,67 @@ const GizmoMode = editor.state.GizmoMode;
 pub const SideDock = enum { right, left };
 pub const SplitPanel = enum { scene, side };
 
+pub const SceneNodeRow = struct {
+    index: u32,
+    name: []const u8,
+    kind: []const u8,
+    depth: u8,
+    selected: bool,
+};
+
+pub const DefinitionRow = struct {
+    name: []const u8,
+    summary: []const u8,
+};
+
+pub const ScriptRow = struct {
+    index: u32,
+    name: []const u8,
+    path: []const u8,
+    ok: bool,
+    selected: bool,
+};
+
+pub const SceneFileRow = struct {
+    index: u32,
+    path: []const u8,
+    active: bool,
+    dirty: bool,
+};
+
+pub const ComponentFieldRow = struct {
+    schema_index: u32,
+    field_index: u32,
+    label: []const u8,
+    value: []const u8,
+};
+
+pub const ComponentRow = struct {
+    schema_index: u32,
+    label: []const u8,
+    name: []const u8,
+    removable: bool,
+    fields: []const ComponentFieldRow,
+};
+
+pub const AvailableComponentRow = struct {
+    schema_index: u32,
+    label: []const u8,
+    category: []const u8,
+};
+
+pub const InspectorView = struct {
+    has_selection: bool = false,
+    name: []const u8 = "",
+    script: []const u8 = "",
+    visible: bool = true,
+    position: [3]f32 = .{ 0, 0, 0 },
+    yaw: f32 = 0,
+    scale: [3]f32 = .{ 1, 1, 1 },
+    components: []const ComponentRow = &.{},
+    available_components: []const AvailableComponentRow = &.{},
+};
+
 pub const View = struct {
     project_name: []const u8 = "",
     scene_path: []const u8 = "",
@@ -50,6 +111,16 @@ pub const View = struct {
     gizmo: GizmoMode = .move,
     node_count: usize = 0,
     script_count: usize = 0,
+    nodes: []const SceneNodeRow = &.{},
+    definitions: []const DefinitionRow = &.{},
+    scripts: []const ScriptRow = &.{},
+    scene_files: []const SceneFileRow = &.{},
+    selected_script_diagnostic: []const u8 = "",
+    selected_script_source: []const u8 = "",
+    inspector: InspectorView = .{},
+    reference_path: []const u8 = "",
+    reference_visible: bool = false,
+    reference_opacity: f32 = 0.5,
 };
 
 pub const Action = union(enum) {
@@ -69,6 +140,40 @@ pub const Action = union(enum) {
     dock_side,
     reset_panels,
     resize_panel: struct { panel: SplitPanel, delta: f32 },
+    select_node: u32,
+    select_script: u32,
+    select_scene: u32,
+    add_component: u32,
+    remove_component: u32,
+    reset_component_field: struct { schema_index: u32, field_index: u32 },
+    set_component_field: struct {
+        schema_index: u32,
+        field_index: u32,
+        text: [components.text_capacity]u8,
+        text_len: u16,
+    },
+    set_transform_field: struct {
+        field: u8,
+        text: [components.text_capacity]u8,
+        text_len: u16,
+    },
+    reset_transform,
+    new_scene_2d,
+    add_node,
+    duplicate_node,
+    remove_node,
+    add_terrain,
+    add_sdf,
+    add_voxel,
+    add_tilemap,
+    reload_script,
+    generate_typings,
+    copy_script_path,
+};
+
+const TextAction = union(enum) {
+    component_field: struct { schema_index: u32, field_index: u32 },
+    transform_field: u8,
 };
 
 const tab_panels = [_]Panel{ .scene, .tools, .inspector, .reference, .file, .scripts };
@@ -87,7 +192,9 @@ pub const Shell = struct {
     seen: std.AutoHashMapUnmanaged(u64, void) = .empty,
     button_actions: std.AutoHashMapUnmanaged(u64, Action) = .empty,
     splitter_panels: std.AutoHashMapUnmanaged(u64, SplitPanel) = .empty,
+    text_actions: std.AutoHashMapUnmanaged(u64, TextAction) = .empty,
     actions: ArrayList(Action) = .empty,
+    needs_resync: bool = false,
     last_view: View = .{},
     last_viewport: layout.Size = .{ .width = 1100, .height = 700 },
 
@@ -109,6 +216,7 @@ pub const Shell = struct {
         self.seen.deinit(self.allocator);
         self.button_actions.deinit(self.allocator);
         self.splitter_panels.deinit(self.allocator);
+        self.text_actions.deinit(self.allocator);
         self.actions.deinit(self.allocator);
         self.input.deinit();
         self.world.deinit();
@@ -263,6 +371,163 @@ pub const Shell = struct {
         return entity;
     }
 
+    const VirtualList = struct {
+        content: Entity,
+        first: usize,
+        last: usize,
+        row_height: f32,
+    };
+
+    fn beginVirtualList(
+        self: *Shell,
+        key: []const u8,
+        parent: Entity,
+        row_count: usize,
+        row_height: f32,
+        node_layout: layout.Layout,
+        node_style: ?components.Style,
+        fallback_height: f32,
+    ) !VirtualList {
+        const list = try self.container(key, parent, node_layout, node_style);
+        try self.world.set(list, components.Scroll{ .horizontal = false, .vertical = true });
+        const previous_height = if (self.world.get(list, components.Bounds)) |bounds|
+            if (bounds.laid_out and bounds.visible and bounds.rect.height > 0) bounds.rect.height else fallback_height
+        else
+            fallback_height;
+        var content_key_buffer: [96]u8 = undefined;
+        const content_key = std.fmt.bufPrint(&content_key_buffer, "{s}-content", .{key}) catch key;
+        const total_height = @max(@as(f32, @floatFromInt(row_count)) * row_height, 1);
+        const content = try self.container(content_key, list, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = total_height },
+        }, null);
+        const offset = self.input.scrollOffset(list)[1];
+        var first: usize = if (row_height > 0 and offset > 0) @intFromFloat(@floor(offset / row_height)) else 0;
+        if (first > row_count) first = row_count;
+        const visible_count: usize = if (row_height > 0) @as(usize, @intFromFloat(@ceil(@max(previous_height, 1) / row_height))) + 1 else row_count;
+        const last = @min(row_count, first + visible_count);
+        return .{ .content = content, .first = first, .last = last, .row_height = row_height };
+    }
+
+    fn listRow(
+        self: *Shell,
+        key: []const u8,
+        content: Entity,
+        index: usize,
+        row_height: f32,
+        label_text: []const u8,
+        action: ?Action,
+        selected: bool,
+        depth: u8,
+        color: types.Color,
+    ) !void {
+        const entity = try self.ensureEntity(key);
+        setParentIfNeeded(&self.world, entity, content);
+        try self.world.set(entity, components.Layout{
+            .position = .absolute,
+            .left = .{ .px = 0 },
+            .top = .{ .px = @as(f32, @floatFromInt(index)) * row_height },
+            .width = .{ .percent = 100 },
+            .height = .{ .px = @max(row_height - 2, 1) },
+            .padding = .{
+                .left = .{ .px = 6 + @as(f32, @floatFromInt(depth)) * 12 },
+                .right = .{ .px = 4 },
+            },
+            .align_items = .center,
+            .justify_content = .flex_start,
+            .flex_shrink = 0,
+        });
+        _ = self.world.remove(entity, components.Style) catch false;
+        const enabled = action != null;
+        try self.world.set(entity, components.Button{
+            .kind = .button,
+            .disabled = !enabled,
+            .selected = selected,
+            .toggle = false,
+        });
+        if (action) |value| {
+            try self.button_actions.put(self.allocator, entity.toBits(), value);
+        }
+        var label_key_buffer: [96]u8 = undefined;
+        const label_key = std.fmt.bufPrint(&label_key_buffer, "{s}-label", .{key}) catch return;
+        const label_entity = try self.ensureEntity(label_key);
+        setParentIfNeeded(&self.world, label_entity, entity);
+        try self.world.set(label_entity, components.Layout{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        });
+        _ = self.world.remove(label_entity, components.Style) catch false;
+        var label = components.Text{
+            .pixel_size = 12,
+            .color = color,
+            .wrap = false,
+            .overflow = .ellipsis,
+        };
+        label.set(label_text);
+        try self.world.set(label_entity, label);
+    }
+
+    fn textInputField(
+        self: *Shell,
+        key: []const u8,
+        parent: Entity,
+        value: []const u8,
+        text_action: TextAction,
+        node_layout: layout.Layout,
+    ) !Entity {
+        const entity = try self.ensureEntity(key);
+        setParentIfNeeded(&self.world, entity, parent);
+        var field_layout = node_layout;
+        field_layout.padding = .{
+            .left = .{ .px = 4 },
+            .right = .{ .px = 4 },
+            .top = .{ .px = 2 },
+            .bottom = .{ .px = 2 },
+        };
+        try self.world.set(entity, field_layout);
+        _ = self.world.remove(entity, components.Style) catch false;
+        var input = components.TextInput{};
+        input.setValue(value);
+        try self.world.set(entity, input);
+        try self.text_actions.put(self.allocator, entity.toBits(), text_action);
+        return entity;
+    }
+
+    fn fieldRow(
+        self: *Shell,
+        key: []const u8,
+        parent: Entity,
+        label_text: []const u8,
+        value: []const u8,
+        text_action: TextAction,
+        label_width: f32,
+    ) !void {
+        const palette = &ui.theme.default;
+        var row_key_buffer: [96]u8 = undefined;
+        const row_key = std.fmt.bufPrint(&row_key_buffer, "{s}-row", .{key}) catch key;
+        const row = try self.container(row_key, parent, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 26 },
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        var label_key_buffer: [96]u8 = undefined;
+        const label_key = std.fmt.bufPrint(&label_key_buffer, "{s}-label", .{key}) catch key;
+        _ = try self.text(label_key, row, label_text, 11, palette.muted_text, .{
+            .width = .{ .px = label_width },
+            .height = .{ .px = 18 },
+        }, null);
+        _ = try self.textInputField(key, row, value, text_action, .{
+            .width = .auto,
+            .height = .{ .px = 22 },
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+            .min_width = .{ .px = 50 },
+        });
+    }
+
     fn stylePanel(palette: *const ui.theme.Theme) components.Style {
         return .{
             .background = palette.surface,
@@ -411,31 +676,302 @@ pub const Shell = struct {
             _ = try self.button(key, tabs, panelTabLabel(tab_panel), action, view.active_panel == tab_panel, false, .tab, true);
         }
 
-        var info_buffer: [256]u8 = undefined;
-        const info = switch (view.active_panel) {
-            .scene => std.fmt.bufPrint(&info_buffer, "Scene nodes: {d}\nSelected: {s}", .{
-                view.node_count,
-                if (view.selection_name.len > 0) view.selection_name else "(none)",
-            }) catch "",
-            .tools => std.fmt.bufPrint(&info_buffer, "Tool: {s}\nGizmo: {s}", .{
-                @tagName(view.tool),
-                @tagName(view.gizmo),
-            }) catch "",
-            .inspector => std.fmt.bufPrint(&info_buffer, "Selected: {s}\nNodes: {d}", .{
-                if (view.selection_name.len > 0) view.selection_name else "(none)",
-                view.node_count,
-            }) catch "",
-            .reference => "Reference image overlay\nUse the viewport tools for opacity/visibility.",
-            .file => std.fmt.bufPrint(&info_buffer, "Project: {s}\nScene: {s}", .{
-                view.project_name,
-                view.scene_path,
-            }) catch "",
-            .scripts => std.fmt.bufPrint(&info_buffer, "Project scripts: {d}", .{view.script_count}) catch "",
-        };
-        _ = try self.text("panel-info", panel, info, 12.5, palette.muted_text, .{
+        const scroll = try self.container("side-panel-scroll", panel, .{
             .width = .{ .percent = 100 },
             .height = .auto,
-            .min_height = .{ .px = 20 },
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+            .min_height = .{ .px = 40 },
+            .overflow = .hidden,
+        }, null);
+        try self.world.set(scroll, components.Scroll{ .horizontal = false, .vertical = true });
+        const content = try self.container("side-panel-content", scroll, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .column,
+            .gap = 6,
+        }, null);
+        switch (view.active_panel) {
+            .scene => try self.buildScenePane(content, view),
+            .tools => try self.buildToolsPane(content, view),
+            .inspector => try self.buildInspectorPane(content, view),
+            .reference => try self.buildReferencePane(content, view),
+            .file => try self.buildFilePane(content, view),
+            .scripts => try self.buildScriptsPane(content, view),
+        }
+    }
+
+    fn buildScenePane(self: *Shell, parent: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        var info_buffer: [192]u8 = undefined;
+        const info = std.fmt.bufPrint(&info_buffer, "Scene: {s}\nNodes: {d}", .{
+            if (view.scene_path.len > 0) view.scene_path else "(unsaved)",
+            view.node_count,
+        }) catch "";
+        _ = try self.text("pane-scene-info", parent, info, 12, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        _ = try self.button("btn-new-scene-2d", parent, "New 2D Scene", .new_scene_2d, false, false, .button, true);
+    }
+
+    fn buildToolsPane(self: *Shell, parent: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        var info_buffer: [192]u8 = undefined;
+        const info = std.fmt.bufPrint(&info_buffer, "Active tool: {s}\nActive gizmo: {s}", .{
+            @tagName(view.tool),
+            @tagName(view.gizmo),
+        }) catch "";
+        _ = try self.text("pane-tools-info", parent, info, 12, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        _ = try self.text("pane-tools-hint", parent, "Viewport gizmo handles and 2D tile tools are shared with the viewport renderer. Tile authoring controls arrive in 6c.", 11, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+    }
+
+    fn buildInspectorPane(self: *Shell, parent: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        const inspector = view.inspector;
+        if (!inspector.has_selection) {
+            _ = try self.text("inspector-empty", parent, "Select a node in the scene tree or viewport to inspect it.", 12, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            return;
+        }
+        var node_buffer: [192]u8 = undefined;
+        const node_info = std.fmt.bufPrint(&node_buffer, "Name: {s}\nScript: {s}\nVisible: {s}", .{
+            inspector.name,
+            if (inspector.script.len > 0) inspector.script else "(none)",
+            if (inspector.visible) "yes" else "no",
+        }) catch "";
+        _ = try self.text("inspector-node", parent, node_info, 12, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+
+        _ = try self.text("inspector-transform-heading", parent, "TRANSFORM", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        var value_buffer: [32]u8 = undefined;
+        const transform_fields = [_]struct { label: []const u8, value: f32 }{
+            .{ .label = "Pos X", .value = inspector.position[0] },
+            .{ .label = "Pos Y", .value = inspector.position[1] },
+            .{ .label = "Pos Z", .value = inspector.position[2] },
+            .{ .label = "Yaw", .value = inspector.yaw },
+            .{ .label = "Scale X", .value = inspector.scale[0] },
+            .{ .label = "Scale Y", .value = inspector.scale[1] },
+            .{ .label = "Scale Z", .value = inspector.scale[2] },
+        };
+        for (transform_fields, 0..) |field, field_index| {
+            const text_value = std.fmt.bufPrint(&value_buffer, "{d:.3}", .{field.value}) catch "0";
+            var key_buffer: [48]u8 = undefined;
+            const key = std.fmt.bufPrint(&key_buffer, "tf-{d}", .{field_index}) catch continue;
+            try self.fieldRow(key, parent, field.label, text_value, .{ .transform_field = @intCast(field_index) }, 90);
+        }
+        _ = try self.button("btn-reset-transform", parent, "Reset Transform", .reset_transform, false, false, .button, true);
+
+        _ = try self.text("inspector-components-heading", parent, "COMPONENTS", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        const card_style = components.Style{
+            .background = palette.input_background,
+            .border = palette.input_border,
+            .border_width = 1,
+            .corner_radius = palette.radius_small,
+        };
+        for (inspector.components) |component| {
+            var card_key_buffer: [64]u8 = undefined;
+            const card_key = std.fmt.bufPrint(&card_key_buffer, "component-card-{d}", .{component.schema_index}) catch continue;
+            const card = try self.container(card_key, parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .column,
+                .padding = .{
+                    .left = .{ .px = 6 },
+                    .right = .{ .px = 6 },
+                    .top = .{ .px = 4 },
+                    .bottom = .{ .px = 4 },
+                },
+                .gap = 4,
+                .flex_shrink = 0,
+            }, card_style);
+            var header_key_buffer: [72]u8 = undefined;
+            const header_key = std.fmt.bufPrint(&header_key_buffer, "component-header-{d}", .{component.schema_index}) catch continue;
+            const header = try self.container(header_key, card, .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = 26 },
+                .flex_direction = .row,
+                .align_items = .center,
+                .justify_content = .space_between,
+                .gap = 4,
+            }, null);
+            var title_buffer: [160]u8 = undefined;
+            const title = std.fmt.bufPrint(&title_buffer, "{s}  ({s})", .{ component.label, component.name }) catch component.label;
+            var title_key_buffer: [72]u8 = undefined;
+            const title_key = std.fmt.bufPrint(&title_key_buffer, "component-title-{d}", .{component.schema_index}) catch continue;
+            _ = try self.text(title_key, header, title, 11.5, palette.text, .{
+                .width = .auto,
+                .height = .{ .px = 18 },
+                .flex_grow = 1,
+                .flex_basis = .{ .px = 0 },
+            }, null);
+            if (component.removable) {
+                var remove_key_buffer: [72]u8 = undefined;
+                const remove_key = std.fmt.bufPrint(&remove_key_buffer, "component-remove-{d}", .{component.schema_index}) catch continue;
+                _ = try self.button(remove_key, header, "Remove", .{ .remove_component = component.schema_index }, false, false, .button, true);
+            }
+            for (component.fields) |field| {
+                var field_key_buffer: [72]u8 = undefined;
+                const field_key = std.fmt.bufPrint(&field_key_buffer, "cf-{d}-{d}", .{ component.schema_index, field.field_index }) catch continue;
+                try self.fieldRow(field_key, card, field.label, field.value, .{
+                    .component_field = .{ .schema_index = component.schema_index, .field_index = field.field_index },
+                }, 98);
+            }
+        }
+
+        _ = try self.text("inspector-add-heading", parent, "ADD COMPONENT", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        for (inspector.available_components) |available| {
+            var key_buffer: [64]u8 = undefined;
+            const key = std.fmt.bufPrint(&key_buffer, "component-choice-{d}", .{available.schema_index}) catch continue;
+            var label_buffer: [128]u8 = undefined;
+            const label = std.fmt.bufPrint(&label_buffer, "+ {s} [{s}]", .{ available.label, available.category }) catch available.label;
+            _ = try self.button(key, parent, label, .{ .add_component = available.schema_index }, false, false, .button, true);
+        }
+    }
+
+    fn buildReferencePane(self: *Shell, parent: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        var info_buffer: [192]u8 = undefined;
+        const info = std.fmt.bufPrint(&info_buffer, "Reference: {s}\nVisible: {s}\nOpacity: {d:.2}", .{
+            if (view.reference_path.len > 0) view.reference_path else "(none)",
+            if (view.reference_visible) "yes" else "no",
+            view.reference_opacity,
+        }) catch "";
+        _ = try self.text("pane-reference-info", parent, info, 12, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+    }
+
+    fn buildFilePane(self: *Shell, parent: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        _ = try self.text("pane-file-heading", parent, "PROJECT SCENES", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        const list_style = components.Style{
+            .background = palette.input_background,
+            .border = palette.input_border,
+            .border_width = 1,
+            .corner_radius = palette.radius_small,
+        };
+        const list = try self.beginVirtualList(
+            "scene-file-list",
+            parent,
+            view.scene_files.len,
+            24,
+            .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = 128 },
+                .overflow = .hidden,
+                .flex_shrink = 0,
+            },
+            list_style,
+            128,
+        );
+        var index = list.first;
+        while (index < list.last) : (index += 1) {
+            const row = view.scene_files[index];
+            var key_buffer: [48]u8 = undefined;
+            const key = std.fmt.bufPrint(&key_buffer, "scene-row-{d}", .{index}) catch continue;
+            var label_buffer: [192]u8 = undefined;
+            const label = std.fmt.bufPrint(&label_buffer, "{s}{s}", .{ row.path, if (row.dirty) " *" else "" }) catch row.path;
+            try self.listRow(key, list.content, index, list.row_height, label, .{ .select_scene = row.index }, row.active, 0, if (row.active) palette.text else palette.muted_text);
+        }
+        const actions = try self.container("file-actions", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-file-save", actions, "Save", .save, false, false, .button, true);
+        _ = try self.button("btn-file-save-all", actions, "Save All", .save_all, false, false, .button, true);
+        _ = try self.button("btn-file-play-here", actions, "Play Here", .play_here, false, view.playing, .button, true);
+        var info_buffer: [192]u8 = undefined;
+        const info = std.fmt.bufPrint(&info_buffer, "Project: {s}\nScene: {s}", .{
+            view.project_name,
+            view.scene_path,
+        }) catch "";
+        _ = try self.text("pane-file-info", parent, info, 12, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+    }
+
+    fn buildScriptsPane(self: *Shell, parent: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        _ = try self.text("pane-scripts-heading", parent, "PROJECT SCRIPTS", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        const list_style = components.Style{
+            .background = palette.input_background,
+            .border = palette.input_border,
+            .border_width = 1,
+            .corner_radius = palette.radius_small,
+        };
+        const list = try self.beginVirtualList(
+            "script-list",
+            parent,
+            view.scripts.len,
+            24,
+            .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = 150 },
+                .overflow = .hidden,
+                .flex_shrink = 0,
+            },
+            list_style,
+            150,
+        );
+        var index = list.first;
+        while (index < list.last) : (index += 1) {
+            const row = view.scripts[index];
+            var key_buffer: [48]u8 = undefined;
+            const key = std.fmt.bufPrint(&key_buffer, "script-row-{d}", .{index}) catch continue;
+            var label_buffer: [192]u8 = undefined;
+            const label = std.fmt.bufPrint(&label_buffer, "{s}{s}", .{ row.name, if (row.ok) "" else " [error]" }) catch row.name;
+            const color = if (!row.ok) types.Color{ .r = 0.98, .g = 0.48, .b = 0.48, .a = 1 } else if (row.selected) palette.text else palette.muted_text;
+            try self.listRow(key, list.content, index, list.row_height, label, .{ .select_script = row.index }, row.selected, 0, color);
+        }
+        const actions = try self.container("script-actions", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-script-reload", actions, "Reload", .reload_script, false, false, .button, true);
+        _ = try self.button("btn-script-copy-path", actions, "Copy Path", .copy_script_path, false, false, .button, true);
+        _ = try self.button("btn-generate-typings", actions, "Typings", .generate_typings, false, false, .button, true);
+        var info_buffer: [256]u8 = undefined;
+        const info = std.fmt.bufPrint(&info_buffer, "Diagnostic: {s}\nSource: {s}", .{
+            if (view.selected_script_diagnostic.len > 0) view.selected_script_diagnostic else "OK",
+            view.selected_script_source,
+        }) catch "";
+        _ = try self.text("pane-scripts-info", parent, info, 11.5, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
         }, null);
     }
 
@@ -451,23 +987,106 @@ pub const Shell = struct {
                 .top = .{ .px = 8 },
                 .bottom = .{ .px = 8 },
             },
-            .gap = 6,
+            .gap = 4,
             .flex_shrink = 0,
             .visible = !view.mobile,
         }, stylePanel(palette));
-        _ = try self.text("scene-heading", panel, "SCENE", 14, palette.text, .{
+        _ = try self.text("scene-heading", panel, "SCENE GRAPH", 13, palette.text, .{
             .width = .{ .percent = 100 },
             .height = .auto,
         }, null);
-        var info_buffer: [192]u8 = undefined;
-        const info = std.fmt.bufPrint(&info_buffer, "Scene: {s}\nNodes: {d}", .{
-            if (view.scene_path.len > 0) view.scene_path else "(unsaved)",
-            view.node_count,
-        }) catch "";
-        _ = try self.text("scene-info", panel, info, 12.5, palette.muted_text, .{
+        const list_style = components.Style{
+            .background = palette.input_background,
+            .border = palette.input_border,
+            .border_width = 1,
+            .corner_radius = palette.radius_small,
+        };
+        const scene_list = try self.beginVirtualList(
+            "scene-list",
+            panel,
+            view.nodes.len,
+            22,
+            .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_grow = 1,
+                .flex_basis = .{ .px = 0 },
+                .min_height = .{ .px = 80 },
+                .overflow = .hidden,
+            },
+            list_style,
+            @max(self.last_viewport.height - 260, 120),
+        );
+        var index = scene_list.first;
+        while (index < scene_list.last) : (index += 1) {
+            const row = view.nodes[index];
+            var key_buffer: [48]u8 = undefined;
+            const key = std.fmt.bufPrint(&key_buffer, "node-row-{d}", .{index}) catch continue;
+            var label_buffer: [128]u8 = undefined;
+            const label = std.fmt.bufPrint(&label_buffer, "{s}", .{row.name}) catch row.name;
+            const color = if (row.selected) palette.text else palette.muted_text;
+            try self.listRow(key, scene_list.content, index, scene_list.row_height, label, .{ .select_node = row.index }, row.selected, row.depth, color);
+        }
+
+        _ = try self.text("definitions-heading", panel, "DEFINITIONS", 13, palette.text, .{
             .width = .{ .percent = 100 },
             .height = .auto,
         }, null);
+        const definition_list = try self.beginVirtualList(
+            "definition-list",
+            panel,
+            view.definitions.len,
+            22,
+            .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = 110 },
+                .overflow = .hidden,
+                .flex_shrink = 0,
+            },
+            list_style,
+            110,
+        );
+        index = definition_list.first;
+        while (index < definition_list.last) : (index += 1) {
+            const row = view.definitions[index];
+            var key_buffer: [48]u8 = undefined;
+            const key = std.fmt.bufPrint(&key_buffer, "definition-row-{d}", .{index}) catch continue;
+            var label_buffer: [192]u8 = undefined;
+            const label = if (row.summary.len > 0)
+                std.fmt.bufPrint(&label_buffer, "{s} - {s}", .{ row.name, row.summary }) catch row.name
+            else
+                row.name;
+            try self.listRow(key, definition_list.content, index, definition_list.row_height, label, null, false, 0, palette.muted_text);
+        }
+
+        const actions = try self.container("scene-actions", panel, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .column,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        const actions_row_a = try self.container("scene-actions-a", actions, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 28 },
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-add-cube", actions_row_a, "+Cube", .add_node, false, false, .button, true);
+        _ = try self.button("btn-add-terrain", actions_row_a, "+Terrain", .add_terrain, false, false, .button, true);
+        _ = try self.button("btn-add-sdf", actions_row_a, "+SDF", .add_sdf, false, false, .button, true);
+        _ = try self.button("btn-add-voxel", actions_row_a, "+Voxel", .add_voxel, false, false, .button, true);
+        const actions_row_b = try self.container("scene-actions-b", actions, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 28 },
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-add-tilemap", actions_row_b, "+Tile", .add_tilemap, false, false, .button, true);
+        _ = try self.button("btn-duplicate-node", actions_row_b, "Duplicate", .duplicate_node, false, false, .button, true);
+        _ = try self.button("btn-delete-node", actions_row_b, "Delete", .remove_node, false, false, .button, true);
     }
 
     pub fn sync(self: *Shell, view: View) !void {
@@ -475,6 +1094,7 @@ pub const Shell = struct {
         self.seen.clearRetainingCapacity();
         self.button_actions.clearRetainingCapacity();
         self.splitter_panels.clearRetainingCapacity();
+        self.text_actions.clearRetainingCapacity();
         const palette = &ui.theme.default;
 
         const root = try self.container("root", null, .{
@@ -626,10 +1246,41 @@ pub const Shell = struct {
                         self.actions.append(self.allocator, .{ .resize_panel = .{ .panel = panel, .delta = event.value } }) catch {};
                     }
                 },
+                .commit => {
+                    const action_info = self.text_actions.get(event.entity.toBits()) orelse continue;
+                    var copy: [components.text_capacity]u8 = @splat(0);
+                    const committed_text = event.textSlice();
+                    const length = @min(committed_text.len, copy.len - 1);
+                    @memcpy(copy[0..length], committed_text[0..length]);
+                    switch (action_info) {
+                        .component_field => |field| {
+                            self.actions.append(self.allocator, .{ .set_component_field = .{
+                                .schema_index = field.schema_index,
+                                .field_index = field.field_index,
+                                .text = copy,
+                                .text_len = @intCast(length),
+                            } }) catch {};
+                        },
+                        .transform_field => |field| {
+                            self.actions.append(self.allocator, .{ .set_transform_field = .{
+                                .field = field,
+                                .text = copy,
+                                .text_len = @intCast(length),
+                            } }) catch {};
+                        },
+                    }
+                },
+                .scroll => self.needs_resync = true,
                 else => {},
             }
         }
         self.input.clearEvents();
+    }
+
+    pub fn takeNeedsResync(self: *Shell) bool {
+        const resync = self.needs_resync;
+        self.needs_resync = false;
+        return resync;
     }
 
     pub fn pointerMove(self: *Shell, x: f32, y: f32) bool {
@@ -781,6 +1432,106 @@ test "editor shell 6a builds desktop chrome, actions, and stable keyed nodes" {
         }
     }
     try testing.expect(saw_delta);
+}
+
+test "editor shell 6b virtualizes scene list and edits inspector component fields" {
+    var shell = try Shell.init(testing.allocator);
+    defer shell.deinit();
+    var nodes: [100]SceneNodeRow = undefined;
+    for (&nodes, 0..) |*row, index| {
+        row.* = .{
+            .index = @intCast(index),
+            .name = "Node",
+            .kind = "group",
+            .depth = @intCast(index % 3),
+            .selected = index == 0,
+        };
+    }
+    const definitions = [_]DefinitionRow{.{ .name = "editor-box", .summary = "width, height, depth" }};
+    const scripts = [_]ScriptRow{.{ .index = 0, .name = "jelly", .path = "scripts/jelly.luau", .ok = true, .selected = true }};
+    const scenes = [_]SceneFileRow{.{ .index = 0, .path = "scenes/main.scene", .active = true, .dirty = false }};
+    const fields = [_]ComponentFieldRow{.{ .schema_index = 0, .field_index = 0, .label = "Enabled", .value = "true" }};
+    const component_rows = [_]ComponentRow{.{ .schema_index = 0, .label = "UI Root", .name = "ui.Root", .removable = true, .fields = &fields }};
+    const available = [_]AvailableComponentRow{.{ .schema_index = 1, .label = "UI Toggle", .category = "UI" }};
+    const view = View{
+        .project_name = "Demo",
+        .scene_path = "scenes/main.scene",
+        .status = "Ready",
+        .profiler = "frame 0ms",
+        .active_panel = .inspector,
+        .node_count = nodes.len,
+        .script_count = 1,
+        .nodes = &nodes,
+        .definitions = &definitions,
+        .scripts = &scripts,
+        .scene_files = &scenes,
+        .inspector = .{
+            .has_selection = true,
+            .name = "UI Root",
+            .script = "",
+            .visible = true,
+            .components = &component_rows,
+            .available_components = &available,
+        },
+    };
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    // Only the visible window of the 100-row scene tree is instantiated.
+    try testing.expect(shell.debugRect("node-row-0") != null);
+    try testing.expect(shell.debugRect("node-row-99") == null);
+    var instantiated_rows: usize = 0;
+    var key_iterator = shell.keys.iterator();
+    while (key_iterator.next()) |entry| {
+        if (std.mem.startsWith(u8, entry.key_ptr.*, "node-row-") and !std.mem.endsWith(u8, entry.key_ptr.*, "-label")) instantiated_rows += 1;
+    }
+    try testing.expect(instantiated_rows < 40);
+
+    const node_rect = shell.debugRect("node-row-0").?;
+    shell.clearActions();
+    try testing.expect(shell.pointerDown(node_rect.x + 5, node_rect.y + 5, 0));
+    try testing.expect(shell.pointerUp(node_rect.x + 5, node_rect.y + 5, 0));
+    try testing.expect(shell.actions.items.len >= 1);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .select_node => |index| try testing.expectEqual(@as(u32, 0), index),
+        else => return error.ExpectedSelectNode,
+    }
+
+    // Transform is above Components/Add Component in the inspector.
+    const transform_row = shell.debugRect("tf-0").?;
+    const components_heading = shell.debugRect("inspector-components-heading").?;
+    try testing.expect(transform_row.y < components_heading.y);
+    const add_heading = shell.debugRect("inspector-add-heading").?;
+    try testing.expect(components_heading.y < add_heading.y);
+    try testing.expect(shell.debugRect("component-choice-1") != null);
+
+    // Editing a generated component field commits through the shell action boundary.
+    const field_rect = shell.debugRect("cf-0-0").?;
+    shell.clearActions();
+    try testing.expect(shell.pointerDown(field_rect.x + field_rect.width * 0.5, field_rect.y + field_rect.height * 0.5, 0));
+    try testing.expect(shell.pointerUp(field_rect.x + field_rect.width * 0.5, field_rect.y + field_rect.height * 0.5, 0));
+    _ = shell.keyDown(ui.input.key_letter_base + 0, ui.input.modifier_ctrl);
+    _ = shell.keyDown(ui.input.key_letter_base + 1, ui.input.modifier_ctrl);
+    try testing.expect(shell.input.textInputUtf8(&shell.world, "true"));
+    try testing.expect(shell.keyDown(ui.input.key_enter, 0));
+    try testing.expect(shell.actions.items.len >= 1);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .set_component_field => |field| {
+            try testing.expectEqual(@as(u32, 0), field.schema_index);
+            try testing.expectEqual(@as(u32, 0), field.field_index);
+            try testing.expectEqualStrings("true", field.text[0..field.text_len]);
+        },
+        else => return error.ExpectedComponentFieldAction,
+    }
+
+    // Scrolling the virtual scene list triggers a resync window shift.
+    shell.clearActions();
+    const list_rect = shell.debugRect("scene-list").?;
+    try testing.expect(shell.wheel(list_rect.x + 10, list_rect.y + 10, 0, 500));
+    try testing.expect(shell.takeNeedsResync());
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    try testing.expect(shell.debugRect("node-row-0") == null);
+    try testing.expect(shell.debugRect("node-row-22") != null);
 }
 
 test "editor shell 6a mobile layout uses viewport-first tabs and drawer" {

@@ -393,7 +393,9 @@ switch for headless comparison:
   tabs, play/play-here controls, status/profiler text, toolbar states.
 - **6b — Lists and authoring:** scene list and scene tree, definitions/scripts panels,
   generated component/field inspector, model/terrain/SDF/voxel/tilemap fields, selection and
-  disabled/error states; visible-row virtualization.
+  disabled/error states; visible-row virtualization. In the new inspector, place the
+  Transform section above the Add Components picker so it is immediately visible instead of
+  requiring a scroll to the bottom of the inspector.
 - **6c — 2D authoring and images:** tileset/tilemap palette, auto-tile strip/grid, tile/mask
   preview textures, tile layer controls, reference image overlay.
 - **6d — Input and polish:** all text commit/blur semantics, keyboard/focus traversal,
@@ -528,3 +530,14 @@ dependency.
   the Zig shell through the shared RHI/theme/input path, takes viewport bounds from the shell
   layout, routes shell widget/splitter actions through the existing command path, and keeps
   RmlUi as the default until the remaining 6b-6d slices reach parity.
+- 2026-12-24: Design note for 6b: the current RmlUi inspector places TRANSFORM below the
+  Add Components picker, making it easy to miss in long panels. The Zig inspector must place
+  TRANSFORM above Add Components rather than carrying the old ordering over during the port.
+- 2026-12-24: 6b lists/authoring slice in the Zig shell: virtualized keyed-row scene tree,
+  definitions list, project scene list, and script list (only the visible scroll window is
+  instantiated); selectable node/script/scene rows and scene action buttons routed through
+  the command path. Inspector now places editable Transform fields above Components and Add
+  Component picker, renders generated component cards/fields from the authoring schema as
+  text inputs with commit actions, supports add/remove/reset field actions, and shows script
+  diagnostic/source preview and reference info. Runtime builds the view-model slices in a
+  bounded per-sync arena; scroll events trigger virtual-window resync.

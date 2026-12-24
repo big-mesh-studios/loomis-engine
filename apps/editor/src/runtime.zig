@@ -1507,9 +1507,125 @@ pub const Runtime = struct {
         return self.editor_ui_backend == .zig and self.editor_shell != null;
     }
 
-    fn editorShellView(self: *Runtime) editor_ui_mod.View {
+    fn buildEditorShellView(self: *Runtime, arena: Allocator) !editor_ui_mod.View {
         const scene_path = if (self.project.activeEntry()) |entry| entry.path else "";
         const selected_name = if (self.state.selectedNode()) |node| node.name else "";
+
+        const node_rows = try arena.alloc(editor_ui_mod.SceneNodeRow, self.state.document.nodes.items.len);
+        for (self.state.document.nodes.items, 0..) |node, index| {
+            node_rows[index] = .{
+                .index = @intCast(index),
+                .name = node.name,
+                .kind = @tagName(node.kind),
+                .depth = @intCast(depthOf(&self.state.document, node)),
+                .selected = self.state.isNodeSelected(node.id),
+            };
+        }
+
+        const definition_rows = try arena.alloc(editor_ui_mod.DefinitionRow, self.definitions.len);
+        for (self.definitions, 0..) |definition, index| {
+            var summary_buffer: [192]u8 = undefined;
+            var summary_len: usize = 0;
+            for (definition.specs, 0..) |spec, spec_index| {
+                if (spec_index > 0 and summary_len + 2 <= summary_buffer.len) {
+                    summary_buffer[summary_len] = ',';
+                    summary_buffer[summary_len + 1] = ' ';
+                    summary_len += 2;
+                }
+                const copy_len = @min(spec.name.len, summary_buffer.len - summary_len);
+                @memcpy(summary_buffer[summary_len .. summary_len + copy_len], spec.name[0..copy_len]);
+                summary_len += copy_len;
+            }
+            definition_rows[index] = .{
+                .name = definition.name,
+                .summary = try arena.dupe(u8, summary_buffer[0..summary_len]),
+            };
+        }
+
+        const script_rows = try arena.alloc(editor_ui_mod.ScriptRow, self.scripts.definitions.items.len);
+        for (self.scripts.definitions.items, 0..) |definition, index| {
+            const ok = definition.valid and definition.diagnostic.len == 0;
+            script_rows[index] = .{
+                .index = @intCast(index),
+                .name = definition.name,
+                .path = definition.path,
+                .ok = ok,
+                .selected = index == self.selected_script,
+            };
+        }
+
+        const scene_rows = try arena.alloc(editor_ui_mod.SceneFileRow, self.project.scenes.items.len);
+        for (self.project.scenes.items, 0..) |entry, index| {
+            const active = index == self.project.active_scene;
+            scene_rows[index] = .{
+                .index = @intCast(index),
+                .path = entry.path,
+                .active = active,
+                .dirty = entry.dirty or (active and self.state.isDirty()),
+            };
+        }
+
+        var inspector_view = editor_ui_mod.InspectorView{};
+        if (self.state.selectedNode()) |node| {
+            inspector_view.has_selection = true;
+            inspector_view.name = node.name;
+            inspector_view.script = if (node.script) |script| script else "";
+            inspector_view.visible = node.visible;
+            inspector_view.position = node.transform.position;
+            inspector_view.yaw = node.transform.rotation_degrees[1];
+            inspector_view.scale = node.transform.scale;
+            var component_list: std.ArrayList(editor_ui_mod.ComponentRow) = .empty;
+            var available_list: std.ArrayList(editor_ui_mod.AvailableComponentRow) = .empty;
+            for (&component_schema.components, 0..) |*spec, schema_index| {
+                const provided = component_schema.providedByKind(node.kind, spec.name);
+                const authored = self.state.document.findNodeComponentConst(node.id, spec.name);
+                if (!provided and authored == null) {
+                    try available_list.append(arena, .{
+                        .schema_index = @intCast(schema_index),
+                        .label = spec.label,
+                        .category = spec.category,
+                    });
+                    continue;
+                }
+                const field_rows = try arena.alloc(editor_ui_mod.ComponentFieldRow, spec.fields.len);
+                for (spec.fields, 0..) |*field_spec, field_index| {
+                    var value: ecs.Value = component_schema.defaultValue(field_spec);
+                    if (authored) |authored_comp| {
+                        for (authored_comp.fields) |field| {
+                            if (std.mem.eql(u8, field.name, field_spec.name)) {
+                                value = field.value;
+                                break;
+                            }
+                        }
+                    }
+                    const formatted = component_schema.formatValue(arena, field_spec, value) catch "";
+                    field_rows[field_index] = .{
+                        .schema_index = @intCast(schema_index),
+                        .field_index = @intCast(field_index),
+                        .label = field_spec.label,
+                        .value = formatted,
+                    };
+                }
+                try component_list.append(arena, .{
+                    .schema_index = @intCast(schema_index),
+                    .label = spec.label,
+                    .name = spec.name,
+                    .removable = true,
+                    .fields = field_rows,
+                });
+            }
+            inspector_view.components = component_list.items;
+            inspector_view.available_components = available_list.items;
+        }
+
+        const selected_script = self.scripts.definitionAt(self.selected_script);
+        const selected_diagnostic: []const u8 = if (selected_script) |definition| definition.diagnostic else "";
+        const selected_source: []const u8 = if (selected_script) |definition|
+            definition.source[0..@min(definition.source.len, 120)]
+        else
+            "";
+        const reference = self.state.document.reference;
+
         return .{
             .project_name = self.project.manifest.name,
             .scene_path = scene_path,
@@ -1533,12 +1649,25 @@ pub const Runtime = struct {
             .gizmo = self.state.gizmo,
             .node_count = self.state.document.nodes.items.len,
             .script_count = self.scripts.definitions.items.len,
+            .nodes = node_rows,
+            .definitions = definition_rows,
+            .scripts = script_rows,
+            .scene_files = scene_rows,
+            .selected_script_diagnostic = selected_diagnostic,
+            .selected_script_source = selected_source,
+            .inspector = inspector_view,
+            .reference_path = if (reference) |ref| ref.asset_path else "",
+            .reference_visible = if (reference) |ref| ref.visible else false,
+            .reference_opacity = if (reference) |ref| ref.opacity else 0.5,
         };
     }
 
     fn syncEditorShell(self: *Runtime) void {
         if (self.editor_shell) |*shell| {
-            shell.sync(self.editorShellView()) catch return;
+            var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+            defer arena_state.deinit();
+            const view = self.buildEditorShellView(arena_state.allocator()) catch return;
+            shell.sync(view) catch return;
             self.updateEditorShellLayout();
         }
     }
@@ -1582,6 +1711,40 @@ pub const Runtime = struct {
         self.redraw_requested = true;
     }
 
+    fn applyShellTextTransform(self: *Runtime, field: u8, text: []const u8) void {
+        const node = self.selectedNode() orelse return;
+        const parsed = std.fmt.parseFloat(f64, std.mem.trim(u8, text, " \t\r\n")) catch {
+            self.setStatusFmt("Invalid transform value: {s}", .{text});
+            return;
+        };
+        if (!std.math.isFinite(parsed)) {
+            self.setStatusFmt("Invalid transform value: {s}", .{text});
+            return;
+        }
+        var next = node.transform;
+        switch (field) {
+            0 => next.position[0] = @floatCast(parsed),
+            1 => next.position[1] = @floatCast(parsed),
+            2 => next.position[2] = @floatCast(parsed),
+            3 => next.rotation_degrees[1] = @floatCast(parsed),
+            4 => next.scale[0] = @floatCast(@max(parsed, 0.001)),
+            5 => next.scale[1] = @floatCast(@max(parsed, 0.001)),
+            6 => next.scale[2] = @floatCast(@max(parsed, 0.001)),
+            else => return,
+        }
+        var values: [8]f64 = @splat(0);
+        values[0] = next.position[0];
+        values[1] = next.position[1];
+        values[2] = next.position[2];
+        values[3] = next.rotation_degrees[1];
+        values[4] = next.scale[0];
+        values[5] = next.scale[1];
+        values[6] = next.scale[2];
+        self.applyCommand(.set_transform, 0, 0, values, "");
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
     fn applyShellAction(self: *Runtime, action: editor_ui_mod.Action) void {
         switch (action) {
             .undo => self.applyShellCommand(.undo, 0),
@@ -1600,11 +1763,42 @@ pub const Runtime = struct {
             .dock_side => self.applyShellCommand(.dock_side, 0),
             .reset_panels => self.applyShellCommand(.reset_panel_layout, 0),
             .resize_panel => |resize_action| self.applyShellResize(resize_action.panel, resize_action.delta),
+            .select_node => |node_index| self.applyShellCommand(.select_node, @intCast(@min(node_index, @as(u32, std.math.maxInt(i32))))),
+            .select_script => |script_index| self.applyShellCommand(.select_script, @intCast(@min(script_index, @as(u32, std.math.maxInt(i32))))),
+            .select_scene => |scene_index| self.applyShellCommand(.select_scene, @intCast(@min(scene_index, @as(u32, std.math.maxInt(i32))))),
+            .add_component => |schema_index| self.applyShellCommand(.add_component, @intCast(@min(schema_index, @as(u32, std.math.maxInt(i32))))),
+            .remove_component => |schema_index| self.applyShellCommand(.remove_component, @intCast(@min(schema_index, @as(u32, std.math.maxInt(i32))))),
+            .reset_component_field => |field| {
+                const values: [8]f64 = @splat(0);
+                self.applyCommand(.reset_component_field, @intCast(field.schema_index), @intCast(field.field_index), values, "");
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+            },
+            .set_component_field => |field| {
+                const values: [8]f64 = @splat(0);
+                self.applyCommand(.set_component_field, @intCast(field.schema_index), @intCast(field.field_index), values, field.text[0..field.text_len]);
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+            },
+            .set_transform_field => |field| self.applyShellTextTransform(field.field, field.text[0..field.text_len]),
+            .reset_transform => self.applyShellCommand(.reset_transform, 0),
+            .new_scene_2d => self.applyShellCommand(.new_scene_2d, 0),
+            .add_node => self.applyShellCommand(.add_node, 0),
+            .duplicate_node => self.applyShellCommand(.duplicate_node, 0),
+            .remove_node => self.applyShellCommand(.remove_node, 0),
+            .add_terrain => self.applyShellCommand(.add_terrain, 0),
+            .add_sdf => self.applyShellCommand(.add_sdf, 0),
+            .add_voxel => self.applyShellCommand(.add_voxel, 0),
+            .add_tilemap => self.applyShellCommand(.add_tilemap, 0),
+            .reload_script => self.applyShellCommand(.reload_script, 0),
+            .generate_typings => self.applyShellCommand(.generate_typings, 0),
+            .copy_script_path => self.applyShellCommand(.copy_script_path, 0),
         }
     }
 
     fn processShellActions(self: *Runtime) void {
         if (self.editor_shell) |*shell| {
+            if (shell.takeNeedsResync()) self.ui_model_dirty = true;
             if (shell.actions.items.len == 0) return;
             for (shell.actions.items) |action| self.applyShellAction(action);
             shell.clearActions();
