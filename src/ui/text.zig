@@ -10,6 +10,7 @@ const std = @import("std");
 const components = @import("components.zig");
 const rhi = @import("../render/rhi.zig");
 const types = @import("../render/types.zig");
+const pack_mod = @import("../assets/pack.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -67,12 +68,20 @@ pub const Glyph = struct {
 };
 
 const AtlasPage = struct {
+    width: u32 = atlas_page_size,
+    height: u32 = atlas_page_size,
     pixels: []u8,
     cursor_x: u32 = atlas_padding,
     cursor_y: u32 = atlas_padding,
     row_height: u32 = 0,
     dirty: bool = true,
     handle: types.TextureHandle = .{},
+};
+
+const CookedFont = struct {
+    sizes: []pack_mod.FontSizeMetric,
+    glyphs: []pack_mod.FontGlyph,
+    kerning: []pack_mod.FontKerning,
 };
 
 pub const GlyphRun = struct {
@@ -104,6 +113,7 @@ pub const FontProvider = struct {
     allocator: Allocator,
     font_bytes: []u8 = &.{},
     handle: ?*FontHandle = null,
+    cooked: ?CookedFont = null,
     pages: ArrayList(AtlasPage) = .empty,
     glyphs: std.AutoHashMapUnmanaged(u64, Glyph) = .empty,
 
@@ -117,9 +127,49 @@ pub const FontProvider = struct {
         return provider;
     }
 
+    /// Initialise from a cooked font asset. Pages are expanded to RGBA atlas pages ready for
+    /// RHI upload; glyph and metric metadata is copied so the source AssetPack may be freed.
+    pub fn initCooked(allocator: Allocator, asset: *const pack_mod.FontAsset) !FontProvider {
+        var provider = FontProvider{ .allocator = allocator };
+        errdefer provider.deinit();
+        if (asset.sizes.len == 0 or asset.glyphs.len == 0) return error.InvalidFontData;
+        const sizes = try allocator.dupe(pack_mod.FontSizeMetric, asset.sizes);
+        errdefer allocator.free(sizes);
+        const glyphs = try allocator.dupe(pack_mod.FontGlyph, asset.glyphs);
+        errdefer allocator.free(glyphs);
+        const kerning_pairs = try allocator.dupe(pack_mod.FontKerning, asset.kerning);
+        errdefer allocator.free(kerning_pairs);
+        provider.cooked = .{ .sizes = sizes, .glyphs = glyphs, .kerning = kerning_pairs };
+        for (asset.pages) |source_page| {
+            if (source_page.width == 0 or source_page.height == 0) return error.InvalidFontData;
+            if (source_page.alpha.len != @as(usize, source_page.width) * source_page.height) return error.InvalidFontData;
+            const pixels = try allocator.alloc(u8, @as(usize, source_page.width) * source_page.height * 4);
+            errdefer allocator.free(pixels);
+            for (source_page.alpha, 0..) |coverage, index| {
+                pixels[index * 4 + 0] = 255;
+                pixels[index * 4 + 1] = 255;
+                pixels[index * 4 + 2] = 255;
+                pixels[index * 4 + 3] = coverage;
+            }
+            try provider.pages.append(allocator, .{
+                .width = source_page.width,
+                .height = source_page.height,
+                .pixels = pixels,
+                .dirty = true,
+            });
+        }
+        return provider;
+    }
+
     pub fn deinit(self: *FontProvider) void {
         if (self.handle) |handle| loomis_font_destroy(handle);
         self.handle = null;
+        if (self.cooked) |*cooked| {
+            self.allocator.free(cooked.sizes);
+            self.allocator.free(cooked.glyphs);
+            self.allocator.free(cooked.kerning);
+            self.cooked = null;
+        }
         if (self.font_bytes.len != 0) self.allocator.free(self.font_bytes);
         self.font_bytes = &.{};
         for (self.pages.items) |*page| self.allocator.free(page.pixels);
@@ -129,7 +179,38 @@ pub const FontProvider = struct {
     }
 
     pub fn loaded(self: *const FontProvider) bool {
-        return self.handle != null;
+        return self.handle != null or self.cooked != null;
+    }
+
+    pub fn cookedLoaded(self: *const FontProvider) bool {
+        return self.cooked != null;
+    }
+
+    fn selectCookedSize(self: *const FontProvider, raster_px: f32) ?struct { size: pack_mod.FontSizeMetric, factor: f32 } {
+        const cooked = self.cooked orelse return null;
+        if (cooked.sizes.len == 0) return null;
+        const target = std.math.clamp(raster_px, 1.0, 256.0);
+        var best = cooked.sizes[0];
+        var best_delta = @abs(@as(f32, @floatFromInt(best.raster_px)) - target);
+        for (cooked.sizes[1..]) |metric| {
+            const delta = @abs(@as(f32, @floatFromInt(metric.raster_px)) - target);
+            if (delta < best_delta) {
+                best = metric;
+                best_delta = delta;
+            }
+        }
+        return .{
+            .size = best,
+            .factor = target / @as(f32, @floatFromInt(best.raster_px)),
+        };
+    }
+
+    fn cookedGlyph(self: *const FontProvider, raster_px: u16, codepoint: u21) ?*const pack_mod.FontGlyph {
+        const cooked = self.cooked orelse return null;
+        for (cooked.glyphs) |*glyph| {
+            if (glyph.raster_px == raster_px and glyph.codepoint == codepoint) return glyph;
+        }
+        return null;
     }
 
     pub fn pageCount(self: *const FontProvider) usize {
@@ -144,6 +225,13 @@ pub const FontProvider = struct {
     pub fn verticalMetrics(self: *const FontProvider, font_id: u32, pixel_size: f32) VerticalMetrics {
         _ = font_id;
         const size = @max(pixel_size, 1.0);
+        if (self.selectCookedSize(size)) |selected| {
+            const ascent = selected.size.ascent * selected.factor;
+            const descent = selected.size.descent * selected.factor;
+            const gap = selected.size.line_gap * selected.factor;
+            const height = @max(ascent - descent + gap, size * 0.75);
+            return .{ .ascent = ascent, .descent = descent, .line_gap = gap, .line_height = height };
+        }
         if (self.handle) |handle| {
             var ascent: f32 = 0;
             var descent: f32 = 0;
@@ -160,6 +248,15 @@ pub const FontProvider = struct {
 
     pub fn glyphAdvance(self: *const FontProvider, font_id: u32, pixel_size: f32, codepoint: u21) f32 {
         _ = font_id;
+        const size = @max(pixel_size, 1.0);
+        if (self.selectCookedSize(size)) |selected| {
+            if (self.cookedGlyph(selected.size.raster_px, codepoint)) |glyph| {
+                return @max(glyph.advance * selected.factor, 0);
+            }
+            if (codepoint == ' ') return size * 0.33;
+            if (codepoint == '\t') return size * 1.32;
+            return size * 0.6;
+        }
         if (self.handle) |handle| {
             var advance: f32 = 0;
             var x0: c_int = 0;
@@ -177,8 +274,18 @@ pub const FontProvider = struct {
 
     fn kerning(self: *const FontProvider, font_id: u32, pixel_size: f32, first: u21, second: u21) f32 {
         _ = font_id;
+        const size = @max(pixel_size, 1.0);
+        if (self.selectCookedSize(size)) |selected| {
+            const cooked = self.cooked orelse return 0;
+            for (cooked.kerning) |pair| {
+                if (pair.raster_px == selected.size.raster_px and pair.first == first and pair.second == second) {
+                    return pair.amount * selected.factor;
+                }
+            }
+            return 0;
+        }
         const handle = self.handle orelse return 0;
-        return loomis_font_kerning(handle, @max(pixel_size, 1.0), @intCast(first), @intCast(second));
+        return loomis_font_kerning(handle, size, @intCast(first), @intCast(second));
     }
 
     pub fn codepointAdvance(self: *const FontProvider, font_id: u32, pixel_size: f32, previous: ?u21, codepoint: u21) f32 {
@@ -361,6 +468,28 @@ pub const FontProvider = struct {
         const key = glyphCacheKey(font_id, raster_px, codepoint);
         if (self.glyphs.get(key)) |existing| return existing;
 
+        if (self.selectCookedSize(raster_float)) |selected| {
+            var glyph = Glyph{};
+            if (self.cookedGlyph(selected.size.raster_px, codepoint)) |source_glyph| {
+                glyph.width_px = @as(f32, @floatFromInt(source_glyph.width)) * selected.factor;
+                glyph.height_px = @as(f32, @floatFromInt(source_glyph.height)) * selected.factor;
+                glyph.xoff_px = @as(f32, @floatFromInt(source_glyph.xoff)) * selected.factor;
+                glyph.yoff_px = @as(f32, @floatFromInt(source_glyph.yoff)) * selected.factor;
+                if (source_glyph.width > 0 and source_glyph.height > 0 and source_glyph.page < self.pages.items.len) {
+                    const page = self.pages.items[source_glyph.page];
+                    const page_width: f32 = @floatFromInt(page.width);
+                    const page_height: f32 = @floatFromInt(page.height);
+                    glyph.page = source_glyph.page;
+                    glyph.u0 = @as(f32, @floatFromInt(source_glyph.atlas_x)) / page_width;
+                    glyph.v0 = @as(f32, @floatFromInt(source_glyph.atlas_y)) / page_height;
+                    glyph.u1 = @as(f32, @floatFromInt(source_glyph.atlas_x + source_glyph.width)) / page_width;
+                    glyph.v1 = @as(f32, @floatFromInt(source_glyph.atlas_y + source_glyph.height)) / page_height;
+                }
+            }
+            try self.glyphs.put(self.allocator, key, glyph);
+            return glyph;
+        }
+
         var x0: c_int = 0;
         var y0: c_int = 0;
         var x1: c_int = 0;
@@ -393,7 +522,7 @@ pub const FontProvider = struct {
                 for (0..height) |row| {
                     for (0..width) |column| {
                         const alpha_value = alpha[row * width + column];
-                        const dst = ((y + row) * atlas_page_size + (x + column)) * 4;
+                        const dst = ((y + row) * page.width + (x + column)) * 4;
                         page.pixels[dst + 0] = 255;
                         page.pixels[dst + 1] = 255;
                         page.pixels[dst + 2] = 255;
@@ -403,10 +532,10 @@ pub const FontProvider = struct {
                 page.cursor_x = x + width + atlas_padding;
                 page.dirty = true;
                 glyph.page = @intCast(page_index);
-                glyph.u0 = @as(f32, @floatFromInt(x)) / @as(f32, @floatFromInt(atlas_page_size));
-                glyph.v0 = @as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(atlas_page_size));
-                glyph.u1 = @as(f32, @floatFromInt(x + width)) / @as(f32, @floatFromInt(atlas_page_size));
-                glyph.v1 = @as(f32, @floatFromInt(y + height)) / @as(f32, @floatFromInt(atlas_page_size));
+                glyph.u0 = @as(f32, @floatFromInt(x)) / @as(f32, @floatFromInt(page.width));
+                glyph.v0 = @as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(page.height));
+                glyph.u1 = @as(f32, @floatFromInt(x + width)) / @as(f32, @floatFromInt(page.width));
+                glyph.v1 = @as(f32, @floatFromInt(y + height)) / @as(f32, @floatFromInt(page.height));
             }
         }
 
@@ -435,17 +564,21 @@ pub const FontProvider = struct {
     fn addPage(self: *FontProvider) !void {
         const pixels = try self.allocator.alloc(u8, atlasPageBytes());
         @memset(pixels, 0);
-        try self.pages.append(self.allocator, .{ .pixels = pixels });
+        try self.pages.append(self.allocator, .{
+            .width = atlas_page_size,
+            .height = atlas_page_size,
+            .pixels = pixels,
+        });
     }
 
     /// Upload new or modified atlas pages through the shared RHI.
     pub fn uploadPages(self: *FontProvider, renderer: *rhi.Renderer) !void {
         for (self.pages.items) |*page| {
             if (page.handle.id == 0) {
-                page.handle = try renderer.createTextureRgba(atlas_page_size, atlas_page_size, page.pixels);
+                page.handle = try renderer.createTextureRgba(page.width, page.height, page.pixels);
                 page.dirty = false;
             } else if (page.dirty) {
-                try renderer.updateTextureRgba(page.handle, atlas_page_size, atlas_page_size, page.pixels);
+                try renderer.updateTextureRgba(page.handle, page.width, page.height, page.pixels);
                 page.dirty = false;
             }
         }

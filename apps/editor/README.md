@@ -73,10 +73,19 @@ UI shell on both native and browser targets.
   files (embedded base64 or GLB binary buffers, node transforms, materials, multi-part meshes)
   alongside OBJ/STL/3MF; `apps/editor/project_world/scenes/gltf.scene` demonstrates the imported
   pyramid mesh. Texture import supports PNG/PPM/PGM and sound cooking supports PCM16 WAV.
-  `loomis_editor_native --cook <out.lmpack> [project]` cooks manifest textures, meshes, WAV
-  sounds, and scripts into a deterministic `AssetPack` archive. Tools → Profiler reports CPU
-  frame average/peak, draw calls, mesh culling, tiles, and terrain/SDF/voxel chunk/triangle/build
-  counts each frame.
+  `loomis_editor_native --cook <out.lmpack> [project]` (or
+  `loomis_editor_headless_smoke <project> <font> --cook <out.lmpack>`) cooks manifest textures,
+  meshes, WAV sounds, scripts, and fonts into a deterministic `AssetPack` v4 archive with a
+  section directory. Manifest `font = name = path` entries bake glyph metrics, kerning, and
+  coverage atlas pages at default sizes 12/16/20/24/32; `FontProvider.initCooked` uses them
+  without a TrueType parser. Incremental cooks reuse `.loomis/cook/cache.txt` plus the cached
+  pack when source SHA-256 hashes and import options match, producing the same bytes as a cold
+  cook. Optional cooked-pack project loading is available via `loomis_editor_native --pack
+  <file>`, `loomis_editor_headless_smoke --pack <file>`, or a browser-served
+  `.loomis/cooked.lmpack`; packed textures, meshes, and scripts take precedence over source
+  files while scenes, models, and data assets stay authored sources. Tools → Profiler reports
+  CPU frame average/peak, draw calls, mesh culling, tiles, and
+  terrain/SDF/voxel chunk/triangle/build counts each frame.
 - **Shared ECS UI shell** (`src/editor_ui.zig`): scene graph, definition list, inspector,
   tools/gizmo/camera controls, reference panel, multi-scene File panel (open scene, new scene,
   save, save all), Scripts panel, tile authoring, and the viewport-first mobile Menu drawer,
@@ -215,6 +224,10 @@ dependency layouts.
 ./zig-out/loomis_editor_headless_smoke apps/editor/project apps/editor/assets/LatoLatin-Regular.ttf
 # Run the project's smoke scenarios only (headless project check)
 ./zig-out/loomis_editor_headless_smoke apps/editor/project apps/editor/assets/LatoLatin-Regular.ttf --scenarios
+# Cook a project pack (also available as native --cook)
+./zig-out/loomis_editor_headless_smoke apps/editor/project apps/editor/assets/LatoLatin-Regular.ttf --cook zig-out/demo.lmpack
+# Open/check with a cooked pack
+./zig-out/loomis_editor_headless_smoke apps/editor/project apps/editor/assets/LatoLatin-Regular.ttf --scenarios --pack zig-out/demo.lmpack
 ```
 
 The headless smoke covers the editor UI logic without a display: selection, rename/transform
@@ -230,7 +243,9 @@ validation issue location with non-blocking play preflight, and prefab promote/p
 behavior overrides/play expansion/source editing/save-reload/revert-apply/added children/removals/
 unpack/break link/missing-source/cycle validation, data asset tables/form/search/edit/add/delete
 with unknown-field preservation and undo, typed component/behavior data pickers, scenario
-pass/fail reports, missing data/scenario validation, and a mobile Data-tab touch pass.
+pass/fail reports, missing data/scenario validation, and a mobile Data-tab touch pass, plus
+project cooking with baked fonts, incremental cache reuse, pack v4 section/font decoding,
+pack-overrides-source loading, and legacy pack reads.
 
 ## Data assets and project scenarios
 

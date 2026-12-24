@@ -74,6 +74,7 @@ var preload_meshes: std.ArrayList(OwnedMesh) = .empty;
 var preload_tile_assets: std.ArrayList(OwnedTileAsset) = .empty;
 var preload_prefabs: std.ArrayList(OwnedPrefab) = .empty;
 var preload_data_files: std.ArrayList(OwnedDataFile) = .empty;
+var preload_pack: []u8 = &.{};
 var preload_recoveries: std.ArrayList(OwnedRecovery) = .empty;
 
 fn setError(err: anyerror) void {
@@ -139,6 +140,8 @@ fn freePreload() void {
         allocator.free(entry.bytes);
     }
     preload_data_files.clearRetainingCapacity();
+    if (preload_pack.len != 0) allocator.free(preload_pack);
+    preload_pack = &.{};
     for (preload_recoveries.items) |entry| {
         allocator.free(entry.scene_path);
         allocator.free(entry.bytes);
@@ -372,6 +375,14 @@ export fn loomis_editor_preload_data(
     return 1;
 }
 
+export fn loomis_editor_preload_pack(pointer: [*]const u8, length: usize) u32 {
+    if (preload_pack.len != 0) allocator.free(preload_pack);
+    preload_pack = &.{};
+    if (length == 0) return 1;
+    preload_pack = dupeBytes(pointer, length) orelse return 0;
+    return 1;
+}
+
 export fn loomis_editor_preload_recovery(scene_path_pointer: [*]const u8, scene_path_length: usize, bytes_pointer: [*]const u8, bytes_length: usize) u32 {
     if (scene_path_length == 0 or bytes_length == 0) return 0;
     const scene_path = dupeBytes(scene_path_pointer, scene_path_length) orelse return 0;
@@ -460,6 +471,7 @@ export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8,
         tile_files,
         prefab_files,
         data_files,
+        preload_pack,
         font_pointer[0..font_length],
     ) catch |err| {
         setError(err);
@@ -532,7 +544,7 @@ export fn loomis_editor_reopen_project() i32 {
     for (preload_data_files.items, 0..) |data_file, index| {
         data_files[index] = .{ .kind = data_file.kind, .name = data_file.name, .path = data_file.path, .bytes = data_file.bytes };
     }
-    runtime.openProject(null, preload_manifest, scene_files, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files, data_files) catch |err| {
+    runtime.openProject(null, preload_manifest, scene_files, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files, data_files, preload_pack) catch |err| {
         setError(err);
         freePreload();
         return 0;

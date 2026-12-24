@@ -33,6 +33,7 @@ pub const Project = struct {
     textures: ArrayList(SourceAsset) = .empty,
     meshes: ArrayList(SourceAsset) = .empty,
     sounds: ArrayList(SourceAsset) = .empty,
+    fonts: ArrayList(SourceAsset) = .empty,
     tilesets: ArrayList(SourceAsset) = .empty,
     tilemaps: ArrayList(SourceAsset) = .empty,
     prefabs: ArrayList(SourceAsset) = .empty,
@@ -149,7 +150,7 @@ pub const Project = struct {
                     .name = try project.arena.allocator().dupe(u8, name),
                     .path = try project.arena.allocator().dupe(u8, path),
                 });
-            } else if (std.mem.eql(u8, key, "texture") or std.mem.eql(u8, key, "mesh") or std.mem.eql(u8, key, "sound")) {
+            } else if (std.mem.eql(u8, key, "texture") or std.mem.eql(u8, key, "mesh") or std.mem.eql(u8, key, "sound") or std.mem.eql(u8, key, "font")) {
                 const bar = std.mem.indexOfScalar(u8, value, '|');
                 const asset_value = if (bar) |index| std.mem.trim(u8, value[0..index], " \t") else value;
                 const options_text = if (bar) |index| std.mem.trim(u8, value[index + 1 ..], " \t") else null;
@@ -182,8 +183,10 @@ pub const Project = struct {
                     &project.textures
                 else if (std.mem.eql(u8, key, "mesh"))
                     &project.meshes
+                else if (std.mem.eql(u8, key, "sound"))
+                    &project.sounds
                 else
-                    &project.sounds;
+                    &project.fonts;
                 for (list.items) |existing| {
                     if (std.mem.eql(u8, existing.name, name)) return error.DuplicateAssetName;
                 }
@@ -221,6 +224,7 @@ pub const Project = struct {
             try output.append(allocator, '\n');
         }
         for (self.sounds.items) |asset| try output.print(allocator, "sound = {s} = {s}\n", .{ asset.name, asset.path });
+        for (self.fonts.items) |asset| try output.print(allocator, "font = {s} = {s}\n", .{ asset.name, asset.path });
         return output.toOwnedSlice(allocator);
     }
 
@@ -246,6 +250,11 @@ pub const Project = struct {
 
     pub fn findSound(self: *const Project, name: []const u8) ?*const SourceAsset {
         for (self.sounds.items) |*asset| if (std.mem.eql(u8, asset.name, name)) return asset;
+        return null;
+    }
+
+    pub fn findFont(self: *const Project, name: []const u8) ?*const SourceAsset {
+        for (self.fonts.items) |*asset| if (std.mem.eql(u8, asset.name, name)) return asset;
         return null;
     }
 
@@ -310,6 +319,7 @@ test "project manifest parses, encodes, and finds assets" {
         \\data = items = data/items.ldata
         \\scenario = pickup_flow = scenarios/pickup_flow.lscenario
         \\sound = blip = assets/blip.ogg
+        \\font = ui = assets/ui.ttf
         \\tileset = tiles = assets/tiles.png
         \\tilemap = map = scenes/map.tm
     ;
@@ -327,6 +337,7 @@ test "project manifest parses, encodes, and finds assets" {
     try testing.expectEqualStrings("assets/tiles.png", project.findTileset("tiles").?.path);
     try testing.expectEqualStrings("scenes/map.tm", project.findTilemap("map").?.path);
     try testing.expectEqualStrings("prefabs/door.lprefab", project.findPrefab("door").?.path);
+    try testing.expectEqualStrings("assets/ui.ttf", project.findFont("ui").?.path);
     try testing.expectEqualStrings("data/item.ldschema", project.data_schemas.items[0].path);
     try testing.expectEqualStrings("data/items.ldata", project.data_tables.items[0].path);
     try testing.expectEqualStrings("scenarios/pickup_flow.lscenario", project.scenarios.items[0].path);
@@ -339,6 +350,7 @@ test "project manifest parses, encodes, and finds assets" {
     try testing.expectEqualStrings("assets/tiles.png", reparsed.findTileset("tiles").?.path);
     try testing.expectEqualStrings("scenes/map.tm", reparsed.findTilemap("map").?.path);
     try testing.expectEqualStrings("prefabs/door.lprefab", reparsed.findPrefab("door").?.path);
+    try testing.expectEqualStrings("assets/ui.ttf", reparsed.findFont("ui").?.path);
     try testing.expectEqualStrings("data/items.ldata", reparsed.data_tables.items[0].path);
     try testing.expectEqualStrings("scenarios/pickup_flow.lscenario", reparsed.scenarios.items[0].path);
     const encoded_again = try reparsed.encode(testing.allocator);

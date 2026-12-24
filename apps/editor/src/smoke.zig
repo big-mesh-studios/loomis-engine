@@ -1444,7 +1444,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
 
         var files = try runtime_mod.readProjectFiles(allocator, io, temp_project_dir);
         defer files.deinit();
-        try runtime.openProject(temp_project_dir, files.manifest_bytes, files.scenes, files.scripts, files.textures, files.models, files.meshes, files.tiles, files.prefabs, files.data_files);
+        try runtime.openProject(temp_project_dir, files.manifest_bytes, files.scenes, files.scripts, files.textures, files.models, files.meshes, files.tiles, files.prefabs, files.data_files, &.{});
         runtime.setDiskIo(io);
         _ = runtime.frame(0);
         try smokeExpect(!runtime.debugDirty() and runtime.debugRecoveryAvailable() and runtime.debugRecoveryDiffers(), "smoke: reload detects recovery copy differing from saved scene");
@@ -1483,7 +1483,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
 
         var crash_files = try runtime_mod.readProjectFiles(allocator, io, temp_project_dir);
         defer crash_files.deinit();
-        try runtime.openProject(temp_project_dir, crash_files.manifest_bytes, crash_files.scenes, crash_files.scripts, crash_files.textures, crash_files.models, crash_files.meshes, crash_files.tiles, crash_files.prefabs, crash_files.data_files);
+        try runtime.openProject(temp_project_dir, crash_files.manifest_bytes, crash_files.scenes, crash_files.scripts, crash_files.textures, crash_files.models, crash_files.meshes, crash_files.tiles, crash_files.prefabs, crash_files.data_files, &.{});
         runtime.setDiskIo(io);
         _ = runtime.frame(0);
         try smokeExpect(runtime.debugRecoveryAvailable() and runtime.debugRecoveryDiffers(), "smoke: updated recovery survives reload");
@@ -1497,7 +1497,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
 
         var final_files = try runtime_mod.readProjectFiles(allocator, io, temp_project_dir);
         defer final_files.deinit();
-        try runtime.openProject(temp_project_dir, final_files.manifest_bytes, final_files.scenes, final_files.scripts, final_files.textures, final_files.models, final_files.meshes, final_files.tiles, final_files.prefabs, final_files.data_files);
+        try runtime.openProject(temp_project_dir, final_files.manifest_bytes, final_files.scenes, final_files.scripts, final_files.textures, final_files.models, final_files.meshes, final_files.tiles, final_files.prefabs, final_files.data_files, &.{});
         runtime.setDiskIo(io);
         _ = runtime.frame(0);
         try smokeExpect(!runtime.debugRecoveryAvailable(), "smoke: discarded recovery does not return after reload");
@@ -2323,6 +2323,69 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         _ = runtime.frame(0);
     }
 
+    // Phase 7: cooked pack loading, baked fonts, incremental cook cache, and compatibility.
+    {
+        const io = runtime.process_io orelse return error.SmokeMissingIo;
+        const allocator = std.heap.page_allocator;
+        const original_project_dir = try allocator.dupe(u8, runtime.project.project_dir orelse return error.SmokeMissingProjectDir);
+        defer allocator.free(original_project_dir);
+        const temp_project_dir = ".zig-cache/tmp/loomis-editor-smoke-phase7";
+        defer std.Io.Dir.cwd().deleteTree(io, temp_project_dir) catch {};
+        const saved_io = runtime.io;
+        defer runtime.setDiskIo(saved_io);
+        try smokeCopyTree(io, allocator, original_project_dir, temp_project_dir);
+        runtime.setDiskIo(io);
+
+        const cwd = std.Io.Dir.cwd();
+        const manifest_path = try std.fs.path.join(allocator, &.{ temp_project_dir, "loomis.project" });
+        defer allocator.free(manifest_path);
+        const pack_path = try std.fs.path.join(allocator, &.{ temp_project_dir, ".loomis/cooked.lmpack" });
+        defer allocator.free(pack_path);
+        const cook_stats = try loomis.assets.project_cook.cookProject(io, allocator, temp_project_dir, pack_path, .{});
+        try smokeExpect(cook_stats.fonts == 1 and cook_stats.textures == 2 and cook_stats.meshes == 1 and cook_stats.audios == 1 and cook_stats.scripts == 3 and cook_stats.cooked == 8 and cook_stats.reused == 0, "smoke: project cook bakes textures, meshes, audio, scripts, and fonts");
+        const first_pack = try cwd.readFileAlloc(io, pack_path, allocator, .limited(128 * 1024 * 1024));
+        defer allocator.free(first_pack);
+        const cached_stats = try loomis.assets.project_cook.cookProject(io, allocator, temp_project_dir, pack_path, .{});
+        try smokeExpect(cached_stats.reused == 8 and cached_stats.cooked == 0, "smoke: incremental cook reuses every unchanged asset");
+        const second_pack = try cwd.readFileAlloc(io, pack_path, allocator, .limited(128 * 1024 * 1024));
+        defer allocator.free(second_pack);
+        try smokeExpect(std.mem.eql(u8, first_pack, second_pack), "smoke: incremental pack bytes match cold cook");
+
+        var decoded_pack = try loomis.assets.AssetPack.decode(allocator, first_pack);
+        defer decoded_pack.deinit();
+        const directory = try loomis.assets.pack.PackDirectory.open(first_pack);
+        try smokeExpect(directory.section(.fonts) != null and directory.section(.textures) != null, "smoke: cooked pack exposes section directory");
+        const baked_font = decoded_pack.findFont("ui") orelse return error.SmokeMissingElement;
+        try smokeExpect(baked_font.sizes.len == 5 and baked_font.glyphs.len > 100 and baked_font.pages.len >= 1, "smoke: cooked pack contains baked font metrics, glyphs, and atlas pages");
+        try smokeExpect(baked_font.findGlyph(16, 'A') != null and baked_font.findGlyph(32, 'A') != null, "smoke: baked font exposes expected raster sizes");
+
+        // Mutate sources after cooking: opening with the pack must use packed assets.
+        const temp_script_path = try std.fs.path.join(allocator, &.{ temp_project_dir, "scripts/jelly.luau" });
+        defer allocator.free(temp_script_path);
+        try cwd.writeFile(io, .{ .sub_path = temp_script_path, .data = "return { update = function(entity, dt) end } -- modified-source\n" });
+        const temp_texture_path = try std.fs.path.join(allocator, &.{ temp_project_dir, "assets/reference.ppm" });
+        defer allocator.free(temp_texture_path);
+        try cwd.writeFile(io, .{ .sub_path = temp_texture_path, .data = "" });
+
+        try smokeExpect(runtime.openProjectDirectoryWithPack(temp_project_dir, first_pack), "smoke: phase7 project opens with cooked pack");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugCookedPackLoaded() and runtime.debugCookedPackTextureCount() == 2 and runtime.debugCookedPackMeshCount() == 1, "smoke: cooked pack records load into project runtime");
+        try smokeExpect(runtime.debugCookedPackAudioCount() == 1 and runtime.debugCookedPackScriptCount() == 3 and runtime.debugCookedPackFontCount() == 1 and std.mem.eql(u8, runtime.debugCookedPackFontName(0), "ui"), "smoke: cooked pack loads audio, scripts, and fonts");
+        try smokeExpect(runtime.debugTextureWidth("reference") == 160 and std.mem.eql(u8, runtime.debugTextureSourceKind("reference"), "pack"), "smoke: cooked pack texture overrides missing source");
+        const packed_script = runtime.scripts.scriptSource("jelly") orelse "";
+        try smokeExpect(std.mem.indexOf(u8, packed_script, "Demo play-mode script") != null and std.mem.indexOf(u8, packed_script, "modified-source") == null, "smoke: cooked pack script overrides modified source");
+        try smokeExpect(!runtime.debugDirty(), "smoke: opening with a cooked pack leaves project clean");
+
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: phase7 source project reopens without pack");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugCookedPackLoaded() and runtime.debugTextureWidth("reference") < 0, "smoke: source load is used without a cooked pack");
+        const source_script = runtime.scripts.scriptSource("jelly") orelse "";
+        try smokeExpect(std.mem.indexOf(u8, source_script, "modified-source") != null, "smoke: source script is used without a cooked pack");
+
+        try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: phase7 scenario restores original project");
+        _ = runtime.frame(0);
+    }
+
     if (!gpu) return;
 
     // Optional world geometry: terrain only exists once an entity has render.Terrain3D.
@@ -2528,60 +2591,4 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeExpect(@abs(scaled_bounds.rect.y + scaled_bounds.rect.height - (logical_h - 20.0)) < 0.01, "smoke: HUD badge reflows with DPR (y)");
     runtime.setDpRatio(1.0);
     _ = runtime.frame(0.1);
-}
-
-fn cookProject(io: std.Io, allocator: std.mem.Allocator, project_dir: []const u8, parsed: *const loomis.project.Project, output_path: []const u8) !void {
-    const cook = loomis.assets.cook;
-    var pack = loomis.assets.AssetPack.init(allocator);
-    defer pack.deinit();
-    for (parsed.textures.items) |asset| {
-        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
-        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(32 * 1024 * 1024)) catch |err| {
-            std.debug.print("cook: failed to read texture {s}: {s}\n", .{ asset.path, @errorName(err) });
-            return err;
-        };
-        cook.cookTexture(&pack, asset.name, bytes) catch |err| {
-            std.debug.print("cook: texture {s} failed: {s}\n", .{ asset.path, @errorName(err) });
-            return err;
-        };
-    }
-    for (parsed.meshes.items) |asset| {
-        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
-        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(64 * 1024 * 1024)) catch |err| {
-            std.debug.print("cook: failed to read mesh {s}: {s}\n", .{ asset.path, @errorName(err) });
-            return err;
-        };
-        cook.cookMesh(&pack, asset.name, asset.path, bytes, asset.import.scale, asset.import.fit) catch |err| {
-            std.debug.print("cook: mesh {s} failed: {s}\n", .{ asset.path, @errorName(err) });
-            return err;
-        };
-    }
-    for (parsed.sounds.items) |asset| {
-        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
-        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(32 * 1024 * 1024)) catch |err| {
-            std.debug.print("cook: failed to read sound {s}: {s}\n", .{ asset.path, @errorName(err) });
-            return err;
-        };
-        cook.cookWavAudio(&pack, asset.name, bytes) catch |err| {
-            std.debug.print("cook: sound {s} failed: {s}\n", .{ asset.path, @errorName(err) });
-            return err;
-        };
-    }
-    for (parsed.scripts.items) |asset| {
-        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
-        const source = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(8 * 1024 * 1024)) catch |err| {
-            std.debug.print("cook: failed to read script {s}: {s}\n", .{ asset.path, @errorName(err) });
-            return err;
-        };
-        try pack.addScript(asset.name, source);
-    }
-    const bytes = try pack.encode(allocator);
-    if (std.fs.path.dirname(output_path)) |parent| {
-        if (parent.len > 0) std.Io.Dir.cwd().createDirPath(io, parent) catch {};
-    }
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = output_path, .data = bytes });
-    std.debug.print(
-        "cooked {d} textures, {d} meshes, {d} sounds, {d} scripts -> {s} ({d} bytes)\n",
-        .{ pack.textures.items.len, pack.meshes.items.len, pack.audios.items.len, pack.scripts.items.len, output_path, bytes.len },
-    );
 }

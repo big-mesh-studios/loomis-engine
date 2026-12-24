@@ -355,6 +355,7 @@ export fn loomis_android_editor_init(
         tile_files,
         prefab_files,
         data_file_slices,
+        &.{},
         font_bytes,
     ) catch |err| {
         std.debug.print("loomis-editor-android: runtime init failed: {s}\n", .{@errorName(err)});

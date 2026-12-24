@@ -33,6 +33,13 @@ fn addSoundSource(pack: *loomis.assets.AssetPack, name: []const u8, source: []co
     try pack.addAudio(name, @intCast(sample_rate), @intCast(channels), pcm);
 }
 
+fn cookAudioSource(pack: *loomis.assets.AssetPack, name: []const u8, path: []const u8, source: []const u8) anyerror!void {
+    if (std.mem.endsWith(u8, path, ".wav") or std.mem.endsWith(u8, path, ".WAV")) {
+        return loomis.assets.cook.cookWavAudio(pack, name, source);
+    }
+    return addSoundSource(pack, name, source);
+}
+
 fn usage() void {
     std.debug.print(
         "usage: assetc <output.pack> [texture:<name>=<path.ppm|pgm>] [mesh:<name>=<path.obj|stl|3mf>] [sound:<name>=<path.ogg>] ...\n" ++
@@ -99,34 +106,21 @@ fn addMeshSource(
     }
 }
 
-fn cookProject(init: std.process.Init, arena: std.mem.Allocator, pack: *loomis.assets.AssetPack, project_dir: []const u8) !void {
-    const manifest_path = try std.fs.path.join(arena, &.{ project_dir, "loomis.project" });
-    const manifest_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, manifest_path, arena, .limited(max_source_bytes));
-    var project = try loomis.project.Project.parse(arena, manifest_bytes);
-    defer project.deinit();
-
-    for (project.textures.items) |asset| {
-        const path = try std.fs.path.join(arena, &.{ project_dir, asset.path });
-        const source = try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(max_source_bytes));
-        var image = try loadImage(arena, source);
-        defer image.deinit(arena);
-        try pack.addTexture(asset.name, image.width, image.height, image.rgba);
-    }
-    for (project.meshes.items) |asset| {
-        const path = try std.fs.path.join(arena, &.{ project_dir, asset.path });
-        const source = try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(max_source_bytes));
-        try addMeshSource(pack, arena, asset.name, source, asset.path, asset.import);
-    }
-    for (project.sounds.items) |asset| {
-        const path = try std.fs.path.join(arena, &.{ project_dir, asset.path });
-        const source = try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(max_source_bytes));
-        try addSoundSource(pack, asset.name, source);
-    }
-    for (project.scripts.items) |script| {
-        const path = try std.fs.path.join(arena, &.{ project_dir, script.path });
-        const source = try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(max_source_bytes));
-        try pack.addScript(script.name, source);
-    }
+fn cookProject(init: std.process.Init, arena: std.mem.Allocator, project_dir: []const u8, output_path: []const u8) !void {
+    const stats = try loomis.assets.project_cook.cookProject(init.io, arena, project_dir, output_path, .{
+        .audio_cook = cookAudioSource,
+    });
+    std.debug.print("assetc: wrote {s} ({d} bytes, {d} textures, {d} meshes, {d} sounds, {d} scripts, {d} fonts; reused {d}, cooked {d})\n", .{
+        output_path,
+        stats.bytes,
+        stats.textures,
+        stats.meshes,
+        stats.audios,
+        stats.scripts,
+        stats.fonts,
+        stats.reused,
+        stats.cooked,
+    });
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -146,7 +140,8 @@ pub fn main(init: std.process.Init) !void {
             usage();
             return error.InvalidArguments;
         }
-        try cookProject(init, arena, &pack, args[2]);
+        try cookProject(init, arena, args[2], args[3]);
+        return;
     } else for (args[2..]) |argument| {
         const equals = std.mem.indexOfScalar(u8, argument, '=') orelse return error.InvalidAssetSpec;
         const selector = argument[0..equals];

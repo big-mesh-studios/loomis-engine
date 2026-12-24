@@ -14,8 +14,11 @@ const three_mf = @import("three_mf.zig");
 const gltf = @import("gltf.zig");
 const mesh_mod = @import("../render/mesh.zig");
 const types = @import("../render/types.zig");
+const font_cook = @import("font_cook.zig");
 
 pub const AssetPack = pack_mod.AssetPack;
+pub const cookFont = font_cook.cookFont;
+pub const FontCookOptions = font_cook.FontCookOptions;
 
 pub fn cookPngTexture(pack: *AssetPack, name: []const u8, bytes: []const u8) !void {
     const allocator = pack.arena.allocator();

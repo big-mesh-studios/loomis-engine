@@ -928,6 +928,7 @@ pub const Runtime = struct {
     model_definitions: std.ArrayList(model_definition.ParsedDefinition) = .empty,
     textures: std.ArrayList(EditorTexture) = .empty,
     meshes: std.ArrayList(EditorMesh) = .empty,
+    cooked_pack: ?loomis.assets.AssetPack = null,
     tilesets: std.ArrayList(EditorTileset) = .empty,
     tilemaps: std.ArrayList(EditorTilemap) = .empty,
     editor_camera_2d: viewport_2d.EditorCamera2D = .{},
@@ -1097,6 +1098,7 @@ pub const Runtime = struct {
         tile_files: []const TileFile,
         prefab_files: []const PrefabFile,
         data_files: []const DataFile,
+        pack_data: []const u8,
     ) !void {
         const allocator = self.allocator;
         if (self.ui_previews == null) {
@@ -1145,6 +1147,13 @@ pub const Runtime = struct {
         }
         session.setActive(0) catch {};
         self.project = session;
+        if (self.cooked_pack) |*old_pack| {
+            old_pack.deinit();
+            self.cooked_pack = null;
+        }
+        if (pack_data.len > 0) {
+            self.cooked_pack = try loomis.assets.AssetPack.decode(allocator, pack_data);
+        }
         self.scanRecoveryFiles();
         try self.loadPrefabFiles(prefab_files);
         try self.loadDataFiles(data_files);
@@ -1196,6 +1205,32 @@ pub const Runtime = struct {
         try self.scripts.addMeshName("cube", 1);
         try self.scripts.addMeshName("plane", 2);
         for (texture_files) |texture_file| {
+            if (self.cooked_pack) |*pack| {
+                if (pack.findTexture(texture_file.name)) |packed_texture| {
+                    const rgba = try allocator.dupe(u8, packed_texture.rgba);
+                    errdefer allocator.free(rgba);
+                    const handle: rhi.TextureHandle = if (self.gpu)
+                        self.renderer.createTextureRgba(packed_texture.width, packed_texture.height, rgba) catch |err| {
+                            allocator.free(rgba);
+                            return err;
+                        }
+                    else
+                        std.mem.zeroes(rhi.TextureHandle);
+                    const name_copy = try allocator.dupe(u8, texture_file.name);
+                    const path_copy = try allocator.dupe(u8, texture_file.path);
+                    try self.textures.append(allocator, .{
+                        .name = name_copy,
+                        .path = path_copy,
+                        .handle = handle,
+                        .width = packed_texture.width,
+                        .height = packed_texture.height,
+                        .rgba = rgba,
+                    });
+                    self.ui_textures.registerOrUpdate(loomis.ui.texture.idFromName(texture_file.name), packed_texture.width, packed_texture.height, handle) catch {};
+                    self.ui_textures.registerOrUpdate(loomis.ui.texture.idFromName(texture_file.path), packed_texture.width, packed_texture.height, handle) catch {};
+                    continue;
+                }
+            }
             var image = decodeImage(allocator, texture_file.bytes) catch continue;
             const handle: rhi.TextureHandle = if (self.gpu)
                 self.renderer.createTextureRgba(image.width, image.height, image.rgba) catch |err| {
@@ -1230,7 +1265,11 @@ pub const Runtime = struct {
         try self.loadMeshFiles(mesh_files);
         for (script_files) |script_file| {
             if (script_file.name.len == 0) continue;
-            self.scripts.addDefinition(script_file.name, script_file.path, script_file.source) catch |err| switch (err) {
+            var source = script_file.source;
+            if (self.cooked_pack) |*pack| {
+                if (pack.findScript(script_file.name)) |script| source = script.source;
+            }
+            self.scripts.addDefinition(script_file.name, script_file.path, source) catch |err| switch (err) {
                 error.DuplicateScriptName => {},
                 else => return err,
             };
@@ -1381,6 +1420,10 @@ pub const Runtime = struct {
         self.definitions = &.{};
         self.assets.meshes.clearRetainingCapacity();
         self.assets.clearTilemaps();
+        if (self.cooked_pack) |*pack| {
+            pack.deinit();
+            self.cooked_pack = null;
+        }
         self.overlay_vertices.clearRetainingCapacity();
         if (self.stroke) |*stroke| {
             stroke.deinit(self.allocator);
@@ -3104,9 +3147,10 @@ pub const Runtime = struct {
         tile_files: []const TileFile,
         prefab_files: []const PrefabFile,
         data_files: []const DataFile,
+        pack_data: []const u8,
         font_data: []const u8,
     ) !void {
-        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files, data_files, font_data, true);
+        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files, data_files, pack_data, font_data, true);
     }
 
     pub fn initHeadless(
@@ -3125,9 +3169,10 @@ pub const Runtime = struct {
         tile_files: []const TileFile,
         prefab_files: []const PrefabFile,
         data_files: []const DataFile,
+        pack_data: []const u8,
         font_data: []const u8,
     ) !void {
-        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files, data_files, font_data, false);
+        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files, data_files, pack_data, font_data, false);
     }
 
     fn initImpl(
@@ -3146,6 +3191,7 @@ pub const Runtime = struct {
         tile_files: []const TileFile,
         prefab_files: []const PrefabFile,
         data_files: []const DataFile,
+        pack_data: []const u8,
         font_data: []const u8,
         gpu: bool,
     ) !void {
@@ -3204,6 +3250,7 @@ pub const Runtime = struct {
             tile_files,
             prefab_files,
             data_files,
+            pack_data,
         );
 
         self.initialized = true;
@@ -3224,6 +3271,7 @@ pub const Runtime = struct {
         tile_files: []const TileFile,
         prefab_files: []const PrefabFile,
         data_files: []const DataFile,
+        pack_data: []const u8,
     ) !void {
         if (!self.initialized) return error.EditorNotInitialized;
         self.clearProjectData();
@@ -3238,6 +3286,7 @@ pub const Runtime = struct {
             tile_files,
             prefab_files,
             data_files,
+            pack_data,
         );
         self.ui_model_dirty = true;
         self.redraw_requested = true;
@@ -3248,6 +3297,17 @@ pub const Runtime = struct {
     /// Open a project folder from disk on a native host. Refuses to discard unsaved edits and
     /// reads and validates the new folder before clearing the current project.
     pub fn openProjectDirectory(self: *Runtime, project_dir: []const u8) bool {
+        return self.openProjectDirectoryInternal(project_dir, &.{});
+    }
+
+    /// Open a project folder while supplying optional cooked pack bytes. Pack records take
+    /// precedence over source files for textures, meshes, and scripts; scenes/models/data remain
+    /// authored sources.
+    pub fn openProjectDirectoryWithPack(self: *Runtime, project_dir: []const u8, pack_data: []const u8) bool {
+        return self.openProjectDirectoryInternal(project_dir, pack_data);
+    }
+
+    fn openProjectDirectoryInternal(self: *Runtime, project_dir: []const u8, pack_data: []const u8) bool {
         if (!self.initialized) return false;
         var unsaved = self.state.isDirty() or self.project.dirtyPrefabCount() > 0 or self.project.dirtyDataCount() > 0 or self.prefab_edit != null;
         for (self.project.scenes.items) |entry| {
@@ -3294,6 +3354,7 @@ pub const Runtime = struct {
             files.tiles,
             files.prefabs,
             files.data_files,
+            pack_data,
         ) catch |err| {
             self.setStatusFmt("Open project failed: {s}", .{@errorName(err)});
             self.ui_model_dirty = true;
@@ -12898,6 +12959,33 @@ pub const Runtime = struct {
     fn loadMeshFiles(self: *Runtime, mesh_files: []const MeshFile) !void {
         for (mesh_files) |mesh_file| {
             if (mesh_file.name.len == 0) continue;
+            if (self.cooked_pack) |*pack| {
+                var packed_count: usize = 0;
+                for (pack.meshes.items) |mesh| {
+                    const exact = std.mem.eql(u8, mesh.name, mesh_file.name);
+                    const prefixed = mesh.name.len > mesh_file.name.len and
+                        std.mem.startsWith(u8, mesh.name, mesh_file.name) and
+                        mesh.name[mesh_file.name.len] == '/';
+                    if (!exact and !prefixed) continue;
+                    const handle = if (self.gpu)
+                        self.assets.addMesh(&self.renderer, .{ .vertices = mesh.vertices, .indices = mesh.indices }) catch continue
+                    else blk: {
+                        try self.assets.meshes.append(self.allocator, .{ .gpu = std.mem.zeroes(rhi.GpuMesh), .bounds_radius = 0.5 });
+                        break :blk @as(u32, @intCast(self.assets.meshes.items.len));
+                    };
+                    self.scripts.addMeshName(mesh.name, handle) catch {};
+                    try self.meshes.append(self.allocator, .{
+                        .name = try self.allocator.dupe(u8, mesh.name),
+                        .base_name = try self.allocator.dupe(u8, mesh_file.name),
+                        .path = try self.allocator.dupe(u8, mesh_file.path),
+                        .handle = handle,
+                        .scale = mesh_file.scale,
+                        .fit = mesh_file.fit,
+                    });
+                    packed_count += 1;
+                }
+                if (packed_count > 0) continue;
+            }
             var arena = std.heap.ArenaAllocator.init(self.allocator);
             defer arena.deinit();
             var parts: std.ArrayList(ParsedMeshPart) = .empty;
@@ -14474,6 +14562,58 @@ pub const Runtime = struct {
 
     pub fn debugStatus(self: *const Runtime) []const u8 {
         return self.statusSlice();
+    }
+
+    pub fn debugCookedPackLoaded(self: *const Runtime) bool {
+        return self.cooked_pack != null;
+    }
+
+    pub fn debugCookedPackTextureCount(self: *const Runtime) i32 {
+        const pack = if (self.cooked_pack) |*value| value else return 0;
+        return @intCast(pack.textures.items.len);
+    }
+
+    pub fn debugCookedPackMeshCount(self: *const Runtime) i32 {
+        const pack = if (self.cooked_pack) |*value| value else return 0;
+        return @intCast(pack.meshes.items.len);
+    }
+
+    pub fn debugCookedPackAudioCount(self: *const Runtime) i32 {
+        const pack = if (self.cooked_pack) |*value| value else return 0;
+        return @intCast(pack.audios.items.len);
+    }
+
+    pub fn debugCookedPackScriptCount(self: *const Runtime) i32 {
+        const pack = if (self.cooked_pack) |*value| value else return 0;
+        return @intCast(pack.scripts.items.len);
+    }
+
+    pub fn debugCookedPackFontCount(self: *const Runtime) i32 {
+        const pack = if (self.cooked_pack) |*value| value else return 0;
+        return @intCast(pack.fonts.items.len);
+    }
+
+    pub fn debugCookedPackFontName(self: *const Runtime, index: i32) []const u8 {
+        const pack = if (self.cooked_pack) |*value| value else return "";
+        if (index < 0 or @as(usize, @intCast(index)) >= pack.fonts.items.len) return "";
+        return pack.fonts.items[@intCast(index)].name;
+    }
+
+    pub fn debugTextureCount(self: *const Runtime) i32 {
+        return @intCast(self.textures.items.len);
+    }
+
+    pub fn debugTextureWidth(self: *const Runtime, name: []const u8) i32 {
+        for (self.textures.items) |texture| {
+            if (std.mem.eql(u8, texture.name, name)) return @intCast(texture.width);
+        }
+        return -1;
+    }
+
+    pub fn debugTextureSourceKind(self: *const Runtime, name: []const u8) []const u8 {
+        const pack = if (self.cooked_pack) |*value| value else return "source";
+        if (pack.findTexture(name) != null) return "pack";
+        return "source";
     }
 
     pub fn debugDataTableCount(self: *const Runtime) i32 {

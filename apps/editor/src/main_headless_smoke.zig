@@ -10,10 +10,34 @@ pub fn main(init: std.process.Init) !void {
     var positional: [2][]const u8 = undefined;
     var positional_count: usize = 0;
     var run_scenarios_only = false;
-    for (args[1..]) |argument| {
+    var pack_path: ?[]const u8 = null;
+    var cook_output: ?[]const u8 = null;
+    var arg_index: usize = 1;
+    while (arg_index < args.len) : (arg_index += 1) {
+        const argument = args[arg_index];
         if (std.mem.eql(u8, argument, "--smoke")) continue;
         if (std.mem.eql(u8, argument, "--scenarios")) {
             run_scenarios_only = true;
+            continue;
+        }
+        if (std.mem.eql(u8, argument, "--pack")) {
+            if (arg_index + 1 >= args.len) return error.MissingPackPath;
+            arg_index += 1;
+            pack_path = args[arg_index];
+            continue;
+        }
+        if (std.mem.startsWith(u8, argument, "--pack=")) {
+            pack_path = argument["--pack=".len..];
+            continue;
+        }
+        if (std.mem.eql(u8, argument, "--cook")) {
+            if (arg_index + 1 >= args.len) return error.MissingCookOutput;
+            arg_index += 1;
+            cook_output = args[arg_index];
+            continue;
+        }
+        if (std.mem.startsWith(u8, argument, "--cook=")) {
+            cook_output = argument["--cook=".len..];
             continue;
         }
         if (positional_count < positional.len) {
@@ -27,6 +51,14 @@ pub fn main(init: std.process.Init) !void {
     const manifest_path = try std.fs.path.join(arena, &.{ project_dir, "loomis.project" });
     const manifest_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, manifest_path, arena, .limited(4 * 1024 * 1024));
     const parsed_project = try loomis.project.Project.parse(arena, manifest_bytes);
+    if (cook_output) |output| {
+        const stats = try loomis.assets.project_cook.cookProject(init.io, arena, project_dir, output, .{});
+        std.debug.print(
+            "cooked {d} textures, {d} meshes, {d} sounds, {d} scripts, {d} fonts -> {s} ({d} bytes; reused {d}, cooked {d})\n",
+            .{ stats.textures, stats.meshes, stats.audios, stats.scripts, stats.fonts, output, stats.bytes, stats.reused, stats.cooked },
+        );
+        return;
+    }
     if (parsed_project.scenes.items.len == 0) return error.NoScenesInProject;
 
     var scene_files = try arena.alloc(runtime_mod.SceneFile, parsed_project.scenes.items.len);
@@ -101,6 +133,10 @@ pub fn main(init: std.process.Init) !void {
         data_index += 1;
     }
     const font_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, font_path, arena, .limited(8 * 1024 * 1024));
+    const pack_data: []const u8 = if (pack_path) |path|
+        try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(256 * 1024 * 1024))
+    else
+        &.{};
 
     var runtime: runtime_mod.Runtime = undefined;
     try runtime.initHeadless(
@@ -118,6 +154,7 @@ pub fn main(init: std.process.Init) !void {
         tile_files,
         prefab_files,
         data_files,
+        pack_data,
         font_bytes,
     );
     defer runtime.deinit();

@@ -641,8 +641,7 @@ primitive modes are rejected with explicit errors. The editor mesh pipeline now 
 (verified by the native benchmark rendering the imported mesh). Added a Profiler readout in the
 Tools panel fed by the runtime profiler and displayed through the shared ECS UI shell: CPU frame
 time average/peak, draw calls, drawn/culled meshes, tile count, and terrain/SDF/voxel
-chunk/triangle/build counters, exposed in smoke checks. Remaining Phase 7 work: font cooking,
-cooked-pack project loading/streaming integration, incremental cache metadata, stronger
+chunk/triangle/build counters, exposed in smoke checks. Remaining Phase 7 work: stronger
 lighting/materials, collision queries, animation, modern native backend, and migration rules.
 Android platform target (2026-12-19): added the first arm64 Android
 NativeActivity host (`platform/android/`) using EGL/GLES3 direct GL wrappers and a minimal
@@ -667,10 +666,27 @@ WAV), and `src/assets/cook.zig` helpers that cook textures (PNG/PPM/PGM), meshes
 Added `loomis_editor_native --cook <out.lmpack> [project]` to cook a project's manifest assets;
 cooking `apps/editor/project_world` (which now includes `assets/tiles.png`, `assets/blip.wav`,
 and `scripts/world.luau`) produces byte-identical packs across runs
-(1 texture, 1 mesh, 1 sound, 1 script, 5823 bytes, sha256 cdc3c4ee...). Remaining Phase 7:
-font cooking, cooked-pack project loading/streaming integration, incremental cook cache
-metadata, stronger lighting/materials, collision queries, animation, modern native backend,
-and migration rules.
+(1 texture, 1 mesh, 1 sound, 1 script, 5823 bytes, sha256 cdc3c4ee...).
+Third Phase 7 slice (2026-12-25): fonts, cooked-pack project loading, streaming foundations,
+and incremental cooking. Added manifest `font` entries and `src/assets/font_cook.zig`, which
+bakes TrueType fonts into deterministic glyph metrics, kerning pairs, and alpha atlas pages
+(default sizes 12/16/20/24/32 with printable ASCII, Latin-1, and common punctuation/symbols).
+`AssetPack` format v4 adds font records and a section directory while legacy v1-v3 packs remain
+decodable; masked/section decoding and `PackDirectory` expose streaming-friendly offsets.
+`ui.text.FontProvider.initCooked` renders and measures from baked fonts without a TrueType
+parser, matching the TTF provider at baked sizes and scaling nearest sizes for arbitrary
+DPR/logical sizes. Added central project cooking with disposable `.loomis/cook/` SHA-256
+metadata plus cached pack reuse (`loomis.assets.project_cook`), so unchanged textures, meshes,
+audio, scripts, and fonts copy cooked records without re-running importers/rasterisers and
+produce byte-identical cold/incremental packs. Editor/native/headless/web hosts can load an
+optional cooked pack (`--pack <path>` on native/headless, `--cook <out>` in the headless
+check, and streamed `.loomis/cooked.lmpack` fetch in the browser host); packed textures,
+meshes, and scripts take precedence over source files while scenes/models/data remain authored
+sources. `loomis_editor_headless_smoke --cook` and the demo project font manifest exercise the
+pipeline; smoke covers packing, cache reuse, directory/font decoding, pack-overrides-source
+loading, and compatibility. Remaining Phase 7:
+stronger lighting/materials, collision queries, animation, modern native backend, and migration
+rules.
 
 **Gate:** projects cook and package reproducibly; a modern native backend and WebGL2 web
 target run the same content; compatibility tests cover released file formats.

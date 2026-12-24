@@ -138,13 +138,13 @@ optional browser interaction smoke test.
 - `src/scene.zig` — reconciliation of resolved nodes and reflected components into ECS with change-aware writes.
 - `src/history.zig` — undo/redo over semantic parameter, override, and field edits.
 - `src/render/` — math (column-major matrices, quaternions), RHI, mesh data, font atlas, overlay UI, render components, and ECS scene renderer.
-- `src/assets/` — runtime asset packs, OBJ/STL/3MF mesh import, PGM/PPM texture import, and cook-time OGG Vorbis decoding.
+- `src/assets/` — versioned runtime asset packs (textures, meshes, audio, scripts, baked fonts, section directory), OBJ/STL/3MF/glTF mesh import, PNG/PGM/PPM texture import, WAV/OGG audio import, font atlas cooking, and deterministic incremental project cooking with `.loomis/cook/` metadata.
 - `src/audio.zig` — minimal PCM upload/playback API over native SDL3/WebAudio host backends.
 - `src/scripting/` — native Luau bridge and direct typed script context wrapper.
 - `apps/sandbox/project/scripts/player.luau` — native sandbox player/camera script.
 - `third_party/stb_vorbis.c` — vendored public-domain/MIT OGG decoder used by the native cooker.
 - `src/project/manifest.zig` — `loomis.project` manifest parsing/serialization.
-- `tools/assetc.zig` — native source-asset cooker (`cook <project-dir> <out.pack>` or raw asset specs; meshes accept `.obj`, `.stl`, `.3mf`, and project mesh entries may bake `| scale = ...` or `| fit = ...` import sizing).
+- `tools/assetc.zig` — native source-asset cooker (`cook <project-dir> <out.pack>` or raw asset specs; meshes accept `.obj`, `.stl`, `.3mf`, glTF/GLB, and project mesh entries may bake `| scale = ...` or `| fit = ...` import sizing; project cooks also bake manifest fonts and reuse `.loomis/cook/` cache entries).
 - `tools/luau_types.zig` — generates LuaLS/Luau-LSP definitions for `.loomis/generated/loomis.d.luau`.
 - `apps/sandbox/project/` — checked-in sample project with manifest, scripts directory, and PPM/PGM/OBJ sources.
 - `apps/sandbox/` — Phase 3 running world: 2D collectible tile mini-game, 3D orbitable lit scene, web/native hosts.

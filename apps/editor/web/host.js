@@ -2194,13 +2194,45 @@
     }
   }
 
-  function preloadProjectData(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries, dataEntries, recoveryEntries) {
+  async function fetchOptionalPack(url) {
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) return new Uint8Array(0);
+    if (!response.body || !response.body.getReader) {
+      return new Uint8Array(await response.arrayBuffer());
+    }
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.length > 0) {
+        chunks.push(value);
+        total += value.length;
+      }
+    }
+    const result = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      result.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return result;
+  }
+
+  function preloadProjectData(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries, dataEntries, packBytes, recoveryEntries) {
     wasm.loomis_editor_preload_reset();
     {
       const manifest = allocAndSet(manifestBytes);
       const ok = wasm.loomis_editor_preload_manifest(manifest.pointer, manifestBytes.length);
       wasm.loomis_free(manifest.pointer, manifest.size);
       if (!ok) throw new Error("could not preload project manifest");
+    }
+    if (packBytes && packBytes.length > 0) {
+      const pack = allocAndSet(packBytes);
+      const ok = wasm.loomis_editor_preload_pack(pack.pointer, packBytes.length);
+      wasm.loomis_free(pack.pointer, pack.size);
+      if (!ok) throw new Error("could not preload cooked project pack");
     }
     for (const entry of sceneEntries) {
       const pathBytes = encoder.encode(entry.path);
@@ -2406,6 +2438,7 @@
       path: tile.path,
       bytes: bytesFor(tile.path),
     }));
+    const packBytes = bytesFor(".loomis/cooked.lmpack");
     const recoveryEntries = [];
     for (const [relative, data] of map) {
       if (!relative.startsWith(".loomis/recovery/") || !data || data.length === 0) continue;
@@ -2424,6 +2457,7 @@
       modelEntries,
       prefabEntries,
       dataEntries,
+      packBytes,
       meshEntries,
       tileEntries,
       recoveryEntries,
@@ -2463,6 +2497,7 @@
         // No recovery copy for this scene.
       }
     }
+    data.packBytes = await readOrEmpty(".loomis/cooked.lmpack");
     data.recoveryEntries = recoveryEntries;
     return data;
   }
@@ -2478,6 +2513,7 @@
       data.tileEntries,
       data.prefabEntries,
       data.dataEntries || [],
+      data.packBytes || new Uint8Array(0),
       data.recoveryEntries,
     );
     if (!wasm.loomis_editor_reopen_project()) {
@@ -3109,6 +3145,12 @@
         prefabEntries.push({ name: prefab.name, path: prefab.path, bytes });
       }
       projectPrefabEntries = prefabEntries;
+      let packBytes = new Uint8Array(0);
+      try {
+        packBytes = await fetchOptionalPack(new URL(".loomis/cooked.lmpack", projectBase));
+      } catch {
+        packBytes = new Uint8Array(0);
+      }
       const dataEntries = [];
       for (const entry of project.dataSchemas || []) {
         let bytes = new Uint8Array(0);
@@ -3188,6 +3230,12 @@
         const ok = wasm.loomis_editor_preload_manifest(manifest.pointer, manifestBytes.length);
         wasm.loomis_free(manifest.pointer, manifest.size);
         if (!ok) throw new Error("could not preload project manifest");
+      }
+      if (packBytes.length > 0) {
+        const pack = allocAndSet(packBytes);
+        const ok = wasm.loomis_editor_preload_pack(pack.pointer, packBytes.length);
+        wasm.loomis_free(pack.pointer, pack.size);
+        if (!ok) throw new Error("could not preload cooked project pack");
       }
       for (const entry of sceneEntries) {
         const pathBytes = encoder.encode(entry.path);

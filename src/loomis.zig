@@ -61,11 +61,14 @@ pub const project = struct {
 };
 pub const assets = struct {
     pub const AssetPack = @import("assets/pack.zig").AssetPack;
+    pub const pack = @import("assets/pack.zig");
     pub const gltf = @import("assets/gltf.zig");
     pub const obj = @import("assets/obj.zig");
     pub const png = @import("assets/png.zig");
     pub const wav = @import("assets/wav.zig");
     pub const cook = @import("assets/cook.zig");
+    pub const font_cook = @import("assets/font_cook.zig");
+    pub const project_cook = @import("assets/project_cook.zig");
     pub const ppm = @import("assets/ppm.zig");
     pub const stl = @import("assets/stl.zig");
     pub const three_mf = @import("assets/three_mf.zig");
@@ -137,6 +140,8 @@ test {
     _ = @import("assets/png.zig");
     _ = @import("assets/wav.zig");
     _ = @import("assets/cook.zig");
+    _ = @import("assets/font_cook.zig");
+    _ = @import("assets/project_cook.zig");
     _ = @import("assets/ppm.zig");
     _ = @import("assets/stl.zig");
     _ = @import("assets/three_mf.zig");
