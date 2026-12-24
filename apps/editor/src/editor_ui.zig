@@ -196,6 +196,17 @@ pub const View = struct {
     pivot_center: bool = false,
     clipboard_count: u32 = 0,
     tree_filter: []const u8 = "",
+    snap_enabled: bool = true,
+    grid_visible: bool = true,
+    snap_move: f32 = 0.5,
+    snap_rotate: f32 = 15,
+    snap_scale: f32 = 0.1,
+    command_palette_open: bool = false,
+    command_palette_query: []const u8 = "",
+    shortcuts_open: bool = false,
+    recovery_available: bool = false,
+    recovery_differs: bool = false,
+    recovery_scene: []const u8 = "",
     dirty: bool = false,
     can_undo: bool = false,
     can_redo: bool = false,
@@ -241,6 +252,107 @@ pub const FixedText = struct {
         return self.bytes[0..self.len];
     }
 };
+
+pub const PaletteCommand = enum(u32) {
+    undo = 1,
+    redo,
+    save,
+    save_all,
+    add_cube,
+    duplicate_node,
+    remove_node,
+    copy_nodes,
+    cut_nodes,
+    paste_nodes,
+    toggle_snap,
+    toggle_grid,
+    toggle_multi_select,
+    toggle_pivot_center,
+    reset_camera,
+    toggle_play,
+    play_here,
+    save_recovery,
+    restore_recovery,
+    discard_recovery,
+    toggle_shortcuts,
+};
+
+pub const PaletteEntry = struct {
+    command: PaletteCommand,
+    label: []const u8,
+    shortcut: []const u8,
+};
+
+pub const palette_entries = [_]PaletteEntry{
+    .{ .command = .undo, .label = "Undo", .shortcut = "Ctrl/Cmd+Z" },
+    .{ .command = .redo, .label = "Redo", .shortcut = "Ctrl/Cmd+Shift+Z" },
+    .{ .command = .save, .label = "Save Scene", .shortcut = "Ctrl/Cmd+S" },
+    .{ .command = .save_all, .label = "Save All", .shortcut = "Ctrl/Cmd+Shift+S" },
+    .{ .command = .add_cube, .label = "Add Cube", .shortcut = "" },
+    .{ .command = .duplicate_node, .label = "Duplicate Selection", .shortcut = "Ctrl/Cmd+D" },
+    .{ .command = .remove_node, .label = "Delete Selection", .shortcut = "Delete" },
+    .{ .command = .copy_nodes, .label = "Copy Nodes", .shortcut = "Ctrl/Cmd+C" },
+    .{ .command = .cut_nodes, .label = "Cut Nodes", .shortcut = "Ctrl/Cmd+X" },
+    .{ .command = .paste_nodes, .label = "Paste Nodes", .shortcut = "Ctrl/Cmd+V" },
+    .{ .command = .toggle_snap, .label = "Toggle Snapping", .shortcut = "Alt+drag bypass" },
+    .{ .command = .toggle_grid, .label = "Toggle Grid", .shortcut = "" },
+    .{ .command = .toggle_multi_select, .label = "Toggle Multi-select", .shortcut = "" },
+    .{ .command = .toggle_pivot_center, .label = "Toggle Center Pivot", .shortcut = "" },
+    .{ .command = .reset_camera, .label = "Reset View", .shortcut = "" },
+    .{ .command = .toggle_play, .label = "Play / Stop", .shortcut = "" },
+    .{ .command = .play_here, .label = "Play Here", .shortcut = "" },
+    .{ .command = .save_recovery, .label = "Save Recovery Copy Now", .shortcut = "" },
+    .{ .command = .restore_recovery, .label = "Restore Autosave", .shortcut = "" },
+    .{ .command = .discard_recovery, .label = "Discard Autosave", .shortcut = "" },
+    .{ .command = .toggle_shortcuts, .label = "Shortcut Reference", .shortcut = "" },
+};
+
+pub const ShortcutRow = struct {
+    keys: []const u8,
+    action: []const u8,
+};
+
+pub const shortcut_rows = [_]ShortcutRow{
+    .{ .keys = "Ctrl/Cmd+P", .action = "Open command palette" },
+    .{ .keys = "Ctrl/Cmd+Z", .action = "Undo" },
+    .{ .keys = "Ctrl/Cmd+Shift+Z / Ctrl+Y", .action = "Redo" },
+    .{ .keys = "Ctrl/Cmd+S", .action = "Save active scene" },
+    .{ .keys = "Ctrl/Cmd+Shift+S", .action = "Save all scenes and assets" },
+    .{ .keys = "Ctrl/Cmd+D", .action = "Duplicate selected nodes" },
+    .{ .keys = "Ctrl/Cmd+C / X / V", .action = "Copy, cut, and paste node subtrees" },
+    .{ .keys = "Delete", .action = "Delete selected nodes" },
+    .{ .keys = "Alt + drag", .action = "Temporarily bypass snapping" },
+    .{ .keys = "Esc", .action = "Close palette or shortcut reference" },
+};
+
+fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) return true;
+    if (needle.len > haystack.len) return false;
+    var index: usize = 0;
+    while (index + needle.len <= haystack.len) : (index += 1) {
+        if (std.ascii.eqlIgnoreCase(haystack[index .. index + needle.len], needle)) return true;
+    }
+    return false;
+}
+
+pub fn paletteEntryMatches(entry: PaletteEntry, query: []const u8) bool {
+    return containsIgnoreCase(entry.label, query) or containsIgnoreCase(entry.shortcut, query);
+}
+
+pub fn paletteResultCount(query: []const u8) usize {
+    var count: usize = 0;
+    for (palette_entries) |entry| {
+        if (paletteEntryMatches(entry, query)) count += 1;
+    }
+    return count;
+}
+
+pub fn firstPaletteMatch(query: []const u8) ?PaletteEntry {
+    for (palette_entries) |entry| {
+        if (paletteEntryMatches(entry, query)) return entry;
+    }
+    return null;
+}
 
 pub const Action = union(enum) {
     undo,
@@ -290,6 +402,18 @@ pub const Action = union(enum) {
     set_gizmo: GizmoMode,
     toggle_multi_select,
     toggle_pivot_center,
+    toggle_snap,
+    toggle_grid,
+    set_snap_increment: struct { kind: u8, text: FixedText },
+    toggle_command_palette,
+    close_command_palette,
+    set_palette_query: FixedText,
+    run_palette_command: PaletteCommand,
+    toggle_shortcuts,
+    close_shortcuts,
+    save_recovery,
+    restore_recovery,
+    discard_recovery,
     align_selection: struct { axis: u8, mode: u8 },
     distribute_selection: u8,
     copy_nodes,
@@ -366,6 +490,8 @@ const TextAction = union(enum) {
     new_auto_set_name,
     new_script_name,
     tree_filter,
+    snap_increment: u8,
+    palette_query,
 };
 
 fn makeFixedText(text: []const u8) FixedText {
@@ -808,6 +934,10 @@ pub const Shell = struct {
             .min_width = .{ .px = 60 },
         }, null);
 
+        _ = try self.button("btn-command-palette", bar, "Cmd", .toggle_command_palette, view.command_palette_open, false, .button, true);
+        if (view.recovery_available) {
+            _ = try self.button("btn-recovery-quick", bar, "Recover", .restore_recovery, view.recovery_differs, false, .button, true);
+        }
         _ = try self.button("btn-dock-side", bar, if (view.side_dock == .right) "Dock Left" else "Dock Right", .dock_side, view.side_dock == .left, false, .button, !view.mobile);
         _ = try self.button("btn-undo", bar, "Undo", .undo, false, !view.can_undo, .button, !view.mobile);
         _ = try self.button("btn-redo", bar, "Redo", .redo, false, !view.can_redo, .button, !view.mobile);
@@ -1040,6 +1170,7 @@ pub const Shell = struct {
                 .width = .{ .percent = 100 },
                 .height = .auto,
             }, null);
+            try self.buildSnapAndDiscovery(parent, view);
             return;
         }
         var tileset_buffer: [160]u8 = undefined;
@@ -1301,6 +1432,45 @@ pub const Shell = struct {
             _ = try self.button("tile-layer-lock", controls_c, "Lock", .{ .toggle_layer_flag = .{ .index = active, .flag = 2 } }, false, false, .button, true);
             _ = try self.button("tile-layer-solo", controls_c, "Solo", .{ .toggle_layer_flag = .{ .index = active, .flag = 3 } }, false, false, .button, true);
         }
+        try self.buildSnapAndDiscovery(parent, view);
+    }
+
+    fn buildSnapAndDiscovery(self: *Shell, parent: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        _ = try self.text("tools-snap-heading", parent, "SNAP & GRID", 11.5, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        const snap_row = try self.container("tools-snap-row", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-snap-toggle", snap_row, if (view.snap_enabled) "Snap On" else "Snap Off", .toggle_snap, view.snap_enabled, false, .button, true);
+        _ = try self.button("btn-grid-toggle", snap_row, if (view.grid_visible) "Grid On" else "Grid Off", .toggle_grid, view.grid_visible, false, .button, true);
+        var snap_value_buffer: [32]u8 = undefined;
+        const snap_move_value = std.fmt.bufPrint(&snap_value_buffer, "{d:.3}", .{view.snap_move}) catch "0.5";
+        try self.fieldRow("snap-move", parent, "Move step", snap_move_value, .{ .snap_increment = 0 }, 82);
+        const snap_rotate_value = std.fmt.bufPrint(&snap_value_buffer, "{d:.3}", .{view.snap_rotate}) catch "15";
+        try self.fieldRow("snap-rotate", parent, "Rotate step", snap_rotate_value, .{ .snap_increment = 1 }, 82);
+        const snap_scale_value = std.fmt.bufPrint(&snap_value_buffer, "{d:.3}", .{view.snap_scale}) catch "0.1";
+        try self.fieldRow("snap-scale", parent, "Scale step", snap_scale_value, .{ .snap_increment = 2 }, 82);
+
+        _ = try self.text("tools-discovery-heading", parent, "DISCOVERY", 11.5, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        const discovery_row = try self.container("tools-discovery-row", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-command-open", discovery_row, "Command Palette", .toggle_command_palette, view.command_palette_open, false, .button, true);
+        _ = try self.button("btn-shortcuts-open", discovery_row, "Shortcuts", .toggle_shortcuts, view.shortcuts_open, false, .button, true);
     }
 
     const LegacyPaneKind = enum { terrain, sdf, voxel, tilemap };
@@ -2041,6 +2211,33 @@ pub const Shell = struct {
         _ = try self.button("btn-import-project", folder_actions, "Import Files", .import_project, false, false, .button, true);
         _ = try self.button("btn-download-project", folder_actions, "Download ZIP", .download_project, false, false, .button, true);
 
+        _ = try self.text("recovery-heading", parent, "RECOVERY", 12, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        var recovery_buffer: [224]u8 = undefined;
+        const recovery_text = if (view.recovery_available)
+            std.fmt.bufPrint(&recovery_buffer, "Recovery copy ready for {s} ({s} than saved file)", .{
+                if (view.recovery_scene.len > 0) view.recovery_scene else "(current scene)",
+                if (view.recovery_differs) "differs" else "matches",
+            }) catch "Recovery copy ready"
+        else
+            "No recovery copy for this scene. Autosave keeps one separate from Save.";
+        _ = try self.text("recovery-info", parent, recovery_text, 11.5, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        const recovery_actions = try self.container("recovery-actions", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-recovery-save", recovery_actions, "Save Copy", .save_recovery, false, false, .button, true);
+        _ = try self.button("btn-recovery-restore", recovery_actions, "Restore", .restore_recovery, false, !view.recovery_available, .button, true);
+        _ = try self.button("btn-recovery-discard", recovery_actions, "Discard", .discard_recovery, false, !view.recovery_available, .button, true);
+
         var info_buffer: [192]u8 = undefined;
         const info = std.fmt.bufPrint(&info_buffer, "Project: {s}\nScene: {s}", .{
             view.project_name,
@@ -2353,6 +2550,194 @@ pub const Shell = struct {
         }
     }
 
+    fn buildPaletteOverlay(self: *Shell, root: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        const backdrop = try self.container("palette-backdrop", root, .{
+            .position = .absolute,
+            .left = .{ .px = 0 },
+            .top = .{ .px = 0 },
+            .width = .{ .percent = 100 },
+            .height = .{ .percent = 100 },
+            .flex_direction = .column,
+            .align_items = .center,
+            .padding = .{ .top = .{ .px = 54 } },
+        }, .{
+            .background = ui.theme.withAlpha(types.Color{ .r = 0.02, .g = 0.03, .b = 0.05, .a = 1 }, 0.62),
+            .border_width = 0,
+            .corner_radius = 0,
+        });
+        const panel = try self.container("palette-panel", backdrop, .{
+            .width = .{ .px = 520 },
+            .max_width = .{ .percent = 92 },
+            .height = .auto,
+            .flex_direction = .column,
+            .padding = .{
+                .left = .{ .px = 10 },
+                .right = .{ .px = 10 },
+                .top = .{ .px = 10 },
+                .bottom = .{ .px = 10 },
+            },
+            .gap = 6,
+        }, stylePanel(palette));
+        const header = try self.container("palette-header", panel, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 26 },
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 6,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.text("palette-heading", header, "COMMAND PALETTE", 12.5, palette.text, .{
+            .width = .auto,
+            .height = .{ .px = 18 },
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+        }, null);
+        _ = try self.button("btn-palette-shortcuts", header, "Shortcuts", .toggle_shortcuts, view.shortcuts_open, false, .button, true);
+        _ = try self.button("btn-palette-close", header, "Close", .close_command_palette, false, false, .button, true);
+        const query_row = try self.container("palette-query-row", panel, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.textInputField("palette-query", query_row, view.command_palette_query, .palette_query, .{
+            .width = .auto,
+            .height = .{ .px = 24 },
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+            .min_width = .{ .px = 80 },
+        });
+        _ = try self.button("btn-palette-clear", query_row, "Clear", .{ .set_palette_query = makeFixedText("") }, false, view.command_palette_query.len == 0, .button, true);
+
+        var filtered: [palette_entries.len]PaletteEntry = undefined;
+        var filtered_count: usize = 0;
+        for (palette_entries) |entry| {
+            if (!paletteEntryMatches(entry, view.command_palette_query)) continue;
+            filtered[filtered_count] = entry;
+            filtered_count += 1;
+        }
+        if (filtered_count == 0) {
+            _ = try self.text("palette-empty", panel, "No matching commands.", 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = 28 },
+            }, null);
+            return;
+        }
+        const list_style = components.Style{
+            .background = palette.input_background,
+            .border = palette.input_border,
+            .border_width = 1,
+            .corner_radius = palette.radius_small,
+        };
+        const list = try self.beginVirtualList(
+            "palette-list",
+            panel,
+            filtered_count,
+            24,
+            .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = 264 },
+                .overflow = .hidden,
+                .flex_shrink = 0,
+            },
+            list_style,
+            264,
+        );
+        var index = list.first;
+        while (index < list.last) : (index += 1) {
+            const entry = filtered[index];
+            var key_buffer: [48]u8 = undefined;
+            const key = std.fmt.bufPrint(&key_buffer, "palette-command-{d}", .{index}) catch continue;
+            var label_buffer: [192]u8 = undefined;
+            const label = if (entry.shortcut.len > 0)
+                std.fmt.bufPrint(&label_buffer, "{s}    [{s}]", .{ entry.label, entry.shortcut }) catch entry.label
+            else
+                entry.label;
+            try self.listRow(key, list.content, index, list.row_height, label, .{ .run_palette_command = entry.command }, false, 0, palette.text);
+        }
+    }
+
+    fn buildShortcutsOverlay(self: *Shell, root: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        const backdrop = try self.container("shortcuts-backdrop", root, .{
+            .position = .absolute,
+            .left = .{ .px = 0 },
+            .top = .{ .px = 0 },
+            .width = .{ .percent = 100 },
+            .height = .{ .percent = 100 },
+            .flex_direction = .column,
+            .align_items = .center,
+            .padding = .{ .top = .{ .px = 80 } },
+        }, .{
+            .background = ui.theme.withAlpha(types.Color{ .r = 0.02, .g = 0.03, .b = 0.05, .a = 1 }, 0.62),
+            .border_width = 0,
+            .corner_radius = 0,
+        });
+        const panel = try self.container("shortcuts-panel", backdrop, .{
+            .width = .{ .px = 520 },
+            .max_width = .{ .percent = 92 },
+            .height = .auto,
+            .flex_direction = .column,
+            .padding = .{
+                .left = .{ .px = 12 },
+                .right = .{ .px = 12 },
+                .top = .{ .px = 10 },
+                .bottom = .{ .px = 12 },
+            },
+            .gap = 6,
+        }, stylePanel(palette));
+        const header = try self.container("shortcuts-header", panel, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 26 },
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 6,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.text("shortcuts-heading", header, "SHORTCUT REFERENCE", 12.5, palette.text, .{
+            .width = .auto,
+            .height = .{ .px = 18 },
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+        }, null);
+        _ = try self.button("btn-palette-open", header, "Commands", .toggle_command_palette, view.command_palette_open, false, .button, true);
+        _ = try self.button("btn-shortcuts-close", header, "Close", .close_shortcuts, false, false, .button, true);
+        for (shortcut_rows, 0..) |row, row_index| {
+            var key_buffer: [48]u8 = undefined;
+            const key = std.fmt.bufPrint(&key_buffer, "shortcut-row-{d}", .{row_index}) catch continue;
+            const row_entity = try self.container(key, panel, .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = 22 },
+                .flex_direction = .row,
+                .align_items = .center,
+                .gap = 8,
+                .flex_shrink = 0,
+            }, null);
+            var keys_key_buffer: [64]u8 = undefined;
+            const keys_key = std.fmt.bufPrint(&keys_key_buffer, "{s}-keys", .{key}) catch continue;
+            _ = try self.text(keys_key, row_entity, row.keys, 11.5, palette.accent, .{
+                .width = .{ .px = 198 },
+                .height = .{ .px = 18 },
+                .flex_shrink = 0,
+            }, null);
+            var action_key_buffer: [64]u8 = undefined;
+            const action_key = std.fmt.bufPrint(&action_key_buffer, "{s}-action", .{key}) catch continue;
+            _ = try self.text(action_key, row_entity, row.action, 11.5, palette.text, .{
+                .width = .auto,
+                .height = .{ .px = 18 },
+                .flex_grow = 1,
+                .flex_basis = .{ .px = 0 },
+            }, null);
+        }
+        _ = try self.text("shortcuts-note", panel, "Shortcuts are ignored while a text field is focused. On touch, use the Tools and File panels.", 11, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+    }
+
     pub fn sync(self: *Shell, view: View) !void {
         self.last_view = view;
         const effective_panel: Panel = if (view.mobile)
@@ -2472,7 +2857,27 @@ pub const Shell = struct {
             .height = .{ .px = 18 },
         }, null);
 
-        reorderChildren(&self.world, root, &.{ self.keys.get("topbar").?, body, mobile_tabs, statusbar });
+        if (view.command_palette_open) try self.buildPaletteOverlay(root, view);
+        if (view.shortcuts_open) try self.buildShortcutsOverlay(root, view);
+        var root_children: [6]Entity = undefined;
+        root_children[0] = self.keys.get("topbar").?;
+        root_children[1] = body;
+        root_children[2] = mobile_tabs;
+        root_children[3] = statusbar;
+        var root_child_count: usize = 4;
+        if (view.command_palette_open) {
+            if (self.keys.get("palette-backdrop")) |overlay| {
+                root_children[root_child_count] = overlay;
+                root_child_count += 1;
+            }
+        }
+        if (view.shortcuts_open) {
+            if (self.keys.get("shortcuts-backdrop")) |overlay| {
+                root_children[root_child_count] = overlay;
+                root_child_count += 1;
+            }
+        }
+        reorderChildren(&self.world, root, root_children[0..root_child_count]);
 
         // Drop keyed nodes that were not part of this build (future slices may have conditional
         // controls). They are removed after building so parent references stay valid.
@@ -2622,6 +3027,15 @@ pub const Shell = struct {
                         .tree_filter => {
                             self.actions.append(self.allocator, .{ .set_tree_filter = makeFixedTextFromCopy(copy, length) }) catch {};
                         },
+                        .snap_increment => |kind| {
+                            self.actions.append(self.allocator, .{ .set_snap_increment = .{
+                                .kind = kind,
+                                .text = makeFixedTextFromCopy(copy, length),
+                            } }) catch {};
+                        },
+                        .palette_query => {
+                            self.actions.append(self.allocator, .{ .set_palette_query = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
                     }
                 },
                 .scroll => self.needs_resync = true,
@@ -2662,6 +3076,18 @@ pub const Shell = struct {
 
     pub fn cancelPointer(self: *Shell) void {
         self.input.cancelPointer();
+    }
+
+    pub fn focusKey(self: *Shell, key: []const u8) bool {
+        const entity = self.keys.get(key) orelse return false;
+        self.input.setFocus(&self.world, entity);
+        self.input.clearEvents();
+        return true;
+    }
+
+    pub fn cancelTextInput(self: *Shell) void {
+        self.input.cancelEdit();
+        self.input.clearEvents();
     }
 
     pub fn nodeRowHit(self: *const Shell, x: f32, y: f32) ?NodeRowHit {

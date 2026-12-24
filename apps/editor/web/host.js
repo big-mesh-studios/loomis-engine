@@ -830,24 +830,27 @@
       if (!wasm) return 0;
       const relative = decoder.decode(bytes(pathPointer, pathLength));
       const copy = new Uint8Array(memory.buffer, dataPointer, dataLength).slice();
-      projectFileMap.set(relative, copy);
+      const isRecovery = relative.startsWith(".loomis/recovery/");
+      if (!isRecovery) projectFileMap.set(relative, copy);
       if (projectDirectoryHandle) {
         const handle = projectDirectoryHandle;
         void writeDirectoryFile(handle, relative, copy).then(() => {
-          projectSnapshots.set(relative, copy);
-          notifyWriteResult(relative, true);
+          if (!isRecovery) {
+            projectSnapshots.set(relative, copy);
+            notifyWriteResult(relative, true);
+          }
         }).catch((error) => {
           console.error("[loomis] folder write failed", relative, error);
-          notifyWriteResult(relative, false);
+          if (!isRecovery) notifyWriteResult(relative, false);
         });
         return 1;
       }
-      projectSnapshots.set(relative, copy);
+      if (!isRecovery) projectSnapshots.set(relative, copy);
       void persistFallbackWrite(relative, copy).then((ok) => {
-        notifyWriteResult(relative, ok);
+        if (!isRecovery) notifyWriteResult(relative, ok);
       }).catch((error) => {
         console.error("[loomis] browser storage write failed", relative, error);
-        notifyWriteResult(relative, false);
+        if (!isRecovery) notifyWriteResult(relative, false);
       });
       return 2;
     },
@@ -1887,7 +1890,7 @@
     const key = mapKey(event);
     const modifiers = mapModifiers(event);
     const pressed = (event.key || "").toLowerCase();
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && pressed === "v") {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && pressed === "v" && wasm.loomis_editor_debug_text_input_active() !== 0) {
       event.preventDefault();
       void pasteFromClipboard(modifiers);
       return;
@@ -2126,7 +2129,7 @@
     }
   }
 
-  function preloadProjectData(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries) {
+  function preloadProjectData(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, recoveryEntries) {
     wasm.loomis_editor_preload_reset();
     {
       const manifest = allocAndSet(manifestBytes);
@@ -2224,6 +2227,15 @@
       wasm.loomis_free(data.pointer, data.size);
       if (!ok) throw new Error(`could not preload tile ${entry.name}`);
     }
+    for (const entry of recoveryEntries || []) {
+      const pathBytes = encoder.encode(entry.path);
+      const path = allocAndSet(pathBytes);
+      const data = allocAndSet(entry.bytes);
+      const ok = wasm.loomis_editor_preload_recovery(path.pointer, pathBytes.length, data.pointer, entry.bytes.length);
+      wasm.loomis_free(path.pointer, path.size);
+      wasm.loomis_free(data.pointer, data.size);
+      if (!ok) throw new Error(`could not preload recovery ${entry.path}`);
+    }
   }
 
   function seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries) {
@@ -2282,6 +2294,14 @@
       path: tile.path,
       bytes: bytesFor(tile.path),
     }));
+    const recoveryEntries = [];
+    for (const [relative, data] of map) {
+      if (!relative.startsWith(".loomis/recovery/") || !data || data.length === 0) continue;
+      recoveryEntries.push({
+        path: relative.slice(".loomis/recovery/".length),
+        bytes: data,
+      });
+    }
     return {
       manifestBytes,
       manifestText,
@@ -2292,6 +2312,7 @@
       modelEntries,
       meshEntries,
       tileEntries,
+      recoveryEntries,
     };
   }
 
@@ -2314,7 +2335,18 @@
     for (const model of project.models || []) map.set(model.path, await readOrEmpty(model.path));
     for (const mesh of project.meshes || []) map.set(mesh.path, await readOrEmpty(mesh.path));
     for (const tile of (project.tilesets || []).concat(project.tilemaps || [])) map.set(tile.path, await readOrEmpty(tile.path));
-    return projectDataFromFileMap(map);
+    const data = projectDataFromFileMap(map);
+    const recoveryEntries = [];
+    for (const scenePath of project.scenes) {
+      try {
+        const recoveryBytes = await readDirectoryFile(handle, `.loomis/recovery/${scenePath}`);
+        if (recoveryBytes.length > 0) recoveryEntries.push({ path: scenePath, bytes: recoveryBytes });
+      } catch {
+        // No recovery copy for this scene.
+      }
+    }
+    data.recoveryEntries = recoveryEntries;
+    return data;
   }
 
   function applyProjectData(data) {
@@ -2326,6 +2358,7 @@
       data.modelEntries,
       data.meshEntries,
       data.tileEntries,
+      data.recoveryEntries,
     );
     if (!wasm.loomis_editor_reopen_project()) {
       const message = readEngineStringAt(
@@ -2466,9 +2499,8 @@
           await writeDirectoryFile(dir, path, data);
         }
         fallbackInitialized = true;
-      } else {
-        await writeDirectoryFile(dir, relative, copy);
       }
+      await writeDirectoryFile(dir, relative, copy);
       return true;
     });
     fallbackWriteChain = task.then(() => true, () => true);

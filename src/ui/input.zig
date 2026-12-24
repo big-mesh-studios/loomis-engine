@@ -155,6 +155,16 @@ pub const InputState = struct {
         self.drag = null;
     }
 
+    /// Drop the focused text edit without committing its buffer.
+    pub fn cancelEdit(self: *InputState) void {
+        self.edit = null;
+        self.focus = null;
+        self.active = null;
+        self.capture = null;
+        self.drag = null;
+        self.pointer_down = false;
+    }
+
     pub fn reset(self: *InputState) void {
         self.events.clearRetainingCapacity();
         self.scroll_offsets.clearRetainingCapacity();

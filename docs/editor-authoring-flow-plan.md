@@ -1,10 +1,10 @@
 # Loomis editor: authoring-flow plan
 
-Status: active implementation plan. Phases 1–2 are implemented; Phase 3 is in progress
-(3.1 multi-selection, 3.2 multi-selection editing, and 3.3 tree/clipboard operations are
-complete; 3.4 snapping/discovery/recovery remains); Phases 4–6 are planned. This plan turns the current editor
-shell into a tight loop from an idea to a playable, correct scene. It builds on the existing
-command-driven document, reflected ECS components, forked play world, and script hot reload.
+Status: active implementation plan. Phases 1–3 are implemented (multi-selection, tree/clipboard
+operations, snapping/grid, command palette/shortcuts, and autosave recovery); Phases 4–6 are
+planned. This plan turns the current editor shell into a tight loop from an idea to a playable,
+correct scene. It builds on the existing command-driven document, reflected ECS components,
+forked play world, and script hot reload.
 The 2D tile workflow remains owned by [`editor-2d-plan.md`](editor-2d-plan.md); this plan covers
 the shared authoring features it and 3D scenes both need.
 
@@ -404,11 +404,11 @@ Every phase is expected to keep these green unless it deliberately changes the c
   - [x] Inspecting a live entity: play viewport and tree selection resolve authored nodes to runtime entities, runtime-only entities are labelled, and the play inspector shows live components, behavior parameters, hierarchy, script diagnostics, and node-filtered logs
   - [x] Applying corrections: live play edits update the running world, selected edits apply to the authored scene as one undoable edit, and stopping Play discards the fork and pending edits
   - [x] Script errors and pausing: errors carry node/script attribution and logs, clicking an error opens the owning script, and Pause on script error freezes the inspectable world
-- [ ] Phase 3: everyday editing speed
+- [x] Phase 3: everyday editing speed
   - [x] 3.1: multi-selection with a primary node (selection set + `selection` primary mirror), additive selection (`addToSelection`), toggle selection (`toggleNode`), `setSelection`, selection-driven tree row selected flags
   - [x] 3.2: multi-selection editing: Shift/Ctrl/Cmd tree and viewport selection, touch-friendly Multi toggle, 2D/3D box selection, shared inspector with honest mixed values, one-undo multi-node component/behavior edits, relative transform field edits, primary/center pivot, multi-node gizmo move/rotate/scale, align and distribute commands, and headless smoke coverage
   - [x] 3.3: tree and clipboard operations: subtree copy/cut/paste/duplicate with persistent ID remapping across scenes, drag reparent/reorder with before/inside/after indicators, independent visibility/edit-lock with transform/drag enforcement, tree search/filter, touch reorder/outdent buttons, and smoke coverage
-  - [ ] 3.4: snapping (move/rotate/scale with editable increments and visible grids), command palette/shortcut reference, and autosave recovery copies
+  - [x] 3.4: snapping (move/rotate/scale with editable increments and visible 2D/3D grids, Alt-drag bypass, field/gizmo/align integration), command palette and shortcut reference with primary-modifier shortcuts and text-entry guards, and autosave recovery copies under `.loomis/recovery/` with reload/restore/discard, explicit-save clearing, and idle-redraw smoke coverage
 - [ ] Phase 4: asset palette and project validation
 - [ ] Phase 5: prefabs and overrides
 - [ ] Phase 6: data assets and project testing tools

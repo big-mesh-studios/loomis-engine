@@ -199,6 +199,16 @@ const CommandKind = enum(c_int) {
     outdent_node = 95,
     set_tree_filter = 96,
     clear_tree_filter = 97,
+    toggle_snap = 98,
+    toggle_grid = 99,
+    set_snap_increment = 100,
+    toggle_command_palette = 101,
+    set_palette_query = 102,
+    run_palette_command = 103,
+    toggle_shortcuts = 104,
+    save_recovery = 105,
+    restore_recovery = 106,
+    discard_recovery = 107,
     _,
 };
 
@@ -612,6 +622,12 @@ fn overlayAxisColor(axis: gizmo.Axis, held: bool) types.Color {
     };
 }
 
+fn snapScalar(value: f32, step: f32) f32 {
+    if (!(step > 0.0) or !std.math.isFinite(step) or !std.math.isFinite(value)) return value;
+    const snapped = @round(value / step) * step;
+    return if (snapped == 0.0) 0.0 else snapped;
+}
+
 fn fieldNumber(fields: []const model.FieldValue, name: []const u8) ?f64 {
     for (fields) |field| {
         if (!std.mem.eql(u8, field.name, name)) continue;
@@ -720,6 +736,14 @@ const BehaviorUiEntry = struct {
 
 const PlayEditKind = enum { component_field, behavior_param };
 
+const RecoveryEntry = struct {
+    scene_path: []u8,
+    bytes: []u8,
+    differs_from_saved: bool,
+};
+
+const autosave_interval_seconds: f32 = 2.0;
+
 const PlayEdit = struct {
     authored_id: Id,
     kind: PlayEditKind,
@@ -795,6 +819,18 @@ pub const Runtime = struct {
     tree_filter_len: usize = 0,
     ui_node_row_count: usize = 0,
     tree_drag: ?TreeDrag = null,
+    snap_enabled: bool = true,
+    grid_visible: bool = true,
+    snap_move: f32 = 0.5,
+    snap_rotate: f32 = 15.0,
+    snap_scale: f32 = 0.1,
+    command_palette_open: bool = false,
+    palette_query: [128]u8 = @splat(0),
+    palette_query_len: usize = 0,
+    focus_palette_query_pending: bool = false,
+    shortcuts_open: bool = false,
+    recoveries: std.ArrayListUnmanaged(RecoveryEntry) = .empty,
+    autosave_elapsed: f32 = 0,
     pause_on_script_error: bool = false,
     folder_pick_requested: bool = false,
     width: i32 = 1100,
@@ -926,6 +962,7 @@ pub const Runtime = struct {
         }
         session.setActive(0) catch {};
         self.project = session;
+        self.scanRecoveryFiles();
 
         for (tile_files) |tile_file| {
             if (tile_file.name.len == 0) continue;
@@ -1046,6 +1083,13 @@ pub const Runtime = struct {
         self.tree_filter_len = 0;
         self.ui_node_row_count = 0;
         @memset(&self.tree_filter, 0);
+        self.clearRecoveries();
+        self.autosave_elapsed = 0;
+        self.command_palette_open = false;
+        self.palette_query_len = 0;
+        @memset(&self.palette_query, 0);
+        self.focus_palette_query_pending = false;
+        self.shortcuts_open = false;
         self.play_selection = null;
         self.scripts.stop();
         self.scripts.deinit();
@@ -1120,6 +1164,230 @@ pub const Runtime = struct {
         self.scene_counter = 2;
         self.typing_status_len = 0;
         self.preview_dirty = false;
+    }
+
+    fn clearRecoveries(self: *Runtime) void {
+        for (self.recoveries.items) |entry| {
+            self.allocator.free(entry.scene_path);
+            self.allocator.free(entry.bytes);
+        }
+        self.recoveries.clearRetainingCapacity();
+    }
+
+    fn findRecovery(self: *Runtime, scene_path: []const u8) ?*RecoveryEntry {
+        for (self.recoveries.items) |*entry| {
+            if (std.mem.eql(u8, entry.scene_path, scene_path)) return entry;
+        }
+        return null;
+    }
+
+    fn findRecoveryConst(self: *const Runtime, scene_path: []const u8) ?*const RecoveryEntry {
+        for (self.recoveries.items) |*entry| {
+            if (std.mem.eql(u8, entry.scene_path, scene_path)) return entry;
+        }
+        return null;
+    }
+
+    fn activeRecovery(self: *const Runtime) ?*const RecoveryEntry {
+        if (self.project.active_scene >= self.project.scenes.items.len) return null;
+        const entry = &self.project.scenes.items[self.project.active_scene];
+        return self.findRecoveryConst(entry.path);
+    }
+
+    fn encodedSceneEquals(self: *Runtime, index: usize, bytes: []const u8) bool {
+        const saved = self.project.encodeScene(index) catch return false;
+        defer self.allocator.free(saved);
+        return std.mem.eql(u8, saved, bytes);
+    }
+
+    fn recoveryRelativePath(self: *Runtime, scene_path: []const u8) ?[]u8 {
+        return std.fmt.allocPrint(self.allocator, ".loomis/recovery/{s}", .{scene_path}) catch null;
+    }
+
+    fn scanRecoveryFiles(self: *Runtime) void {
+        if (builtin.target.os.tag == .freestanding) return;
+        const io = self.io orelse return;
+        const project_dir = self.project.project_dir orelse return;
+        for (self.project.scenes.items, 0..) |entry, index| {
+            const relative = self.recoveryRelativePath(entry.path) orelse continue;
+            defer self.allocator.free(relative);
+            const full_path = std.fs.path.join(self.allocator, &.{ project_dir, relative }) catch continue;
+            defer self.allocator.free(full_path);
+            const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, self.allocator, .limited(32 * 1024 * 1024)) catch continue;
+            if (bytes.len == 0) {
+                self.allocator.free(bytes);
+                continue;
+            }
+            const differs = !self.encodedSceneEquals(index, bytes);
+            self.storeRecovery(entry.path, bytes, differs);
+        }
+    }
+
+    fn storeRecovery(self: *Runtime, scene_path: []const u8, bytes: []const u8, differs: bool) void {
+        if (bytes.len == 0) return;
+        if (self.findRecovery(scene_path)) |existing| {
+            const copy = self.allocator.dupe(u8, bytes) catch return;
+            self.allocator.free(existing.bytes);
+            existing.bytes = copy;
+            existing.differs_from_saved = differs;
+            return;
+        }
+        const path_copy = self.allocator.dupe(u8, scene_path) catch return;
+        const bytes_copy = self.allocator.dupe(u8, bytes) catch {
+            self.allocator.free(path_copy);
+            return;
+        };
+        self.recoveries.append(self.allocator, .{
+            .scene_path = path_copy,
+            .bytes = bytes_copy,
+            .differs_from_saved = differs,
+        }) catch {
+            self.allocator.free(path_copy);
+            self.allocator.free(bytes_copy);
+        };
+    }
+
+    pub fn addRecoveryPreload(self: *Runtime, scene_path: []const u8, bytes: []const u8) void {
+        if (scene_path.len == 0 or bytes.len == 0) return;
+        const differs = if (self.project.findSceneIndex(scene_path)) |index| !self.encodedSceneEquals(index, bytes) else true;
+        self.storeRecovery(scene_path, bytes, differs);
+    }
+
+    fn writeRecoveryFile(self: *Runtime, scene_path: []const u8, bytes: []const u8) bool {
+        const relative = self.recoveryRelativePath(scene_path) orelse return false;
+        defer self.allocator.free(relative);
+        if (builtin.target.os.tag == .freestanding) {
+            const pointer: [*]const u8 = if (bytes.len != 0) bytes.ptr else "".ptr;
+            return loomis_host_write_file(relative.ptr, relative.len, pointer, bytes.len) != 0;
+        } else {
+            const io = self.io orelse return false;
+            const project_dir = self.project.project_dir orelse return false;
+            const full_path = std.fs.path.join(self.allocator, &.{ project_dir, relative }) catch return false;
+            defer self.allocator.free(full_path);
+            if (std.fs.path.dirname(full_path)) |parent| {
+                if (parent.len > 0) std.Io.Dir.cwd().createDirPath(io, parent) catch return false;
+            }
+            std.Io.Dir.cwd().writeFile(io, .{ .sub_path = full_path, .data = bytes }) catch return false;
+            return true;
+        }
+    }
+
+    fn removeRecovery(self: *Runtime, scene_path: []const u8) bool {
+        for (self.recoveries.items, 0..) |entry, index| {
+            if (!std.mem.eql(u8, entry.scene_path, scene_path)) continue;
+            const removed = self.recoveries.orderedRemove(index);
+            self.allocator.free(removed.scene_path);
+            self.allocator.free(removed.bytes);
+            return true;
+        }
+        return false;
+    }
+
+    fn clearActiveRecoveryAfterSave(self: *Runtime) void {
+        const entry = self.project.activeEntry() orelse return;
+        const scene_path = self.allocator.dupe(u8, entry.path) catch return;
+        defer self.allocator.free(scene_path);
+        if (self.removeRecovery(scene_path)) {
+            _ = self.writeRecoveryFile(scene_path, "");
+        }
+    }
+
+    fn clearAllRecoveriesAfterSave(self: *Runtime) void {
+        for (self.project.scenes.items) |entry| {
+            if (self.removeRecovery(entry.path)) {
+                _ = self.writeRecoveryFile(entry.path, "");
+            }
+        }
+    }
+
+    fn writeRecoveryCopy(self: *Runtime, announce: bool) bool {
+        if (self.state.playing) {
+            if (announce) self.setStatus("Stop play before saving a recovery copy");
+            return false;
+        }
+        const entry = self.project.activeEntry() orelse return false;
+        const scene_path = self.allocator.dupe(u8, entry.path) catch return false;
+        defer self.allocator.free(scene_path);
+        const bytes = self.state.encode(self.definitions) catch |err| {
+            if (announce) self.setStatusFmt("Recovery copy failed: {s}", .{@errorName(err)});
+            return false;
+        };
+        defer self.allocator.free(bytes);
+        const differs = self.state.isDirty() or !self.encodedSceneEquals(self.project.active_scene, bytes);
+        self.storeRecovery(scene_path, bytes, differs);
+        const wrote = self.writeRecoveryFile(scene_path, bytes);
+        if (announce) {
+            if (wrote) {
+                self.setStatusFmt("Saved recovery copy for {s}", .{scene_path});
+            } else {
+                self.setStatusFmt("Kept recovery copy in memory for {s}", .{scene_path});
+            }
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+        }
+        return true;
+    }
+
+    fn saveRecoveryNow(self: *Runtime) void {
+        _ = self.writeRecoveryCopy(true);
+    }
+
+    fn restoreRecovery(self: *Runtime) void {
+        if (self.project.active_scene >= self.project.scenes.items.len) return;
+        const scene_path = self.allocator.dupe(u8, self.project.scenes.items[self.project.active_scene].path) catch return;
+        defer self.allocator.free(scene_path);
+        const recovery = self.findRecovery(scene_path) orelse {
+            self.setStatus("No recovery copy for this scene");
+            return;
+        };
+        const bytes = self.allocator.dupe(u8, recovery.bytes) catch return;
+        defer self.allocator.free(bytes);
+        const differs = !self.encodedSceneEquals(self.project.active_scene, bytes);
+        if (self.state.playing) self.stopPlay();
+        const previous_panel = self.state.active_panel;
+        const previous_mobile_panel = self.state.mobile_panel;
+        const previous_drawer = self.state.drawer_open;
+        const previous_tool = self.state.tool;
+        const previous_gizmo_mode = self.state.gizmo;
+        self.state.loadBytes(bytes, self.definitions) catch |err| {
+            self.setStatusFmt("Recovery restore failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.state.active_panel = previous_panel;
+        self.state.mobile_panel = previous_mobile_panel;
+        self.state.tool = previous_tool;
+        self.state.gizmo = previous_gizmo_mode;
+        self.state.dirty = differs;
+        self.updateStateViewport();
+        _ = self.state.setDrawerOpen(previous_drawer);
+        self.updateStateViewport();
+        self.camera_manual_override = false;
+        self.authored_camera_valid = false;
+        self.last_preview_camera = null;
+        self.selectInitialCamera();
+        if (self.findRecovery(scene_path)) |entry| entry.differs_from_saved = differs;
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        if (differs) {
+            self.setStatusFmt("Restored recovery for {s}; it differs from the saved file", .{scene_path});
+        } else {
+            self.setStatusFmt("Restored recovery for {s}; it matches the saved file", .{scene_path});
+        }
+    }
+
+    fn discardRecovery(self: *Runtime) void {
+        const active_entry = self.project.activeEntry() orelse return;
+        const scene_path = self.allocator.dupe(u8, active_entry.path) catch return;
+        defer self.allocator.free(scene_path);
+        if (!self.removeRecovery(scene_path)) {
+            self.setStatus("No recovery copy to discard");
+            return;
+        }
+        _ = self.writeRecoveryFile(scene_path, "");
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Discarded recovery copy for {s}", .{scene_path});
     }
 
     pub fn init(
@@ -1197,6 +1465,7 @@ pub const Runtime = struct {
             .gpu = gpu,
         };
         self.node_clipboard = editor.history.Clipboard.init(allocator);
+        self.recoveries = .empty;
         self.ui_fonts = try loomis.ui.text.FontProvider.init(allocator, font_data);
         self.ui_textures = loomis.ui.texture.TextureProvider.init(allocator);
         self.ui_previews = loomis.ui.texture.PreviewCache.init(allocator, &self.ui_textures) catch null;
@@ -1332,6 +1601,7 @@ pub const Runtime = struct {
     pub fn deinit(self: *Runtime) void {
         if (self.initialized) {
             self.clearProjectData();
+            self.recoveries.deinit(self.allocator);
             if (self.node_clipboard) |*clipboard| clipboard.deinit();
             self.node_clipboard = null;
             self.scripts.deinit();
@@ -2367,6 +2637,7 @@ pub const Runtime = struct {
             }
         }
 
+        const active_recovery = self.activeRecovery();
         return .{
             .project_name = self.project.manifest.name,
             .scene_path = scene_path,
@@ -2393,6 +2664,17 @@ pub const Runtime = struct {
             .pivot_center = self.state.pivot_center,
             .clipboard_count = if (self.node_clipboard) |*clipboard| @intCast(clipboard.rootCount()) else 0,
             .tree_filter = self.tree_filter[0..self.tree_filter_len],
+            .snap_enabled = self.snap_enabled,
+            .grid_visible = self.grid_visible,
+            .snap_move = self.snap_move,
+            .snap_rotate = self.snap_rotate,
+            .snap_scale = self.snap_scale,
+            .command_palette_open = self.command_palette_open,
+            .command_palette_query = self.paletteQuerySlice(),
+            .shortcuts_open = self.shortcuts_open,
+            .recovery_available = active_recovery != null,
+            .recovery_differs = if (active_recovery) |entry| entry.differs_from_saved else false,
+            .recovery_scene = if (active_recovery) |entry| entry.scene_path else "",
             .node_count = self.state.document.nodes.items.len,
             .script_count = self.scripts.definitions.items.len,
             .nodes = node_rows,
@@ -2420,6 +2702,10 @@ pub const Runtime = struct {
             const view = self.buildEditorShellView(arena_state.allocator()) catch return;
             shell.sync(view) catch return;
             self.updateEditorShellLayout();
+            if (self.focus_palette_query_pending and self.command_palette_open) {
+                self.focus_palette_query_pending = false;
+                _ = shell.focusKey("palette-query");
+            }
         }
     }
 
@@ -2465,6 +2751,234 @@ pub const Runtime = struct {
         self.redraw_requested = true;
     }
 
+    fn snapValue(self: *const Runtime, value: f32, step: f32) f32 {
+        if (!self.snap_enabled) return value;
+        return snapScalar(value, step);
+    }
+
+    fn snappingActive(self: *const Runtime) bool {
+        if (!self.snap_enabled) return false;
+        return (self.pointer_modifiers & loomis.ui.input.modifier_alt) == 0;
+    }
+
+    fn setSnapIncrement(self: *Runtime, kind: u8, raw: []const u8) void {
+        const parsed = std.fmt.parseFloat(f64, std.mem.trim(u8, raw, " \t\r\n")) catch {
+            self.setStatusFmt("Invalid snap increment: {s}", .{raw});
+            return;
+        };
+        if (!std.math.isFinite(parsed) or parsed <= 0.0) {
+            self.setStatusFmt("Invalid snap increment: {s}", .{raw});
+            return;
+        }
+        const value: f32 = @floatCast(std.math.clamp(parsed, 0.0001, 1000000.0));
+        switch (kind) {
+            0 => {
+                self.snap_move = value;
+                self.setStatusFmt("Move snap step: {d:.3}", .{value});
+            },
+            1 => {
+                self.snap_rotate = value;
+                self.setStatusFmt("Rotate snap step: {d:.3}", .{value});
+            },
+            2 => {
+                self.snap_scale = value;
+                self.setStatusFmt("Scale snap step: {d:.3}", .{value});
+            },
+            else => return,
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn paletteQuerySlice(self: *Runtime) []const u8 {
+        if (self.command_palette_open) {
+            if (self.editor_shell) |*shell| {
+                if (shell.keys.get("palette-query")) |entity| {
+                    if (shell.input.edit) |*edit| {
+                        if (edit.entity.eql(entity)) return edit.bufferSlice();
+                    }
+                }
+            }
+        }
+        return self.palette_query[0..self.palette_query_len];
+    }
+
+    fn storePaletteQuery(self: *Runtime, text: []const u8) void {
+        const length = @min(text.len, self.palette_query.len - 1);
+        @memset(&self.palette_query, 0);
+        @memcpy(self.palette_query[0..length], text[0..length]);
+        self.palette_query_len = length;
+    }
+
+    fn setPaletteQuery(self: *Runtime, text: []const u8) void {
+        self.storePaletteQuery(text);
+        if (self.editor_shell) |*shell| {
+            if (shell.keys.get("palette-query")) |entity| {
+                if (shell.input.edit) |*edit| {
+                    if (edit.entity.eql(entity)) {
+                        const length = @min(text.len, edit.buffer.len - 1);
+                        @memset(&edit.buffer, 0);
+                        @memcpy(edit.buffer[0..length], text[0..length]);
+                        edit.len = length;
+                        edit.caret = length;
+                        edit.anchor = null;
+                        edit.dirty = false;
+                    }
+                }
+            }
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn closeOverlayInput(self: *Runtime) void {
+        if (self.editor_shell) |*shell| shell.cancelTextInput();
+    }
+
+    fn openCommandPalette(self: *Runtime) void {
+        self.command_palette_open = true;
+        self.shortcuts_open = false;
+        self.palette_query_len = 0;
+        @memset(&self.palette_query, 0);
+        self.focus_palette_query_pending = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatus("Command palette opened");
+    }
+
+    fn closeCommandPalette(self: *Runtime) void {
+        self.closeOverlayInput();
+        self.command_palette_open = false;
+        self.focus_palette_query_pending = false;
+        self.palette_query_len = 0;
+        @memset(&self.palette_query, 0);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn toggleCommandPalette(self: *Runtime) void {
+        if (self.command_palette_open) {
+            self.closeCommandPalette();
+            self.setStatus("Command palette closed");
+        } else {
+            self.openCommandPalette();
+        }
+    }
+
+    fn openShortcuts(self: *Runtime) void {
+        self.closeOverlayInput();
+        self.command_palette_open = false;
+        self.focus_palette_query_pending = false;
+        self.shortcuts_open = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatus("Shortcut reference opened");
+    }
+
+    fn closeShortcuts(self: *Runtime) void {
+        self.closeOverlayInput();
+        self.shortcuts_open = false;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn toggleShortcuts(self: *Runtime) void {
+        if (self.shortcuts_open) {
+            self.closeShortcuts();
+            self.setStatus("Shortcut reference closed");
+        } else {
+            self.openShortcuts();
+        }
+    }
+
+    fn runPaletteCommand(self: *Runtime, command: editor_ui_mod.PaletteCommand) void {
+        self.closeCommandPalette();
+        switch (command) {
+            .undo => self.applyShellCommand(.undo, 0),
+            .redo => self.applyShellCommand(.redo, 0),
+            .save => self.applyShellCommand(.save, 0),
+            .save_all => self.applyShellCommand(.save_all, 0),
+            .add_cube => self.applyShellCommand(.add_node, 0),
+            .duplicate_node => self.applyShellCommand(.duplicate_node, 0),
+            .remove_node => self.applyShellCommand(.remove_node, 0),
+            .copy_nodes => self.applyShellCommand(.copy_nodes, 0),
+            .cut_nodes => self.applyShellCommand(.cut_nodes, 0),
+            .paste_nodes => self.applyShellCommand(.paste_nodes, 0),
+            .toggle_snap => self.applyShellCommand(.toggle_snap, 0),
+            .toggle_grid => self.applyShellCommand(.toggle_grid, 0),
+            .toggle_multi_select => self.applyShellCommand(.toggle_multi_select, 0),
+            .toggle_pivot_center => self.applyShellCommand(.toggle_pivot_center, 0),
+            .reset_camera => self.applyShellCommand(.reset_camera, 0),
+            .toggle_play => self.applyShellCommand(.toggle_play, 0),
+            .play_here => self.applyShellCommand(.play_here, 0),
+            .save_recovery => self.saveRecoveryNow(),
+            .restore_recovery => self.restoreRecovery(),
+            .discard_recovery => self.discardRecovery(),
+            .toggle_shortcuts => self.openShortcuts(),
+        }
+    }
+
+    fn handleGlobalShortcut(self: *Runtime, key: c_int, modifiers: c_int) bool {
+        if (self.activeTextInput() != null) return false;
+        const primary = (modifiers & (loomis.ui.input.modifier_ctrl | loomis.ui.input.modifier_gui)) != 0;
+        const shift = (modifiers & loomis.ui.input.modifier_shift) != 0;
+        if (key == loomis.ui.input.key_delete) {
+            if (self.state.playing) return false;
+            self.applyShellCommand(.remove_node, 0);
+            return true;
+        }
+        if (!primary or key < loomis.ui.input.key_letter_base or key >= loomis.ui.input.key_letter_base + 26) return false;
+        const letter: u8 = @intCast('A' + (key - loomis.ui.input.key_letter_base));
+        switch (letter) {
+            'P', 'K' => {
+                if (shift) return false;
+                if (self.command_palette_open) {
+                    self.closeCommandPalette();
+                    self.setStatus("Command palette closed");
+                } else {
+                    self.openCommandPalette();
+                }
+                return true;
+            },
+            'Z' => {
+                if (self.state.playing) return false;
+                self.applyShellCommand(if (shift) .redo else .undo, 0);
+                return true;
+            },
+            'Y' => {
+                if (self.state.playing) return false;
+                self.applyShellCommand(.redo, 0);
+                return true;
+            },
+            'S' => {
+                self.applyShellCommand(if (shift) .save_all else .save, 0);
+                return true;
+            },
+            'D' => {
+                if (self.state.playing) return false;
+                self.applyShellCommand(.duplicate_node, 0);
+                return true;
+            },
+            'C' => {
+                if (self.state.playing) return false;
+                self.applyShellCommand(.copy_nodes, 0);
+                return true;
+            },
+            'X' => {
+                if (self.state.playing) return false;
+                self.applyShellCommand(.cut_nodes, 0);
+                return true;
+            },
+            'V' => {
+                if (self.state.playing) return false;
+                self.applyShellCommand(.paste_nodes, 0);
+                return true;
+            },
+            else => {},
+        }
+        return false;
+    }
+
     fn applyShellTextTransform(self: *Runtime, field: u8, text: []const u8) void {
         const node = self.selectedNode() orelse return;
         if (node.locked) {
@@ -2481,13 +2995,13 @@ pub const Runtime = struct {
         }
         var next = node.transform;
         switch (field) {
-            0 => next.position[0] = @floatCast(parsed),
-            1 => next.position[1] = @floatCast(parsed),
-            2 => next.position[2] = @floatCast(parsed),
-            3 => next.rotation_degrees[1] = @floatCast(parsed),
-            4 => next.scale[0] = @floatCast(@max(parsed, 0.001)),
-            5 => next.scale[1] = @floatCast(@max(parsed, 0.001)),
-            6 => next.scale[2] = @floatCast(@max(parsed, 0.001)),
+            0 => next.position[0] = self.snapValue(@floatCast(parsed), self.snap_move),
+            1 => next.position[1] = self.snapValue(@floatCast(parsed), self.snap_move),
+            2 => next.position[2] = self.snapValue(@floatCast(parsed), self.snap_move),
+            3 => next.rotation_degrees[1] = self.snapValue(@floatCast(parsed), self.snap_rotate),
+            4 => next.scale[0] = @max(self.snapValue(@floatCast(parsed), self.snap_scale), 0.001),
+            5 => next.scale[1] = @max(self.snapValue(@floatCast(parsed), self.snap_scale), 0.001),
+            6 => next.scale[2] = @max(self.snapValue(@floatCast(parsed), self.snap_scale), 0.001),
             else => return,
         }
         var values: [8]f64 = @splat(0);
@@ -2549,13 +3063,13 @@ pub const Runtime = struct {
                     const inspector = shell.last_view.inspector;
                     if (!inspector.has_selection) return;
                     var values: [8]f64 = @splat(0);
-                    values[0] = inspector.position[0];
-                    values[1] = inspector.position[1];
-                    values[2] = inspector.position[2];
-                    values[3] = inspector.yaw;
-                    values[4] = inspector.scale[0];
-                    values[5] = inspector.scale[1];
-                    values[6] = inspector.scale[2];
+                    values[0] = self.snapValue(inspector.position[0], self.snap_move);
+                    values[1] = self.snapValue(inspector.position[1], self.snap_move);
+                    values[2] = self.snapValue(inspector.position[2], self.snap_move);
+                    values[3] = self.snapValue(inspector.yaw, self.snap_rotate);
+                    values[4] = @max(self.snapValue(inspector.scale[0], self.snap_scale), 0.001);
+                    values[5] = @max(self.snapValue(inspector.scale[1], self.snap_scale), 0.001);
+                    values[6] = @max(self.snapValue(inspector.scale[2], self.snap_scale), 0.001);
                     self.applyCommand(.set_transform, 0, 0, values, "");
                     self.ui_model_dirty = true;
                     self.redraw_requested = true;
@@ -2572,6 +3086,24 @@ pub const Runtime = struct {
             .set_gizmo => |gizmo_mode| self.applyShellCommand(.set_gizmo, @backingInt(gizmo_mode)),
             .toggle_multi_select => self.applyShellCommand(.toggle_multi_select, 0),
             .toggle_pivot_center => self.applyShellCommand(.toggle_pivot_center, 0),
+            .toggle_snap => self.applyShellCommand(.toggle_snap, 0),
+            .toggle_grid => self.applyShellCommand(.toggle_grid, 0),
+            .set_snap_increment => |value| self.applyShellCommandWithFlag(.set_snap_increment, value.kind, 0, value.text.slice()),
+            .toggle_command_palette => self.applyShellCommand(.toggle_command_palette, 0),
+            .close_command_palette => {
+                self.closeCommandPalette();
+                self.setStatus("Command palette closed");
+            },
+            .set_palette_query => |value| self.setPaletteQuery(value.slice()),
+            .run_palette_command => |command| self.runPaletteCommand(command),
+            .toggle_shortcuts => self.applyShellCommand(.toggle_shortcuts, 0),
+            .close_shortcuts => {
+                self.closeShortcuts();
+                self.setStatus("Shortcut reference closed");
+            },
+            .save_recovery => self.saveRecoveryNow(),
+            .restore_recovery => self.restoreRecovery(),
+            .discard_recovery => self.discardRecovery(),
             .align_selection => |align_action| self.applyShellCommandWithFlag(.align_selection, align_action.axis, align_action.mode, ""),
             .distribute_selection => |axis| self.applyShellCommand(.distribute_selection, axis),
             .copy_nodes => self.applyShellCommand(.copy_nodes, 0),
@@ -3142,7 +3674,12 @@ pub const Runtime = struct {
         switch (drag.mode) {
             .move => {
                 const arm = drag.arm orelse return;
-                const amount = gizmo.distanceDragged(delta, arm, drag.arm_length_world);
+                const raw_amount = gizmo.distanceDragged(delta, arm, drag.arm_length_world);
+                var amount = raw_amount;
+                if (self.snappingActive()) {
+                    const start_position = drag.start_transform.position[axis_index];
+                    amount = self.snapValue(start_position + raw_amount, self.snap_move) - start_position;
+                }
                 for (drag.nodes) |drag_node| {
                     const node = self.state.document.findNode(drag_node.id) orelse continue;
                     var next = drag_node.start_transform;
@@ -3152,8 +3689,13 @@ pub const Runtime = struct {
             },
             .rotate => {
                 const ring = drag.ring orelse return;
-                const radians = gizmo.radiansDragged(drag.start_local, local, &ring);
-                const degrees = radians * 180.0 / @as(f32, std.math.pi);
+                const raw_radians = gizmo.radiansDragged(drag.start_local, local, &ring);
+                var degrees = raw_radians * 180.0 / @as(f32, std.math.pi);
+                if (self.snappingActive()) {
+                    const start_angle = drag.start_transform.rotation_degrees[axis_index];
+                    degrees = self.snapValue(start_angle + degrees, self.snap_rotate) - start_angle;
+                }
+                const radians = degrees * @as(f32, std.math.pi) / 180.0;
                 for (drag.nodes) |drag_node| {
                     const node = self.state.document.findNode(drag_node.id) orelse continue;
                     var next = drag_node.start_transform;
@@ -3164,7 +3706,13 @@ pub const Runtime = struct {
             },
             .scale => {
                 const arm = drag.arm orelse return;
-                const factor = gizmo.scaleFactorFromDrag(delta, arm);
+                const raw_factor = gizmo.scaleFactorFromDrag(delta, arm);
+                var factor = raw_factor;
+                if (self.snappingActive()) {
+                    const start_scale = @max(drag.start_transform.scale[axis_index], 0.001);
+                    const snapped_scale = @max(self.snapValue(start_scale * raw_factor, self.snap_scale), 0.001);
+                    factor = snapped_scale / start_scale;
+                }
                 for (drag.nodes) |drag_node| {
                     const node = self.state.document.findNode(drag_node.id) orelse continue;
                     var next = drag_node.start_transform;
@@ -3502,6 +4050,10 @@ pub const Runtime = struct {
                 self.redraw_requested = true;
                 return;
             }
+            if (self.command_palette_open or self.shortcuts_open) {
+                self.redraw_requested = true;
+                return;
+            }
         }
         if (self.activeUiWorld()) |world| {
             const point = self.uiPointerCoords(x, y);
@@ -3561,7 +4113,7 @@ pub const Runtime = struct {
         self.pointer_modifiers = modifiers;
         self.last_pointer = .{ x, y };
         self.markInput();
-        if (!self.state.playing and button == 0) {
+        if (!self.state.playing and button == 0 and !self.command_palette_open and !self.shortcuts_open) {
             if (self.editor_shell) |*shell| {
                 const point = self.shellPointerCoords(x, y);
                 if (shell.nodeRowHit(point[0], point[1])) |hit| {
@@ -3583,6 +4135,10 @@ pub const Runtime = struct {
             const consumed = shell.pointerDown(point[0], point[1], button);
             self.processShellActions();
             if (consumed) {
+                self.redraw_requested = true;
+                return;
+            }
+            if (self.command_palette_open or self.shortcuts_open) {
                 self.redraw_requested = true;
                 return;
             }
@@ -3712,6 +4268,10 @@ pub const Runtime = struct {
                 self.redraw_requested = true;
                 return;
             }
+            if (self.command_palette_open or self.shortcuts_open) {
+                self.redraw_requested = true;
+                return;
+            }
         }
         if (self.activeUiWorld()) |world| {
             const point = self.uiPointerCoords(x, y);
@@ -3798,6 +4358,10 @@ pub const Runtime = struct {
             const scale = @max(self.dp_ratio, 0.001);
             if (shell.wheel(point[0], point[1], dx / scale, dy / scale)) {
                 self.processShellActions();
+                self.redraw_requested = true;
+                return;
+            }
+            if (self.command_palette_open or self.shortcuts_open) {
                 self.redraw_requested = true;
                 return;
             }
@@ -3936,9 +4500,45 @@ pub const Runtime = struct {
     pub fn keyDown(self: *Runtime, key: c_int, modifiers: c_int) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.command_palette_open or self.shortcuts_open) {
+            if (key == loomis.ui.input.key_escape) {
+                if (self.command_palette_open) {
+                    self.closeCommandPalette();
+                    self.setStatus("Command palette closed");
+                } else {
+                    self.closeShortcuts();
+                    self.setStatus("Shortcut reference closed");
+                }
+                self.redraw_requested = true;
+                return;
+            }
+            if (self.command_palette_open and key == loomis.ui.input.key_enter) {
+                if (editor_ui_mod.firstPaletteMatch(self.paletteQuerySlice())) |entry| {
+                    self.runPaletteCommand(entry.command);
+                } else {
+                    self.setStatus("No matching commands");
+                }
+                self.redraw_requested = true;
+                return;
+            }
+            if (self.shortcuts_open) {
+                const primary = (modifiers & (loomis.ui.input.modifier_ctrl | loomis.ui.input.modifier_gui)) != 0;
+                if (primary and (key == loomis.ui.input.key_letter_base + 15 or key == loomis.ui.input.key_letter_base + 10)) {
+                    self.closeShortcuts();
+                    self.openCommandPalette();
+                }
+                self.redraw_requested = true;
+                return;
+            }
+        }
+        if (self.handleGlobalShortcut(key, modifiers)) {
+            self.redraw_requested = true;
+            return;
+        }
         if (self.editor_shell) |*shell| {
             if (shell.keyDown(key, modifiers)) {
                 self.processShellActions();
+                if (self.command_palette_open) self.ui_model_dirty = true;
                 self.redraw_requested = true;
                 return;
             }
@@ -3982,6 +4582,7 @@ pub const Runtime = struct {
             if (shell.input.edit != null) {
                 if (shell.textInputCodepoint(@intCast(codepoint & 0x1FFFFF))) {
                     self.processShellActions();
+                    if (self.command_palette_open) self.ui_model_dirty = true;
                     self.redraw_requested = true;
                     return;
                 }
@@ -4019,6 +4620,7 @@ pub const Runtime = struct {
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 shell.imeUpdate(text);
+                if (self.command_palette_open) self.ui_model_dirty = true;
                 self.redraw_requested = true;
                 return;
             }
@@ -4036,6 +4638,7 @@ pub const Runtime = struct {
             if (shell.input.edit != null) {
                 shell.imeCommit(text);
                 self.processShellActions();
+                if (self.command_palette_open) self.ui_model_dirty = true;
                 self.redraw_requested = true;
                 return;
             }
@@ -4088,6 +4691,7 @@ pub const Runtime = struct {
             if (shell.input.edit != null) {
                 if (shell.textInputUtf8(text)) {
                     self.processShellActions();
+                    if (self.command_palette_open) self.ui_model_dirty = true;
                     self.markInput();
                     self.redraw_requested = true;
                     return;
@@ -4171,8 +4775,18 @@ pub const Runtime = struct {
     pub fn frame(self: *Runtime, dt: f32) bool {
         if (!self.initialized) return false;
         const frame_start_ns: i96 = if (self.process_io orelse self.io) |io| std.Io.Clock.awake.now(io).nanoseconds else 0;
+        const raw_dt: f32 = if (dt > 0.0 and std.math.isFinite(dt)) dt else 0.0;
         const clamped_dt = std.math.clamp(dt, 0.0, 0.05);
         self.processUiCommands();
+        if (self.state.isDirty() and !self.state.playing and (builtin.target.os.tag == .freestanding or self.io != null)) {
+            self.autosave_elapsed += raw_dt;
+            if (self.activeRecovery() == null or self.autosave_elapsed >= autosave_interval_seconds) {
+                self.autosave_elapsed = 0;
+                _ = self.writeRecoveryCopy(false);
+            }
+        } else {
+            self.autosave_elapsed = 0;
+        }
         // Simulation and script timers advance only while the play runs; pausing
         // stops both together.
         if (self.state.playing and self.play.isPlaying() and !self.play.isPaused()) {
@@ -4319,11 +4933,12 @@ pub const Runtime = struct {
             self.setStatus("Select at least two nodes to align");
             return;
         }
-        const target = switch (mode) {
+        const raw_target = switch (mode) {
             0 => min_value,
             2 => max_value,
             else => (min_value + max_value) * 0.5,
         };
+        const target = self.snapValue(raw_target, self.snap_move);
         var requests: std.ArrayList(editor.history.TransformChangeRequest) = .empty;
         defer requests.deinit(self.allocator);
         for (self.state.selectedIds()) |id| {
@@ -4532,6 +5147,21 @@ pub const Runtime = struct {
                 self.state.setPivotCenter(!self.state.pivot_center);
                 self.setStatus(if (self.state.pivot_center) "Transform pivot: selection center" else "Transform pivot: primary node");
             },
+            .toggle_snap => {
+                self.snap_enabled = !self.snap_enabled;
+                self.setStatus(if (self.snap_enabled) "Snapping enabled" else "Snapping disabled");
+            },
+            .toggle_grid => {
+                self.grid_visible = !self.grid_visible;
+                self.setStatus(if (self.grid_visible) "Grid shown" else "Grid hidden");
+            },
+            .set_snap_increment => self.setSnapIncrement(@intCast(@max(index, 0)), text),
+            .toggle_command_palette => self.toggleCommandPalette(),
+            .set_palette_query => self.setPaletteQuery(text),
+            .toggle_shortcuts => self.toggleShortcuts(),
+            .save_recovery => self.saveRecoveryNow(),
+            .restore_recovery => self.restoreRecovery(),
+            .discard_recovery => self.discardRecovery(),
             .align_selection => self.alignSelection(index, flag),
             .distribute_selection => self.distributeSelection(index),
             .copy_nodes => self.copySelectedNodes(),
@@ -5218,6 +5848,7 @@ pub const Runtime = struct {
     }
 
     pub fn notifyWriteResult(self: *Runtime, path: []const u8, ok: bool) void {
+        if (std.mem.startsWith(u8, path, ".loomis/recovery/")) return;
         const current_status = self.statusSlice();
         if (std.mem.startsWith(u8, current_status, "Prepared project ZIP download")) {
             self.ui_model_dirty = true;
@@ -5277,6 +5908,7 @@ pub const Runtime = struct {
                         };
                     }
                     self.state.markSaved();
+                    self.clearActiveRecoveryAfterSave();
                     self.setStatus("Saved scene and tile assets to project folder");
                     return;
                 }
@@ -5301,6 +5933,7 @@ pub const Runtime = struct {
                 }
                 self.project.markSceneClean(active) catch {};
                 self.state.markSaved();
+                self.clearActiveRecoveryAfterSave();
                 if (queued_mode == 2) {
                     self.setStatusFmt("Saving {s} and tile assets to browser storage", .{entry.path});
                 } else {
@@ -5311,6 +5944,7 @@ pub const Runtime = struct {
         }
         self.project.markSceneClean(active) catch {};
         self.state.markSaved();
+        self.clearActiveRecoveryAfterSave();
         self.setStatus("Saved scene in memory");
     }
 
@@ -5352,6 +5986,7 @@ pub const Runtime = struct {
                         return;
                     };
                     self.state.markSaved();
+                    self.clearAllRecoveriesAfterSave();
                     self.setStatus("Saved project scenes, tile assets, and manifest");
                     return;
                 }
@@ -5377,6 +6012,7 @@ pub const Runtime = struct {
                 for (0..self.project.sceneCount()) |index| self.project.markSceneClean(index) catch {};
                 self.project.markManifestClean();
                 self.state.markSaved();
+                self.clearAllRecoveriesAfterSave();
                 if (queued_mode == 2) {
                     self.setStatus("Saving project scenes, tile assets, and manifest to browser storage");
                 } else {
@@ -5388,6 +6024,7 @@ pub const Runtime = struct {
         for (0..self.project.sceneCount()) |index| self.project.markSceneClean(index) catch {};
         self.project.markManifestClean();
         self.state.markSaved();
+        self.clearAllRecoveriesAfterSave();
         self.setStatus("Saved project in memory");
     }
 
@@ -8716,6 +9353,126 @@ pub const Runtime = struct {
         self.renderer.drawBatch(self.overlay_vertices.items, self.renderer.solidTexture(), screen, false);
     }
 
+    fn clipGridSegment(a: gizmo.ScreenPoint, b: gizmo.ScreenPoint, x0: f32, y0: f32, x1: f32, y1: f32) ?[2]gizmo.ScreenPoint {
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        var t0: f32 = 0;
+        var t1: f32 = 1;
+        const p = [4]f32{ -dx, dx, -dy, dy };
+        const q = [4]f32{ a.x - x0, x1 - a.x, a.y - y0, y1 - a.y };
+        for (0..4) |index| {
+            if (@abs(p[index]) < 0.00001) {
+                if (q[index] < 0) return null;
+                continue;
+            }
+            const r = q[index] / p[index];
+            if (p[index] < 0) {
+                if (r > t1) return null;
+                if (r > t0) t0 = r;
+            } else {
+                if (r < t0) return null;
+                if (r < t1) t1 = r;
+            }
+        }
+        return .{
+            .{ .x = a.x + t0 * dx, .y = a.y + t0 * dy },
+            .{ .x = a.x + t1 * dx, .y = a.y + t1 * dy },
+        };
+    }
+
+    fn appendGridLine(self: *Runtime, a: gizmo.ScreenPoint, b: gizmo.ScreenPoint, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, color: types.Color) void {
+        const clipped = clipGridSegment(a, b, x0, y0, x1, y1) orelse return;
+        appendOverlayLine(&self.overlay_vertices, self.allocator, clipped[0], clipped[1], thickness, color);
+    }
+
+    fn drawEditorGridOverlay(self: *Runtime, rx: i32, ry: i32, rw: i32, rh: i32) void {
+        if (self.state.playing or !self.grid_visible or rw <= 0 or rh <= 0) return;
+        self.overlay_vertices.clearRetainingCapacity();
+        const x0: f32 = @floatFromInt(rx);
+        const y0: f32 = @floatFromInt(ry);
+        const x1 = x0 + @as(f32, @floatFromInt(rw));
+        const y1 = y0 + @as(f32, @floatFromInt(rh));
+        const base_step: f32 = if (self.snap_move > 0.0001) self.snap_move else 0.5;
+        const thickness = @max(1.0, self.dp_ratio * 0.65);
+        const grid_color = types.Color{ .r = 0.55, .g = 0.7, .b = 0.85, .a = 0.18 };
+        const axis_color = types.Color{ .r = 0.72, .g = 0.83, .b = 0.97, .a = 0.34 };
+
+        if (self.camera_matches_2d) {
+            const viewport = self.viewport2D();
+            const bounds = self.editor_camera_2d.bounds(viewport);
+            const ppu = viewport_2d.pixelsPerUnit(self.editor_camera_2d, viewport);
+            var step = base_step;
+            var guard: usize = 0;
+            while (step * ppu < 18.0 and step < 1.0e6 and guard < 32) : (guard += 1) step *= 2.0;
+            var x = @floor(bounds.min_x / step) * step;
+            var count: usize = 0;
+            while (x <= bounds.max_x + step * 0.5 and count < 320) : ({
+                x += step;
+                count += 1;
+            }) {
+                const screen_x = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ x, bounds.min_y })[0];
+                if (screen_x < x0 or screen_x > x1) continue;
+                const is_axis = @abs(x) <= step * 0.001;
+                appendGridLine(self, .{ .x = screen_x, .y = y0 }, .{ .x = screen_x, .y = y1 }, x0, y0, x1, y1, if (is_axis) thickness * 1.5 else thickness, if (is_axis) axis_color else grid_color);
+            }
+            var y = @floor(bounds.min_y / step) * step;
+            count = 0;
+            while (y <= bounds.max_y + step * 0.5 and count < 320) : ({
+                y += step;
+                count += 1;
+            }) {
+                const screen_y = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ bounds.min_x, y })[1];
+                if (screen_y < y0 or screen_y > y1) continue;
+                const is_axis = @abs(y) <= step * 0.001;
+                appendGridLine(self, .{ .x = x0, .y = screen_y }, .{ .x = x1, .y = screen_y }, x0, y0, x1, y1, if (is_axis) thickness * 1.5 else thickness, if (is_axis) axis_color else grid_color);
+            }
+        } else if (self.currentCamera3D()) |camera| {
+            const width: f32 = @floatFromInt(@max(rw, 1));
+            const height: f32 = @floatFromInt(@max(rh, 1));
+            const view_projection = scene_renderer.camera3DViewProjection(camera, width / height);
+            const size = gizmo.ScreenSize{ .width = width, .height = height };
+            const distance = vlength(vsub(self.camera_eye, self.camera_target));
+            var step = base_step;
+            var guard: usize = 0;
+            while (step < distance / 18.0 and step < 1.0e6 and guard < 32) : (guard += 1) step *= 2.0;
+            const cells: f32 = 12.0;
+            const extent = step * cells;
+            const center_x = @round(self.camera_target[0] / step) * step;
+            const center_z = @round(self.camera_target[2] / step) * step;
+            const min_x = center_x - extent;
+            const max_x = center_x + extent;
+            const min_z = center_z - extent;
+            const max_z = center_z + extent;
+            var x = min_x;
+            var count: usize = 0;
+            while (x <= max_x + step * 0.5 and count < 64) : ({
+                x += step;
+                count += 1;
+            }) {
+                const a = gizmo.projectToScreen(.{ x, 0, min_z }, view_projection, size) orelse continue;
+                const b = gizmo.projectToScreen(.{ x, 0, max_z }, view_projection, size) orelse continue;
+                const is_axis = @abs(x) <= step * 0.001;
+                appendGridLine(self, .{ .x = a.x + x0, .y = a.y + y0 }, .{ .x = b.x + x0, .y = b.y + y0 }, x0, y0, x1, y1, if (is_axis) thickness * 1.5 else thickness, if (is_axis) axis_color else grid_color);
+            }
+            var z = min_z;
+            count = 0;
+            while (z <= max_z + step * 0.5 and count < 64) : ({
+                z += step;
+                count += 1;
+            }) {
+                const a = gizmo.projectToScreen(.{ min_x, 0, z }, view_projection, size) orelse continue;
+                const b = gizmo.projectToScreen(.{ max_x, 0, z }, view_projection, size) orelse continue;
+                const is_axis = @abs(z) <= step * 0.001;
+                appendGridLine(self, .{ .x = a.x + x0, .y = a.y + y0 }, .{ .x = b.x + x0, .y = b.y + y0 }, x0, y0, x1, y1, if (is_axis) thickness * 1.5 else thickness, if (is_axis) axis_color else grid_color);
+            }
+        }
+
+        if (self.overlay_vertices.items.len == 0) return;
+        self.renderer.beginOverlay(self.width, self.height);
+        const screen = math.ortho(0, @floatFromInt(self.width), @floatFromInt(self.height), 0, -1, 1);
+        self.renderer.drawBatch(self.overlay_vertices.items, self.renderer.solidTexture(), screen, false);
+    }
+
     fn drawGizmoOverlay(self: *Runtime, rx: i32, ry: i32, rw: i32, rh: i32) void {
         _ = rw;
         _ = rh;
@@ -9093,6 +9850,7 @@ pub const Runtime = struct {
                 self.scene_renderer.renderCameraRegion(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null) catch return;
             }
             self.drawReferenceOverlay(rx, ry, rw, rh);
+            self.drawEditorGridOverlay(rx, ry, rw, rh);
             self.drawGizmoOverlay(rx, ry, rw, rh);
             self.drawBoxSelectionOverlay();
             self.drawTilemapOverlay(rx, ry, rw, rh);
@@ -9468,6 +10226,44 @@ pub const Runtime = struct {
 
     pub fn debugPivotCenter(self: *const Runtime) bool {
         return self.state.pivot_center;
+    }
+
+    pub fn debugSnapEnabled(self: *const Runtime) bool {
+        return self.snap_enabled;
+    }
+
+    pub fn debugGridVisible(self: *const Runtime) bool {
+        return self.grid_visible;
+    }
+
+    pub fn debugSnapIncrement(self: *const Runtime, kind: i32) f32 {
+        return switch (kind) {
+            0 => self.snap_move,
+            1 => self.snap_rotate,
+            2 => self.snap_scale,
+            else => 0,
+        };
+    }
+
+    pub fn debugCommandPaletteOpen(self: *const Runtime) bool {
+        return self.command_palette_open;
+    }
+
+    pub fn debugShortcutsOpen(self: *const Runtime) bool {
+        return self.shortcuts_open;
+    }
+
+    pub fn debugPaletteResultCount(self: *Runtime) i32 {
+        return @intCast(editor_ui_mod.paletteResultCount(self.paletteQuerySlice()));
+    }
+
+    pub fn debugRecoveryAvailable(self: *const Runtime) bool {
+        return self.activeRecovery() != null;
+    }
+
+    pub fn debugRecoveryDiffers(self: *const Runtime) bool {
+        const entry = self.activeRecovery() orelse return false;
+        return entry.differs_from_saved;
     }
 
     pub fn debugMultiSelect(self: *const Runtime) bool {

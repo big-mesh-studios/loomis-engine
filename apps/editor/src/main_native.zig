@@ -933,10 +933,7 @@ pub fn main(init: std.process.Init) !void {
             if (!running) break;
 
             const now = sdl.SDL_GetTicks();
-            const delta_seconds: f32 = if (runtime.playRunning())
-                @as(f32, @floatFromInt(@min(now -% previous_ticks, 50))) / 1000.0
-            else
-                0;
+            const delta_seconds: f32 = @as(f32, @floatFromInt(@min(now -% previous_ticks, 50))) / 1000.0;
             previous_ticks = now;
             _ = runtime.frame(delta_seconds);
             syncTextInput(window, &runtime, &text_input_active);

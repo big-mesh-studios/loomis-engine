@@ -3,6 +3,7 @@ const loomis = @import("loomis");
 const runtime_mod = @import("runtime.zig");
 
 const key_enter: c_int = 3;
+const key_escape: c_int = 4;
 
 fn smokeExpect(ok: bool, message: []const u8) !void {
     if (!ok) {
@@ -111,6 +112,10 @@ fn smokeDragScreen(runtime: *runtime_mod.Runtime, from_x: f32, from_y: f32, to_x
 }
 
 fn smokeDragGizmo(runtime: *runtime_mod.Runtime, axis: i32, drag_pixels: f32, ring: bool) !void {
+    try smokeDragGizmoWithModifiers(runtime, axis, drag_pixels, ring, 0);
+}
+
+fn smokeDragGizmoWithModifiers(runtime: *runtime_mod.Runtime, axis: i32, drag_pixels: f32, ring: bool, modifiers: c_int) !void {
     const points = (if (ring) runtime.debugGizmoRingPoint(axis) else runtime.debugGizmoArm(axis)) orelse {
         std.debug.print("FAIL  smoke: missing gizmo handle for axis {d}\n", .{axis});
         return error.SmokeMissingGizmo;
@@ -131,7 +136,7 @@ fn smokeDragGizmo(runtime: *runtime_mod.Runtime, axis: i32, drag_pixels: f32, ri
     const end_y = if (ring) to_y else start_y + uy * drag_pixels;
     runtime.pointerMove(start_x, start_y);
     _ = runtime.frame(0);
-    runtime.pointerDown(start_x, start_y, 0);
+    runtime.pointerDownWithModifiers(start_x, start_y, 0, modifiers);
     _ = runtime.frame(0);
     runtime.pointerMove(end_x, end_y);
     _ = runtime.frame(0);
@@ -1248,6 +1253,254 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         try smokeClickId(runtime, "btn-save-all");
         _ = runtime.frame(0);
         try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: tree workflow scenario restores original project");
+        _ = runtime.frame(0);
+    }
+
+    // Phase 3.4: snapping/grid, command palette/shortcut reference, touch access, and recovery copies.
+    {
+        const io = runtime.process_io orelse return error.SmokeMissingIo;
+        const allocator = std.heap.page_allocator;
+        const original_project_dir = try allocator.dupe(u8, runtime.project.project_dir orelse return error.SmokeMissingProjectDir);
+        defer allocator.free(original_project_dir);
+        const temp_project_dir = ".zig-cache/tmp/loomis-editor-smoke-phase34-ui";
+        defer std.Io.Dir.cwd().deleteTree(io, temp_project_dir) catch {};
+        const saved_io = runtime.io;
+        defer runtime.setDiskIo(saved_io);
+        try smokeCopyTree(io, allocator, original_project_dir, temp_project_dir);
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: snap and palette temp project opens");
+        _ = runtime.frame(0);
+
+        try smokeExpect(runtime.debugSnapEnabled() and runtime.debugGridVisible(), "smoke: snapping and grid start enabled");
+        try smokeExpect(@abs(runtime.debugSnapIncrement(0) - 0.5) < 0.001 and @abs(runtime.debugSnapIncrement(1) - 15.0) < 0.001 and @abs(runtime.debugSnapIncrement(2) - 0.1) < 0.001, "smoke: default snap increments exposed");
+        try smokeClickId(runtime, "node-row-3");
+        try smokeClickId(runtime, "inp-x");
+        smokeSelectAllAndType(runtime, "1.2");
+        try smokeExpect(@abs(runtime.debugSelectedX() - 1.0) < 0.001, "smoke: transform field commit snaps move position");
+        try smokeClickId(runtime, "inp-yaw");
+        smokeSelectAllAndType(runtime, "22");
+        try smokeExpect(@abs(runtime.debugSelectedYaw() - 15.0) < 0.001, "smoke: transform field commit snaps rotation");
+        try smokeClickId(runtime, "inp-sx");
+        smokeSelectAllAndType(runtime, "1.23");
+        try smokeExpect(@abs(runtime.debugSelectedScaleX() - 1.2) < 0.001, "smoke: transform field commit snaps scale");
+
+        try smokeClickId(runtime, "tab-tools");
+        try smokeClickId(runtime, "btn-snap-toggle");
+        try smokeExpect(!runtime.debugSnapEnabled(), "smoke: snap toggle disables snapping");
+        try smokeClickId(runtime, "tab-inspector");
+        try smokeClickId(runtime, "inp-x");
+        smokeSelectAllAndType(runtime, "1.33");
+        try smokeExpect(@abs(runtime.debugSelectedX() - 1.33) < 0.001, "smoke: disabled snapping accepts unsnapped field value");
+        try smokeClickId(runtime, "btn-undo");
+        try smokeClickId(runtime, "tab-tools");
+        try smokeClickId(runtime, "snap-move");
+        smokeSelectAllAndType(runtime, "0.25");
+        try smokeExpect(@abs(runtime.debugSnapIncrement(0) - 0.25) < 0.001, "smoke: move snap increment edits");
+        try smokeClickId(runtime, "btn-snap-toggle");
+        try smokeClickId(runtime, "tab-inspector");
+        try smokeClickId(runtime, "inp-x");
+        smokeSelectAllAndType(runtime, "1.3");
+        try smokeExpect(@abs(runtime.debugSelectedX() - 1.25) < 0.001, "smoke: edited snap increment applies to transform field");
+
+        try smokeClickId(runtime, "tab-tools");
+        try smokeClickId(runtime, "btn-grid-toggle");
+        try smokeExpect(!runtime.debugGridVisible(), "smoke: grid toggle hides grid");
+        try smokeClickId(runtime, "btn-grid-toggle");
+        try smokeExpect(runtime.debugGridVisible(), "smoke: grid toggle shows grid");
+
+        runtime.keyDown(32 + 15, 1); // Ctrl/Cmd+P
+        runtime.keyUp(32 + 15, 1);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugCommandPaletteOpen() and runtime.debugUiRect("palette-query") != null, "smoke: primary shortcut opens command palette");
+        try smokeExpect(runtime.debugTextInputActive(), "smoke: palette search receives keyboard focus");
+        runtime.textInputUtf8("Duplicate");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPaletteResultCount() == 1, "smoke: palette search filters commands");
+        const nodes_before_palette_duplicate = runtime.debugNodeCount();
+        try smokeClickId(runtime, "palette-command-0");
+        try smokeExpect(!runtime.debugCommandPaletteOpen(), "smoke: running palette command closes palette");
+        try smokeExpect(runtime.debugNodeCount() == nodes_before_palette_duplicate + 1, "smoke: palette command runs through editor command path");
+        runtime.keyDown(32 + 25, 1); // Ctrl/Cmd+Z
+        runtime.keyUp(32 + 25, 1);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeCount() == nodes_before_palette_duplicate, "smoke: primary shortcut undo restores palette edit");
+
+        try smokeClickId(runtime, "node-row-3");
+        try smokeClickId(runtime, "tab-inspector");
+        try smokeClickId(runtime, "inp-name");
+        try smokeExpect(runtime.debugTextInputActive(), "smoke: text field focused before shortcut guard test");
+        runtime.keyDown(32 + 15, 1);
+        runtime.keyUp(32 + 15, 1);
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugCommandPaletteOpen(), "smoke: text entry focus blocks command palette shortcut");
+        try smokeClickId(runtime, "tab-tools");
+        try smokeExpect(!runtime.debugTextInputActive(), "smoke: blurring field clears text input focus");
+
+        try smokeClickId(runtime, "node-row-3");
+        try smokeClickId(runtime, "tab-tools");
+        try smokeClickId(runtime, "gizmo-move-btn");
+        const before_snap_drag = runtime.debugSelectedX();
+        try smokeDragGizmo(runtime, 0, 26.0, false);
+        const after_snap_drag = runtime.debugSelectedX();
+        try smokeExpect(@abs(after_snap_drag - before_snap_drag) > 0.001, "smoke: snapped gizmo move changes position");
+        try smokeExpect(@abs(after_snap_drag / 0.25 - @round(after_snap_drag / 0.25)) < 0.001, "smoke: gizmo move snap lands on increment");
+        try smokeClickId(runtime, "btn-undo");
+        const before_bypass_drag = runtime.debugSelectedX();
+        try smokeDragGizmoWithModifiers(runtime, 0, 26.0, false, 4);
+        const after_bypass_drag = runtime.debugSelectedX();
+        try smokeExpect(@abs(after_bypass_drag - before_bypass_drag) > 0.001, "smoke: Alt-drag still moves selected node");
+        const snapped_bypass = @round(after_bypass_drag / 0.25) * 0.25;
+        try smokeExpect(@abs(after_bypass_drag - snapped_bypass) > 0.002, "smoke: held Alt bypasses gizmo snapping");
+        try smokeClickId(runtime, "btn-undo");
+
+        try smokeClickId(runtime, "btn-shortcuts-open");
+        try smokeExpect(runtime.debugShortcutsOpen() and runtime.debugUiRect("shortcuts-panel") != null, "smoke: shortcut reference opens from Tools panel");
+        runtime.keyDown(key_escape, 0);
+        runtime.keyUp(key_escape, 0);
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugShortcutsOpen(), "smoke: Escape closes shortcut reference");
+        try smokeClickId(runtime, "btn-command-palette");
+        try smokeExpect(runtime.debugCommandPaletteOpen() and runtime.debugUiRect("palette-panel") != null, "smoke: topbar command button opens palette");
+        runtime.textInputUtf8("Toggle Grid");
+        _ = runtime.frame(0);
+        runtime.keyDown(key_enter, 0);
+        runtime.keyUp(key_enter, 0);
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugCommandPaletteOpen() and !runtime.debugGridVisible(), "smoke: Enter runs first filtered palette command");
+        try smokeClickId(runtime, "btn-grid-toggle");
+        try smokeExpect(runtime.debugGridVisible(), "smoke: grid restored after keyboard palette command");
+        try smokeClickId(runtime, "btn-command-palette");
+        try smokeExpect(runtime.debugCommandPaletteOpen(), "smoke: palette reopened for Escape test");
+        runtime.keyDown(key_escape, 0);
+        runtime.keyUp(key_escape, 0);
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugCommandPaletteOpen(), "smoke: Escape closes command palette");
+
+        runtime.resize(390, 780);
+        _ = runtime.frame(0);
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-menu");
+        try smokeClickId(runtime, "m-tab-tools");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugUiRect("btn-snap-toggle") != null, "smoke: touch Tools panel exposes snap toggle");
+        try smokeClickId(runtime, "btn-snap-toggle");
+        try smokeExpect(!runtime.debugSnapEnabled(), "smoke: touch snap toggle works without hover");
+        try smokeClickId(runtime, "btn-snap-toggle");
+        try smokeClickId(runtime, "m-tab-file");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugUiRect("btn-recovery-save") != null, "smoke: touch File panel exposes recovery actions");
+        runtime.resize(1280, 800);
+        _ = runtime.frame(0);
+        _ = runtime.frame(0);
+
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-save-all");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: snap and palette scenario restores original project");
+        _ = runtime.frame(0);
+    }
+
+    // Autosave recovery copies: disk copy, reload, restore, save clearing, periodic update, discard.
+    {
+        const io = runtime.process_io orelse return error.SmokeMissingIo;
+        const allocator = std.heap.page_allocator;
+        const original_project_dir = try allocator.dupe(u8, runtime.project.project_dir orelse return error.SmokeMissingProjectDir);
+        defer allocator.free(original_project_dir);
+        const temp_project_dir = ".zig-cache/tmp/loomis-editor-smoke-recovery";
+        defer std.Io.Dir.cwd().deleteTree(io, temp_project_dir) catch {};
+        const saved_io = runtime.io;
+        defer runtime.setDiskIo(saved_io);
+        try smokeCopyTree(io, allocator, original_project_dir, temp_project_dir);
+        runtime.setDiskIo(io);
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: recovery temp project opens");
+        _ = runtime.frame(0);
+
+        const main_scene_path = try std.fs.path.join(allocator, &.{ temp_project_dir, "scenes/main.scene" });
+        defer allocator.free(main_scene_path);
+        const recovery_path = try std.fs.path.join(allocator, &.{ temp_project_dir, ".loomis/recovery/scenes/main.scene" });
+        defer allocator.free(recovery_path);
+        const saved_scene_before = try std.Io.Dir.cwd().readFileAlloc(io, main_scene_path, allocator, .limited(32 * 1024 * 1024));
+        defer allocator.free(saved_scene_before);
+        try smokeExpect(!runtime.debugRecoveryAvailable(), "smoke: fresh project has no recovery copy");
+
+        try smokeClickId(runtime, "node-row-3");
+        try smokeClickId(runtime, "inp-x");
+        smokeSelectAllAndType(runtime, "2.5");
+        try smokeExpect(runtime.debugDirty(), "smoke: edit before autosave is dirty");
+        try smokeExpect(runtime.debugRecoveryAvailable() and runtime.debugRecoveryDiffers(), "smoke: dirty edit writes autosave recovery copy");
+        const saved_scene_after_autosave = try std.Io.Dir.cwd().readFileAlloc(io, main_scene_path, allocator, .limited(32 * 1024 * 1024));
+        defer allocator.free(saved_scene_after_autosave);
+        try smokeExpect(std.mem.eql(u8, saved_scene_before, saved_scene_after_autosave), "smoke: autosave does not change saved scene file");
+        const recovery_first = try std.Io.Dir.cwd().readFileAlloc(io, recovery_path, allocator, .limited(32 * 1024 * 1024));
+        defer allocator.free(recovery_first);
+        try smokeExpect(recovery_first.len > 0 and !std.mem.eql(u8, recovery_first, saved_scene_before), "smoke: recovery file stores separate copy");
+        try smokeExpect(runtime.debugCanUndo(), "smoke: autosave does not clear undo history");
+        try smokeClickId(runtime, "btn-undo");
+        try smokeExpect(@abs(runtime.debugSelectedX()) < 0.001, "smoke: undo still works after autosave");
+        try smokeClickId(runtime, "btn-redo");
+        try smokeExpect(@abs(runtime.debugSelectedX() - 2.5) < 0.001, "smoke: redo still works after autosave");
+
+        var files = try runtime_mod.readProjectFiles(allocator, io, temp_project_dir);
+        defer files.deinit();
+        try runtime.openProject(temp_project_dir, files.manifest_bytes, files.scenes, files.scripts, files.textures, files.models, files.meshes, files.tiles);
+        runtime.setDiskIo(io);
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugDirty() and runtime.debugRecoveryAvailable() and runtime.debugRecoveryDiffers(), "smoke: reload detects recovery copy differing from saved scene");
+        const crate_saved_index = runtime.debugNodeIndexByName("Crate");
+        try smokeExpect(crate_saved_index >= 0 and @abs(runtime.debugNodePosition(crate_saved_index)[0]) < 0.001, "smoke: reload before restore keeps saved scene values");
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-recovery-restore");
+        try smokeExpect(runtime.debugDirty() and !runtime.debugCanUndo(), "smoke: recovery restore is a normal dirty document load");
+        try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Restored recovery") != null and std.mem.indexOf(u8, runtime.debugStatus(), "differs") != null, "smoke: restore reports recovery differs from saved file");
+        const crate_restored_index = runtime.debugNodeIndexByName("Crate");
+        try smokeExpect(crate_restored_index >= 0 and @abs(runtime.debugNodePosition(crate_restored_index)[0] - 2.5) < 0.001, "smoke: recovery restore loads snapshot content");
+
+        try smokeClickId(runtime, "btn-save");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugDirty() and !runtime.debugRecoveryAvailable(), "smoke: explicit save clears recovery copy");
+        const recovery_after_save = try std.Io.Dir.cwd().readFileAlloc(io, recovery_path, allocator, .limited(32 * 1024 * 1024));
+        defer allocator.free(recovery_after_save);
+        try smokeExpect(recovery_after_save.len == 0, "smoke: saved recovery file is cleared from disk");
+
+        try smokeClickId(runtime, "node-row-3");
+        try smokeClickId(runtime, "tab-inspector");
+        try smokeClickId(runtime, "inp-x");
+        smokeSelectAllAndType(runtime, "1.5");
+        try smokeExpect(runtime.debugRecoveryAvailable(), "smoke: first dirty edit after save creates recovery copy again");
+        const recovery_first_after_edit = try std.Io.Dir.cwd().readFileAlloc(io, recovery_path, allocator, .limited(32 * 1024 * 1024));
+        defer allocator.free(recovery_first_after_edit);
+        try smokeClickId(runtime, "inp-x");
+        smokeSelectAllAndType(runtime, "2.25");
+        var autosave_frames: usize = 0;
+        while (autosave_frames < 45) : (autosave_frames += 1) _ = runtime.frame(0.05);
+        const recovery_updated = try std.Io.Dir.cwd().readFileAlloc(io, recovery_path, allocator, .limited(32 * 1024 * 1024));
+        defer allocator.free(recovery_updated);
+        try smokeExpect(recovery_updated.len > 0 and !std.mem.eql(u8, recovery_first_after_edit, recovery_updated), "smoke: autosave timer updates recovery copy");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.needsRedraw(), "smoke: idle redraw stays zero after autosave timer");
+
+        var crash_files = try runtime_mod.readProjectFiles(allocator, io, temp_project_dir);
+        defer crash_files.deinit();
+        try runtime.openProject(temp_project_dir, crash_files.manifest_bytes, crash_files.scenes, crash_files.scripts, crash_files.textures, crash_files.models, crash_files.meshes, crash_files.tiles);
+        runtime.setDiskIo(io);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugRecoveryAvailable() and runtime.debugRecoveryDiffers(), "smoke: updated recovery survives reload");
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-recovery-discard");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugRecoveryAvailable() and std.mem.indexOf(u8, runtime.debugStatus(), "Discarded recovery") != null, "smoke: discard removes recovery copy");
+        const recovery_discarded = try std.Io.Dir.cwd().readFileAlloc(io, recovery_path, allocator, .limited(32 * 1024 * 1024));
+        defer allocator.free(recovery_discarded);
+        try smokeExpect(recovery_discarded.len == 0, "smoke: discarded recovery file is empty on disk");
+
+        var final_files = try runtime_mod.readProjectFiles(allocator, io, temp_project_dir);
+        defer final_files.deinit();
+        try runtime.openProject(temp_project_dir, final_files.manifest_bytes, final_files.scenes, final_files.scripts, final_files.textures, final_files.models, final_files.meshes, final_files.tiles);
+        runtime.setDiskIo(io);
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugRecoveryAvailable(), "smoke: discarded recovery does not return after reload");
+        try smokeClickId(runtime, "node-row-3");
+        try smokeExpect(@abs(runtime.debugSelectedX() - 2.5) < 0.001, "smoke: saved scene remains authoritative after recovery discard");
+        try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: recovery scenario restores original project");
         _ = runtime.frame(0);
     }
 

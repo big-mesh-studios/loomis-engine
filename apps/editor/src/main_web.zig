@@ -49,6 +49,11 @@ const OwnedTileAsset = struct {
     bytes: []u8,
 };
 
+const OwnedRecovery = struct {
+    scene_path: []u8,
+    bytes: []u8,
+};
+
 var preload_manifest: []u8 = &.{};
 var preload_scenes: std.ArrayList(OwnedScene) = .empty;
 var preload_scripts: std.ArrayList(OwnedScript) = .empty;
@@ -56,6 +61,7 @@ var preload_textures: std.ArrayList(OwnedTexture) = .empty;
 var preload_models: std.ArrayList(OwnedModel) = .empty;
 var preload_meshes: std.ArrayList(OwnedMesh) = .empty;
 var preload_tile_assets: std.ArrayList(OwnedTileAsset) = .empty;
+var preload_recoveries: std.ArrayList(OwnedRecovery) = .empty;
 
 fn setError(err: anyerror) void {
     const name = @errorName(err);
@@ -108,6 +114,11 @@ fn freePreload() void {
         allocator.free(entry.bytes);
     }
     preload_tile_assets.clearRetainingCapacity();
+    for (preload_recoveries.items) |entry| {
+        allocator.free(entry.scene_path);
+        allocator.free(entry.bytes);
+    }
+    preload_recoveries.clearRetainingCapacity();
 }
 
 export fn loomis_alloc(size: u32) u32 {
@@ -280,6 +291,21 @@ export fn loomis_editor_preload_tile(
     return 1;
 }
 
+export fn loomis_editor_preload_recovery(scene_path_pointer: [*]const u8, scene_path_length: usize, bytes_pointer: [*]const u8, bytes_length: usize) u32 {
+    if (scene_path_length == 0 or bytes_length == 0) return 0;
+    const scene_path = dupeBytes(scene_path_pointer, scene_path_length) orelse return 0;
+    const bytes = dupeBytes(bytes_pointer, bytes_length) orelse {
+        allocator.free(scene_path);
+        return 0;
+    };
+    preload_recoveries.append(allocator, .{ .scene_path = scene_path, .bytes = bytes }) catch {
+        allocator.free(scene_path);
+        allocator.free(bytes);
+        return 0;
+    };
+    return 1;
+}
+
 export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8, font_length: usize) i32 {
     if (initialized) return 1;
     if (preload_manifest.len == 0 or preload_scenes.items.len == 0) {
@@ -347,6 +373,9 @@ export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8,
         freePreload();
         return 0;
     };
+    for (preload_recoveries.items) |entry| {
+        runtime.addRecoveryPreload(entry.scene_path, entry.bytes);
+    }
     freePreload();
     initialized = true;
     return 1;
@@ -405,6 +434,9 @@ export fn loomis_editor_reopen_project() i32 {
         freePreload();
         return 0;
     };
+    for (preload_recoveries.items) |entry| {
+        runtime.addRecoveryPreload(entry.scene_path, entry.bytes);
+    }
     freePreload();
     return 1;
 }

@@ -270,7 +270,7 @@ my-game/
   models/                 parametric model definitions/instances and edit layers
   scripts/                user Luau code, edited in the IDE of choice
   assets/                 source assets and meta files
-  .loomis/                generated caches, cooked packs, generated Luau typings (ignored)
+  .loomis/                generated caches, cooked packs, generated Luau typings, and recovery autosaves (ignored)
 ```
 
 - The engine exposes stable scene/node IDs and component APIs to scripts; it does not make
@@ -281,8 +281,10 @@ my-game/
   language servers such as LuaLS. The IDE remains responsible for editing, completion, source
   control, and language-server hosting; Loomis may add a diagnostics/problems panel and an
   optional editor-open command, but no integrated code editor is required.
-- `.loomis/` is disposable and regenerated from sources plus the cook step. Runtime packs and
-  bytecode live there or in a build output, never as the authored project of record.
+- `.loomis/` is disposable and regenerated from sources plus the cook step, except for
+  `.loomis/recovery/` crash-recovery copies, which are separate from saved scenes and cleared by
+  explicit save or discard. Runtime packs and bytecode live there or in a build output, never as
+  the authored project of record.
 - Native opens a project folder directly. Browser builds need a host bridge: File System Access
   API where available, an imported folder/zip, or a development server serving the project.
   This platform difference stays behind the host layer.

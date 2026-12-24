@@ -83,7 +83,14 @@ UI shell on both native and browser targets.
   built from the same `ui.*` components and renderer as game HUDs. Widgets only queue `Action`
   values applied through the editor command path; document, selection, history, dirty state,
   and layout stay Loomis-owned. Text and numeric fields commit on Enter/focus loss so each edit
-  is one semantic history entry.
+  is one semantic history entry. Phase 3 authoring speed adds multi-selection and box selection,
+  subtree clipboard/reparent/reorder with edit-lock and tree filtering, snapping with editable
+  increments and visible 2D/3D grids (Alt-drag bypasses snapping), a searchable command palette
+  and shortcut reference (Ctrl/Cmd+P, Ctrl/Cmd+Z/Y/S/D/C/X/V and Delete, disabled in text
+  fields), and a File-panel recovery section. Autosave writes per-scene copies under
+  `.loomis/recovery/` without changing saved scenes or undo history; reload detects recovery
+  copies, Restore is a normal document load that reports whether it differs from the saved file,
+  and explicit Save or Discard clears the copy.
 - **Scripts, diagnostics, typings, hot reload**:
   - project scripts are loaded from `loomis.project` listings (ordinary files on disk on
     native, fetched from the served project folder on web);
@@ -188,7 +195,9 @@ project `.lmdef`) + model parameters/overrides with snapshot undo, add/delete, s
 multi-scene switching, scripts panel, typings, invalid/valid script hot reload, texture/model/
 mesh hot reload, Luau play-mode updates and fork discard, the mobile drawer/inspector flow,
 project folder switching, divider resizing/side docking, virtualized scene-list scrolling,
-configurable external-editor launch, soft-keyboard editing, and tilemap authoring.
+configurable external-editor launch, soft-keyboard editing, tilemap authoring, snapping/grid,
+command-palette and shortcut flows, and recovery copy write/reload/restore/discard with idle
+redraw checks.
 
 ## UI components
 
