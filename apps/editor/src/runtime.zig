@@ -2482,6 +2482,7 @@ pub const Runtime = struct {
         // stops both together.
         if (self.state.playing and self.play.isPlaying() and !self.play.isPaused()) {
             const sim_dt = clamped_dt * self.play.timeScale();
+            if (self.play.world()) |play_world| self.dispatchUiEvents(play_world);
             self.play.advance(sim_dt);
             self.scripts.frame(sim_dt);
         }
@@ -2839,6 +2840,7 @@ pub const Runtime = struct {
     fn stopPlay(self: *Runtime) void {
         self.scripts.stop();
         self.play.stop();
+        self.ui_input.clearEvents();
         self.state.setPlaying(false);
         self.preview_dirty = true;
         self.play_here_camera_id = null;
@@ -2863,6 +2865,7 @@ pub const Runtime = struct {
             };
         }
         self.applyAuthoredTilemapsToSession(&self.play);
+        self.ui_input.clearEvents();
         self.play_camera = null;
         self.state.setPlaying(true);
         self.ui_model_dirty = true;
@@ -6816,6 +6819,21 @@ pub const Runtime = struct {
             (x - @as(f32, @floatFromInt(self.viewport_rect[0]))) / scale,
             (y - @as(f32, @floatFromInt(self.viewport_rect[1]))) / scale,
         };
+    }
+
+    fn dispatchUiEvents(self: *Runtime, play_world: *ecs.World) void {
+        if (self.ui_input.events.items.len == 0) return;
+        for (self.ui_input.events.items) |event| {
+            const mapped = loomis.ui.play.mapScriptEvent(play_world, event);
+            _ = self.scripts.emitEvent(
+                mapped.name,
+                @backingInt(mapped.kind),
+                mapped.number,
+                mapped.boolean,
+                mapped.textSlice(),
+            );
+        }
+        self.ui_input.clearEvents();
     }
 
     fn drawUiHud(self: *Runtime, world: *const ecs.World) void {

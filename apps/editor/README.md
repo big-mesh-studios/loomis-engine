@@ -206,9 +206,13 @@ rounded/bordered panel, title label, fitted image child, button with a child tex
 checkbox toggle row, range slider, text input, scrollable list with scrollbar, and a
 splitter bar. Widget hover/active/focus/disabled/selected visuals come from the built-in
 `src/ui/theme.zig` dark theme; text inputs render their transient edit buffer, selection,
-caret, and IME preedit from the UI controller. Engine-level HUD layout, text/image draw-list,
-widget-state rendering, input interaction, snapshot rebuild, and glyph-atlas tests run under
-`zig build test` without SDL, RmlUi, or libc.
+caret, and IME preedit from the UI controller. Pressing Play/Play Here on the UI demo scene
+runs `scripts/hud_demo.luau`: play-mode HUD input is delivered as named script events
+(`ui.click`, `ui.toggle`, `ui.range`, `ui.commit`, `ui.scroll`, `ui.drag`, ...) and the script
+updates authoritative UI components through `loomis.set_field`/`loomis.set_text`, including
+`ui.Text.text` and `ui.TextInput.value` fixed-capacity text fields. Engine-level HUD layout,
+text/image draw-list, widget-state rendering, input interaction, play fork/snapshot/restore,
+and glyph-atlas tests run under `zig build test` without SDL, RmlUi, or libc.
 
 ## Publishing to GitHub Pages
 

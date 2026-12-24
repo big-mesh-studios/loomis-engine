@@ -241,6 +241,8 @@ const Instance = struct {
     context: *luau.Context,
 };
 
+pub const script_text_capacity: usize = 128;
+
 const ScriptCommand = union(enum) {
     spawn: u64,
     despawn: u64,
@@ -248,6 +250,7 @@ const ScriptCommand = union(enum) {
     remove: struct { entity: u64, component: ComponentId },
     set_field: struct { entity: u64, component: ComponentId, field: []const u8, value: ecs.Value },
     set_vector: struct { entity: u64, component: ComponentId, field: []const u8, values: [16]f32, count: u8 },
+    set_text: struct { entity: u64, component: ComponentId, field: []const u8, bytes: [script_text_capacity]u8 },
     set_scale3d: struct { entity: u64, x: f32, y: f32, z: f32 },
     set_position2d: struct { entity: u64, x: f32, y: f32 },
     set_position3d: struct { entity: u64, x: f32, y: f32, z: f32 },
@@ -589,7 +592,7 @@ pub const ScriptRuntime = struct {
             var meta = luau.BehaviorParamValue{
                 .name = param.name.ptr,
                 .name_length = param.name.len,
-                .kind = @intFromEnum(param.kind),
+                .kind = @backingInt(param.kind),
                 .number = 0,
                 .boolean = 0,
                 .text = null,
@@ -1055,6 +1058,13 @@ pub const ScriptRuntime = struct {
                     const bytes = std.mem.sliceAsBytes(op.values[0..op.count]);
                     world.setField(entity, op.component, op.field, .{ .bytes = bytes }) catch {};
                 },
+                .set_text => |op| {
+                    const entity = Entity.fromBits(op.entity);
+                    if (!world.isAlive(entity)) continue;
+                    const field_meta = (world.findFieldMeta(op.component, op.field) catch continue) orelse continue;
+                    if (field_meta.kind != .bytes or field_meta.size > op.bytes.len) continue;
+                    world.setField(entity, op.component, op.field, .{ .bytes = op.bytes[0..field_meta.size] }) catch {};
+                },
                 .set_scale3d => |op| {
                     const entity = Entity.fromBits(op.entity);
                     if (!world.isAlive(entity)) continue;
@@ -1242,6 +1252,43 @@ pub const ScriptRuntime = struct {
             .bytes => return false,
         };
         return self.queueCommand(.{ .set_field = .{ .entity = entity.toBits(), .component = component_id, .field = field_meta.name, .value = value } });
+    }
+
+    pub fn getText(self: *ScriptRuntime, bits: f64, component_name: []const u8, field_name: []const u8, out: [*]u8, capacity: c_int) c_int {
+        const world = self.world orelse return -1;
+        const entity = self.entityFromScript(bits) orelse return -1;
+        const component_id = world.componentIdByName(component_name) orelse return -1;
+        const field_meta = (world.findFieldMeta(component_id, field_name) catch return -1) orelse return -1;
+        if (field_meta.kind != .bytes or capacity <= 0) return -1;
+        const value = (world.getField(entity, component_id, field_name) catch return -1) orelse return -1;
+        const bytes = switch (value) {
+            .bytes => |data| data,
+            else => return -1,
+        };
+        const text = std.mem.sliceTo(bytes, 0);
+        const length = @min(text.len, @as(usize, @intCast(capacity)));
+        if (length > 0) {
+            @memcpy(out[0..length], text[0..length]);
+        }
+        return @intCast(length);
+    }
+
+    pub fn setText(self: *ScriptRuntime, bits: f64, component_name: []const u8, field_name: []const u8, text: []const u8) bool {
+        const world = self.world orelse return false;
+        const entity = self.entityForCommand(bits) orelse return false;
+        const component_id = world.componentIdByName(component_name) orelse return false;
+        if (world.isAlive(entity) and !world.hasId(entity, component_id)) return false;
+        const field_meta = (world.findFieldMeta(component_id, field_name) catch return false) orelse return false;
+        if (field_meta.kind != .bytes or field_meta.size == 0 or field_meta.size > script_text_capacity) return false;
+        if (text.len >= field_meta.size) return false;
+        var stored: [script_text_capacity]u8 = @splat(0);
+        @memcpy(stored[0..text.len], text);
+        return self.queueCommand(.{ .set_text = .{
+            .entity = entity.toBits(),
+            .component = component_id,
+            .field = field_meta.name,
+            .bytes = stored,
+        } });
     }
 
     pub fn isAlive(self: *ScriptRuntime, bits: f64) bool {
@@ -1440,6 +1487,8 @@ fn scriptHost(self: *ScriptRuntime) luau.Host {
         .play_sound = cbPlaySound,
         .get_field = cbGetField,
         .set_field = cbSetField,
+        .get_text = cbGetText,
+        .set_text = cbSetText,
         .query_count = cbQueryCount,
         .query_entity = cbQueryEntity,
         .despawn = cbDespawn,
@@ -1537,6 +1586,17 @@ fn cbInsert(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8) callco
 fn cbRemove(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8) callconv(.c) c_int {
     const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
     return @intFromBool(self.remove(entity, std.mem.sliceTo(component, 0)));
+}
+
+fn cbGetText(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8, field: [*:0]const u8, out: [*]u8, capacity: c_int) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return -1));
+    return self.getText(entity, std.mem.sliceTo(component, 0), std.mem.sliceTo(field, 0), out, capacity);
+}
+
+fn cbSetText(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8, field: [*:0]const u8, text: [*]const u8, length: c_int) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
+    if (length < 0) return 0;
+    return @intFromBool(self.setText(entity, std.mem.sliceTo(component, 0), std.mem.sliceTo(field, 0), text[0..@intCast(length)]));
 }
 
 fn cbGetVector(userdata: ?*anyopaque, entity: f64, component: [*:0]const u8, field: [*:0]const u8, values: [*]f64, max_values: c_int) callconv(.c) c_int {

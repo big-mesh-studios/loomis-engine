@@ -34,6 +34,8 @@ pub const Host = extern struct {
     set_hud: ?*const fn (?*anyopaque, c_int, [*:0]const u8) callconv(.c) void = null,
     set_hud_panel: ?*const fn (?*anyopaque, [*:0]const u8, f64, f64) callconv(.c) void = null,
     load_module: ?*const fn (?*anyopaque, [*:0]const u8, ?[*]u8, c_int) callconv(.c) c_int = null,
+    get_text: ?*const fn (?*anyopaque, f64, [*:0]const u8, [*:0]const u8, [*]u8, c_int) callconv(.c) c_int = null,
+    set_text: ?*const fn (?*anyopaque, f64, [*:0]const u8, [*:0]const u8, [*]const u8, c_int) callconv(.c) c_int = null,
 };
 
 pub const BehaviorParamMeta = extern struct {

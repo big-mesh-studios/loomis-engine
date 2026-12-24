@@ -512,3 +512,11 @@ dependency.
   `ui_demo.scene` into a complete interactive HUD kit demo (button + label child, toggle row,
   range, text input, scrollable list, splitter, image and styled panel) so every engine UI
   feature is inspectable in the editor viewport.
+- 2026-12-24: Milestone 5: added `loomis.get_text`/`loomis.set_text` (native, web, and typings)
+  for fixed-capacity UTF-8 component fields, and translated play-mode HUD input into
+  frame-scoped script events at the simulation safe point (`ui.click`, `ui.toggle`,
+  `ui.range`, `ui.commit`, `ui.cancel`, `ui.focus`, `ui.blur`, `ui.drag_start`, `ui.drag`,
+  `ui.drag_end`, `ui.scroll`). Added the sample `hud_demo.luau` script to the default project
+  attached to the HUD panel, updating text/toggle/range/input components through ECS
+  commands. Added play fork/snapshot/restore/rebuild coverage for the HUD scene with derived
+  layout/input state excluded from snapshots.

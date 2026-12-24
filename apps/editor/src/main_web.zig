@@ -693,6 +693,43 @@ export fn loomis_script_set_field(
     ));
 }
 
+export fn loomis_script_get_text(
+    entity: f64,
+    component: [*]const u8,
+    component_length: usize,
+    field: [*]const u8,
+    field_length: usize,
+    output: [*]u8,
+    capacity: i32,
+) i32 {
+    if (!initialized) return -1;
+    return runtime.scripts.getText(
+        entity,
+        component[0..component_length],
+        field[0..field_length],
+        output,
+        capacity,
+    );
+}
+
+export fn loomis_script_set_text(
+    entity: f64,
+    component: [*]const u8,
+    component_length: usize,
+    field: [*]const u8,
+    field_length: usize,
+    text: [*]const u8,
+    text_length: usize,
+) u32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.scripts.setText(
+        entity,
+        component[0..component_length],
+        field[0..field_length],
+        text[0..text_length],
+    ));
+}
+
 export fn loomis_script_query_count(
     c1_pointer: [*]const u8,
     c1_length: usize,

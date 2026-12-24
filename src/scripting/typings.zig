@@ -286,6 +286,43 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\---@return boolean
         \\function loomis.set_field(entity, component, field, value) end
         \\
+        \\---Read a fixed-capacity UTF-8 text component field (for example ui.Text.text or
+        \\---ui.TextInput.value). Returns nil when the entity/component/field is missing.
+        \\---@param entity LoomisEntity
+        \\---@param component string
+        \\---@param field string
+        \\---@return string?
+        \\function loomis.get_text(entity, component, field) end
+        \\
+        \\---Queue writing a fixed-capacity UTF-8 text component field. The value is applied at
+        \\---the end of the current frame through the normal ECS command path. Returns false for
+        \\---missing fields or values that exceed the field capacity.
+        \\---@param entity LoomisEntity
+        \\---@param component string
+        \\---@param field string
+        \\---@param value string
+        \\---@return boolean
+        \\function loomis.set_text(entity, component, field, value) end
+        \\
+        \\---Shared ECS UI components usable by game HUDs:
+        \\---  ui.Root { enabled }, ui.Layout { width, height, min/max, position, insets, anchor,
+        \\---  offset, flex_direction, justify_content, align_items, align_self, flex_grow,
+        \\---  flex_shrink, flex_basis, padding, margin, gap, overflow, visible }
+        \\---  ui.Style { background, border, border_width, corner_radius }
+        \\---  ui.Text { text, font, pixel_size, line_height, color, alignment, wrap, overflow }
+        \\---  ui.Image { texture, tint, uv, fit }
+        \\---  ui.Button { kind, disabled, selected, toggle }
+        \\---  ui.Toggle { checked, disabled }
+        \\---  ui.Range { value, min, max, step, disabled }
+        \\---  ui.TextInput { value, placeholder, kind, disabled, read_only }
+        \\---  ui.Scroll { horizontal, vertical }
+        \\---  ui.Splitter { axis, disabled }
+        \\---Play-mode HUD input emits script events: "ui.click" (entity number),
+        \\---"ui.toggle" (boolean), "ui.range" (number), "ui.commit" (string),
+        \\---"ui.cancel", "ui.focus", "ui.blur", "ui.drag_start", "ui.drag" (delta),
+        \\---"ui.drag_end", and "ui.scroll" (vertical offset). Use loomis.on(name, fn) to
+        \\---subscribe and update authoritative UI components with set_field/set_text.
+        \\
         \\---Return all live entities that have every listed component (1-3 component names).
         \\---@param component1 string
         \\---@param component2? string
@@ -481,6 +518,9 @@ test "typing generator emits LuaLS metadata and direct API signatures" {
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.play_sound(sound, volume, loop) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.get_field(entity, component, field) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_field(entity, component, field, value) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.get_text(entity, component, field) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_text(entity, component, field, value) end") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "\"ui.toggle\"") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.query(component1, component2, component3) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.despawn(entity) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.is_alive(entity) end") != null);
@@ -509,7 +549,6 @@ test "typing generator emits LuaLS metadata and direct API signatures" {
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_hud(slot, text) end") != null);
     try testing.expect(std.mem.indexOf(u8, text, "function loomis.set_hud_panel(label, value, max) end") != null);
 }
-
 
 test "typing generator emits behavior declaration classes and lifecycle hooks" {
     const params = [_]behavior_schema.ParamDecl{

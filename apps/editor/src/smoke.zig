@@ -91,7 +91,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeExpect(runtime.debugSelectedIndex() == -1, "smoke: no initial selection");
     if (gpu) try smokeExpect(runtime.debugMeshesDrawn() >= 3, "smoke: real RHI viewport drew meshes");
     try smokeExpect(runtime.debugSceneCount() == 3, "smoke: three project scenes loaded");
-    try smokeExpect(runtime.debugScriptCount() == 2, "smoke: project scripts loaded");
+    try smokeExpect(runtime.debugScriptCount() == 3, "smoke: project scripts loaded");
 
     // Viewport picking: click the crate's projected body in the center viewport.
     const viewport_rect = runtime.debugUiRect("viewport") orelse return error.SmokeMissingElement;
@@ -781,7 +781,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeExpect(draw_summary.images == 1, "smoke: HUD draw list includes image quad");
     try smokeExpect(draw_summary.texts == 1 and draw_summary.glyphs >= 8, "smoke: HUD draw list includes text glyphs");
     try smokeExpect(runtime.debugNodeCount() == 8, "smoke: eight authored nodes still loaded");
-    try smokeExpect(runtime.debugScriptCount() == 2, "smoke: two scripts still loaded");
+    try smokeExpect(runtime.debugScriptCount() == 3, "smoke: three scripts still loaded");
     // DPR change reflows the logical layout: viewport halves, insets stay.
     runtime.setDpRatio(2.0);
     _ = runtime.frame(0.1);

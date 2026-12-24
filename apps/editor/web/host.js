@@ -1493,6 +1493,51 @@
       return ok;
     }, "iidiiidi");
 
+    const getTextFunction = luau.addFunction((_userdata, entity, componentPointer, fieldPointer, outPointer, capacity) => {
+      if (!wasm || !wasm.loomis_script_get_text) return -1;
+      const component = encoder.encode(readLuauCString(componentPointer));
+      const field = encoder.encode(readLuauCString(fieldPointer));
+      const componentInEngine = wasm.loomis_alloc(component.length);
+      const fieldInEngine = wasm.loomis_alloc(field.length);
+      const outCapacity = Math.max(capacity, 1);
+      const outputInEngine = wasm.loomis_alloc(outCapacity);
+      if (!componentInEngine || !fieldInEngine || !outputInEngine) return -1;
+      new Uint8Array(memory.buffer, componentInEngine, component.length).set(component);
+      new Uint8Array(memory.buffer, fieldInEngine, field.length).set(field);
+      const length = wasm.loomis_script_get_text(entity, componentInEngine, component.length, fieldInEngine, field.length, outputInEngine, capacity);
+      if (length > 0) {
+        const copied = Math.min(length, capacity);
+        luau.HEAPU8.set(new Uint8Array(memory.buffer, outputInEngine, copied), outPointer);
+      }
+      wasm.loomis_free(componentInEngine, component.length);
+      wasm.loomis_free(fieldInEngine, field.length);
+      wasm.loomis_free(outputInEngine, outCapacity);
+      return length;
+    }, "iidiiii");
+    const setTextFunction = luau.addFunction((_userdata, entity, componentPointer, fieldPointer, textPointer, length) => {
+      if (!wasm || !wasm.loomis_script_set_text) return 0;
+      const component = encoder.encode(readLuauCString(componentPointer));
+      const field = encoder.encode(readLuauCString(fieldPointer));
+      const text = new Uint8Array(luau.HEAPU8.buffer, textPointer, Math.max(length, 0)).slice();
+      const componentInEngine = wasm.loomis_alloc(Math.max(component.length, 1));
+      const fieldInEngine = wasm.loomis_alloc(Math.max(field.length, 1));
+      const textInEngine = wasm.loomis_alloc(Math.max(text.length, 1));
+      if (!componentInEngine || !fieldInEngine || !textInEngine) return 0;
+      if (component.length > 0) new Uint8Array(memory.buffer, componentInEngine, component.length).set(component);
+      if (field.length > 0) new Uint8Array(memory.buffer, fieldInEngine, field.length).set(field);
+      if (text.length > 0) new Uint8Array(memory.buffer, textInEngine, text.length).set(text);
+      const ok = wasm.loomis_script_set_text(
+        entity,
+        componentInEngine, component.length,
+        fieldInEngine, field.length,
+        textInEngine, text.length,
+      );
+      wasm.loomis_free(componentInEngine, Math.max(component.length, 1));
+      wasm.loomis_free(fieldInEngine, Math.max(field.length, 1));
+      wasm.loomis_free(textInEngine, Math.max(text.length, 1));
+      return ok;
+    }, "iidiiii");
+
     function callQueryCount(componentPointers) {
       if (!wasm) return 0;
       const encoded = componentPointers.map((pointer) => (pointer ? encoder.encode(readLuauCString(pointer)) : null));
@@ -1720,8 +1765,8 @@
     // find_entity, get/set_position2d, get/set_position3d, play_sound, get_field, set_field,
     // query_count, query_entity, despawn, is_alive, spawn, insert, remove, get_vector,
     // set_vector, get_scale3d, set_scale3d, emit_event, mesh_handle, set_hud, set_hud_panel,
-    // load_module (29 fields).
-    luauHostPointer = luau._malloc(116);
+    // load_module, get_text, set_text (31 fields).
+    luauHostPointer = luau._malloc(124);
     const words = luauHostPointer >> 2;
     luau.HEAP32[words] = 0;
     luau.HEAP32[words + 1] = logFunction;
@@ -1752,6 +1797,8 @@
     luau.HEAP32[words + 26] = setHudFunction;
     luau.HEAP32[words + 27] = setHudPanelFunction;
     luau.HEAP32[words + 28] = loadModuleFunction;
+    luau.HEAP32[words + 29] = getTextFunction;
+    luau.HEAP32[words + 30] = setTextFunction;
   }
 
   function cssSize() {

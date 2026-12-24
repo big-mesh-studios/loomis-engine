@@ -5,6 +5,7 @@ scene = scenes/level2.scene
 scene = scenes/ui_demo.scene
 script = jelly = scripts/jelly.luau
 script = pickup = scripts/pickup.luau
+script = hud_demo = scripts/hud_demo.luau
 model = crate = models/crate.lmdef
 texture = reference = assets/reference.ppm
 texture = tiles_png = assets/tiles.png

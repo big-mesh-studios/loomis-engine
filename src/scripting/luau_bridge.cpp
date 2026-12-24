@@ -49,6 +49,8 @@ typedef struct LoomisScriptHost {
     void (*set_hud)(void* userdata, int slot, const char* text);
     void (*set_hud_panel)(void* userdata, const char* label, double value, double max);
     int (*load_module)(void* userdata, const char* name, char* buffer, int capacity);
+    int (*get_text)(void* userdata, double entity, const char* component, const char* field, char* out, int capacity);
+    int (*set_text)(void* userdata, double entity, const char* component, const char* field, const char* text, int length);
 } LoomisScriptHost;
 
 typedef struct LoomisBehaviorParamMeta {
@@ -489,6 +491,37 @@ static int script_set_field(lua_State* state) {
     int ok = (context && context->host.set_field && component && field)
         ? context->host.set_field(context->host.userdata, lua_tonumber(state, 1), component, field, is_boolean, number, boolean)
         : 0;
+    lua_pushboolean(state, ok);
+    return 1;
+}
+
+static int script_get_text(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* component = lua_tostring(state, 2);
+    const char* field = lua_tostring(state, 3);
+    if (!context || !context->host.get_text || !component || !field) {
+        lua_pushnil(state);
+        return 1;
+    }
+    char buffer[256];
+    int length = context->host.get_text(context->host.userdata, lua_tonumber(state, 1), component, field, buffer, sizeof(buffer));
+    if (length < 0) {
+        lua_pushnil(state);
+        return 1;
+    }
+    lua_pushlstring(state, buffer, static_cast<size_t>(length));
+    return 1;
+}
+
+static int script_set_text(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* component = lua_tostring(state, 2);
+    const char* field = lua_tostring(state, 3);
+    const char* text = lua_tostring(state, 4);
+    int ok = 0;
+    if (context && context->host.set_text && component && field && text) {
+        ok = context->host.set_text(context->host.userdata, lua_tonumber(state, 1), component, field, text, static_cast<int>(std::strlen(text)));
+    }
     lua_pushboolean(state, ok);
     return 1;
 }
@@ -1186,6 +1219,8 @@ void* loomis_luau_context_create(
     register_function(state, context, "play_sound", script_play_sound);
     register_function(state, context, "get_field", script_get_field);
     register_function(state, context, "set_field", script_set_field);
+    register_function(state, context, "get_text", script_get_text);
+    register_function(state, context, "set_text", script_set_text);
     register_function(state, context, "query", script_query);
     register_function(state, context, "despawn", script_despawn);
     register_function(state, context, "is_alive", script_is_alive);

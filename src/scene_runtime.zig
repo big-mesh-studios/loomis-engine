@@ -1007,6 +1007,9 @@ test "scene bridge handles 2D transforms, component removal, script detach, and 
     try testing.expectError(error.MissingScriptBinder, runtime_b.sync(&document_b));
 }
 
+fn demoScriptAttach(_: ?*anyopaque, _: *World, _: Entity, _: []const u8) anyerror!void {}
+fn demoScriptDetach(_: ?*anyopaque, _: *World, _: Entity) anyerror!void {}
+
 test "ui demo scene syncs through the scene runtime bridge" {
     const path = "apps/editor/project/scenes/ui_demo.scene";
     const max_file_bytes: usize = 32 * 1024 * 1024;
@@ -1017,7 +1020,10 @@ test "ui demo scene syncs through the scene runtime bridge" {
 
     var world = World.init(testing.allocator);
     defer world.deinit();
-    var scene_runtime = try SceneRuntime.init(testing.allocator, &world, &.{}, .{});
+    var scene_runtime = try SceneRuntime.init(testing.allocator, &world, &.{}, .{
+        .attach = demoScriptAttach,
+        .detach = demoScriptDetach,
+    });
     defer scene_runtime.deinit();
 
     const stats = try scene_runtime.sync(&document);
