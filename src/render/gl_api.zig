@@ -61,6 +61,8 @@ extern fn loomis_gl_disable_depth() void;
 extern fn loomis_gl_clear_depth() void;
 extern fn loomis_gl_draw_triangles(first: i32, count: i32) void;
 extern fn loomis_gl_draw_elements_triangles(count: i32) void;
+extern fn loomis_gl_set_scissor(x: i32, y: i32, width: i32, height: i32) void;
+extern fn loomis_gl_clear_scissor() void;
 
 pub fn clear(r: f32, g: f32, b: f32, a: f32) void {
     loomis_gl_clear(r, g, b, a);
@@ -227,6 +229,15 @@ extern fn loomis_log(ptr: [*]const u8, len: usize) void;
 
 pub fn drawElementsTriangles(count: i32) void {
     loomis_gl_draw_elements_triangles(count);
+}
+
+/// Set a GL bottom-left-origin scissor rectangle in physical pixels.
+pub fn setScissor(x: i32, y: i32, width: i32, height: i32) void {
+    loomis_gl_set_scissor(x, y, width, height);
+}
+
+pub fn clearScissor() void {
+    loomis_gl_clear_scissor();
 }
 
 pub fn log(comptime message: []const u8) void {

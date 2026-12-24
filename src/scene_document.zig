@@ -1200,7 +1200,8 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
             }
             _ = scratch.reset(.retain_capacity);
             const components = try reader.readComponents(temp);
-            _ = scratch.reset(.retain_capacity);
+            // Components and behaviors share the per-node scratch arena; resetting between
+            // them would invalidate the component slices before insertNode copies them.
             const behaviors = if (encoded_version >= 3) try reader.readBehaviors(temp) else &[_]BehaviorAttachment{};
             try document.insertNode(document.nodes.items.len, .{
                 .id = id,
@@ -1417,7 +1418,6 @@ test "scene document v2 stores tilemap node asset references and v1 still decode
     defer legacy_document.deinit();
 }
 
-
 test "scene document v3 round-trips behavior attachments and preserves unresolved values" {
     var document = SceneDocument.init(testing.allocator);
     defer document.deinit();
@@ -1512,13 +1512,17 @@ test "ui demo scene file decodes with UI components and parent link" {
     defer testing.allocator.free(bytes);
     var document = try decode(testing.allocator, bytes, &.{});
     defer document.deinit();
-    try testing.expectEqual(@as(usize, 2), document.nodes.items.len);
+    try testing.expectEqual(@as(usize, 4), document.nodes.items.len);
 
     var root_id: ?Id = null;
     var found_root = false;
     var found_panel = false;
+    var found_label = false;
+    var found_icon = false;
     var root_node: ?SceneNode = null;
     var panel_node: ?SceneNode = null;
+    var label_node: ?SceneNode = null;
+    var icon_node: ?SceneNode = null;
     for (document.nodes.items) |node| {
         if (std.mem.eql(u8, node.name, "UI Root")) {
             found_root = true;
@@ -1543,15 +1547,39 @@ test "ui demo scene file decodes with UI components and parent link" {
     }
     try testing.expect(found_root);
     try testing.expect(found_panel);
+    const panel = panel_node.?;
+    for (document.nodes.items) |node| {
+        if (std.mem.eql(u8, node.name, "HUD Label")) {
+            found_label = true;
+            label_node = node;
+            try testing.expect(node.parent.?.eql(panel.id));
+            try testing.expect(hasNodeComponent(&node, "ui.Layout"));
+            try testing.expect(hasNodeComponent(&node, "ui.Text"));
+        }
+        if (std.mem.eql(u8, node.name, "HUD Icon")) {
+            found_icon = true;
+            icon_node = node;
+            try testing.expect(node.parent.?.eql(panel.id));
+            try testing.expect(hasNodeComponent(&node, "ui.Layout"));
+            try testing.expect(hasNodeComponent(&node, "ui.Image"));
+        }
+    }
+    try testing.expect(found_label);
+    try testing.expect(found_icon);
     const root = root_node.?;
     const root_enabled = findAuthoredField(&root, "ui.Root", "enabled");
     try testing.expect(root_enabled != null);
     try testing.expect(root_enabled.?.boolean);
-    const panel = panel_node.?;
     const panel_background = findAuthoredField(&panel, "ui.Style", "background");
     try testing.expect(panel_background != null);
     // Background RGBA is stored as four f32 values (16 bytes).
     const expected_background = std.mem.sliceAsBytes(&[_]f32{ 0.18, 0.22, 0.32, 0.92 });
     try testing.expectEqual(@as(usize, @sizeOf(f32) * 4), panel_background.?.bytes.len);
     try testing.expect(std.mem.eql(u8, expected_background, panel_background.?.bytes));
+    try testing.expect(findAuthoredField(&panel, "ui.Style", "border_width").?.f32 > 0);
+    try testing.expect(findAuthoredField(&panel, "ui.Style", "corner_radius").?.f32 > 0);
+    const label_text = findAuthoredField(&label_node.?, "ui.Text", "text").?;
+    try testing.expectEqualStrings("Health 100", std.mem.sliceTo(label_text.bytes, 0));
+    const icon_texture = findAuthoredField(&icon_node.?, "ui.Image", "texture").?;
+    try testing.expect(icon_texture.u64 != 0);
 }

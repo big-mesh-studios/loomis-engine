@@ -34,6 +34,7 @@ const gl_lequal: u32 = 0x0203;
 const gl_element_array_buffer: u32 = 0x8893;
 const gl_static_draw: u32 = 0x88E4;
 const gl_unsigned_int: u32 = 0x1405;
+const gl_scissor_test: u32 = 0x0C11;
 
 extern fn glClearColor(r: f32, g: f32, b: f32, a: f32) callconv(.c) void;
 extern fn glClear(mask: u32) callconv(.c) void;
@@ -75,6 +76,7 @@ extern fn glClearDepthf(depth: f32) callconv(.c) void;
 extern fn glBlendFunc(src: u32, dst: u32) callconv(.c) void;
 extern fn glDrawArrays(mode: u32, first: i32, count: i32) callconv(.c) void;
 extern fn glDrawElements(mode: u32, count: i32, kind: u32, indices: ?*const anyopaque) callconv(.c) void;
+extern fn glScissor(x: i32, y: i32, width: i32, height: i32) callconv(.c) void;
 
 export fn loomis_gl_clear(r: f32, g: f32, b: f32, a: f32) callconv(.c) void {
     glClearColor(r, g, b, a);
@@ -256,6 +258,15 @@ export fn loomis_gl_disable_depth() callconv(.c) void {
 export fn loomis_gl_clear_depth() callconv(.c) void {
     glClearDepthf(1.0);
     glClear(gl_depth_buffer_bit);
+}
+
+export fn loomis_gl_set_scissor(x: i32, y: i32, width: i32, height: i32) callconv(.c) void {
+    glScissor(x, y, width, height);
+    glEnable(gl_scissor_test);
+}
+
+export fn loomis_gl_clear_scissor() callconv(.c) void {
+    glDisable(gl_scissor_test);
 }
 
 export fn loomis_gl_draw_triangles(first: i32, count: i32) callconv(.c) void {

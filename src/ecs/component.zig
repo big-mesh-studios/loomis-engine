@@ -87,7 +87,10 @@ fn kindFor(comptime T: type) FieldKind {
         i32, i64 => .i64,
         u32, u64 => .u64,
         bool => .boolean,
-        else => .bytes,
+        else => switch (@typeInfo(T)) {
+            .@"enum" => if (@sizeOf(T) == @sizeOf(u32) or @sizeOf(T) == @sizeOf(u64)) .u64 else .bytes,
+            else => .bytes,
+        },
     };
 }
 

@@ -76,6 +76,8 @@ pub const world = struct {
 pub const ui = struct {
     pub const layout = @import("ui/layout.zig");
     pub const components = @import("ui/components.zig");
+    pub const text = @import("ui/text.zig");
+    pub const texture = @import("ui/texture.zig");
     pub const world = @import("ui/world.zig");
     pub const renderer = @import("ui/renderer.zig");
 };
@@ -137,6 +139,8 @@ test {
     _ = @import("world/jobs.zig");
     _ = @import("ui/layout.zig");
     _ = @import("ui/components.zig");
+    _ = @import("ui/text.zig");
+    _ = @import("ui/texture.zig");
     _ = @import("ui/world.zig");
     _ = @import("ui/renderer.zig");
     _ = @import("render/math.zig");

@@ -400,6 +400,15 @@
       gl.viewport(x, y, width, height);
     },
 
+    loomis_gl_set_scissor(x, y, width, height) {
+      gl.scissor(x, y, width, height);
+      gl.enable(gl.SCISSOR_TEST);
+    },
+
+    loomis_gl_clear_scissor() {
+      gl.disable(gl.SCISSOR_TEST);
+    },
+
     loomis_gl_create_shader(kind) {
       const shader = gl.createShader(kind === 0 ? gl.VERTEX_SHADER : gl.FRAGMENT_SHADER);
       if (!shader) throw new Error(`could not create shader for kind ${kind}`);

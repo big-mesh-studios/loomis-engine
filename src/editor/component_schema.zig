@@ -11,6 +11,7 @@ const component = @import("../ecs/component.zig");
 const model = @import("../model.zig");
 const scene_document = @import("../scene_document.zig");
 const render = @import("../render/components.zig");
+const ui_components = @import("../ui/components.zig");
 
 const Allocator = std.mem.Allocator;
 const NodeKind = scene_document.NodeKind;
@@ -22,6 +23,7 @@ pub const FieldKind = enum {
     boolean,
     vector,
     color,
+    text,
 };
 
 pub const FieldSpec = struct {
@@ -34,10 +36,14 @@ pub const FieldSpec = struct {
     default_unsigned: u64 = 0,
     default_boolean: bool = false,
     default_vector: []const f32 = &.{},
+    /// Fixed inline string capacity for `text` fields (matches the reflected byte array).
+    fixed_size: usize = 0,
     min: ?f64 = null,
     max: ?f64 = null,
     step: ?f64 = null,
 };
+
+const zero_text_storage: [256]u8 = @splat(0);
 
 pub const ComponentSpec = struct {
     name: []const u8,
@@ -196,6 +202,35 @@ pub const components = [_]ComponentSpec{
         .category = "UI",
         .fields = &.{
             .{ .name = "background", .label = "Background RGBA", .kind = .color, .default_vector = &.{ 0, 0, 0, 0 }, .min = 0, .max = 1, .step = 0.01 },
+            .{ .name = "border", .label = "Border RGBA", .kind = .color, .default_vector = &.{ 0, 0, 0, 0 }, .min = 0, .max = 1, .step = 0.01 },
+            .{ .name = "border_width", .label = "Border width", .kind = .number, .default_number = 0, .min = 0, .step = 0.5 },
+            .{ .name = "corner_radius", .label = "Corner radius", .kind = .number, .default_number = 0, .min = 0, .step = 1 },
+        },
+    },
+    .{
+        .name = "ui.Text",
+        .label = "UI Text",
+        .category = "UI",
+        .fields = &.{
+            .{ .name = "text", .label = "Text", .kind = .text, .fixed_size = 128 },
+            .{ .name = "font", .label = "Font asset ID", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .step = 1 },
+            .{ .name = "pixel_size", .label = "Pixel size", .kind = .number, .default_number = 14, .min = 1, .max = 256, .step = 1 },
+            .{ .name = "line_height", .label = "Line height (0 = auto)", .kind = .number, .default_number = 0, .min = 0, .step = 1 },
+            .{ .name = "color", .label = "Color RGBA", .kind = .color, .default_vector = &.{ 1, 1, 1, 1 }, .min = 0, .max = 1, .step = 0.01 },
+            .{ .name = "alignment", .label = "Alignment (0 left, 1 center, 2 right)", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 2, .step = 1 },
+            .{ .name = "wrap", .label = "Wrap", .kind = .boolean, .default_boolean = true },
+            .{ .name = "overflow", .label = "Overflow (0 clip, 1 ellipsis)", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 1, .step = 1 },
+        },
+    },
+    .{
+        .name = "ui.Image",
+        .label = "UI Image",
+        .category = "UI",
+        .fields = &.{
+            .{ .name = "texture", .label = "Texture asset ID", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .step = 1 },
+            .{ .name = "tint", .label = "Tint RGBA", .kind = .color, .default_vector = &.{ 1, 1, 1, 1 }, .min = 0, .max = 1, .step = 0.01 },
+            .{ .name = "uv", .label = "Source UV u0, v0, u1, v1", .kind = .vector, .default_vector = &.{ 0, 0, 1, 1 }, .step = 0.01 },
+            .{ .name = "fit", .label = "Fit (0 stretch, 1 contain, 2 cover)", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 2, .step = 1 },
         },
     },
     .{
@@ -241,6 +276,7 @@ pub fn defaultValue(field: *const FieldSpec) component.Value {
         .unsigned_integer => .{ .u64 = field.default_unsigned },
         .boolean => .{ .boolean = field.default_boolean },
         .vector, .color => .{ .bytes = std.mem.sliceAsBytes(field.default_vector) },
+        .text => .{ .bytes = zero_text_storage[0..field.fixed_size] },
     };
 }
 
@@ -284,6 +320,10 @@ pub fn validateValue(field: *const FieldSpec, value: component.Value) bool {
             }
             return true;
         },
+        .text => {
+            if (value != .bytes) return false;
+            return value.bytes.len == field.fixed_size;
+        },
     }
 }
 
@@ -321,6 +361,10 @@ pub fn formatValue(allocator: Allocator, field: *const FieldSpec, value: compone
                 try output.print(allocator, "{d}", .{scalar});
             }
             return output.toOwnedSlice(allocator);
+        },
+        .text => {
+            if (value != .bytes or value.bytes.len != field.fixed_size) return error.FieldTypeMismatch;
+            return allocator.dupe(u8, std.mem.sliceTo(value.bytes, 0));
         },
     }
 }
@@ -389,6 +433,17 @@ pub fn parseValue(allocator: Allocator, field: *const FieldSpec, text: []const u
             if (!validateValue(field, value)) return error.OutOfRange;
             return .{ .value = value, .owned_bytes = bytes };
         },
+        .text => {
+            if (field.fixed_size == 0) return error.InvalidFieldSpec;
+            if (text.len >= field.fixed_size) return error.TextTooLong;
+            const bytes = try allocator.alloc(u8, field.fixed_size);
+            errdefer allocator.free(bytes);
+            @memset(bytes, 0);
+            @memcpy(bytes[0..text.len], text);
+            const value: component.Value = .{ .bytes = bytes };
+            if (!validateValue(field, value)) return error.InvalidValue;
+            return .{ .value = value, .owned_bytes = bytes };
+        },
     }
 }
 
@@ -447,6 +502,10 @@ test "component catalogue matches runtime reflection field names and storage" {
         .{ .spec = "render.Terrain3D", .T = render.Terrain3D },
         .{ .spec = "render.Sdf3D", .T = render.Sdf3D },
         .{ .spec = "render.Voxel3D", .T = render.Voxel3D },
+        .{ .spec = "ui.Root", .T = ui_components.Root },
+        .{ .spec = "ui.Style", .T = ui_components.Style },
+        .{ .spec = "ui.Text", .T = ui_components.Text },
+        .{ .spec = "ui.Image", .T = ui_components.Image },
     };
     inline for (checks) |check| {
         const index = componentIndex(check.spec) orelse return error.UnknownComponent;
@@ -462,11 +521,15 @@ test "component catalogue matches runtime reflection field names and storage" {
                 .signed_integer => .i64,
                 .unsigned_integer => .u64,
                 .boolean => .boolean,
-                .vector, .color => .bytes,
+                .vector, .color, .text => .bytes,
             };
             try testing.expectEqual(expected, meta.kind);
             if (field.kind == .vector or field.kind == .color) {
                 try testing.expectEqual(field.default_vector.len * @sizeOf(f32), meta.size);
+            }
+            if (field.kind == .text) {
+                try testing.expectEqual(field.fixed_size, meta.size);
+                try testing.expectEqual(ui_components.text_capacity, field.fixed_size);
             }
         }
     }
@@ -502,22 +565,38 @@ test "component schema formats, parses, validates, and round-trips defaults" {
 }
 
 test "ui components are registered in the authoring catalogue" {
-    const ui_names = [_][]const u8{ "ui.Root", "ui.Style", "ui.Layout", "ui.Bounds" };
+    const ui_names = [_][]const u8{ "ui.Root", "ui.Style", "ui.Text", "ui.Image", "ui.Layout", "ui.Bounds" };
     for (ui_names) |name| {
         if (componentIndex(name) == null) {
             std.debug.print("missing catalogue entry for {s}\n", .{name});
             return error.UnknownComponent;
         }
     }
-    // ui.Root and ui.Style carry editable fields; ui.Layout and ui.Bounds are runtime-shaped.
+    // ui.Root/Style/Text/Image carry editable fields; ui.Layout and ui.Bounds are runtime-shaped.
     const root_index = componentIndex("ui.Root").?;
     try testing.expectEqual(@as(usize, 1), components[root_index].fields.len);
     const style_index = componentIndex("ui.Style").?;
-    try testing.expectEqual(@as(usize, 1), components[style_index].fields.len);
+    try testing.expectEqual(@as(usize, 4), components[style_index].fields.len);
+    const text_index = componentIndex("ui.Text").?;
+    try testing.expectEqual(@as(usize, 8), components[text_index].fields.len);
+    const image_index = componentIndex("ui.Image").?;
+    try testing.expectEqual(@as(usize, 4), components[image_index].fields.len);
     const layout_index = componentIndex("ui.Layout").?;
     try testing.expectEqual(@as(usize, 0), components[layout_index].fields.len);
     const bounds_index = componentIndex("ui.Bounds").?;
     try testing.expectEqual(@as(usize, 0), components[bounds_index].fields.len);
+
+    // Text field parsing round-trips with fixed-capacity padding and rejects overflow.
+    const text_field = &components[text_index].fields[0];
+    var parsed_text = try parseValue(testing.allocator, text_field, "HUD Label");
+    defer parsed_text.deinit(testing.allocator);
+    try testing.expect(validateValue(text_field, parsed_text.value));
+    try testing.expectEqual(@as(usize, ui_components.text_capacity), parsed_text.value.bytes.len);
+    const formatted = try formatValue(testing.allocator, text_field, parsed_text.value);
+    defer testing.allocator.free(formatted);
+    try testing.expectEqualStrings("HUD Label", formatted);
+    var too_long: [ui_components.text_capacity + 8]u8 = @splat('x');
+    try testing.expectError(error.TextTooLong, parseValue(testing.allocator, text_field, &too_long));
 
     // Default component creation works for every UI entry.
     for (&components) |*spec| {

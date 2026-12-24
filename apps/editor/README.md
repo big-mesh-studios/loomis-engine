@@ -175,13 +175,25 @@ configurable external-editor launch, soft-keyboard editing, and tilemap authorin
 ## UI components
 
 The editor authoring catalogue (`src/editor/component_schema.zig`) includes the shared UI
-components: `ui.Root`, `ui.Layout`, `ui.Style`, and `ui.Bounds` (under the `UI` category).
-To add one to an entity, select a node in the scene graph/inspector, open the authoring
-components list, and click the matching available entry (for example `UI Bounds`). The
-component is added to the node's authored components; use the node's parent/child
-relationships (as with any other component) to compose UI trees. `ui.Root` (Enabled) and
-`ui.Style` (Background RGBA) expose editable fields today; `ui.Layout` and `ui.Bounds`
-are placeholders until their full field sets are authored.
+components: `ui.Root`, `ui.Layout`, `ui.Style`, `ui.Text`, `ui.Image`, and `ui.Bounds`
+(under the `UI` category). To add one to an entity, select a node in the scene graph/inspector,
+open the authoring components list, and click the matching available entry (for example
+`UI Bounds`). The component is added to the node's authored components; use the node's
+parent/child relationships (as with any other component) to compose UI trees.
+
+`ui.Style` exposes background RGBA, border RGBA, border width, and corner radius. `ui.Text`
+exposes fixed-capacity UTF-8 text, font asset ID, pixel size, line height, color, alignment,
+wrapping, and clip/ellipsis overflow. `ui.Image` exposes a stable texture asset ID, tint,
+source UV rectangle, and stretch/contain/cover fit. The engine UI pipeline measures text and
+images during layout, rasterises TrueType glyphs through the self-contained
+`src/ui/text.zig` font provider, resolves project textures and generated tile/mask previews
+through `src/ui/texture.zig`, and renders shapes, images, and glyphs through the shared RHI
+with DPR scaling and scissor clipping. `ui.Layout` and `ui.Bounds` remain runtime-shaped in
+the catalogue until the generated inspector UI covers their field sets.
+
+`apps/editor/project/scenes/ui_demo.scene` contains a rounded, bordered HUD panel with a text
+label and fitted image child. Engine-level HUD layout, text/image draw-list, snapshot rebuild,
+and glyph-atlas tests run under `zig build test` without SDL, RmlUi, or libc.
 
 ## Publishing to GitHub Pages
 

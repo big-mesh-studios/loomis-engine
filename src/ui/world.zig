@@ -7,6 +7,8 @@
 const std = @import("std");
 const layout = @import("layout.zig");
 const components = @import("components.zig");
+const text_mod = @import("text.zig");
+const texture_mod = @import("texture.zig");
 const ecs_world = @import("../ecs/world.zig");
 const Entity = @import("../ecs/entity.zig").Entity;
 
@@ -61,9 +63,75 @@ fn boundsEqual(a: components.Bounds, b: components.Bounds) bool {
         a.clip.width == b.clip.width and a.clip.height == b.clip.height;
 }
 
+pub const Providers = struct {
+    fonts: ?*text_mod.FontProvider = null,
+    textures: ?*const texture_mod.TextureProvider = null,
+};
+
+const MeasureContext = struct {
+    allocator: Allocator,
+    world: *const World,
+    entities: []const Entity,
+    providers: Providers,
+};
+
+fn measureCallback(context: ?*anyopaque, node: layout.NodeIndex, constraints: layout.Constraints) layout.Size {
+    const ctx: *const MeasureContext = @ptrCast(@alignCast(context orelse return .{}));
+    const index: usize = @intCast(node);
+    if (index >= ctx.entities.len) return .{};
+    const entity = ctx.entities[index];
+
+    if (ctx.world.get(entity, components.Text)) |label| {
+        if (ctx.providers.fonts) |fonts| {
+            const metrics = fonts.measure(
+                ctx.allocator,
+                label.asSlice(),
+                label.font,
+                label.pixel_size,
+                label.line_height,
+                label.wrap,
+                label.overflow,
+                constraints.max_width,
+            ) catch return .{};
+            return .{ .width = metrics.width, .height = metrics.height };
+        }
+        var fallback = text_mod.FontProvider{ .allocator = ctx.allocator };
+        const metrics = fallback.measure(
+            ctx.allocator,
+            label.asSlice(),
+            label.font,
+            label.pixel_size,
+            label.line_height,
+            label.wrap,
+            label.overflow,
+            constraints.max_width,
+        ) catch return .{};
+        return .{ .width = metrics.width, .height = metrics.height };
+    }
+
+    if (ctx.world.get(entity, components.Image)) |image| {
+        if (ctx.providers.textures) |textures| {
+            if (textures.sizeOf(image.texture)) |size| {
+                return .{ .width = @floatFromInt(size.width), .height = @floatFromInt(size.height) };
+            }
+        }
+    }
+    return .{};
+}
+
 /// Recompute all UI layout bounds for `world` at the logical `viewport` size.
 /// Callers must have registered `ui.Root`, `ui.Layout`, `ui.Style`, and `ui.Bounds`.
 pub fn update(allocator: Allocator, world: *World, viewport: layout.Size) !UpdateStats {
+    return updateWithProviders(allocator, world, viewport, .{});
+}
+
+/// Layout variant with font/image measurement providers for `ui.Text` and `ui.Image` leaves.
+pub fn updateWithProviders(
+    allocator: Allocator,
+    world: *World,
+    viewport: layout.Size,
+    providers: Providers,
+) !UpdateStats {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -101,9 +169,19 @@ pub fn update(allocator: Allocator, world: *World, viewport: layout.Size) !Updat
         _ = try builder.addNode(root_entity, true);
     }
 
+    var measure_context = MeasureContext{
+        .allocator = arena,
+        .world = world,
+        .entities = entities.items,
+        .providers = providers,
+    };
     const results = try layout.compute(arena, .{
         .nodes = nodes.items,
         .roots = roots.items,
+        .measure = .{
+            .context = @ptrCast(&measure_context),
+            .callback = measureCallback,
+        },
     }, viewport);
 
     var stale: ArrayList(Entity) = .empty;
@@ -146,6 +224,8 @@ fn registerUiComponents(world: *World) !void {
     _ = try world.registerComponent(components.Root, "ui.Root");
     _ = try world.registerComponent(components.Layout, "ui.Layout");
     _ = try world.registerComponent(components.Style, "ui.Style");
+    _ = try world.registerComponent(components.Text, "ui.Text");
+    _ = try world.registerComponent(components.Image, "ui.Image");
     _ = try world.registerRuntimeComponent(components.Bounds, "ui.Bounds");
 }
 

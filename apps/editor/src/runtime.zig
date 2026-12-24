@@ -871,6 +871,9 @@ pub const Runtime = struct {
     ui_atlas_key: ?[]u8 = null,
     ui_atlas_version: u64 = 0,
     renderer: rhi.Renderer = .{},
+    ui_fonts: loomis.ui.text.FontProvider = undefined,
+    ui_textures: loomis.ui.texture.TextureProvider = undefined,
+    ui_previews: ?loomis.ui.texture.PreviewCache = null,
     assets: scene_renderer.RenderAssets,
     scene_renderer: scene_renderer.SceneRenderer = undefined,
     gpu: bool = true,
@@ -959,6 +962,9 @@ pub const Runtime = struct {
         tile_files: []const TileFile,
     ) !void {
         const allocator = self.allocator;
+        if (self.ui_previews == null) {
+            self.ui_previews = loomis.ui.texture.PreviewCache.init(allocator, &self.ui_textures) catch null;
+        }
         const manifest = try project.Project.parse(allocator, manifest_bytes);
         for (model_files) |model_file| {
             if (model_file.name.len == 0) continue;
@@ -1057,14 +1063,28 @@ pub const Runtime = struct {
                 }
             else
                 std.mem.zeroes(rhi.TextureHandle);
+            const name_copy = try allocator.dupe(u8, texture_file.name);
+            const path_copy = try allocator.dupe(u8, texture_file.path);
             try self.textures.append(allocator, .{
-                .name = try allocator.dupe(u8, texture_file.name),
-                .path = try allocator.dupe(u8, texture_file.path),
+                .name = name_copy,
+                .path = path_copy,
                 .handle = handle,
                 .width = image.width,
                 .height = image.height,
                 .rgba = image.rgba,
             });
+            self.ui_textures.registerOrUpdate(
+                loomis.ui.texture.idFromName(texture_file.name),
+                image.width,
+                image.height,
+                handle,
+            ) catch {};
+            self.ui_textures.registerOrUpdate(
+                loomis.ui.texture.idFromName(texture_file.path),
+                image.width,
+                image.height,
+                handle,
+            ) catch {};
         }
         try self.loadMeshFiles(mesh_files);
         for (script_files) |script_file| {
@@ -1121,6 +1141,9 @@ pub const Runtime = struct {
             if (texture.rgba.len != 0) self.allocator.free(texture.rgba);
         }
         self.textures.clearRetainingCapacity();
+        if (self.ui_previews) |*previews| previews.deinit();
+        self.ui_previews = null;
+        self.ui_textures.clearRetainingCapacity();
         for (self.tilesets.items) |*tileset| tileset.deinit(self.allocator);
         self.tilesets.clearRetainingCapacity();
         for (self.tilemaps.items) |*tilemap| tilemap.deinit(self.allocator);
@@ -1242,6 +1265,9 @@ pub const Runtime = struct {
             .dp_ratio = clampDpRatio(dp_ratio),
             .gpu = gpu,
         };
+        self.ui_fonts = try loomis.ui.text.FontProvider.init(allocator, font_data);
+        self.ui_textures = loomis.ui.texture.TextureProvider.init(allocator);
+        self.ui_previews = loomis.ui.texture.PreviewCache.init(allocator, &self.ui_textures) catch null;
 
         if (gpu) {
             try self.renderer.init();
@@ -1375,6 +1401,10 @@ pub const Runtime = struct {
             self.overlay_vertices.deinit(self.allocator);
             if (self.gpu) self.scene_renderer.deinit();
             self.assets.deinit();
+            if (self.ui_previews) |*previews| previews.deinit();
+            self.ui_previews = null;
+            self.ui_textures.deinit();
+            self.ui_fonts.deinit();
             self.initialized = false;
         }
         if (self.external_editor) |command| {
@@ -4749,6 +4779,20 @@ pub const Runtime = struct {
                                 k.ptr,
                                 @intCast(k.len),
                             );
+                            if (self.ui_previews) |*previews| {
+                                previews.setAtlas(
+                                    loomis.ui.texture.idFromName(tileset.name),
+                                    self.ui_atlas_version,
+                                    texture.rgba,
+                                    texture.width,
+                                    texture.height,
+                                    tileset.asset.tile_width,
+                                    tileset.asset.tile_height,
+                                    tileset.asset.margin,
+                                    tileset.asset.spacing,
+                                    tileset.asset.tileCount(),
+                                ) catch {};
+                            }
                             self.replaceOptionalName(&self.ui_atlas_key, k);
                         }
                     }
@@ -4788,6 +4832,7 @@ pub const Runtime = struct {
             const empty_slots: [16]c_int = @splat(0);
             loomis_ui_set_atlas_image(null, 0, 0, 0, 0, 0, 0, 0, "".ptr, 0);
             loomis_ui_set_auto_tile_state("".ptr, 0, &empty_slots, 0, "".ptr, 0, 0);
+            if (self.ui_previews) |*previews| previews.clearAtlas();
         }
         const node = self.state.selectedNode() orelse {
             loomis_ui_set_tilemap(0, 1, 1, 4, 4);
@@ -6263,6 +6308,18 @@ pub const Runtime = struct {
             self.textures.items[index].width = image.width;
             self.textures.items[index].height = image.height;
             self.textures.items[index].rgba = image.rgba;
+            self.ui_textures.registerOrUpdate(
+                loomis.ui.texture.idFromName(self.textures.items[index].name),
+                image.width,
+                image.height,
+                handle,
+            ) catch {};
+            self.ui_textures.registerOrUpdate(
+                loomis.ui.texture.idFromName(self.textures.items[index].path),
+                image.width,
+                image.height,
+                handle,
+            ) catch {};
         } else {
             self.textures.append(self.allocator, .{
                 .name = self.allocator.dupe(u8, stem) catch {
@@ -6281,6 +6338,19 @@ pub const Runtime = struct {
                 image.deinit(self.allocator);
                 return false;
             };
+            const added = &self.textures.items[self.textures.items.len - 1];
+            self.ui_textures.registerOrUpdate(
+                loomis.ui.texture.idFromName(added.name),
+                added.width,
+                added.height,
+                added.handle,
+            ) catch {};
+            self.ui_textures.registerOrUpdate(
+                loomis.ui.texture.idFromName(added.path),
+                added.width,
+                added.height,
+                added.handle,
+            ) catch {};
         }
         self.ui_atlas_version +%= 1;
         self.ui_model_dirty = true;
@@ -6605,7 +6675,10 @@ pub const Runtime = struct {
             .width = @max(@as(f32, @floatFromInt(self.viewport_rect[2])) / scale, 1.0),
             .height = @max(@as(f32, @floatFromInt(self.viewport_rect[3])) / scale, 1.0),
         };
-        _ = loomis.ui.world.update(self.allocator, world, logical) catch return;
+        _ = loomis.ui.world.updateWithProviders(self.allocator, world, logical, .{
+            .fonts = &self.ui_fonts,
+            .textures = &self.ui_textures,
+        }) catch return;
     }
 
     fn drawUiHud(self: *Runtime, world: *const ecs.World) void {
@@ -6618,7 +6691,7 @@ pub const Runtime = struct {
             .frame_height = self.height,
             .dp_ratio = self.dp_ratio,
         };
-        loomis.ui.renderer.draw(self.allocator, &self.renderer, world, viewport) catch return;
+        loomis.ui.renderer.draw(self.allocator, &self.renderer, world, viewport, &self.ui_fonts, &self.ui_textures) catch return;
     }
 
     fn syncHeadlessViewport(self: *Runtime) void {
@@ -7045,6 +7118,32 @@ pub const Runtime = struct {
 
     pub fn debugViewportHeight(self: *const Runtime) i32 {
         return self.viewport_rect[3];
+    }
+
+    pub fn debugUiFontLoaded(self: *const Runtime) bool {
+        return self.ui_fonts.loaded();
+    }
+
+    pub const DebugUiDrawSummary = struct {
+        shapes: i32 = 0,
+        images: i32 = 0,
+        texts: i32 = 0,
+        glyphs: i32 = 0,
+    };
+
+    pub fn debugUiDrawSummary(self: *Runtime, world: *const ecs.World) DebugUiDrawSummary {
+        var list = loomis.ui.renderer.buildDrawList(self.allocator, world, .{
+            .dp_ratio = self.dp_ratio,
+            .fonts = &self.ui_fonts,
+            .textures = &self.ui_textures,
+        }) catch return .{};
+        defer list.deinit();
+        return .{
+            .shapes = @intCast(list.shapeCount()),
+            .images = @intCast(list.imageCount()),
+            .texts = @intCast(list.textCount()),
+            .glyphs = @intCast(list.glyphs.items.len),
+        };
     }
 
     pub fn debugViewportX(self: *const Runtime) i32 {

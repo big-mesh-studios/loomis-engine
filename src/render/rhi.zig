@@ -12,6 +12,7 @@ const math = @import("math.zig");
 const mesh_data = @import("mesh.zig");
 
 pub const Vertex = types.Vertex;
+pub const UiShapeVertex = types.UiShapeVertex;
 pub const Color = types.Color;
 pub const TextureHandle = types.TextureHandle;
 pub const Material = types.Material;
@@ -71,6 +72,65 @@ const fragment_body =
 const vertex_source = shader_header ++ vertex_body;
 const fragment_source = shader_header ++ fragment_body;
 
+const shape_vertex_body =
+    \\layout(location = 0) in vec3 a_position;
+    \\layout(location = 1) in vec2 a_local;
+    \\layout(location = 2) in vec2 a_size;
+    \\layout(location = 3) in vec4 a_color;
+    \\layout(location = 4) in vec4 a_border_color;
+    \\layout(location = 5) in float a_radius;
+    \\layout(location = 6) in float a_border_width;
+    \\uniform mat4 u_view_projection;
+    \\out vec2 v_local;
+    \\out vec2 v_size;
+    \\out vec4 v_color;
+    \\out vec4 v_border_color;
+    \\out float v_radius;
+    \\out float v_border_width;
+    \\void main() {
+    \\    gl_Position = u_view_projection * vec4(a_position, 1.0);
+    \\    v_local = a_local;
+    \\    v_size = a_size;
+    \\    v_color = a_color;
+    \\    v_border_color = a_border_color;
+    \\    v_radius = a_radius;
+    \\    v_border_width = a_border_width;
+    \\}
+;
+
+const shape_fragment_body =
+    \\in vec2 v_local;
+    \\in vec2 v_size;
+    \\in vec4 v_color;
+    \\in vec4 v_border_color;
+    \\in float v_radius;
+    \\in float v_border_width;
+    \\out vec4 frag_color;
+    \\void main() {
+    \\    float radius = clamp(v_radius, 0.0, min(v_size.x, v_size.y) * 0.5);
+    \\    vec2 half_size = v_size * 0.5;
+    \\    vec2 point = v_local - half_size;
+    \\    vec2 q = abs(point) - (half_size - vec2(radius));
+    \\    float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+    \\    float aa = 1.0;
+    \\    float fill_coverage = clamp(0.5 - distance / aa, 0.0, 1.0);
+    \\    float inner_coverage = v_border_width > 0.0
+    \\        ? clamp(0.5 - (distance + v_border_width) / aa, 0.0, 1.0)
+    \\        : fill_coverage;
+    \\    float border_coverage = max(fill_coverage - inner_coverage, 0.0);
+    \\    float fill_alpha = v_color.a * inner_coverage;
+    \\    float border_alpha = v_border_color.a * border_coverage;
+    \\    float out_alpha = border_alpha + fill_alpha * (1.0 - border_alpha);
+    \\    if (out_alpha <= 0.0001) discard;
+    \\    vec3 out_rgb = (v_border_color.rgb * border_alpha +
+    \\        v_color.rgb * fill_alpha * (1.0 - border_alpha)) / out_alpha;
+    \\    frag_color = vec4(out_rgb, out_alpha);
+    \\}
+;
+
+const shape_vertex_source = shader_header ++ shape_vertex_body;
+const shape_fragment_source = shader_header ++ shape_fragment_body;
+
 pub const GpuMesh = struct {
     vertex_array: u32,
     vertex_buffer: u32,
@@ -93,6 +153,12 @@ pub const Renderer = struct {
     diffuse_uniform: i32 = -1,
     lighting_uniform: i32 = -1,
     depth_enabled: bool = false,
+    frame_width: i32 = 1,
+    frame_height: i32 = 1,
+    shape_program: u32 = 0,
+    shape_vertex_array: u32 = 0,
+    shape_vertex_buffer: u32 = 0,
+    shape_view_projection_uniform: i32 = -1,
 
     pub fn init(self: *Renderer) !void {
         if (self.initialized) return;
@@ -135,6 +201,35 @@ pub const Renderer = struct {
         gl.bindArrayBuffer(self.vertex_buffer);
         configureVertexAttributes();
 
+        const shape_vertex_shader = gl.createShader(.vertex);
+        gl.shaderSource(shape_vertex_shader, shape_vertex_source);
+        gl.compileShader(shape_vertex_shader);
+        if (!gl.shaderCompiled(shape_vertex_shader)) {
+            gl.log("loomis: ui shape vertex shader compilation failed");
+            return error.ShaderCompilationFailed;
+        }
+        const shape_fragment_shader = gl.createShader(.fragment);
+        gl.shaderSource(shape_fragment_shader, shape_fragment_source);
+        gl.compileShader(shape_fragment_shader);
+        if (!gl.shaderCompiled(shape_fragment_shader)) {
+            gl.log("loomis: ui shape fragment shader compilation failed");
+            return error.ShaderCompilationFailed;
+        }
+        self.shape_program = gl.createProgram();
+        gl.attachShader(self.shape_program, shape_vertex_shader);
+        gl.attachShader(self.shape_program, shape_fragment_shader);
+        gl.linkProgram(self.shape_program);
+        if (!gl.programLinked(self.shape_program)) {
+            gl.log("loomis: ui shape shader program linking failed");
+            return error.ProgramLinkFailed;
+        }
+        self.shape_view_projection_uniform = gl.getUniform(self.shape_program, "u_view_projection");
+        self.shape_vertex_array = gl.createVertexArray();
+        self.shape_vertex_buffer = gl.createBuffer();
+        gl.bindVertexArray(self.shape_vertex_array);
+        gl.bindArrayBuffer(self.shape_vertex_buffer);
+        configureShapeVertexAttributes();
+
         gl.enableBlend();
         const white = [4]u8{ 255, 255, 255, 255 };
         self.solid_texture = try self.createTextureRgba(1, 1, &white);
@@ -149,6 +244,14 @@ pub const Renderer = struct {
         gl.uploadRgbaTexture(@intCast(width), @intCast(height), pixels.ptr);
         gl.textureNearestClamp();
         return .{ .id = texture };
+    }
+
+    pub fn updateTextureRgba(self: *Renderer, handle: TextureHandle, width: u32, height: u32, pixels: []const u8) !void {
+        _ = self;
+        if (handle.id == 0) return error.InvalidTexture;
+        gl.bindTexture2d(handle.id);
+        gl.uploadRgbaTexture(@intCast(width), @intCast(height), pixels.ptr);
+        gl.textureNearestClamp();
     }
 
     /// Upload an indexed CPU mesh into a dedicated VAO/VBO/EBO.
@@ -190,7 +293,9 @@ pub const Renderer = struct {
     /// Reset the viewport to the full frame for an overlay pass without clearing. Depth test
     /// is turned off so editor gizmos draw over the scene.
     pub fn beginOverlay(self: *Renderer, width: i32, height: i32) void {
-        gl.viewport(@max(width, 1), @max(height, 1));
+        self.frame_width = @max(width, 1);
+        self.frame_height = @max(height, 1);
+        gl.viewport(self.frame_width, self.frame_height);
         if (self.depth_enabled) {
             gl.disableDepth();
             self.depth_enabled = false;
@@ -215,9 +320,11 @@ pub const Renderer = struct {
         region_height: i32,
         clear: Color,
     ) void {
-        _ = self;
-        const frame_width = @max(width, 1);
-        const frame_height = @max(height, 1);
+        self.frame_width = @max(width, 1);
+        self.frame_height = @max(height, 1);
+        gl.clearScissor();
+        const frame_width = self.frame_width;
+        const frame_height = self.frame_height;
         gl.viewport(frame_width, frame_height);
         gl.clear(clear.r, clear.g, clear.b, clear.a);
         gl.clearDepth();
@@ -280,10 +387,40 @@ pub const Renderer = struct {
     }
 
     pub fn endFrame(self: *Renderer) void {
+        gl.clearScissor();
         if (self.depth_enabled) {
             gl.disableDepth();
             self.depth_enabled = false;
         }
+    }
+
+    /// Draw antialiased rounded/bordered rectangles through the dedicated UI shape shader.
+    pub fn drawUiShapes(
+        self: *Renderer,
+        vertices: []const UiShapeVertex,
+        view_projection: Mat4,
+    ) void {
+        if (!self.initialized or vertices.len == 0) return;
+        self.setDepth(false);
+        gl.useProgram(self.shape_program);
+        gl.uniformMat4(self.shape_view_projection_uniform, &view_projection);
+        gl.bindVertexArray(self.shape_vertex_array);
+        gl.bindArrayBuffer(self.shape_vertex_buffer);
+        const bytes: [*]const u8 = @ptrCast(vertices.ptr);
+        gl.uploadArrayBuffer(bytes[0 .. vertices.len * @sizeOf(UiShapeVertex)]);
+        gl.drawTriangles(0, @intCast(vertices.len));
+    }
+
+    /// Set a scissor rectangle in physical pixels with a top-left frame origin. The RHI flips
+    /// to GL's bottom-left convention using the current frame height.
+    pub fn setScissor(self: *const Renderer, x: i32, y: i32, width: i32, height: i32) void {
+        const bottom_y = self.frame_height - (y + height);
+        gl.setScissor(x, bottom_y, width, height);
+    }
+
+    pub fn clearScissor(self: *const Renderer) void {
+        _ = self;
+        gl.clearScissor();
     }
 
     pub fn solidTexture(self: *const Renderer) TextureHandle {
@@ -315,6 +452,24 @@ fn configureVertexAttributes() void {
     gl.setAttribute(3, 4, stride, @offsetOf(Vertex, "color"));
 }
 
+fn configureShapeVertexAttributes() void {
+    const stride: i32 = @intCast(@sizeOf(UiShapeVertex));
+    gl.enableAttribute(0);
+    gl.setAttribute(0, 3, stride, @offsetOf(UiShapeVertex, "position"));
+    gl.enableAttribute(1);
+    gl.setAttribute(1, 2, stride, @offsetOf(UiShapeVertex, "local"));
+    gl.enableAttribute(2);
+    gl.setAttribute(2, 2, stride, @offsetOf(UiShapeVertex, "size"));
+    gl.enableAttribute(3);
+    gl.setAttribute(3, 4, stride, @offsetOf(UiShapeVertex, "color"));
+    gl.enableAttribute(4);
+    gl.setAttribute(4, 4, stride, @offsetOf(UiShapeVertex, "border_color"));
+    gl.enableAttribute(5);
+    gl.setAttribute(5, 1, stride, @offsetOf(UiShapeVertex, "radius"));
+    gl.enableAttribute(6);
+    gl.setAttribute(6, 1, stride, @offsetOf(UiShapeVertex, "border_width"));
+}
+
 test "engine vertex layout is tightly packed for the shader attribute offsets" {
     try std.testing.expectEqual(@as(usize, 48), @sizeOf(Vertex));
     try std.testing.expectEqual(@as(usize, 0), @offsetOf(Vertex, "position"));
@@ -323,6 +478,7 @@ test "engine vertex layout is tightly packed for the shader attribute offsets" {
     try std.testing.expectEqual(@as(usize, 32), @offsetOf(Vertex, "color"));
     try std.testing.expect(std.mem.indexOf(u8, vertex_source, "u_view_projection") != null);
     try std.testing.expect(std.mem.indexOf(u8, fragment_source, "u_lighting") != null);
+    try std.testing.expect(std.mem.indexOf(u8, shape_fragment_source, "v_border_width") != null);
 }
 
 test "built-in meshes have valid index ranges and vertex normals" {

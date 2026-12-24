@@ -135,6 +135,8 @@ const ComponentIds = struct {
     ui_root: ComponentId,
     ui_layout: ComponentId,
     ui_style: ComponentId,
+    ui_text: ComponentId,
+    ui_image: ComponentId,
     ui_bounds: ComponentId,
 };
 
@@ -174,6 +176,8 @@ pub const SceneRuntime = struct {
             .ui_root = try world.registerComponent(ui_components.Root, "ui.Root"),
             .ui_layout = try world.registerComponent(ui_components.Layout, "ui.Layout"),
             .ui_style = try world.registerComponent(ui_components.Style, "ui.Style"),
+            .ui_text = try world.registerComponent(ui_components.Text, "ui.Text"),
+            .ui_image = try world.registerComponent(ui_components.Image, "ui.Image"),
             .ui_bounds = try world.registerRuntimeComponent(ui_components.Bounds, "ui.Bounds"),
         };
         return .{
@@ -559,6 +563,12 @@ pub const SceneRuntime = struct {
             writeStructBytes(scratch, ui_components.Root{});
         } else if (component_id == self.ids.ui_layout) {
             writeStructBytes(scratch, ui_components.Layout{});
+        } else if (component_id == self.ids.ui_style) {
+            writeStructBytes(scratch, ui_components.Style{});
+        } else if (component_id == self.ids.ui_text) {
+            writeStructBytes(scratch, ui_components.Text{});
+        } else if (component_id == self.ids.ui_image) {
+            writeStructBytes(scratch, ui_components.Image{});
         }
     }
 };
@@ -987,23 +997,91 @@ test "ui demo scene syncs through the scene runtime bridge" {
     defer scene_runtime.deinit();
 
     const stats = try scene_runtime.sync(&document);
-    try testing.expectEqual(@as(usize, 2), stats.spawned);
-    try testing.expectEqual(@as(usize, 2), world.entityCount());
+    try testing.expectEqual(@as(usize, 4), stats.spawned);
+    try testing.expectEqual(@as(usize, 4), world.entityCount());
 
     // "HUD Panel" must be parented under "UI Root", and the runtime must resolve
     // ui.Bounds (runtime-only) on the HUD Panel entity.
     var root_id: ?Id = null;
     var panel_id: ?Id = null;
+    var label_id: ?Id = null;
+    var icon_id: ?Id = null;
     for (document.nodes.items) |node| {
         if (std.mem.eql(u8, node.name, "UI Root")) root_id = node.id;
         if (std.mem.eql(u8, node.name, "HUD Panel")) panel_id = node.id;
+        if (std.mem.eql(u8, node.name, "HUD Label")) label_id = node.id;
+        if (std.mem.eql(u8, node.name, "HUD Icon")) icon_id = node.id;
     }
     try testing.expect(root_id != null);
     try testing.expect(panel_id != null);
+    try testing.expect(label_id != null);
+    try testing.expect(icon_id != null);
     const root_entity = scene_runtime.entityFor(root_id.?) orelse return error.MissingRootEntity;
     const panel_entity = scene_runtime.entityFor(panel_id.?) orelse return error.MissingPanelEntity;
+    const label_entity = scene_runtime.entityFor(label_id.?) orelse return error.MissingLabelEntity;
+    const icon_entity = scene_runtime.entityFor(icon_id.?) orelse return error.MissingIconEntity;
     const parent = world.parentOf(panel_entity) orelse return error.MissingPanelParent;
     try testing.expect(parent.eql(root_entity));
+    try testing.expect(world.parentOf(label_entity).?.eql(panel_entity));
+    try testing.expect(world.parentOf(icon_entity).?.eql(panel_entity));
     const bounds_id = world.componentIdByName("ui.Bounds") orelse return error.MissingBoundsId;
     try testing.expect(world.getWithId(panel_entity, bounds_id) != null);
+
+    // Engine-level HUD smoke (runs in `zig build test`, no SDL/RmlUi dependency): layout
+    // measures text and images, reflows absolute children, and produces the shared draw list.
+    const font_path = "apps/editor/assets/LatoLatin-Regular.ttf";
+    const font_bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, font_path, testing.allocator, .limited(8 * 1024 * 1024));
+    defer testing.allocator.free(font_bytes);
+    var fonts = try @import("ui/text.zig").FontProvider.init(testing.allocator, font_bytes);
+    defer fonts.deinit();
+    var textures = @import("ui/texture.zig").TextureProvider.init(testing.allocator);
+    defer textures.deinit();
+    try textures.register(@import("ui/texture.zig").idFromName("reference"), 64, 64, .{ .id = 9 });
+    const ui_world = @import("ui/world.zig");
+    _ = try ui_world.updateWithProviders(testing.allocator, &world, .{ .width = 640, .height = 360 }, .{
+        .fonts = &fonts,
+        .textures = &textures,
+    });
+    const root_bounds = world.get(root_entity, ui_components.Bounds).?;
+    const panel_bounds = world.get(panel_entity, ui_components.Bounds).?;
+    const label_bounds = world.get(label_entity, ui_components.Bounds).?;
+    const icon_bounds = world.get(icon_entity, ui_components.Bounds).?;
+    try testing.expect(root_bounds.laid_out and root_bounds.visible);
+    try testing.expectApproxEqAbs(@as(f32, 640), root_bounds.rect.width, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 320), panel_bounds.rect.width, 0.01);
+    try testing.expect(label_bounds.rect.width > 0 and label_bounds.rect.height > 0);
+    try testing.expectApproxEqAbs(panel_bounds.rect.right() - 12 - 48, icon_bounds.rect.x, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 12), icon_bounds.rect.y, 0.01);
+
+    var draw_list = try @import("ui/renderer.zig").buildDrawList(testing.allocator, &world, .{
+        .dp_ratio = 1,
+        .fonts = &fonts,
+        .textures = &textures,
+    });
+    defer draw_list.deinit();
+    try testing.expectEqual(@as(usize, 1), draw_list.shapeCount());
+    try testing.expectEqual(@as(usize, 1), draw_list.imageCount());
+    try testing.expectEqual(@as(usize, 1), draw_list.textCount());
+    try testing.expect(draw_list.glyphs.items.len >= 8);
+
+    // Snapshot restore rebuilds identical bounds/draw output from authoritative components;
+    // ui.Bounds never enters the snapshot.
+    const snapshot = @import("ecs/snapshot.zig");
+    const snapshot_bytes = try snapshot.encode(testing.allocator, &world);
+    defer testing.allocator.free(snapshot_bytes);
+    var restored = World.init(testing.allocator);
+    defer restored.deinit();
+    var restored_runtime = try SceneRuntime.init(testing.allocator, &restored, &.{}, .{});
+    defer restored_runtime.deinit();
+    try snapshot.decode(testing.allocator, &restored, snapshot_bytes);
+    try testing.expect(restored.get(root_entity, ui_components.Bounds) == null);
+    try testing.expect(restored.get(label_entity, ui_components.Text) != null);
+    try testing.expect(restored.get(icon_entity, ui_components.Image) != null);
+    _ = try ui_world.updateWithProviders(testing.allocator, &restored, .{ .width = 640, .height = 360 }, .{
+        .fonts = &fonts,
+        .textures = &textures,
+    });
+    const restored_label = restored.get(label_entity, ui_components.Bounds).?;
+    try testing.expectEqual(label_bounds.rect, restored_label.rect);
+    try testing.expectEqual(icon_bounds.rect, restored.get(icon_entity, ui_components.Bounds).?.rect);
 }

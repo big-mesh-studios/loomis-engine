@@ -20,6 +20,19 @@ pub const Vertex = extern struct {
     color: Color,
 };
 
+/// UI rounded/bordered shape vertex. `local` is the physical-pixel offset from the shape's
+/// top-left corner and `size` its physical dimensions; the fragment shader evaluates a
+/// rounded-box signed distance field for antialiased corners and inward borders.
+pub const UiShapeVertex = extern struct {
+    position: [3]f32,
+    local: [2]f32,
+    size: [2]f32,
+    color: Color,
+    border_color: Color,
+    radius: f32,
+    border_width: f32,
+};
+
 /// Opaque GPU texture ID returned by the RHI. Zero means no texture.
 pub const TextureHandle = struct {
     id: u32 = 0,

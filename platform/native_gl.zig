@@ -35,6 +35,7 @@ const gl_lequal: u32 = 0x0203;
 const gl_element_array_buffer: u32 = 0x8893;
 const gl_static_draw: u32 = 0x88E4;
 const gl_unsigned_int: u32 = 0x1405;
+const gl_scissor_test: u32 = 0x0C11;
 
 const GlClearColor = *const fn (f32, f32, f32, f32) callconv(.c) void;
 const GlClear = *const fn (u32) callconv(.c) void;
@@ -76,6 +77,7 @@ const GlClearDepth = *const fn (f64) callconv(.c) void;
 const GlBlendFunc = *const fn (u32, u32) callconv(.c) void;
 const GlDrawArrays = *const fn (u32, i32, i32) callconv(.c) void;
 const GlDrawElements = *const fn (u32, i32, u32, ?*const anyopaque) callconv(.c) void;
+const GlScissor = *const fn (i32, i32, i32, i32) callconv(.c) void;
 
 const Functions = struct {
     clear_color: GlClearColor,
@@ -118,6 +120,7 @@ const Functions = struct {
     blend_func: GlBlendFunc,
     draw_arrays: GlDrawArrays,
     draw_elements: GlDrawElements,
+    scissor: GlScissor,
 };
 
 var functions: Functions = undefined;
@@ -172,6 +175,7 @@ pub fn load() !void {
     functions.blend_func = try loadProc(GlBlendFunc, "glBlendFunc");
     functions.draw_arrays = try loadProc(GlDrawArrays, "glDrawArrays");
     functions.draw_elements = try loadProc(GlDrawElements, "glDrawElements");
+    functions.scissor = try loadProc(GlScissor, "glScissor");
 }
 
 export fn loomis_gl_clear(r: f32, g: f32, b: f32, a: f32) callconv(.c) void {
@@ -369,6 +373,15 @@ export fn loomis_gl_disable_depth() callconv(.c) void {
 export fn loomis_gl_clear_depth() callconv(.c) void {
     functions.clear_depth(1.0);
     functions.clear(gl_depth_buffer_bit);
+}
+
+export fn loomis_gl_set_scissor(x: i32, y: i32, width: i32, height: i32) callconv(.c) void {
+    functions.scissor(x, y, width, height);
+    functions.enable(gl_scissor_test);
+}
+
+export fn loomis_gl_clear_scissor() callconv(.c) void {
+    functions.disable(gl_scissor_test);
 }
 
 export fn loomis_gl_draw_triangles(first: i32, count: i32) callconv(.c) void {

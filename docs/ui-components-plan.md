@@ -1,8 +1,9 @@
 # Loomis ECS UI components and RmlUi removal plan
 
-Status: proposed. No implementation has started. This plan makes the editor chrome and game
-HUDs use the same plain-data ECS UI components, renderer, and input path, then removes RmlUi
-from the engine and editor builds.
+Status: in progress. Milestones 0–3 are implemented headlessly on the engine side; the
+editor still uses RmlUi until milestone 7. This plan makes the editor chrome and game HUDs
+use the same plain-data ECS UI components, renderer, and input path, then removes RmlUi from
+the engine and editor builds.
 
 Related documents:
 
@@ -481,3 +482,13 @@ dependency.
 - 2026-12-23: Reworked first milestone to build the pure layout engine and ECS hierarchy
   adapter before rendering; added entity/child composition (e.g. button container with text
   child) and split solid HUD rectangle rendering from text/font work.
+- 2026-12-24: Milestones 1–2 verified in the tree: pure `src/ui/layout.zig` engine, ordered
+  hierarchy adapter with runtime-only `ui.Bounds`, snapshot rebuild tests, and clipped solid
+  HUD rendering through the shared RHI with DPR reflow. Added `ui_demo.scene`.
+- 2026-12-24: Milestone 3 engine slice complete: vendored self-contained stb_truetype behind
+  `src/ui/font_stb.c`/`FontProvider` (UTF-8 measurement, wrapping, ellipsis, DPR-keyed atlas
+  pages), `ui.Text`/`ui.Image`, rounded/bordered `ui.Style` via an RHI SDF shape shader with
+  scissor clipping, stable texture IDs and generated tile/mask preview cache, layout measure
+  hook, scene-runtime/authoring-schema integration, and snapshot tests. Updated `ui_demo.scene`
+  with text/image children and panel border/radius. HUD/draw-list coverage now runs in
+  `zig build test`; native/web editor smoke is updated behind the same components.

@@ -11,6 +11,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    loomis.addCSourceFile(.{ .file = b.path("src/ui/font_stb.c"), .flags = &.{} });
 
     const tests = b.addTest(.{
         .root_module = loomis,
@@ -173,6 +174,7 @@ pub fn build(b: *std.Build) void {
         .target = wasm_target,
         .optimize = .ReleaseSmall,
     });
+    engine_web.addCSourceFile(.{ .file = b.path("src/ui/font_stb.c"), .flags = &.{} });
     const sandbox_web_module = b.createModule(.{
         .root_source_file = b.path("apps/sandbox/src/main_web.zig"),
         .target = wasm_target,
@@ -713,6 +715,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .pic = true,
     });
+    android_engine_loomis.addCSourceFile(.{ .file = b.path("src/ui/font_stb.c"), .flags = &.{} });
     const android_engine_module = b.createModule(.{
         .root_source_file = b.path("platform/android/engine_main.zig"),
         .target = android_target,
@@ -771,7 +774,7 @@ fn defaultDepsPrefix(b: *std.Build) []const u8 {
     if (getEnv(b, "LOOMIS_DEPS_PREFIX")) |prefix| return prefix;
     if (getEnv(b, "XDG_DATA_HOME")) |data_home| return b.pathJoin(&.{ data_home, "loomis" });
     if (getEnv(b, "HOME")) |home| return b.pathJoin(&.{ home, ".local", "share", "loomis" });
-    return b.pathResolve(&.{ ".deps" });
+    return b.pathResolve(&.{".deps"});
 }
 
 fn pathExists(b: *std.Build, path: []const u8) bool {

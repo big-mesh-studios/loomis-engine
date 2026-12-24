@@ -711,10 +711,14 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     _ = runtime.frame(0);
     try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Updated tilemap.dual_grid") != null, "smoke: tilemap dual-grid toggle commits");
 
-    // ECS UI HUD slice: bottom-right anchored colored rectangle in the editor (non-playing) world.
+    // ECS UI HUD slice: bottom-right anchored panel with rounded border, text and image
+    // children in the editor (non-playing) world.
+    try smokeExpect(runtime.debugUiFontLoaded(), "smoke: UI font provider loaded the project font");
     const hud_world = runtime.preview.world() orelse return error.SmokeMissingElement;
     const hud_root = try hud_world.spawn();
     const hud_badge = try hud_world.spawn();
+    const hud_label = try hud_world.spawn();
+    const hud_icon = try hud_world.spawn();
     try hud_world.set(hud_root, loomis.ui.components.Root{});
     try hud_world.set(hud_root, loomis.ui.components.Layout{
         .width = .{ .percent = 100 },
@@ -726,20 +730,56 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         .height = .{ .px = 40 },
         .right = .{ .px = 20 },
         .bottom = .{ .px = 20 },
+        .padding = .{
+            .left = .{ .px = 10 },
+            .right = .{ .px = 10 },
+            .top = .{ .px = 8 },
+            .bottom = .{ .px = 8 },
+        },
     });
     try hud_world.set(hud_badge, loomis.ui.components.Style{
         .background = .{ .r = 1, .g = 0, .b = 0, .a = 1 },
+        .border = .{ .r = 1, .g = 1, .b = 1, .a = 1 },
+        .border_width = 2,
+        .corner_radius = 8,
+    });
+    var hud_text = loomis.ui.components.Text{ .pixel_size = 16 };
+    hud_text.set("Health 100");
+    try hud_world.set(hud_label, hud_text);
+    try hud_world.set(hud_label, loomis.ui.components.Layout{ .width = .auto, .height = .auto });
+    try hud_world.set(hud_icon, loomis.ui.components.Image{
+        .texture = loomis.ui.texture.idFromName("reference"),
+        .fit = .contain,
+    });
+    try hud_world.set(hud_icon, loomis.ui.components.Layout{
+        .position = .absolute,
+        .width = .{ .px = 24 },
+        .height = .{ .px = 24 },
+        .right = .{ .px = 8 },
+        .top = .{ .px = 8 },
     });
     try hud_world.setParent(hud_badge, hud_root);
+    try hud_world.setParent(hud_label, hud_badge);
+    try hud_world.setParent(hud_icon, hud_badge);
     _ = runtime.frame(0.1);
     _ = runtime.frame(0.1);
     const badge_bounds = hud_world.get(hud_badge, loomis.ui.components.Bounds) orelse
+        return error.SmokeMissingHudBounds;
+    const label_bounds = hud_world.get(hud_label, loomis.ui.components.Bounds) orelse
+        return error.SmokeMissingHudBounds;
+    const icon_bounds = hud_world.get(hud_icon, loomis.ui.components.Bounds) orelse
         return error.SmokeMissingHudBounds;
     const vp_w: i32 = runtime.debugViewportWidth();
     const vp_h: i32 = runtime.debugViewportHeight();
     try smokeExpect(@abs(badge_bounds.rect.x + badge_bounds.rect.width - (@as(f32, @floatFromInt(vp_w)) - 20.0)) < 0.01, "smoke: HUD badge anchored to bottom-right");
     try smokeExpect(@abs(badge_bounds.rect.y + badge_bounds.rect.height - (@as(f32, @floatFromInt(vp_h)) - 20.0)) < 0.01, "smoke: HUD badge bottom inset applied");
     try smokeExpect(@abs(badge_bounds.rect.width - 160.0) < 0.01 and @abs(badge_bounds.rect.height - 40.0) < 0.01, "smoke: HUD badge size");
+    try smokeExpect(label_bounds.rect.width > 0 and label_bounds.rect.height > 0, "smoke: HUD text measured into layout");
+    try smokeExpect(@abs(icon_bounds.rect.right() - (badge_bounds.rect.right() - 8.0)) < 0.01, "smoke: HUD image child anchored inside panel");
+    const draw_summary = runtime.debugUiDrawSummary(hud_world);
+    try smokeExpect(draw_summary.shapes >= 1, "smoke: HUD draw list includes rounded panel shape");
+    try smokeExpect(draw_summary.images == 1, "smoke: HUD draw list includes image quad");
+    try smokeExpect(draw_summary.texts == 1 and draw_summary.glyphs >= 8, "smoke: HUD draw list includes text glyphs");
     try smokeExpect(runtime.debugNodeCount() == 8, "smoke: eight authored nodes still loaded");
     try smokeExpect(runtime.debugScriptCount() == 2, "smoke: two scripts still loaded");
     // DPR change reflows the logical layout: viewport halves, insets stay.
