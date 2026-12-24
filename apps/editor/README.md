@@ -136,12 +136,13 @@ facade on both native and browser targets.
 
 The shared UI components now have a first Zig-built editor shell behind the opt-in build flag
 `-Dzig-editor-ui=true` (for example `./build.sh web -Dzig-editor-ui=true`). It currently
-builds the 6a/6b shell (top bar, status/profiler strip, panel tabs, resizable panels, desktop
+builds the 6a–6d shell (top bar, status/profiler strip, panel tabs, resizable panels, desktop
 side docking, mobile drawer/tabs, play controls, virtualized scene/definition/scene/script
-lists, and a generated component/field inspector with Transform above Components/Add
-Component) from a transient keyed UI world and routes widget/splitter/list/inspector actions
-through the existing editor command path. RmlUi remains the default shell until the 2D
-authoring and input-polish slices reach parity.
+lists, a generated component/field inspector with Transform above Components/Add Component,
+tile/tileset authoring with atlas/mask previews and layer controls, reference overlay
+controls, and shared shell text-input/clipboard/IME/touch routing) from a transient keyed UI
+world and routes widget/splitter/list/inspector/authoring actions through the existing editor
+command path. RmlUi remains the default shell until cutover validation.
 
 ## Build and run
 

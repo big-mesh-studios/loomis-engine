@@ -541,3 +541,11 @@ dependency.
   text inputs with commit actions, supports add/remove/reset field actions, and shows script
   diagnostic/source preview and reference info. Runtime builds the view-model slices in a
   bounded per-sync arena; scroll events trigger virtual-window resync.
+- 2026-12-24: 6c/6d Zig shell slices: Tools pane exposes tile authoring (tileset slice
+  fields, generated atlas tile previews via `ui.Image`, auto-tile set strip, editable corner
+  mask previews/slots, tilemap layer selection/reorder/visibility/lock/solo/remove and
+  add-layer actions); Reference pane exposes choose/show/hide/clear/opacity controls.
+  Text inputs route through the shared input controller for shell focus, keyboard/clipboard/
+  IME, commit/blur and IME preedit rendering; touch wheel scroll reaches shell lists;
+  debug child/scroll helpers are available for the Zig shell, along with empty states and
+  inspector/scroll resync behavior.

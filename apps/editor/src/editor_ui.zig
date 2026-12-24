@@ -76,6 +76,34 @@ pub const AvailableComponentRow = struct {
     category: []const u8,
 };
 
+pub const TileLayerRow = struct {
+    index: u32,
+    name: []const u8,
+    kind: []const u8,
+    visible: bool,
+    locked: bool,
+    active: bool,
+};
+
+pub const TileAuthoringView = struct {
+    details: []const u8 = "",
+    tileset_name: []const u8 = "",
+    tile_width: u32 = 16,
+    tile_height: u32 = 16,
+    margin: u32 = 0,
+    spacing: u32 = 0,
+    tile_count: u32 = 0,
+    active_layer: u32 = 0,
+    layer_count: u32 = 0,
+    palette_tile: u32 = 1,
+    active_auto_set: []const u8 = "",
+    auto_set_names: []const []const u8 = &.{},
+    auto_slots: [16]u32 = @splat(0),
+    layers: []const TileLayerRow = &.{},
+    tile_preview_ids: []const u32 = &.{},
+    mask_preview_ids: [16]u32 = @splat(0),
+};
+
 pub const InspectorView = struct {
     has_selection: bool = false,
     name: []const u8 = "",
@@ -121,6 +149,16 @@ pub const View = struct {
     reference_path: []const u8 = "",
     reference_visible: bool = false,
     reference_opacity: f32 = 0.5,
+    tile_authoring: TileAuthoringView = .{},
+};
+
+pub const FixedText = struct {
+    bytes: [components.text_capacity]u8 = @splat(0),
+    len: u16 = 0,
+
+    pub fn slice(self: *const FixedText) []const u8 {
+        return self.bytes[0..self.len];
+    }
 };
 
 pub const Action = union(enum) {
@@ -169,12 +207,40 @@ pub const Action = union(enum) {
     reload_script,
     generate_typings,
     copy_script_path,
+    add_tileset,
+    add_plain_layer,
+    add_dual_layer,
+    select_layer: u32,
+    move_layer: struct { index: u32, direction: i8 },
+    toggle_layer_flag: struct { index: u32, flag: u8 },
+    remove_layer: u32,
+    select_palette_tile: u32,
+    set_auto_tile_set: FixedText,
+    add_auto_tile_set: FixedText,
+    set_tileset_field: struct { field: u8, text: FixedText },
+    set_auto_tile_slot: struct { mask: u8, text: FixedText },
+    set_reference_visible: bool,
+    set_reference_opacity: FixedText,
+    choose_reference,
+    clear_reference,
 };
 
 const TextAction = union(enum) {
     component_field: struct { schema_index: u32, field_index: u32 },
     transform_field: u8,
+    tileset_field: u8,
+    auto_tile_slot: u8,
+    reference_opacity,
+    new_auto_set_name,
 };
+
+fn makeFixedText(text: []const u8) FixedText {
+    var result = FixedText{};
+    const length = @min(text.len, result.bytes.len - 1);
+    @memcpy(result.bytes[0..length], text[0..length]);
+    result.len = @intCast(length);
+    return result;
+}
 
 const tab_panels = [_]Panel{ .scene, .tools, .inspector, .reference, .file, .scripts };
 
@@ -717,8 +783,9 @@ pub const Shell = struct {
 
     fn buildToolsPane(self: *Shell, parent: Entity, view: View) !void {
         const palette = &ui.theme.default;
+        const tile = view.tile_authoring;
         var info_buffer: [192]u8 = undefined;
-        const info = std.fmt.bufPrint(&info_buffer, "Active tool: {s}\nActive gizmo: {s}", .{
+        const info = std.fmt.bufPrint(&info_buffer, "Tool: {s}   Gizmo: {s}", .{
             @tagName(view.tool),
             @tagName(view.gizmo),
         }) catch "";
@@ -726,10 +793,237 @@ pub const Shell = struct {
             .width = .{ .percent = 100 },
             .height = .auto,
         }, null);
-        _ = try self.text("pane-tools-hint", parent, "Viewport gizmo handles and 2D tile tools are shared with the viewport renderer. Tile authoring controls arrive in 6c.", 11, palette.muted_text, .{
+
+        _ = try self.text("tile-heading", parent, "TILE AUTHORING", 12.5, palette.text, .{
             .width = .{ .percent = 100 },
             .height = .auto,
         }, null);
+        _ = try self.text("tile-details", parent, if (tile.details.len > 0) tile.details else "No tilemap asset", 11.5, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        const tile_actions = try self.container("tile-actions", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("tile-add-tileset", tile_actions, "Create Tileset", .add_tileset, false, false, .button, true);
+        _ = try self.button("tile-add-plain", tile_actions, "+ Plain Layer", .add_plain_layer, false, false, .button, true);
+        _ = try self.button("tile-add-auto", tile_actions, "+ Dual Grid", .add_dual_layer, false, false, .button, true);
+
+        if (tile.tileset_name.len == 0) {
+            _ = try self.text("tile-no-tileset", parent, "No tileset selected. Create one from a project texture or select a 2D workspace.", 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            return;
+        }
+        var tileset_buffer: [160]u8 = undefined;
+        const tileset_info = std.fmt.bufPrint(&tileset_buffer, "Tileset: {s} ({d} tiles)", .{ tile.tileset_name, tile.tile_count }) catch tile.tileset_name;
+        _ = try self.text("tile-tileset-info", parent, tileset_info, 11.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        var value_buffer: [32]u8 = undefined;
+        const slice_fields = [_]struct { label: []const u8, value: u32 }{
+            .{ .label = "Tile W", .value = tile.tile_width },
+            .{ .label = "Tile H", .value = tile.tile_height },
+            .{ .label = "Margin", .value = tile.margin },
+            .{ .label = "Spacing", .value = tile.spacing },
+        };
+        for (slice_fields, 0..) |field, field_index| {
+            const value_text = std.fmt.bufPrint(&value_buffer, "{d}", .{field.value}) catch "0";
+            var key_buffer: [48]u8 = undefined;
+            const key = std.fmt.bufPrint(&key_buffer, "tile-slice-{d}", .{field_index}) catch continue;
+            try self.fieldRow(key, parent, field.label, value_text, .{ .tileset_field = @intCast(field_index) }, 82);
+        }
+
+        if (tile.tile_preview_ids.len > 0) {
+            _ = try self.text("tile-palette-heading", parent, "ATLAS PALETTE", 12, palette.text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            const columns: usize = 6;
+            const palette_count = @min(tile.tile_preview_ids.len, 64);
+            var row_index: usize = 0;
+            while (row_index * columns < palette_count) : (row_index += 1) {
+                var row_key_buffer: [48]u8 = undefined;
+                const row_key = std.fmt.bufPrint(&row_key_buffer, "palette-row-{d}", .{row_index}) catch continue;
+                const row = try self.container(row_key, parent, .{
+                    .width = .{ .percent = 100 },
+                    .height = .{ .px = 36 },
+                    .flex_direction = .row,
+                    .gap = 4,
+                    .flex_shrink = 0,
+                }, null);
+                var column: usize = 0;
+                while (column < columns) : (column += 1) {
+                    const palette_index = row_index * columns + column;
+                    if (palette_index >= palette_count) break;
+                    const tile_id: u32 = @intCast(palette_index + 1);
+                    var key_buffer: [48]u8 = undefined;
+                    const key = std.fmt.bufPrint(&key_buffer, "palette-tile-{d}", .{tile_id}) catch continue;
+                    const entity = try self.ensureEntity(key);
+                    setParentIfNeeded(&self.world, entity, row);
+                    try self.world.set(entity, components.Layout{
+                        .width = .{ .px = 34 },
+                        .height = .{ .px = 34 },
+                        .padding = .{
+                            .left = .{ .px = 3 },
+                            .right = .{ .px = 3 },
+                            .top = .{ .px = 3 },
+                            .bottom = .{ .px = 3 },
+                        },
+                        .flex_shrink = 0,
+                    });
+                    try self.world.set(entity, components.Button{
+                        .kind = .button,
+                        .disabled = false,
+                        .selected = tile.palette_tile == tile_id,
+                        .toggle = true,
+                    });
+                    try self.world.set(entity, components.Image{
+                        .texture = tile.tile_preview_ids[palette_index],
+                        .fit = .contain,
+                    });
+                    try self.button_actions.put(self.allocator, entity.toBits(), .{ .select_palette_tile = tile_id });
+                }
+            }
+        }
+
+        _ = try self.text("tile-auto-heading", parent, "AUTO-TILE SETS", 12, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        if (tile.auto_set_names.len == 0) {
+            _ = try self.text("tile-no-auto-sets", parent, "No auto-tile sets yet (add a Dual Grid layer)", 11, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        } else {
+            for (tile.auto_set_names, 0..) |name, set_index| {
+                var key_buffer: [48]u8 = undefined;
+                const key = std.fmt.bufPrint(&key_buffer, "auto-set-btn-{d}", .{set_index}) catch continue;
+                _ = try self.button(key, parent, name, .{ .set_auto_tile_set = makeFixedText(name) }, std.mem.eql(u8, tile.active_auto_set, name), false, .button, true);
+            }
+        }
+        try self.fieldRow("tile-new-auto-set", parent, "New auto set", "Auto", .new_auto_set_name, 90);
+
+        if (tile.active_auto_set.len > 0) {
+            _ = try self.text("tile-mask-heading", parent, "CORNER MASKS (1=TL, 2=TR, 4=BL, 8=BR)", 11.5, palette.text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            var mask: usize = 0;
+            while (mask < 16) : (mask += 2) {
+                var row_key_buffer: [48]u8 = undefined;
+                const row_key = std.fmt.bufPrint(&row_key_buffer, "mask-row-{d}", .{mask / 2}) catch continue;
+                const row = try self.container(row_key, parent, .{
+                    .width = .{ .percent = 100 },
+                    .height = .{ .px = 34 },
+                    .flex_direction = .row,
+                    .gap = 4,
+                    .flex_shrink = 0,
+                }, null);
+                var slot: usize = 0;
+                while (slot < 2) : (slot += 1) {
+                    const mask_index = mask + slot;
+                    var slot_key_buffer: [48]u8 = undefined;
+                    const slot_key = std.fmt.bufPrint(&slot_key_buffer, "mask-slot-{d}", .{mask_index}) catch continue;
+                    const slot_container = try self.container(slot_key, row, .{
+                        .width = .{ .percent = 50 },
+                        .height = .{ .px = 30 },
+                        .flex_direction = .row,
+                        .align_items = .center,
+                        .gap = 3,
+                        .flex_shrink = 0,
+                    }, null);
+                    var image_key_buffer: [48]u8 = undefined;
+                    const image_key = std.fmt.bufPrint(&image_key_buffer, "mask-image-{d}", .{mask_index}) catch continue;
+                    const image_entity = try self.ensureEntity(image_key);
+                    setParentIfNeeded(&self.world, image_entity, slot_container);
+                    try self.world.set(image_entity, components.Layout{
+                        .width = .{ .px = 18 },
+                        .height = .{ .px = 18 },
+                    });
+                    try self.world.set(image_entity, components.Image{
+                        .texture = tile.mask_preview_ids[mask_index],
+                        .fit = .contain,
+                    });
+                    var mask_label_buffer: [16]u8 = undefined;
+                    const mask_label = std.fmt.bufPrint(&mask_label_buffer, "m{d}", .{mask_index}) catch "m";
+                    var label_key_buffer: [48]u8 = undefined;
+                    const label_key = std.fmt.bufPrint(&label_key_buffer, "mask-label-{d}", .{mask_index}) catch continue;
+                    _ = try self.text(label_key, slot_container, mask_label, 10.5, palette.muted_text, .{
+                        .width = .{ .px = 20 },
+                        .height = .{ .px = 16 },
+                    }, null);
+                    var value_buffer2: [16]u8 = undefined;
+                    const slot_value = std.fmt.bufPrint(&value_buffer2, "{d}", .{tile.auto_slots[mask_index]}) catch "0";
+                    var input_key_buffer: [48]u8 = undefined;
+                    const input_key = std.fmt.bufPrint(&input_key_buffer, "tile-slot-{d}", .{mask_index}) catch continue;
+                    _ = try self.textInputField(input_key, slot_container, slot_value, .{ .auto_tile_slot = @intCast(mask_index) }, .{
+                        .width = .auto,
+                        .height = .{ .px = 22 },
+                        .flex_grow = 1,
+                        .flex_basis = .{ .px = 0 },
+                        .min_width = .{ .px = 28 },
+                    });
+                }
+            }
+        }
+
+        if (tile.layers.len > 0) {
+            _ = try self.text("tile-layers-heading", parent, "TILEMAP LAYERS", 12, palette.text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            for (tile.layers) |layer| {
+                var key_buffer: [48]u8 = undefined;
+                const key = std.fmt.bufPrint(&key_buffer, "tile-layer-{d}", .{layer.index}) catch continue;
+                var label_buffer: [128]u8 = undefined;
+                const label = std.fmt.bufPrint(&label_buffer, "{d}: {s} [{s}]{s}{s}", .{
+                    layer.index,
+                    layer.name,
+                    layer.kind,
+                    if (layer.visible) "" else " hidden",
+                    if (layer.locked) " locked" else "",
+                }) catch layer.name;
+                _ = try self.button(key, parent, label, .{ .select_layer = layer.index }, layer.active, false, .button, true);
+            }
+            const controls = try self.container("tile-layer-controls", parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            const active = tile.active_layer;
+            _ = try self.button("tile-layer-prev", controls, "Prev", .{ .select_layer = if (active > 0) active - 1 else 0 }, false, active == 0, .button, true);
+            _ = try self.button("tile-layer-next", controls, "Next", .{ .select_layer = @min(active + 1, if (tile.layer_count > 0) tile.layer_count - 1 else 0) }, false, active + 1 >= tile.layer_count, .button, true);
+            const controls_b = try self.container("tile-layer-controls-b", parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.button("tile-layer-up", controls_b, "Up", .{ .move_layer = .{ .index = active, .direction = -1 } }, false, false, .button, true);
+            _ = try self.button("tile-layer-down", controls_b, "Down", .{ .move_layer = .{ .index = active, .direction = 1 } }, false, false, .button, true);
+            _ = try self.button("tile-layer-remove", controls_b, "Remove", .{ .remove_layer = active }, false, false, .button, true);
+            const controls_c = try self.container("tile-layer-controls-c", parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.button("tile-layer-visible", controls_c, "Visible", .{ .toggle_layer_flag = .{ .index = active, .flag = 1 } }, false, false, .button, true);
+            _ = try self.button("tile-layer-lock", controls_c, "Lock", .{ .toggle_layer_flag = .{ .index = active, .flag = 2 } }, false, false, .button, true);
+            _ = try self.button("tile-layer-solo", controls_c, "Solo", .{ .toggle_layer_flag = .{ .index = active, .flag = 3 } }, false, false, .button, true);
+        }
     }
 
     fn buildInspectorPane(self: *Shell, parent: Entity, view: View) !void {
@@ -851,15 +1145,27 @@ pub const Shell = struct {
     fn buildReferencePane(self: *Shell, parent: Entity, view: View) !void {
         const palette = &ui.theme.default;
         var info_buffer: [192]u8 = undefined;
-        const info = std.fmt.bufPrint(&info_buffer, "Reference: {s}\nVisible: {s}\nOpacity: {d:.2}", .{
+        const info = std.fmt.bufPrint(&info_buffer, "Reference: {s}\nVisible: {s}", .{
             if (view.reference_path.len > 0) view.reference_path else "(none)",
             if (view.reference_visible) "yes" else "no",
-            view.reference_opacity,
         }) catch "";
         _ = try self.text("pane-reference-info", parent, info, 12, palette.text, .{
             .width = .{ .percent = 100 },
             .height = .auto,
         }, null);
+        const actions = try self.container("reference-actions", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-reference-choose", actions, "Choose", .choose_reference, false, false, .button, true);
+        _ = try self.button("btn-reference-toggle", actions, if (view.reference_visible) "Hide" else "Show", .{ .set_reference_visible = !view.reference_visible }, false, view.reference_path.len == 0, .button, true);
+        _ = try self.button("btn-reference-clear", actions, "Clear", .clear_reference, false, view.reference_path.len == 0, .button, true);
+        var opacity_buffer: [32]u8 = undefined;
+        const opacity = std.fmt.bufPrint(&opacity_buffer, "{d:.2}", .{view.reference_opacity}) catch "0.5";
+        try self.fieldRow("reference-opacity", parent, "Opacity", opacity, .reference_opacity, 70);
     }
 
     fn buildFilePane(self: *Shell, parent: Entity, view: View) !void {
@@ -969,6 +1275,12 @@ pub const Shell = struct {
             if (view.selected_script_diagnostic.len > 0) view.selected_script_diagnostic else "OK",
             view.selected_script_source,
         }) catch "";
+        if (view.scripts.len == 0) {
+            _ = try self.text("scripts-empty", parent, "No project scripts loaded.", 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        }
         _ = try self.text("pane-scripts-info", parent, info, 11.5, palette.muted_text, .{
             .width = .{ .percent = 100 },
             .height = .auto,
@@ -1087,6 +1399,18 @@ pub const Shell = struct {
         _ = try self.button("btn-add-tilemap", actions_row_b, "+Tile", .add_tilemap, false, false, .button, true);
         _ = try self.button("btn-duplicate-node", actions_row_b, "Duplicate", .duplicate_node, false, false, .button, true);
         _ = try self.button("btn-delete-node", actions_row_b, "Delete", .remove_node, false, false, .button, true);
+        if (view.nodes.len == 0) {
+            _ = try self.text("scene-empty", panel, "No scene nodes. Use +Cube or +Terrain to start.", 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        }
+        if (view.definitions.len == 0) {
+            _ = try self.text("definitions-empty", panel, "No parametric definitions registered.", 11, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        }
     }
 
     pub fn sync(self: *Shell, view: View) !void {
@@ -1268,6 +1592,24 @@ pub const Shell = struct {
                                 .text_len = @intCast(length),
                             } }) catch {};
                         },
+                        .tileset_field => |field| {
+                            self.actions.append(self.allocator, .{ .set_tileset_field = .{
+                                .field = field,
+                                .text = .{ .bytes = copy, .len = @intCast(length) },
+                            } }) catch {};
+                        },
+                        .auto_tile_slot => |mask| {
+                            self.actions.append(self.allocator, .{ .set_auto_tile_slot = .{
+                                .mask = mask,
+                                .text = .{ .bytes = copy, .len = @intCast(length) },
+                            } }) catch {};
+                        },
+                        .reference_opacity => {
+                            self.actions.append(self.allocator, .{ .set_reference_opacity = .{ .bytes = copy, .len = @intCast(length) } }) catch {};
+                        },
+                        .new_auto_set_name => {
+                            self.actions.append(self.allocator, .{ .add_auto_tile_set = .{ .bytes = copy, .len = @intCast(length) } }) catch {};
+                        },
                     }
                 },
                 .scroll => self.needs_resync = true,
@@ -1320,6 +1662,65 @@ pub const Shell = struct {
 
     pub fn keyUp(self: *Shell, key: c_int, modifiers: c_int) bool {
         return self.input.keyUp(&self.world, key, modifiers);
+    }
+
+    pub fn textInputUtf8(self: *Shell, value: []const u8) bool {
+        const consumed = self.input.textInputUtf8(&self.world, value);
+        self.collectActionEvents();
+        return consumed;
+    }
+
+    pub fn textInputCodepoint(self: *Shell, codepoint: u21) bool {
+        const consumed = self.input.textInputCodepoint(&self.world, codepoint);
+        self.collectActionEvents();
+        return consumed;
+    }
+
+    pub fn imeBegin(self: *Shell) void {
+        self.input.imeBegin();
+    }
+
+    pub fn imeUpdate(self: *Shell, value: []const u8) void {
+        self.input.imeUpdate(value);
+    }
+
+    pub fn imeCommit(self: *Shell, value: []const u8) void {
+        self.input.imeCommit(&self.world, value);
+        self.collectActionEvents();
+    }
+
+    pub fn imeCancel(self: *Shell) void {
+        self.input.imeCancel();
+    }
+
+    pub fn debugChildCount(self: *const Shell, key: []const u8) i32 {
+        const entity = self.keys.get(key) orelse return 0;
+        return @intCast(self.world.childrenOf(entity).len);
+    }
+
+    pub fn scrollKeyIntoView(self: *Shell, key: []const u8) bool {
+        const lists = [_]struct { prefix: []const u8, list_key: []const u8, row_height: f32 }{
+            .{ .prefix = "node-row-", .list_key = "scene-list", .row_height = 22 },
+            .{ .prefix = "definition-row-", .list_key = "definition-list", .row_height = 22 },
+            .{ .prefix = "scene-row-", .list_key = "scene-file-list", .row_height = 24 },
+            .{ .prefix = "script-row-", .list_key = "script-list", .row_height = 24 },
+        };
+        for (lists) |entry| {
+            if (!std.mem.startsWith(u8, key, entry.prefix)) continue;
+            const suffix = key[entry.prefix.len..];
+            if (std.mem.endsWith(u8, suffix, "-label")) return false;
+            const index = std.fmt.parseInt(usize, suffix, 10) catch return false;
+            const list_entity = self.keys.get(entry.list_key) orelse return false;
+            const height = if (self.world.get(list_entity, components.Bounds)) |bounds|
+                if (bounds.laid_out and bounds.rect.height > 0) bounds.rect.height else 120
+            else
+                120;
+            const target = @max(@as(f32, @floatFromInt(index)) * entry.row_height - @max(height - entry.row_height, 0) * 0.5, 0);
+            self.input.scroll_offsets.put(self.allocator, list_entity.toBits(), .{ 0, target }) catch return false;
+            self.needs_resync = true;
+            return true;
+        }
+        return false;
     }
 
     pub fn clearActions(self: *Shell) void {
@@ -1532,6 +1933,79 @@ test "editor shell 6b virtualizes scene list and edits inspector component field
     expectLayout(&shell, .{ .width = 1100, .height = 700 });
     try testing.expect(shell.debugRect("node-row-0") == null);
     try testing.expect(shell.debugRect("node-row-22") != null);
+}
+
+test "editor shell 6c tile authoring previews, layer controls, and reference actions" {
+    var shell = try Shell.init(testing.allocator);
+    defer shell.deinit();
+    const preview_ids = [_]u32{ 101, 102, 103, 104, 105 };
+    const auto_sets = [_][]const u8{ "Ground", "Rock" };
+    const layers = [_]TileLayerRow{
+        .{ .index = 0, .name = "Grass", .kind = "plain", .visible = true, .locked = false, .active = true },
+        .{ .index = 1, .name = "Sand", .kind = "auto_tile", .visible = true, .locked = false, .active = false },
+    };
+    var view = View{
+        .project_name = "Demo",
+        .scene_path = "scenes/world.scene",
+        .status = "Ready",
+        .active_panel = .tools,
+        .tile_authoring = .{
+            .details = "island_map - Grass",
+            .tileset_name = "island",
+            .tile_width = 16,
+            .tile_height = 16,
+            .tile_count = 5,
+            .active_layer = 0,
+            .layer_count = 2,
+            .palette_tile = 1,
+            .active_auto_set = "Ground",
+            .auto_set_names = &auto_sets,
+            .auto_slots = .{ 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+            .layers = &layers,
+            .tile_preview_ids = &preview_ids,
+            .mask_preview_ids = .{ 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216 },
+        },
+    };
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    try testing.expect(shell.debugRect("palette-tile-1") != null);
+    try testing.expect(shell.debugRect("mask-image-0") != null);
+    try testing.expect(shell.debugRect("tile-layer-1") != null);
+    try testing.expect(shell.debugRect("tile-slice-0") != null);
+
+    shell.clearActions();
+    const palette_rect = shell.debugRect("palette-tile-2").?;
+    try testing.expect(shell.pointerDown(palette_rect.x + palette_rect.width * 0.5, palette_rect.y + palette_rect.height * 0.5, 0));
+    try testing.expect(shell.pointerUp(palette_rect.x + palette_rect.width * 0.5, palette_rect.y + palette_rect.height * 0.5, 0));
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .select_palette_tile => |tile_id| try testing.expectEqual(@as(u32, 2), tile_id),
+        else => return error.ExpectedPaletteAction,
+    }
+
+    shell.clearActions();
+    const plain_rect = shell.debugRect("tile-add-plain").?;
+    try testing.expect(shell.pointerDown(plain_rect.x + plain_rect.width * 0.5, plain_rect.y + plain_rect.height * 0.5, 0));
+    try testing.expect(shell.pointerUp(plain_rect.x + plain_rect.width * 0.5, plain_rect.y + plain_rect.height * 0.5, 0));
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .add_plain_layer => {},
+        else => return error.ExpectedAddLayerAction,
+    }
+
+    view.active_panel = .reference;
+    view.reference_path = "assets/reference.ppm";
+    view.reference_visible = true;
+    view.reference_opacity = 0.5;
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    try testing.expect(shell.debugRect("btn-reference-choose") != null);
+    shell.clearActions();
+    const hide_rect = shell.debugRect("btn-reference-toggle").?;
+    try testing.expect(shell.pointerDown(hide_rect.x + hide_rect.width * 0.5, hide_rect.y + hide_rect.height * 0.5, 0));
+    try testing.expect(shell.pointerUp(hide_rect.x + hide_rect.width * 0.5, hide_rect.y + hide_rect.height * 0.5, 0));
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .set_reference_visible => |visible| try testing.expect(!visible),
+        else => return error.ExpectedReferenceAction,
+    }
 }
 
 test "editor shell 6a mobile layout uses viewport-first tabs and drawer" {

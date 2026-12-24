@@ -1300,6 +1300,11 @@ pub const Runtime = struct {
         self.ui_input.clipboard_read = uiClipboardRead;
         if (self.editor_ui_backend == .zig) {
             self.editor_shell = try editor_ui_mod.Shell.init(allocator);
+            if (self.editor_shell) |*shell| {
+                shell.input.fonts = &self.ui_fonts;
+                shell.input.clipboard_write = uiClipboardWrite;
+                shell.input.clipboard_read = uiClipboardRead;
+            }
         }
 
         if (gpu) {
@@ -1626,6 +1631,65 @@ pub const Runtime = struct {
             "";
         const reference = self.state.document.reference;
 
+        var tile_view = editor_ui_mod.TileAuthoringView{
+            .active_layer = @intCast(@min(self.active_layer_index, @as(usize, std.math.maxInt(u32)))),
+            .palette_tile = self.palette_tile,
+        };
+        if (self.active_tilemap_name) |map_name| {
+            if (self.findTilemap(map_name)) |map| {
+                tile_view.layer_count = @intCast(@min(map.asset.layers.items.len, @as(usize, std.math.maxInt(u32))));
+                var details_buffer: [192]u8 = undefined;
+                const details = if (map.asset.layers.items.len > 0 and self.active_layer_index < map.asset.layers.items.len)
+                    std.fmt.bufPrint(&details_buffer, "{s} - {s}", .{ map_name, map.asset.layers.items[self.active_layer_index].name }) catch map_name
+                else
+                    map_name;
+                tile_view.details = try arena.dupe(u8, details);
+                const layer_rows = try arena.alloc(editor_ui_mod.TileLayerRow, map.asset.layers.items.len);
+                for (map.asset.layers.items, 0..) |layer, layer_index| {
+                    layer_rows[layer_index] = .{
+                        .index = @intCast(layer_index),
+                        .name = layer.name,
+                        .kind = @tagName(layer.kind),
+                        .visible = layer.visible,
+                        .locked = layer.locked,
+                        .active = layer_index == self.active_layer_index,
+                    };
+                }
+                tile_view.layers = layer_rows;
+            }
+        }
+        if (self.active_tileset_name) |tileset_name| {
+            if (self.findTileset(tileset_name)) |tileset| {
+                tile_view.tileset_name = tileset.name;
+                tile_view.tile_width = tileset.asset.tile_width;
+                tile_view.tile_height = tileset.asset.tile_height;
+                tile_view.margin = tileset.asset.margin;
+                tile_view.spacing = tileset.asset.spacing;
+                tile_view.tile_count = tileset.asset.tileCount();
+                if (self.activeAutoSetIndex(tileset)) |set_index| {
+                    const set = &tileset.asset.auto_sets.items[set_index];
+                    tile_view.active_auto_set = set.name;
+                    tile_view.auto_slots = set.tiles;
+                }
+                const set_names = try arena.alloc([]const u8, tileset.asset.auto_sets.items.len);
+                for (tileset.asset.auto_sets.items, 0..) |set, set_index| set_names[set_index] = set.name;
+                tile_view.auto_set_names = set_names;
+                const preview_count = @min(tileset.asset.tileCount(), 64);
+                const preview_ids = try arena.alloc(u32, preview_count);
+                if (self.ui_previews) |*previews| {
+                    for (0..preview_count) |preview_index| {
+                        preview_ids[preview_index] = previews.tileTextureId(@intCast(preview_index + 1)) orelse 0;
+                    }
+                    for (0..16) |mask_index| {
+                        tile_view.mask_preview_ids[mask_index] = previews.maskTextureId(@intCast(mask_index));
+                    }
+                } else {
+                    @memset(preview_ids, 0);
+                }
+                tile_view.tile_preview_ids = preview_ids;
+            }
+        }
+
         return .{
             .project_name = self.project.manifest.name,
             .scene_path = scene_path,
@@ -1659,11 +1723,13 @@ pub const Runtime = struct {
             .reference_path = if (reference) |ref| ref.asset_path else "",
             .reference_visible = if (reference) |ref| ref.visible else false,
             .reference_opacity = if (reference) |ref| ref.opacity else 0.5,
+            .tile_authoring = tile_view,
         };
     }
 
     fn syncEditorShell(self: *Runtime) void {
         if (self.editor_shell) |*shell| {
+            self.syncTilemapUi();
             var arena_state = std.heap.ArenaAllocator.init(self.allocator);
             defer arena_state.deinit();
             const view = self.buildEditorShellView(arena_state.allocator()) catch return;
@@ -1683,11 +1749,15 @@ pub const Runtime = struct {
         }
     }
 
-    fn applyShellCommand(self: *Runtime, kind: CommandKind, index: i32) void {
+    fn applyShellCommandWithFlag(self: *Runtime, kind: CommandKind, index: i32, flag: i32, text: []const u8) void {
         const values: [8]f64 = @splat(0);
-        self.applyCommand(kind, index, 0, values, "");
+        self.applyCommand(kind, index, flag, values, text);
         self.ui_model_dirty = true;
         self.redraw_requested = true;
+    }
+
+    fn applyShellCommand(self: *Runtime, kind: CommandKind, index: i32) void {
+        self.applyShellCommandWithFlag(kind, index, 0, "");
     }
 
     fn applyShellResize(self: *Runtime, panel: editor_ui_mod.SplitPanel, delta: f32) void {
@@ -1793,6 +1863,30 @@ pub const Runtime = struct {
             .reload_script => self.applyShellCommand(.reload_script, 0),
             .generate_typings => self.applyShellCommand(.generate_typings, 0),
             .copy_script_path => self.applyShellCommand(.copy_script_path, 0),
+            .add_tileset => self.applyShellCommand(.add_tileset, 0),
+            .add_plain_layer => self.applyShellCommandWithFlag(.add_tilemap_layer, 0, 0, ""),
+            .add_dual_layer => self.applyShellCommandWithFlag(.add_tilemap_layer, 0, 1, ""),
+            .select_layer => |layer_index| self.applyShellCommand(.set_active_layer, @intCast(@min(layer_index, @as(u32, std.math.maxInt(i32))))),
+            .move_layer => |move| self.applyShellCommandWithFlag(.move_layer, @intCast(@min(move.index, @as(u32, std.math.maxInt(i32)))), move.direction, ""),
+            .toggle_layer_flag => |toggle| self.applyShellCommandWithFlag(.set_layer_flag, @intCast(@min(toggle.index, @as(u32, std.math.maxInt(i32)))), toggle.flag, ""),
+            .remove_layer => |layer_index| self.applyShellCommand(.remove_layer, @intCast(@min(layer_index, @as(u32, std.math.maxInt(i32))))),
+            .select_palette_tile => |tile_id| self.applyShellCommand(.select_palette_tile, @intCast(@min(tile_id, @as(u32, std.math.maxInt(i32))))),
+            .set_auto_tile_set => |value| self.applyShellCommandWithFlag(.set_auto_tile_set, 0, 0, value.slice()),
+            .add_auto_tile_set => |value| self.applyShellCommandWithFlag(.add_auto_tile_set, 0, 0, value.slice()),
+            .set_tileset_field => |value| self.applyShellCommandWithFlag(.set_tileset_field, value.field, 0, value.text.slice()),
+            .set_auto_tile_slot => |value| self.applyShellCommandWithFlag(.set_auto_tile_slot, value.mask, 0, value.text.slice()),
+            .set_reference_visible => |visible| self.applyShellCommandWithFlag(.set_reference_visible, 0, @intFromBool(visible), ""),
+            .set_reference_opacity => |value| {
+                const parsed = std.fmt.parseFloat(f64, std.mem.trim(u8, value.slice(), " \t\r\n")) catch 0.5;
+                if (!std.math.isFinite(parsed)) return;
+                var values: [8]f64 = @splat(0);
+                values[0] = std.math.clamp(parsed, 0.0, 1.0);
+                self.applyCommand(.set_reference_opacity, 0, 0, values, "");
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+            },
+            .choose_reference => self.applyShellCommand(.choose_reference, 0),
+            .clear_reference => self.applyShellCommand(.clear_reference, 0),
         }
     }
 
@@ -2536,6 +2630,17 @@ pub const Runtime = struct {
     pub fn updateUiTouchScroll(self: *Runtime, delta_y: f32) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.editor_shell) |*shell| {
+            if (self.editor_ui_backend == .zig) {
+                const point = self.shellPointerCoords(self.last_pointer[0], self.last_pointer[1]);
+                const scale = @max(self.dp_ratio, 0.001);
+                if (shell.wheel(point[0], point[1], 0, delta_y / scale)) {
+                    self.processShellActions();
+                    self.redraw_requested = true;
+                    return;
+                }
+            }
+        }
         if (self.activeUiWorld()) |world| {
             const point = self.uiPointerCoords(self.last_pointer[0], self.last_pointer[1]);
             const scale = @max(self.dp_ratio, 0.001);
@@ -2749,6 +2854,15 @@ pub const Runtime = struct {
     pub fn textInputCodepoint(self: *Runtime, codepoint: u32) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.editor_shell) |*shell| {
+            if (self.editor_ui_backend == .zig and shell.input.edit != null) {
+                if (shell.textInputCodepoint(@intCast(codepoint & 0x1FFFFF))) {
+                    self.processShellActions();
+                    self.redraw_requested = true;
+                    return;
+                }
+            }
+        }
         if (self.ui_input.edit != null) {
             if (self.activeUiWorld()) |world| {
                 if (self.ui_input.textInputCodepoint(world, @intCast(codepoint & 0x1FFFFF))) {
@@ -2772,6 +2886,13 @@ pub const Runtime = struct {
     pub fn imeBegin(self: *Runtime) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.editor_shell) |*shell| {
+            if (self.editor_ui_backend == .zig and shell.input.edit != null) {
+                shell.imeBegin();
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (self.ui_input.edit != null) {
             self.ui_input.imeBegin();
             self.redraw_requested = true;
@@ -2783,6 +2904,13 @@ pub const Runtime = struct {
     pub fn imeUpdateUtf8(self: *Runtime, text: []const u8) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.editor_shell) |*shell| {
+            if (self.editor_ui_backend == .zig and shell.input.edit != null) {
+                shell.imeUpdate(text);
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (self.ui_input.edit != null) {
             self.ui_input.imeUpdate(text);
             self.redraw_requested = true;
@@ -2796,6 +2924,14 @@ pub const Runtime = struct {
     pub fn imeCommitUtf8(self: *Runtime, text: []const u8) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.editor_shell) |*shell| {
+            if (self.editor_ui_backend == .zig and shell.input.edit != null) {
+                shell.imeCommit(text);
+                self.processShellActions();
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (self.ui_input.edit != null) {
             if (self.activeUiWorld()) |world| {
                 self.ui_input.imeCommit(world, text);
@@ -2811,6 +2947,13 @@ pub const Runtime = struct {
     pub fn imeCancel(self: *Runtime) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.editor_shell) |*shell| {
+            if (self.editor_ui_backend == .zig and shell.input.edit != null) {
+                shell.imeCancel();
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (self.ui_input.edit != null) {
             self.ui_input.imeCancel();
             self.redraw_requested = true;
@@ -2822,6 +2965,13 @@ pub const Runtime = struct {
     pub fn textEditingUtf8(self: *Runtime, text: []const u8, cursor_start: i32, cursor_length: i32) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.editor_shell) |*shell| {
+            if (self.editor_ui_backend == .zig and shell.input.edit != null) {
+                if (text.len > 0) shell.imeUpdate(text) else shell.imeCancel();
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (self.ui_input.edit != null) {
             if (text.len > 0) self.ui_input.imeUpdate(text) else self.ui_input.imeCancel();
             self.redraw_requested = true;
@@ -2834,6 +2984,16 @@ pub const Runtime = struct {
 
     pub fn textInputUtf8(self: *Runtime, text: []const u8) void {
         if (!self.initialized) return;
+        if (self.editor_shell) |*shell| {
+            if (self.editor_ui_backend == .zig and shell.input.edit != null) {
+                if (shell.textInputUtf8(text)) {
+                    self.processShellActions();
+                    self.markInput();
+                    self.redraw_requested = true;
+                    return;
+                }
+            }
+        }
         if (self.ui_input.edit != null) {
             if (self.activeUiWorld()) |world| {
                 if (self.ui_input.textInputUtf8(world, text)) {
@@ -7884,13 +8044,24 @@ pub const Runtime = struct {
 
     pub fn debugUiChildCount(self: *const Runtime, id: []const u8) i32 {
         if (!self.initialized) return 0;
-        if (self.zigShellActive()) return 0;
+        if (self.zigShellActive()) {
+            if (self.editor_shell) |*shell| return shell.debugChildCount(id);
+            return 0;
+        }
         return loomis_ui_element_child_count(id.ptr, @intCast(id.len));
     }
 
     pub fn scrollUiElementIntoView(self: *Runtime, id: []const u8) void {
         if (!self.initialized) return;
-        if (self.zigShellActive()) return;
+        if (self.zigShellActive()) {
+            if (self.editor_shell) |*shell| {
+                if (shell.scrollKeyIntoView(id)) {
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                }
+            }
+            return;
+        }
         _ = loomis_ui_scroll_element_into_view(id.ptr, @intCast(id.len));
     }
 
