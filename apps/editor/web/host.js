@@ -130,7 +130,13 @@
 
   function readLuauBytes(pointer, length) {
     if (!luau || !pointer || !length) return new Uint8Array(0);
-    return new Uint8Array(luau.HEAPU8.buffer, pointer, length).slice();
+    const heap = luau.HEAPU8;
+    if (pointer < 0 || length < 0 || pointer > heap.length || length > heap.length - pointer) {
+      throw new Error(
+        "Luau bridge returned an out-of-range byte range (stale luau_web.mjs or bridge ABI mismatch). Reload the page without cache.",
+      );
+    }
+    return new Uint8Array(heap.buffer, pointer, length).slice();
   }
 
   function engineBehaviorDeclaration(context, outPointer) {
@@ -152,7 +158,7 @@
       const paramsPointer = readPointer(metaPointer + 24);
       const paramCount = readLength(metaPointer + 28);
       for (let index = 0; index < paramCount; index += 1) {
-        const base = paramsPointer + index * 112;
+        const base = paramsPointer + index * 120;
         const optionsPointer = readPointer(base + 96);
         const optionLengthsPointer = readPointer(base + 100);
         const optionCount = readLength(base + 104);
@@ -178,12 +184,13 @@
           hasStep: source.getInt32(base + 80, true) !== 0,
           stepValue: source.getFloat64(base + 88, true),
           options,
+          schema: readLuauBytes(readPointer(base + 108), readLength(base + 112)),
         });
       }
 
       // Pack the declaration, parameter records, option tables, and strings into one engine
       // allocation. The owner frees it on the next declaration query or context destroy.
-      let cursor = 32 + declaration.params.length * 112;
+      let cursor = 32 + declaration.params.length * 120;
       const align = (alignment) => {
         cursor = (cursor + alignment - 1) & ~(alignment - 1);
       };
@@ -216,6 +223,7 @@
         param.namePlace = place(param.name);
         param.labelPlace = place(param.label);
         param.defaultPlace = place(param.defaultText);
+        param.schemaPlace = place(param.schema);
       }
       for (let index = 0; index < declaration.params.length; index += 1) {
         const layout = optionLayouts[index];
@@ -245,7 +253,7 @@
 
       for (let index = 0; index < declaration.params.length; index += 1) {
         const param = declaration.params[index];
-        const base = block + 32 + index * 112;
+        const base = block + 32 + index * 120;
         const layout = optionLayouts[index];
         target.setUint32(base, stringPointer(param.namePlace), true);
         target.setUint32(base + 4, param.name.length, true);
@@ -267,6 +275,8 @@
         target.setUint32(base + 96, layout ? block + layout.pointers : 0, true);
         target.setUint32(base + 100, layout ? block + layout.lengths : 0, true);
         target.setUint32(base + 104, param.options.length, true);
+        target.setUint32(base + 108, stringPointer(param.schemaPlace), true);
+        target.setUint32(base + 112, param.schema.length, true);
         if (layout) {
           for (let option = 0; option < param.options.length; option += 1) {
             const placed = layout.stringOffsets[option];
@@ -284,7 +294,7 @@
   function invokeLuauBehavior(context, entity, hook, dt, valuesPointer, valueCount, errorPointer, errorCapacity) {
     if (!luau || !wasm || !context) return -1;
     const count = Math.max(valueCount, 0);
-    const valuesInLuau = count > 0 ? luau._malloc(count * 40) : 0;
+    const valuesInLuau = count > 0 ? luau._malloc(count * 48) : 0;
     const allocatedStrings = [];
     const capacity = Math.max(errorCapacity, 256);
     const errorInLuau = luau._malloc(capacity);
@@ -296,37 +306,68 @@
     try {
       const source = new DataView(memory.buffer);
       const target = new DataView(luau.HEAPU8.buffer);
+      const copyEngineBytesToLuau = (bytes) => {
+        if (bytes.length === 0) return { pointer: 0, failed: false };
+        const pointer = luau._malloc(bytes.length);
+        if (!pointer) return { pointer: 0, failed: true };
+        allocatedStrings.push(pointer);
+        luau.HEAPU8.set(bytes, pointer);
+        return { pointer, failed: false };
+      };
       for (let index = 0; index < count; index += 1) {
-        const input = valuesPointer + index * 40;
-        const output = valuesInLuau + index * 40;
+        const input = valuesPointer + index * 48;
+        const output = valuesInLuau + index * 48;
         const namePointer = source.getUint32(input, true);
         const nameLength = source.getUint32(input + 4, true);
+        const kind = source.getInt32(input + 8, true);
         const textPointer = source.getUint32(input + 28, true);
         const textLength = source.getUint32(input + 32, true);
+        const fieldsPointer = source.getUint32(input + 36, true);
+        const fieldCount = source.getUint32(input + 40, true);
         const name = readEngineBytes(namePointer, nameLength);
         const text = readEngineBytes(textPointer, textLength);
-        const nameInLuau = name.length > 0 ? luau._malloc(name.length) : 0;
-        const textInLuau = text.length > 0 ? luau._malloc(text.length) : 0;
-        if ((name.length > 0 && !nameInLuau) || (text.length > 0 && !textInLuau)) {
-          if (nameInLuau) luau._free(nameInLuau);
-          if (textInLuau) luau._free(textInLuau);
-          return -1;
-        }
-        if (nameInLuau) {
-          luau.HEAPU8.set(name, nameInLuau);
-          allocatedStrings.push(nameInLuau);
-        }
-        if (textInLuau) {
-          luau.HEAPU8.set(text, textInLuau);
-          allocatedStrings.push(textInLuau);
-        }
-        target.setUint32(output, nameInLuau, true);
+        const nameCopy = copyEngineBytesToLuau(name);
+        const textCopy = copyEngineBytesToLuau(text);
+        if (nameCopy.failed || textCopy.failed) return -1;
+        target.setUint32(output, nameCopy.pointer, true);
         target.setUint32(output + 4, name.length, true);
-        target.setInt32(output + 8, source.getInt32(input + 8, true), true);
+        target.setInt32(output + 8, kind, true);
         target.setFloat64(output + 16, source.getFloat64(input + 16, true), true);
         target.setInt32(output + 24, source.getInt32(input + 24, true), true);
-        target.setUint32(output + 28, textInLuau, true);
+        target.setUint32(output + 28, textCopy.pointer, true);
         target.setUint32(output + 32, text.length, true);
+        let fieldsInLuau = 0;
+        let fieldsCountOut = 0;
+        if (kind === 9 && fieldsPointer !== 0 && fieldCount > 0) {
+          fieldsInLuau = luau._malloc(fieldCount * 40);
+          if (!fieldsInLuau) return -1;
+          allocatedStrings.push(fieldsInLuau);
+          fieldsCountOut = fieldCount;
+          for (let fieldIndex = 0; fieldIndex < fieldCount; fieldIndex += 1) {
+            const fieldInput = fieldsPointer + fieldIndex * 40;
+            const fieldOutput = fieldsInLuau + fieldIndex * 40;
+            const fieldName = readEngineBytes(
+              source.getUint32(fieldInput, true),
+              source.getUint32(fieldInput + 4, true),
+            );
+            const fieldText = readEngineBytes(
+              source.getUint32(fieldInput + 28, true),
+              source.getUint32(fieldInput + 32, true),
+            );
+            const fieldNameCopy = copyEngineBytesToLuau(fieldName);
+            const fieldTextCopy = copyEngineBytesToLuau(fieldText);
+            if (fieldNameCopy.failed || fieldTextCopy.failed) return -1;
+            target.setUint32(fieldOutput, fieldNameCopy.pointer, true);
+            target.setUint32(fieldOutput + 4, fieldName.length, true);
+            target.setInt32(fieldOutput + 8, source.getInt32(fieldInput + 8, true), true);
+            target.setFloat64(fieldOutput + 16, source.getFloat64(fieldInput + 16, true), true);
+            target.setInt32(fieldOutput + 24, source.getInt32(fieldInput + 24, true), true);
+            target.setUint32(fieldOutput + 28, fieldTextCopy.pointer, true);
+            target.setUint32(fieldOutput + 32, fieldText.length, true);
+          }
+        }
+        target.setUint32(output + 36, fieldsInLuau, true);
+        target.setUint32(output + 40, fieldsCountOut, true);
       }
       const status = luau._loomis_luau_context_invoke_behavior(
         context,
@@ -1948,6 +1989,7 @@
   let projectModelEntries = [];
   let projectMeshEntries = [];
   let projectPrefabEntries = [];
+  let projectDataEntries = [];
 
   function parseProjectManifest(text) {
     const scenes = [];
@@ -1955,6 +1997,9 @@
     const textures = [];
     const models = [];
     const prefabs = [];
+    const dataSchemas = [];
+    const dataTables = [];
+    const scenarios = [];
     const meshes = [];
     const tilesets = [];
     const tilemaps = [];
@@ -2003,6 +2048,17 @@
           const path = value.slice(inner + 1).trim();
           if (name && path) prefabs.push({ name, path });
         }
+      } else if (key === "dataschema" || key === "data" || key === "scenario") {
+        const inner = value.indexOf("=");
+        if (inner >= 0) {
+          const name = value.slice(0, inner).trim();
+          const path = value.slice(inner + 1).trim();
+          if (name && path) {
+            if (key === "dataschema") dataSchemas.push({ name, path });
+            else if (key === "data") dataTables.push({ name, path });
+            else scenarios.push({ name, path });
+          }
+        }
       } else if (key === "tileset") {
         const inner = value.indexOf("=");
         if (inner >= 0) {
@@ -2042,7 +2098,7 @@
         }
       }
     }
-    return { scenes, scripts, textures, models, prefabs, meshes, tilesets, tilemaps };
+    return { scenes, scripts, textures, models, prefabs, dataSchemas, dataTables, scenarios, meshes, tilesets, tilemaps };
   }
 
   function notifyHostStatus(message) {
@@ -2138,7 +2194,7 @@
     }
   }
 
-  function preloadProjectData(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries, recoveryEntries) {
+  function preloadProjectData(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries, dataEntries, recoveryEntries) {
     wasm.loomis_editor_preload_reset();
     {
       const manifest = allocAndSet(manifestBytes);
@@ -2252,6 +2308,23 @@
       wasm.loomis_free(data.pointer, data.size);
       if (!ok) throw new Error(`could not preload prefab ${entry.name}`);
     }
+    for (const entry of dataEntries || []) {
+      const nameBytes = encoder.encode(entry.name);
+      const pathBytes = encoder.encode(entry.path);
+      const name = allocAndSet(nameBytes);
+      const path = allocAndSet(pathBytes);
+      const data = allocAndSet(entry.bytes);
+      const ok = wasm.loomis_editor_preload_data(
+        entry.kind,
+        name.pointer, nameBytes.length,
+        path.pointer, pathBytes.length,
+        data.pointer, entry.bytes.length,
+      );
+      wasm.loomis_free(name.pointer, name.size);
+      wasm.loomis_free(path.pointer, path.size);
+      wasm.loomis_free(data.pointer, data.size);
+      if (!ok) throw new Error(`could not preload data file ${entry.name}`);
+    }
     for (const entry of recoveryEntries || []) {
       const pathBytes = encoder.encode(entry.path);
       const path = allocAndSet(pathBytes);
@@ -2263,7 +2336,7 @@
     }
   }
 
-  function seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries) {
+  function seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries, dataEntries) {
     projectSnapshots = new Map();
     for (const entry of scriptEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.source));
     for (const entry of textureEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
@@ -2271,9 +2344,10 @@
     for (const entry of meshEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of tileEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of prefabEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
+    for (const entry of dataEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
   }
 
-  function seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries) {
+  function seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries, dataEntries) {
     const next = new Map();
     if (manifestBytes) next.set("loomis.project", new Uint8Array(manifestBytes));
     for (const entry of sceneEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
@@ -2283,6 +2357,7 @@
     for (const entry of meshEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of tileEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of prefabEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
+    for (const entry of dataEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     projectFileMap = next;
   }
 
@@ -2314,6 +2389,11 @@
       path: prefab.path,
       bytes: bytesFor(prefab.path),
     }));
+    const dataEntries = [
+      ...(project.dataSchemas || []).map((entry) => ({ kind: 0, name: entry.name, path: entry.path, bytes: bytesFor(entry.path) })),
+      ...(project.dataTables || []).map((entry) => ({ kind: 1, name: entry.name, path: entry.path, bytes: bytesFor(entry.path) })),
+      ...(project.scenarios || []).map((entry) => ({ kind: 2, name: entry.name, path: entry.path, bytes: bytesFor(entry.path) })),
+    ];
     const meshEntries = (project.meshes || []).map((mesh) => ({
       name: mesh.name,
       path: mesh.path,
@@ -2343,6 +2423,7 @@
       textureEntries,
       modelEntries,
       prefabEntries,
+      dataEntries,
       meshEntries,
       tileEntries,
       recoveryEntries,
@@ -2367,6 +2448,9 @@
     for (const texture of project.textures || []) map.set(texture.path, await readOrEmpty(texture.path));
     for (const model of project.models || []) map.set(model.path, await readOrEmpty(model.path));
     for (const prefab of project.prefabs || []) map.set(prefab.path, await readOrEmpty(prefab.path));
+    for (const entry of project.dataSchemas || []) map.set(entry.path, await readOrEmpty(entry.path));
+    for (const entry of project.dataTables || []) map.set(entry.path, await readOrEmpty(entry.path));
+    for (const scenario of project.scenarios || []) map.set(scenario.path, await readOrEmpty(scenario.path));
     for (const mesh of project.meshes || []) map.set(mesh.path, await readOrEmpty(mesh.path));
     for (const tile of (project.tilesets || []).concat(project.tilemaps || [])) map.set(tile.path, await readOrEmpty(tile.path));
     const data = projectDataFromFileMap(map);
@@ -2393,6 +2477,7 @@
       data.meshEntries,
       data.tileEntries,
       data.prefabEntries,
+      data.dataEntries || [],
       data.recoveryEntries,
     );
     if (!wasm.loomis_editor_reopen_project()) {
@@ -2407,8 +2492,9 @@
     projectTextureEntries = data.textureEntries;
     projectModelEntries = data.modelEntries;
     projectPrefabEntries = data.prefabEntries || [];
+    projectDataEntries = data.dataEntries || [];
     projectMeshEntries = data.meshEntries;
-    seedProjectSnapshots(data.scriptEntries, data.textureEntries, data.modelEntries, data.meshEntries, data.tileEntries, data.prefabEntries);
+    seedProjectSnapshots(data.scriptEntries, data.textureEntries, data.modelEntries, data.meshEntries, data.tileEntries, data.prefabEntries, data.dataEntries || []);
     seedProjectFileMap(
       data.manifestBytes,
       data.sceneEntries,
@@ -2418,6 +2504,7 @@
       data.meshEntries,
       data.tileEntries,
       data.prefabEntries,
+      data.dataEntries || [],
     );
   }
 
@@ -2954,8 +3041,9 @@
     try {
       const projectBase = new URL("./project/", window.location.href);
       httpProjectBase = projectBase;
+      const loadToken = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const [wasmResponse, fontResponse, manifestResponse] = await Promise.all([
-        fetch("./loomis_editor.wasm"),
+        fetch(`./loomis_editor.wasm?v=${loadToken}`, { cache: "no-store" }),
         fetch("./LatoLatin-Regular.ttf"),
         fetch(new URL("loomis.project", projectBase), { cache: "no-store" }),
       ]);
@@ -3021,6 +3109,35 @@
         prefabEntries.push({ name: prefab.name, path: prefab.path, bytes });
       }
       projectPrefabEntries = prefabEntries;
+      const dataEntries = [];
+      for (const entry of project.dataSchemas || []) {
+        let bytes = new Uint8Array(0);
+        try {
+          bytes = await fetchProjectFile(entry.path);
+        } catch {
+          bytes = new Uint8Array(0);
+        }
+        dataEntries.push({ kind: 0, name: entry.name, path: entry.path, bytes });
+      }
+      for (const entry of project.dataTables || []) {
+        let bytes = new Uint8Array(0);
+        try {
+          bytes = await fetchProjectFile(entry.path);
+        } catch {
+          bytes = new Uint8Array(0);
+        }
+        dataEntries.push({ kind: 1, name: entry.name, path: entry.path, bytes });
+      }
+      for (const entry of project.scenarios || []) {
+        let bytes = new Uint8Array(0);
+        try {
+          bytes = await fetchProjectFile(entry.path);
+        } catch {
+          bytes = new Uint8Array(0);
+        }
+        dataEntries.push({ kind: 2, name: entry.name, path: entry.path, bytes });
+      }
+      projectDataEntries = dataEntries;
       const meshEntries = [];
       for (const mesh of project.meshes || []) {
         let bytes = new Uint8Array(0);
@@ -3042,11 +3159,19 @@
         }
         tileEntries.push({ name: tile.name, path: tile.path, bytes: tileBytes });
       }
-      seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries);
-      seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries);
+      seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries, dataEntries);
+      seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries, dataEntries);
 
-      const luauFactory = await import("./luau_web.mjs");
+      const luauFactory = await import(`./luau_web.mjs?v=${loadToken}`);
       luau = await luauFactory.default();
+      if (
+        typeof luau._loomis_luau_bridge_abi_version !== "function" ||
+        luau._loomis_luau_bridge_abi_version() !== 2
+      ) {
+        throw new Error(
+          "Incompatible luau_web.mjs (stale browser cache or mismatched build). Reload the page without cache.",
+        );
+      }
       installLuauHostCallbacks();
 
       const { instance } = await WebAssembly.instantiate(await wasmResponse.arrayBuffer(), {
@@ -3169,6 +3294,23 @@
         wasm.loomis_free(path.pointer, path.size);
         wasm.loomis_free(bytes.pointer, bytes.size);
         if (!ok) throw new Error(`could not preload prefab ${entry.name}`);
+      }
+      for (const entry of dataEntries) {
+        const nameBytes = encoder.encode(entry.name);
+        const pathBytes = encoder.encode(entry.path);
+        const name = allocAndSet(nameBytes);
+        const path = allocAndSet(pathBytes);
+        const bytes = allocAndSet(entry.bytes);
+        const ok = wasm.loomis_editor_preload_data(
+          entry.kind,
+          name.pointer, nameBytes.length,
+          path.pointer, pathBytes.length,
+          bytes.pointer, entry.bytes.length,
+        );
+        wasm.loomis_free(name.pointer, name.size);
+        wasm.loomis_free(path.pointer, path.size);
+        wasm.loomis_free(bytes.pointer, bytes.size);
+        if (!ok) throw new Error(`could not preload data file ${entry.name}`);
       }
       wasm.loomis_editor_set_dp_ratio(dpr);
       const font = allocAndSet(fontBytes);

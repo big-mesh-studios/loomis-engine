@@ -194,6 +194,7 @@ pub const SceneRuntime = struct {
             .ui_splitter = try world.registerComponent(ui_components.Splitter, "ui.Splitter"),
             .ui_bounds = try world.registerRuntimeComponent(ui_components.Bounds, "ui.Bounds"),
         };
+        _ = try world.registerComponent(render.DataRecordRef, "data.RecordRef");
         return .{
             .allocator = allocator,
             .world = world,

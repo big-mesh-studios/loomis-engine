@@ -11,6 +11,8 @@ const model_definition = loomis.model_definition;
 const model_io = loomis.model_io;
 const scene_document = loomis.scene_document;
 const prefab_mod = loomis.prefab;
+const data_assets_mod = loomis.data_assets;
+const scenario_mod = project.scenario;
 const tile_assets = loomis.tile_assets;
 const scene_runtime = loomis.scene_runtime;
 const editor = loomis.editor;
@@ -257,6 +259,15 @@ pub const PrefabFile = struct {
     bytes: []const u8,
 };
 
+pub const DataFileKind = enum(u8) { schema = 0, table = 1, scenario = 2 };
+
+pub const DataFile = struct {
+    kind: DataFileKind,
+    name: []const u8,
+    path: []const u8,
+    bytes: []const u8,
+};
+
 /// Transient project data loaded from a project folder on disk. The arena owns every byte and
 /// path string; callers must deinit after handing slices to `Runtime.init` or `openProject`.
 pub const ProjectFiles = struct {
@@ -269,6 +280,7 @@ pub const ProjectFiles = struct {
     meshes: []MeshFile,
     tiles: []TileFile,
     prefabs: []PrefabFile,
+    data_files: []DataFile,
 
     pub fn deinit(self: *ProjectFiles) void {
         self.arena.deinit();
@@ -352,6 +364,28 @@ pub fn readProjectFiles(backing: Allocator, io: std.Io, project_dir: []const u8)
         };
     }
 
+    const data_count = parsed.data_schemas.items.len + parsed.data_tables.items.len + parsed.scenarios.items.len;
+    const data_files = try allocator.alloc(DataFile, data_count);
+    var data_index: usize = 0;
+    for (parsed.data_schemas.items) |asset| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(16 * 1024 * 1024)) catch try allocator.dupe(u8, "");
+        data_files[data_index] = .{ .kind = .schema, .name = asset.name, .path = asset.path, .bytes = bytes };
+        data_index += 1;
+    }
+    for (parsed.data_tables.items) |asset| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(16 * 1024 * 1024)) catch try allocator.dupe(u8, "");
+        data_files[data_index] = .{ .kind = .table, .name = asset.name, .path = asset.path, .bytes = bytes };
+        data_index += 1;
+    }
+    for (parsed.scenarios.items) |asset| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(16 * 1024 * 1024)) catch try allocator.dupe(u8, "");
+        data_files[data_index] = .{ .kind = .scenario, .name = asset.name, .path = asset.path, .bytes = bytes };
+        data_index += 1;
+    }
+
     return .{
         .arena = arena,
         .manifest_bytes = manifest_bytes,
@@ -362,6 +396,7 @@ pub fn readProjectFiles(backing: Allocator, io: std.Io, project_dir: []const u8)
         .meshes = meshes,
         .tiles = tiles,
         .prefabs = prefabs,
+        .data_files = data_files,
     };
 }
 
@@ -836,6 +871,29 @@ const PrefabOverrideTarget = struct {
     }
 };
 
+const DataPickerState = struct {
+    schema_index: u32,
+    field_index: u32,
+    schema_name: []u8,
+    query: [128]u8 = @splat(0),
+    query_len: usize = 0,
+    focus_pending: bool = true,
+
+    fn deinit(self: *DataPickerState, allocator: Allocator) void {
+        allocator.free(self.schema_name);
+        self.* = undefined;
+    }
+};
+
+const DataPickerTarget = struct {
+    record_id: []u8,
+
+    fn deinit(self: *DataPickerTarget, allocator: Allocator) void {
+        allocator.free(self.record_id);
+        self.* = undefined;
+    }
+};
+
 const PlayEdit = struct {
     authored_id: Id,
     kind: PlayEditKind,
@@ -939,6 +997,20 @@ pub const Runtime = struct {
     prefab_override_targets: std.ArrayListUnmanaged(PrefabOverrideTarget) = .empty,
     prefab_promote_name: [64]u8 = @splat(0),
     prefab_promote_name_len: usize = 0,
+    data_active_table: ?[]u8 = null,
+    data_selected_record_id: ?[]u8 = null,
+    data_record_query: [128]u8 = @splat(0),
+    data_record_query_len: usize = 0,
+    data_new_record_id: [64]u8 = @splat(0),
+    data_new_record_id_len: usize = 0,
+    data_debug_scratch: [1024]u8 = @splat(0),
+    data_picker: ?DataPickerState = null,
+    data_picker_targets: std.ArrayListUnmanaged(DataPickerTarget) = .empty,
+    scenario_selected: usize = 0,
+    scenario_report: []u8 = &.{},
+    scenario_ran: bool = false,
+    scenario_passed: usize = 0,
+    scenario_failed: usize = 0,
     pause_on_script_error: bool = false,
     folder_pick_requested: bool = false,
     width: i32 = 1100,
@@ -1024,6 +1096,7 @@ pub const Runtime = struct {
         mesh_files: []const MeshFile,
         tile_files: []const TileFile,
         prefab_files: []const PrefabFile,
+        data_files: []const DataFile,
     ) !void {
         const allocator = self.allocator;
         if (self.ui_previews == null) {
@@ -1074,6 +1147,8 @@ pub const Runtime = struct {
         self.project = session;
         self.scanRecoveryFiles();
         try self.loadPrefabFiles(prefab_files);
+        try self.loadDataFiles(data_files);
+        self.scripts.setDataStore(&self.project.data);
 
         for (tile_files) |tile_file| {
             if (tile_file.name.len == 0) continue;
@@ -1186,6 +1261,44 @@ pub const Runtime = struct {
         }
     }
 
+    fn loadDataFiles(self: *Runtime, data_files: []const DataFile) !void {
+        for (data_files) |file| {
+            if (file.name.len == 0) continue;
+            switch (file.kind) {
+                .schema => {
+                    if (self.project.data.findSchemaIndex(file.name) == null) {
+                        _ = try self.project.addDataSchemaSource(file.name, file.path, file.bytes);
+                    }
+                },
+                .table => {
+                    if (self.project.data.findTableIndex(file.name) == null) {
+                        _ = try self.project.addDataTableSource(file.name, file.path, file.bytes);
+                    }
+                },
+                .scenario => {
+                    if (self.project.findScenarioIndex(file.name) == null) {
+                        _ = try self.project.addScenarioSource(file.name, file.path, file.bytes);
+                    }
+                },
+            }
+        }
+        for (self.project.manifest.data_schemas.items) |asset| {
+            if (self.project.data.findSchemaIndex(asset.name) == null) {
+                _ = try self.project.addDataSchemaSource(asset.name, asset.path, "");
+            }
+        }
+        for (self.project.manifest.data_tables.items) |asset| {
+            if (self.project.data.findTableIndex(asset.name) == null) {
+                _ = try self.project.addDataTableSource(asset.name, asset.path, "");
+            }
+        }
+        for (self.project.manifest.scenarios.items) |asset| {
+            if (self.project.findScenarioIndex(asset.name) == null) {
+                _ = try self.project.addScenarioSource(asset.name, asset.path, "");
+            }
+        }
+    }
+
     fn replaceOptionalName(self: *Runtime, slot: *?[]u8, value: []const u8) void {
         const duped = self.allocator.dupe(u8, value) catch return;
         if (slot.*) |old| self.allocator.free(old);
@@ -1233,6 +1346,7 @@ pub const Runtime = struct {
         self.validation_report = null;
         self.validation_ran = false;
         self.clearPrefabUiState();
+        self.clearDataUiState();
         self.play_selection = null;
         self.scripts.stop();
         self.scripts.deinit();
@@ -1555,6 +1669,37 @@ pub const Runtime = struct {
         self.clearPrefabOverrideTargets();
         self.prefab_promote_name_len = 0;
         @memset(&self.prefab_promote_name, 0);
+    }
+
+    fn clearDataPickerTargets(self: *Runtime) void {
+        for (self.data_picker_targets.items) |*target| target.deinit(self.allocator);
+        self.data_picker_targets.clearRetainingCapacity();
+    }
+
+    fn setOptionalOwnedName(self: *Runtime, slot: *?[]u8, value: ?[]const u8) void {
+        if (slot.*) |existing| self.allocator.free(existing);
+        slot.* = null;
+        if (value) |text| {
+            slot.* = self.allocator.dupe(u8, text) catch null;
+        }
+    }
+
+    fn clearDataUiState(self: *Runtime) void {
+        self.setOptionalOwnedName(&self.data_active_table, null);
+        self.setOptionalOwnedName(&self.data_selected_record_id, null);
+        self.data_record_query_len = 0;
+        @memset(&self.data_record_query, 0);
+        self.data_new_record_id_len = 0;
+        @memset(&self.data_new_record_id, 0);
+        if (self.data_picker) |*picker| picker.deinit(self.allocator);
+        self.data_picker = null;
+        self.clearDataPickerTargets();
+        self.scenario_selected = 0;
+        if (self.scenario_report.len != 0) self.allocator.free(self.scenario_report);
+        self.scenario_report = &.{};
+        self.scenario_ran = false;
+        self.scenario_passed = 0;
+        self.scenario_failed = 0;
     }
 
     fn hasPrefabInstances(self: *const Runtime) bool {
@@ -1886,6 +2031,8 @@ pub const Runtime = struct {
             .assets = assets,
             .mesh_handles = handles.items,
             .prefabs = self.project.prefabs.items,
+            .data = &self.project.data,
+            .scenarios = self.project.scenarios.items,
         }) catch |err| {
             if (announce) self.setStatusFmt("Validation failed: {s}", .{@errorName(err)});
             return 0;
@@ -2103,6 +2250,844 @@ pub const Runtime = struct {
         self.setStatus("Cleared asset reference");
     }
 
+    fn dataQuerySlice(self: *Runtime) []const u8 {
+        if (self.editor_shell) |*shell| {
+            if (shell.keys.get("data-record-search")) |entity| {
+                if (shell.input.edit) |*edit| {
+                    if (edit.entity.eql(entity)) return edit.bufferSlice();
+                }
+            }
+        }
+        return self.data_record_query[0..self.data_record_query_len];
+    }
+
+    fn dataPickerQuerySlice(self: *Runtime) []const u8 {
+        if (self.data_picker) |*picker| {
+            if (self.editor_shell) |*shell| {
+                if (shell.keys.get("data-picker-query")) |entity| {
+                    if (shell.input.edit) |*edit| {
+                        if (edit.entity.eql(entity)) return edit.bufferSlice();
+                    }
+                }
+            }
+            return picker.query[0..picker.query_len];
+        }
+        return "";
+    }
+
+    fn activeDataTableName(self: *const Runtime) []const u8 {
+        if (self.data_active_table) |name| {
+            if (self.project.data.findTableConst(name) != null) return name;
+        }
+        if (self.project.data.tables.items.len == 0) return "";
+        return self.project.data.tables.items[0].name;
+    }
+
+    fn selectedDataTableIndex(self: *const Runtime) u32 {
+        const name = self.activeDataTableName();
+        const index = self.project.data.findTableIndex(name) orelse return 0;
+        return @intCast(@min(index, @as(usize, std.math.maxInt(u32))));
+    }
+
+    fn selectDataTable(self: *Runtime, index: u32) void {
+        if (index >= self.project.data.tables.items.len) return;
+        const table = &self.project.data.tables.items[index];
+        self.setOptionalOwnedName(&self.data_active_table, table.name);
+        self.setOptionalOwnedName(&self.data_selected_record_id, null);
+        self.data_record_query_len = 0;
+        @memset(&self.data_record_query, 0);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Selected data table {s}", .{table.name});
+    }
+
+    fn setDataSearch(self: *Runtime, text: []const u8) void {
+        const length = @min(text.len, self.data_record_query.len - 1);
+        @memset(&self.data_record_query, 0);
+        @memcpy(self.data_record_query[0..length], text[0..length]);
+        self.data_record_query_len = length;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn selectDataRecord(self: *Runtime, table_index: u32, record_index: u32) void {
+        if (table_index >= self.project.data.tables.items.len) return;
+        const table = &self.project.data.tables.items[table_index];
+        if (record_index >= table.records.len) return;
+        const record = &table.records[record_index];
+        self.setOptionalOwnedName(&self.data_selected_record_id, record.id);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Selected data record {s}", .{record.id});
+    }
+
+    fn commitDataAssetMutation(self: *Runtime, kind: u8, name: []const u8, before: []const u8, after: []const u8, label: []const u8) void {
+        if (std.mem.eql(u8, before, after)) return;
+        const changed = self.state.recordDataAssetEdit(kind, name, label, before, after) catch |err| {
+            self.setStatusFmt("data undo record failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (!changed) return;
+        if (kind == 0) {
+            self.project.data.markDirty(0, name, true);
+        } else if (kind == 1) {
+            self.project.data.markDirty(1, name, true);
+        } else if (kind == 2) {
+            if (self.project.findScenario(name)) |scenario| scenario.dirty = true;
+        }
+        self.asset_catalog_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        _ = self.validateProjectInternal(false);
+    }
+
+    fn dataFieldNameForIndex(self: *Runtime, field_index: u32) ?[]const u8 {
+        const table_name = self.activeDataTableName();
+        if (table_name.len == 0) return null;
+        const table = self.project.data.findTable(table_name) orelse return null;
+        if (table.status != .ok) return null;
+        const record_id = self.data_selected_record_id orelse return null;
+        const record_index = table.findRecordIndex(record_id) orelse return null;
+        const schema_asset = self.project.data.findSchemaConst(table.schema_name);
+        if (schema_asset) |asset| {
+            if (asset.status == .ok) {
+                if (asset.schema) |*schema| {
+                    if (field_index < schema.fields.len) return schema.fields[field_index].name;
+                    var unknown_index: usize = field_index - schema.fields.len;
+                    for (table.records[record_index].fields) |field| {
+                        if (schema.findField(field.name) != null) continue;
+                        if (unknown_index == 0) return field.name;
+                        unknown_index -= 1;
+                    }
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    fn setDataField(self: *Runtime, field_index: u32, raw_text: []const u8) void {
+        const table_name = self.activeDataTableName();
+        if (table_name.len == 0) return;
+        const table = self.project.data.findTable(table_name) orelse return;
+        if (table.status != .ok) {
+            self.setStatus("Cannot edit a malformed data table; fix its syntax first");
+            return;
+        }
+        const record_id = self.data_selected_record_id orelse return;
+        const record_index = table.findRecordIndex(record_id) orelse return;
+        const field_name = self.dataFieldNameForIndex(field_index) orelse return;
+        const before = table.encode() catch return;
+        defer self.allocator.free(before);
+        const changed = table.setRecordFieldText(record_index, field_name, raw_text) catch |err| {
+            self.setStatusFmt("Set data field failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (!changed) return;
+        const after = table.encode() catch return;
+        defer self.allocator.free(after);
+        self.commitDataAssetMutation(1, table.name, before, after, "Edit data record field");
+        self.setStatusFmt("Updated {s}.{s} = {s}", .{ record_id, field_name, raw_text });
+    }
+
+    fn setDataNewRecordId(self: *Runtime, text: []const u8) void {
+        const length = @min(text.len, self.data_new_record_id.len - 1);
+        @memset(&self.data_new_record_id, 0);
+        @memcpy(self.data_new_record_id[0..length], text[0..length]);
+        self.data_new_record_id_len = length;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn addDataRecord(self: *Runtime) void {
+        const table_name = self.activeDataTableName();
+        if (table_name.len == 0) return;
+        const table = self.project.data.findTable(table_name) orelse return;
+        if (table.status != .ok) {
+            self.setStatus("Cannot add a record to a malformed data table");
+            return;
+        }
+        var id_buffer: [64]u8 = undefined;
+        const base_id = if (self.data_new_record_id_len > 0) self.data_new_record_id[0..self.data_new_record_id_len] else "new_record";
+        var record_id: []const u8 = base_id;
+        if (table.findRecordIndex(record_id) != null) {
+            var serial: usize = 2;
+            while (serial < 1000) : (serial += 1) {
+                record_id = std.fmt.bufPrint(&id_buffer, "{s}_{d}", .{ base_id, serial }) catch return;
+                if (table.findRecordIndex(record_id) == null) break;
+            }
+        }
+        const schema_asset = self.project.data.findSchemaConst(table.schema_name);
+        const schema: ?*const data_assets_mod.Schema = if (schema_asset) |asset|
+            if (asset.status == .ok) if (asset.schema) |*decl| decl else null else null
+        else
+            null;
+        const before = table.encode() catch return;
+        defer self.allocator.free(before);
+        const added = table.addRecord(record_id, schema) catch |err| {
+            self.setStatusFmt("Add data record failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (!added) {
+            self.setStatusFmt("Data record id '{s}' is empty or already exists", .{record_id});
+            return;
+        }
+        const after = table.encode() catch return;
+        defer self.allocator.free(after);
+        self.setOptionalOwnedName(&self.data_selected_record_id, record_id);
+        self.commitDataAssetMutation(1, table.name, before, after, "Add data record");
+        self.setStatusFmt("Added data record {s}", .{record_id});
+    }
+
+    fn deleteDataRecord(self: *Runtime) void {
+        const table_name = self.activeDataTableName();
+        if (table_name.len == 0) return;
+        const table = self.project.data.findTable(table_name) orelse return;
+        if (table.status != .ok) {
+            self.setStatus("Cannot delete from a malformed data table");
+            return;
+        }
+        const record_id = self.data_selected_record_id orelse {
+            self.setStatus("Select a data record to delete");
+            return;
+        };
+        const record_index = table.findRecordIndex(record_id) orelse return;
+        const record_id_copy = self.allocator.dupe(u8, record_id) catch return;
+        defer self.allocator.free(record_id_copy);
+        const before = table.encode() catch return;
+        defer self.allocator.free(before);
+        _ = table.removeRecord(record_index) catch return;
+        const after = table.encode() catch return;
+        defer self.allocator.free(after);
+        self.setOptionalOwnedName(&self.data_selected_record_id, null);
+        self.commitDataAssetMutation(1, table.name, before, after, "Delete data record");
+        self.setStatusFmt("Deleted data record {s}", .{record_id_copy});
+    }
+
+    fn openDataPicker(self: *Runtime, schema_index: u32, field_index: u32, schema_name: []const u8) void {
+        self.closeOverlayInput();
+        if (self.data_picker) |*old_picker| old_picker.deinit(self.allocator);
+        const name_copy = self.allocator.dupe(u8, schema_name) catch return;
+        self.data_picker = .{
+            .schema_index = schema_index,
+            .field_index = field_index,
+            .schema_name = name_copy,
+            .focus_pending = true,
+        };
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        if (schema_name.len == 0) {
+            self.setStatus("Set the data schema before picking a record");
+        } else {
+            self.setStatusFmt("Choose a record from schema {s}", .{schema_name});
+        }
+    }
+
+    fn closeDataPicker(self: *Runtime) void {
+        self.closeOverlayInput();
+        if (self.data_picker) |*picker| picker.deinit(self.allocator);
+        self.data_picker = null;
+        self.clearDataPickerTargets();
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn setDataPickerQuery(self: *Runtime, text: []const u8) void {
+        const picker = if (self.data_picker) |*value| value else return;
+        const length = @min(text.len, picker.query.len - 1);
+        @memset(&picker.query, 0);
+        @memcpy(picker.query[0..length], text[0..length]);
+        picker.query_len = length;
+        if (self.editor_shell) |*shell| {
+            if (shell.keys.get("data-picker-query")) |entity| {
+                if (shell.input.edit) |*edit| {
+                    if (edit.entity.eql(entity)) {
+                        const edit_length = @min(text.len, edit.buffer.len - 1);
+                        @memset(&edit.buffer, 0);
+                        @memcpy(edit.buffer[0..edit_length], text[0..edit_length]);
+                        edit.len = edit_length;
+                        edit.caret = edit_length;
+                        edit.anchor = null;
+                        edit.dirty = false;
+                    }
+                }
+            }
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn pickDataRecord(self: *Runtime, target_index: u32) void {
+        const picker = if (self.data_picker) |value| value else return;
+        if (target_index >= self.data_picker_targets.items.len) return;
+        const target = &self.data_picker_targets.items[target_index];
+        const record_id = self.allocator.dupe(u8, target.record_id) catch return;
+        defer self.allocator.free(record_id);
+        self.setSelectedComponentField(@intCast(picker.schema_index), @intCast(picker.field_index), record_id);
+        self.closeDataPicker();
+        self.setStatusFmt("Assigned data record {s}", .{record_id});
+    }
+
+    fn clearDataPickerField(self: *Runtime) void {
+        const picker = if (self.data_picker) |value| value else return;
+        self.setSelectedComponentField(@intCast(picker.schema_index), @intCast(picker.field_index), "");
+        self.closeDataPicker();
+        self.setStatus("Cleared data reference");
+    }
+
+    fn dataSchemaForNodeComponent(self: *Runtime, node_id: Id, component_name: []const u8, field_name: []const u8) []const u8 {
+        if (!std.mem.eql(u8, component_name, "data.RecordRef") or !std.mem.eql(u8, field_name, "record")) return "";
+        const component = self.state.document.findNodeComponentConst(node_id, "data.RecordRef") orelse return "";
+        for (component.fields) |field| {
+            if (std.mem.eql(u8, field.name, "schema") and field.value == .bytes) {
+                return std.mem.sliceTo(field.value.bytes, 0);
+            }
+        }
+        return "";
+    }
+
+    fn dataSchemaForNodeInDocument(self: *Runtime, document: *const scene_document.SceneDocument, node_id: Id, component_name: []const u8, field_name: []const u8) []const u8 {
+        _ = self;
+        if (!std.mem.eql(u8, component_name, "data.RecordRef") or !std.mem.eql(u8, field_name, "record")) return "";
+        const component = document.findNodeComponentConst(node_id, "data.RecordRef") orelse return "";
+        for (component.fields) |field| {
+            if (std.mem.eql(u8, field.name, "schema") and field.value == .bytes) {
+                return std.mem.sliceTo(field.value.bytes, 0);
+            }
+        }
+        return "";
+    }
+
+    fn buildDataView(self: *Runtime, arena: Allocator) !editor_ui_mod.DataTableView {
+        var view = editor_ui_mod.DataTableView{};
+        const store = &self.project.data;
+        const names = try arena.alloc([]const u8, store.tables.items.len);
+        for (store.tables.items, 0..) |table, index| names[index] = table.name;
+        view.table_names = names;
+        const active_name = self.activeDataTableName();
+        view.active_table = active_name;
+        if (active_name.len == 0) return view;
+        const table = store.findTableConst(active_name) orelse return view;
+        view.table_path = table.path;
+        view.table_status = @tagName(table.status);
+        view.table_diagnostic = table.diagnostic;
+        view.schema_name = table.schema_name;
+        const schema_asset = store.findSchemaConst(table.schema_name);
+        if (schema_asset) |asset| {
+            view.schema_status = @tagName(asset.status);
+            view.schema_diagnostic = asset.diagnostic;
+            if (asset.status == .ok) {
+                if (asset.schema) |*schema| {
+                    view.schema_label = if (schema.label.len != 0) schema.label else schema.name;
+                }
+            }
+        } else {
+            view.schema_status = "missing";
+        }
+        const schema: ?*const data_assets_mod.Schema = if (schema_asset) |asset|
+            if (asset.status == .ok) if (asset.schema) |*decl| decl else null else null
+        else
+            null;
+
+        const query = self.dataQuerySlice();
+        view.query = query;
+        var matching: std.ArrayList(editor_ui_mod.DataRecordRow) = .empty;
+        for (table.records, 0..) |record, record_index| {
+            const summary = data_assets_mod.recordSummary(arena, schema, &record) catch "";
+            const matches = query.len == 0 or containsIgnoreCase(record.id, query) or containsIgnoreCase(summary, query);
+            if (!matches) continue;
+            try matching.append(arena, .{
+                .index = @intCast(record_index),
+                .id = record.id,
+                .summary = summary,
+                .selected = if (self.data_selected_record_id) |selected| std.mem.eql(u8, selected, record.id) else false,
+            });
+        }
+        view.records = matching.items;
+
+        if (self.data_selected_record_id) |selected_id| {
+            if (table.findRecordIndex(selected_id)) |selected_index| {
+                const record = &table.records[selected_index];
+                view.selected_record_id = record.id;
+                var fields: std.ArrayList(editor_ui_mod.DataFieldRow) = .empty;
+                if (schema) |decl| {
+                    for (decl.fields, 0..) |*decl_field, field_index| {
+                        const raw = record.findField(decl_field.name);
+                        var text: []const u8 = undefined;
+                        var invalid = false;
+                        if (raw) |record_field| {
+                            text = record_field.text;
+                            _ = data_assets_mod.parseValue(arena, decl_field.kind, decl_field.options, record_field.text) catch {
+                                invalid = true;
+                            };
+                        } else {
+                            text = data_assets_mod.formatValue(arena, decl_field.default_value) catch "";
+                            if (!decl_field.default_valid) invalid = true;
+                        }
+                        try fields.append(arena, .{
+                            .index = @intCast(field_index),
+                            .name = decl_field.name,
+                            .label = decl_field.displayLabel(),
+                            .kind = decl_field.kind.label(),
+                            .value = text,
+                            .invalid = invalid,
+                        });
+                    }
+                    for (record.fields) |field| {
+                        if (decl.findField(field.name) != null) continue;
+                        try fields.append(arena, .{
+                            .index = @intCast(fields.items.len),
+                            .name = field.name,
+                            .label = try std.fmt.allocPrint(arena, "{s} (unknown)", .{field.name}),
+                            .kind = "unknown",
+                            .value = field.text,
+                        });
+                    }
+                } else {
+                    for (record.fields, 0..) |field, field_index| {
+                        try fields.append(arena, .{
+                            .index = @intCast(field_index),
+                            .name = field.name,
+                            .label = field.name,
+                            .kind = "unknown",
+                            .value = field.text,
+                        });
+                    }
+                }
+                view.fields = fields.items;
+            }
+        }
+        view.new_record_id = if (self.data_new_record_id_len > 0) self.data_new_record_id[0..self.data_new_record_id_len] else "new_record";
+        return view;
+    }
+
+    const DataShellState = struct {
+        view: editor_ui_mod.DataTableView = .{},
+        picker_open: bool = false,
+        picker_schema: []const u8 = "",
+        picker_query: []const u8 = "",
+        picker_rows: []const editor_ui_mod.DataPickerRow = &.{},
+        scenario_rows: []const editor_ui_mod.ScenarioRow = &.{},
+    };
+
+    fn buildDataShellState(self: *Runtime, arena: Allocator) !DataShellState {
+        var state = DataShellState{};
+        state.view = try self.buildDataView(arena);
+        self.clearDataPickerTargets();
+        if (self.data_picker) |*picker| {
+            state.picker_open = true;
+            state.picker_schema = picker.schema_name;
+            state.picker_query = self.dataPickerQuerySlice();
+            var rows: std.ArrayList(editor_ui_mod.DataPickerRow) = .empty;
+            const store = &self.project.data;
+            for (store.tables.items) |table| {
+                if (table.status != .ok) continue;
+                if (!std.mem.eql(u8, table.schema_name, picker.schema_name)) continue;
+                const schema_asset = store.findSchemaConst(table.schema_name);
+                const schema: ?*const data_assets_mod.Schema = if (schema_asset) |asset|
+                    if (asset.status == .ok) if (asset.schema) |*decl| decl else null else null
+                else
+                    null;
+                for (table.records) |record| {
+                    const summary = data_assets_mod.recordSummary(arena, schema, &record) catch "";
+                    const matches = state.picker_query.len == 0 or containsIgnoreCase(record.id, state.picker_query) or containsIgnoreCase(summary, state.picker_query);
+                    if (!matches) continue;
+                    const target_index: u32 = @intCast(self.data_picker_targets.items.len);
+                    try self.data_picker_targets.append(self.allocator, .{
+                        .record_id = try self.allocator.dupe(u8, record.id),
+                    });
+                    try rows.append(arena, .{
+                        .index = target_index,
+                        .record_id = record.id,
+                        .table_name = table.name,
+                        .summary = summary,
+                    });
+                }
+            }
+            state.picker_rows = rows.items;
+        }
+        const scenario_rows = try arena.alloc(editor_ui_mod.ScenarioRow, self.project.scenarios.items.len);
+        for (self.project.scenarios.items, 0..) |*scenario, index| {
+            scenario_rows[index] = .{
+                .index = @intCast(index),
+                .name = scenario.name,
+                .scene = if (scenario.scenario) |parsed| parsed.scene else "",
+                .status = @tagName(scenario.status),
+                .selected = index == self.scenario_selected,
+            };
+        }
+        state.scenario_rows = scenario_rows;
+        return state;
+    }
+
+    fn selectScenario(self: *Runtime, index: u32) void {
+        if (index >= self.project.scenarios.items.len) return;
+        self.scenario_selected = @intCast(index);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        const scenario = &self.project.scenarios.items[@intCast(index)];
+        self.setStatusFmt("Selected project scenario {s}", .{scenario.name});
+    }
+
+    fn scenarioEntityByName(world: *const ecs.World, name: []const u8) ?ecs.Entity {
+        var query = world.query(.{scene_runtime.SceneName}, .{}) catch return null;
+        while (query.next()) |item| {
+            if (std.mem.eql(u8, item.values[0].asSlice(), name)) return item.entity;
+        }
+        return null;
+    }
+
+    fn formatScenarioComponentValue(arena: Allocator, value: ecs.Value) []const u8 {
+        return switch (value) {
+            .f32 => |number| std.fmt.allocPrint(arena, "{d}", .{number}) catch "",
+            .f64 => |number| std.fmt.allocPrint(arena, "{d}", .{number}) catch "",
+            .i64 => |number| std.fmt.allocPrint(arena, "{d}", .{number}) catch "",
+            .u64 => |number| std.fmt.allocPrint(arena, "{d}", .{number}) catch "",
+            .boolean => |flag| if (flag) "true" else "false",
+            .bytes => |bytes| std.fmt.allocPrint(arena, "{any}", .{bytes}) catch "",
+        };
+    }
+
+    fn executeScenarioStep(
+        self: *Runtime,
+        step: scenario_mod.Step,
+        arena: Allocator,
+    ) !?[]const u8 {
+        const world = self.play.world() orelse return "runtime world is not available";
+        switch (step) {
+            .advance => |count| {
+                const errors_before = self.scripts.errorCount();
+                var step_index: u32 = 0;
+                while (step_index < count) : (step_index += 1) {
+                    self.play.stepOnce();
+                    self.play.resumeRun();
+                    self.scripts.frame(project.session.PlaySession.fixed_step);
+                }
+                if (self.scripts.errorCount() > errors_before) {
+                    const message = if (self.scripts.lastErrorEntry()) |entry| entry.message else "script error";
+                    return try std.fmt.allocPrint(arena, "script error after {d} step(s): {s}", .{ count, message });
+                }
+                return null;
+            },
+            .set_behavior_param => |action| {
+                const entity = scenarioEntityByName(world, action.node) orelse
+                    return try std.fmt.allocPrint(arena, "entity '{s}' was not found for set_param", .{action.node});
+                const declaration = self.scripts.behaviorDeclaration(action.behavior) orelse
+                    return try std.fmt.allocPrint(arena, "behavior '{s}' is not declared", .{action.behavior});
+                const param = declaration.findParam(action.param) orelse
+                    return try std.fmt.allocPrint(arena, "behavior '{s}' has no parameter '{s}'", .{ action.behavior, action.param });
+                var parsed = behavior_schema.parseValue(self.allocator, param, action.value) catch |err|
+                    return try std.fmt.allocPrint(arena, "invalid value '{s}' for {s}.{s}: {s}", .{ action.value, action.behavior, action.param, @errorName(err) });
+                defer parsed.deinit(self.allocator);
+                if (!self.scripts.setBehaviorParamOverride(entity, action.behavior, param.name, parsed.value))
+                    return try std.fmt.allocPrint(arena, "behavior '{s}' is not bound on entity '{s}'", .{ action.behavior, action.node });
+                return null;
+            },
+            .set_component_field => |action| {
+                const entity = scenarioEntityByName(world, action.node) orelse
+                    return try std.fmt.allocPrint(arena, "entity '{s}' was not found for set_field", .{action.node});
+                const final_spec = findSchemaSpecByName(action.component) orelse
+                    return try std.fmt.allocPrint(arena, "unknown component '{s}'", .{action.component});
+                var field_spec: ?*const component_schema.FieldSpec = null;
+                for (final_spec.fields) |*candidate| {
+                    if (std.mem.eql(u8, candidate.name, action.field)) {
+                        field_spec = candidate;
+                        break;
+                    }
+                }
+                const field = field_spec orelse
+                    return try std.fmt.allocPrint(arena, "component '{s}' has no field '{s}'", .{ action.component, action.field });
+                const comp_id = world.componentIdByName(action.component) orelse
+                    return try std.fmt.allocPrint(arena, "component '{s}' is not registered", .{action.component});
+                if (!world.hasId(entity, comp_id))
+                    return try std.fmt.allocPrint(arena, "entity '{s}' has no component '{s}'", .{ action.node, action.component });
+                var parsed = component_schema.parseValue(self.allocator, field, action.value) catch |err|
+                    return try std.fmt.allocPrint(arena, "invalid value '{s}' for {s}.{s}: {s}", .{ action.value, action.component, action.field, @errorName(err) });
+                defer parsed.deinit(self.allocator);
+                world.setField(entity, comp_id, field.name, parsed.value) catch |err|
+                    return try std.fmt.allocPrint(arena, "set_field {s}.{s} failed: {s}", .{ action.component, action.field, @errorName(err) });
+                return null;
+            },
+            .key => |action| {
+                if (action.key.len == 0) return "empty key action";
+                const code: u32 = if (action.key.len == 1) std.ascii.toUpper(action.key[0]) else blk: {
+                    if (std.ascii.eqlIgnoreCase(action.key, "space")) break :blk ' ';
+                    if (std.ascii.eqlIgnoreCase(action.key, "enter")) break :blk '\n';
+                    break :blk std.ascii.toUpper(action.key[0]);
+                };
+                self.scripts.keyEvent(code, action.down);
+                return null;
+            },
+            .event => |action| {
+                const kind_text = action.kind;
+                var kind_code: c_int = 0;
+                var number: f64 = 0;
+                var boolean = false;
+                var text: []const u8 = "";
+                if (std.ascii.eqlIgnoreCase(kind_text, "number") or std.mem.eql(u8, kind_text, "1")) {
+                    kind_code = 1;
+                    number = std.fmt.parseFloat(f64, action.value) catch return try std.fmt.allocPrint(arena, "invalid number event value '{s}'", .{action.value});
+                } else if (std.ascii.eqlIgnoreCase(kind_text, "boolean") or std.mem.eql(u8, kind_text, "2")) {
+                    kind_code = 2;
+                    boolean = std.ascii.eqlIgnoreCase(action.value, "true") or std.mem.eql(u8, action.value, "1") or std.ascii.eqlIgnoreCase(action.value, "yes");
+                } else if (std.ascii.eqlIgnoreCase(kind_text, "string") or std.ascii.eqlIgnoreCase(kind_text, "text") or std.mem.eql(u8, kind_text, "3")) {
+                    kind_code = 3;
+                    text = action.value;
+                }
+                if (!self.scripts.emitEvent(action.name, kind_code, number, boolean, text))
+                    return try std.fmt.allocPrint(arena, "could not emit event '{s}'", .{action.name});
+                return null;
+            },
+            .assert_entity => |name| {
+                if (scenarioEntityByName(world, name) == null)
+                    return try std.fmt.allocPrint(arena, "expected entity '{s}' to exist", .{name});
+                return null;
+            },
+            .assert_no_entity => |name| {
+                if (scenarioEntityByName(world, name) != null)
+                    return try std.fmt.allocPrint(arena, "expected entity '{s}' to be absent", .{name});
+                return null;
+            },
+            .assert_entity_count => |expected| {
+                const actual = world.entityCount();
+                if (actual != expected)
+                    return try std.fmt.allocPrint(arena, "expected {d} entities, found {d}", .{ expected, actual });
+                return null;
+            },
+            .assert_component => |assertion| {
+                const entity = scenarioEntityByName(world, assertion.node) orelse
+                    return try std.fmt.allocPrint(arena, "entity '{s}' was not found for assert_component", .{assertion.node});
+                const comp_id = world.componentIdByName(assertion.component) orelse
+                    return try std.fmt.allocPrint(arena, "component '{s}' is not registered", .{assertion.component});
+                const actual = (world.getField(entity, comp_id, assertion.field) catch |err|
+                    return try std.fmt.allocPrint(arena, "get_field {s}.{s} failed: {s}", .{ assertion.component, assertion.field, @errorName(err) })) orelse
+                    return try std.fmt.allocPrint(arena, "entity '{s}' has no component '{s}'", .{ assertion.node, assertion.component });
+                if (findSchemaSpecByName(assertion.component)) |schema_spec| {
+                    for (schema_spec.fields) |*field_spec| {
+                        if (!std.mem.eql(u8, field_spec.name, assertion.field)) continue;
+                        var expected_value = component_schema.parseValue(self.allocator, field_spec, assertion.value) catch |err|
+                            return try std.fmt.allocPrint(arena, "invalid assert expected value '{s}' for {s}.{s}: {s}", .{ assertion.value, assertion.component, assertion.field, @errorName(err) });
+                        defer expected_value.deinit(self.allocator);
+                        if (!component_schema.valueEql(actual, expected_value.value)) {
+                            const actual_text = component_schema.formatValue(arena, field_spec, actual) catch formatScenarioComponentValue(arena, actual);
+                            return try std.fmt.allocPrint(arena, "expected {s}.{s} = {s}, found {s}", .{ assertion.component, assertion.field, assertion.value, actual_text });
+                        }
+                        return null;
+                    }
+                }
+                const actual_text = formatScenarioComponentValue(arena, actual);
+                if (!std.mem.eql(u8, actual_text, assertion.value))
+                    return try std.fmt.allocPrint(arena, "expected {s}.{s} = {s}, found {s}", .{ assertion.component, assertion.field, assertion.value, actual_text });
+                return null;
+            },
+            .assert_position => |assertion| {
+                const entity = scenarioEntityByName(world, assertion.node) orelse
+                    return try std.fmt.allocPrint(arena, "entity '{s}' was not found for assert_position", .{assertion.node});
+                var position: [3]f64 = .{ 0, 0, 0 };
+                if (world.get(entity, comp.Transform2D)) |transform| {
+                    position[0] = transform.position[0];
+                    position[1] = transform.position[1];
+                } else if (world.get(entity, comp.Transform3D)) |transform| {
+                    position[0] = transform.position[0];
+                    position[1] = transform.position[1];
+                    position[2] = transform.position[2];
+                } else {
+                    return try std.fmt.allocPrint(arena, "entity '{s}' has no transform", .{assertion.node});
+                }
+                const actual = position[assertion.axis];
+                if (@abs(actual - assertion.value) > 0.01) {
+                    const axis_names = [_][]const u8{ "x", "y", "z" };
+                    const axis_name = axis_names[assertion.axis];
+                    return try std.fmt.allocPrint(arena, "expected {s} position {s} = {d}, found {d}", .{ assertion.node, axis_name, assertion.value, actual });
+                }
+                return null;
+            },
+            .assert_behavior_param => |assertion| {
+                const entity = scenarioEntityByName(world, assertion.node) orelse
+                    return try std.fmt.allocPrint(arena, "entity '{s}' was not found for assert_param", .{assertion.node});
+                const declaration = self.scripts.behaviorDeclaration(assertion.behavior) orelse
+                    return try std.fmt.allocPrint(arena, "behavior '{s}' is not declared", .{assertion.behavior});
+                const param = declaration.findParam(assertion.param) orelse
+                    return try std.fmt.allocPrint(arena, "behavior '{s}' has no parameter '{s}'", .{ assertion.behavior, assertion.param });
+                var found_binding = false;
+                var actual_value: ecs.Value = behavior_schema.resolveValue(param, null);
+                var ordinal: usize = 0;
+                while (self.scripts.behaviorBindingAt(entity, ordinal)) |binding| : (ordinal += 1) {
+                    if (!std.mem.eql(u8, binding.name, assertion.behavior)) continue;
+                    found_binding = true;
+                    for (binding.params) |stored| {
+                        if (std.mem.eql(u8, stored.name, assertion.param)) {
+                            actual_value = stored.value;
+                            break;
+                        }
+                    }
+                    break;
+                }
+                if (!found_binding)
+                    return try std.fmt.allocPrint(arena, "behavior '{s}' is not bound on entity '{s}'", .{ assertion.behavior, assertion.node });
+                var expected = behavior_schema.parseValue(self.allocator, param, assertion.value) catch |err|
+                    return try std.fmt.allocPrint(arena, "invalid assert expected value '{s}' for {s}.{s}: {s}", .{ assertion.value, assertion.behavior, assertion.param, @errorName(err) });
+                defer expected.deinit(self.allocator);
+                const normalized_actual = behavior_schema.resolveValue(param, actual_value);
+                if (!behavior_schema.valueEql(normalized_actual, expected.value)) {
+                    const actual_text = behavior_schema.formatValue(arena, param, normalized_actual) catch "?";
+                    return try std.fmt.allocPrint(arena, "expected {s}.{s} = {s}, found {s}", .{ assertion.behavior, assertion.param, assertion.value, actual_text });
+                }
+                return null;
+            },
+            .assert_log => |expected| {
+                var found = false;
+                for (0..self.scripts.logCount()) |index| {
+                    const entry = self.scripts.logAt(index) orelse continue;
+                    if (std.mem.indexOf(u8, entry.message, expected) != null) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found)
+                    return try std.fmt.allocPrint(arena, "expected a log containing '{s}'", .{expected});
+                return null;
+            },
+            .assert_log_count => |expected| {
+                const actual = self.scripts.logCount();
+                if (actual != expected)
+                    return try std.fmt.allocPrint(arena, "expected {d} log(s), found {d}", .{ expected, actual });
+                return null;
+            },
+            .assert_event => |name| {
+                var found = false;
+                for (0..self.scripts.eventLogCount()) |index| {
+                    const entry = self.scripts.eventLogAt(index) orelse continue;
+                    if (std.mem.eql(u8, entry.name, name)) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found)
+                    return try std.fmt.allocPrint(arena, "expected event '{s}'", .{name});
+                return null;
+            },
+            .assert_event_count => |expected| {
+                const actual = self.scripts.eventLogCount();
+                if (actual != expected)
+                    return try std.fmt.allocPrint(arena, "expected {d} event(s), found {d}", .{ expected, actual });
+                return null;
+            },
+        }
+    }
+
+    const ScenarioOutcome = struct {
+        passed: bool,
+        message: []const u8,
+        owned: bool = true,
+    };
+
+    fn runScenarioAsset(self: *Runtime, scenario: *const scenario_mod.ScenarioAsset) !ScenarioOutcome {
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        if (scenario.status != .ok or scenario.scenario == null) {
+            const reason = if (scenario.diagnostic.len > 0) scenario.diagnostic else "scenario is missing or invalid";
+            return .{ .passed = false, .message = try std.fmt.allocPrint(self.allocator, "{s}", .{reason}) };
+        }
+        const parsed = scenario.scenario.?;
+        const scene_entry = self.project.findSceneConst(parsed.scene) orelse
+            return .{ .passed = false, .message = try std.fmt.allocPrint(self.allocator, "scene '{s}' is not in the project", .{parsed.scene}) };
+        if (self.state.playing) self.stopPlay();
+        self.scripts.beginPlay();
+        self.scripts.setRecordEvents(true);
+        self.scripts.setDataStore(&self.project.data);
+        defer {
+            self.play.stop();
+            self.scripts.stop();
+            self.scripts.setRecordEvents(false);
+            self.preview_dirty = true;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+        }
+        self.play.stop();
+        self.play.start(&scene_entry.document, self.definitions, self.project.prefabs.items, self.scripts.binder()) catch |err|
+            return .{ .passed = false, .message = try std.fmt.allocPrint(self.allocator, "play start failed: {s}", .{@errorName(err)}) };
+        if (self.play.world()) |world| {
+            self.scripts.bindWorld(world) catch |err|
+                return .{ .passed = false, .message = try std.fmt.allocPrint(self.allocator, "script setup failed: {s}", .{@errorName(err)}) };
+        }
+        var step_number: usize = 0;
+        for (parsed.steps) |step| {
+            step_number += 1;
+            const failure = try self.executeScenarioStep(step, arena);
+            if (failure) |message| {
+                return .{ .passed = false, .message = try std.fmt.allocPrint(self.allocator, "step {d}: {s}", .{ step_number, message }) };
+            }
+        }
+        return .{ .passed = true, .message = try self.allocator.dupe(u8, "") };
+    }
+
+    fn scenarioReportAppend(self: *Runtime, output: *std.ArrayList(u8), outcome: ScenarioOutcome, name: []const u8) void {
+        defer if (outcome.owned) self.allocator.free(outcome.message);
+        if (outcome.passed) {
+            output.print(self.allocator, "[PASS] {s}\n", .{name}) catch {};
+        } else {
+            output.print(self.allocator, "[FAIL] {s}: {s}\n", .{ name, outcome.message }) catch {};
+        }
+    }
+
+    fn setScenarioReport(self: *Runtime, output: *std.ArrayList(u8), passed: usize, failed: usize) void {
+        if (self.scenario_report.len != 0) self.allocator.free(self.scenario_report);
+        if (output.toOwnedSlice(self.allocator)) |slice| {
+            self.scenario_report = slice;
+        } else |_| {
+            output.deinit(self.allocator);
+            self.scenario_report = &.{};
+        }
+        self.scenario_ran = true;
+        self.scenario_passed = passed;
+        self.scenario_failed = failed;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        if (failed == 0) {
+            self.setStatusFmt("Project scenarios: {d} passed, 0 failed", .{passed});
+        } else {
+            self.setStatusFmt("Project scenarios: {d} passed, {d} failed", .{ passed, failed });
+        }
+    }
+
+    fn runScenario(self: *Runtime, index: u32) void {
+        if (index >= self.project.scenarios.items.len) return;
+        const asset = &self.project.scenarios.items[@intCast(index)];
+        self.scenario_selected = @intCast(index);
+        var output: std.ArrayList(u8) = .empty;
+        const outcome = self.runScenarioAsset(asset) catch |err| ScenarioOutcome{
+            .passed = false,
+            .message = @errorName(err),
+            .owned = false,
+        };
+        const passed: usize = if (outcome.passed) 1 else 0;
+        const failed: usize = if (outcome.passed) 0 else 1;
+        self.scenarioReportAppend(&output, outcome, asset.name);
+        self.setScenarioReport(&output, passed, failed);
+    }
+
+    fn runAllScenarios(self: *Runtime) void {
+        var output: std.ArrayList(u8) = .empty;
+        var passed: usize = 0;
+        var failed: usize = 0;
+        for (self.project.scenarios.items) |*asset| {
+            const outcome = self.runScenarioAsset(asset) catch |err| ScenarioOutcome{
+                .passed = false,
+                .message = @errorName(err),
+                .owned = false,
+            };
+            if (outcome.passed) passed += 1 else failed += 1;
+            self.scenarioReportAppend(&output, outcome, asset.name);
+        }
+        if (self.project.scenarios.items.len == 0) {
+            output.appendSlice(self.allocator, "No project scenarios defined.\n") catch {};
+            self.setStatus("No project scenarios defined");
+        }
+        self.setScenarioReport(&output, passed, failed);
+    }
+
     pub fn init(
         self: *Runtime,
         width: i32,
@@ -2118,9 +3103,10 @@ pub const Runtime = struct {
         mesh_files: []const MeshFile,
         tile_files: []const TileFile,
         prefab_files: []const PrefabFile,
+        data_files: []const DataFile,
         font_data: []const u8,
     ) !void {
-        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files, font_data, true);
+        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files, data_files, font_data, true);
     }
 
     pub fn initHeadless(
@@ -2138,9 +3124,10 @@ pub const Runtime = struct {
         mesh_files: []const MeshFile,
         tile_files: []const TileFile,
         prefab_files: []const PrefabFile,
+        data_files: []const DataFile,
         font_data: []const u8,
     ) !void {
-        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files, font_data, false);
+        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files, data_files, font_data, false);
     }
 
     fn initImpl(
@@ -2158,6 +3145,7 @@ pub const Runtime = struct {
         mesh_files: []const MeshFile,
         tile_files: []const TileFile,
         prefab_files: []const PrefabFile,
+        data_files: []const DataFile,
         font_data: []const u8,
         gpu: bool,
     ) !void {
@@ -2215,6 +3203,7 @@ pub const Runtime = struct {
             mesh_files,
             tile_files,
             prefab_files,
+            data_files,
         );
 
         self.initialized = true;
@@ -2234,6 +3223,7 @@ pub const Runtime = struct {
         mesh_files: []const MeshFile,
         tile_files: []const TileFile,
         prefab_files: []const PrefabFile,
+        data_files: []const DataFile,
     ) !void {
         if (!self.initialized) return error.EditorNotInitialized;
         self.clearProjectData();
@@ -2247,6 +3237,7 @@ pub const Runtime = struct {
             mesh_files,
             tile_files,
             prefab_files,
+            data_files,
         );
         self.ui_model_dirty = true;
         self.redraw_requested = true;
@@ -2258,7 +3249,7 @@ pub const Runtime = struct {
     /// reads and validates the new folder before clearing the current project.
     pub fn openProjectDirectory(self: *Runtime, project_dir: []const u8) bool {
         if (!self.initialized) return false;
-        var unsaved = self.state.isDirty() or self.project.dirtyPrefabCount() > 0 or self.prefab_edit != null;
+        var unsaved = self.state.isDirty() or self.project.dirtyPrefabCount() > 0 or self.project.dirtyDataCount() > 0 or self.prefab_edit != null;
         for (self.project.scenes.items) |entry| {
             if (entry.dirty) {
                 unsaved = true;
@@ -2302,6 +3293,7 @@ pub const Runtime = struct {
             files.meshes,
             files.tiles,
             files.prefabs,
+            files.data_files,
         ) catch |err| {
             self.setStatusFmt("Open project failed: {s}", .{@errorName(err)});
             self.ui_model_dirty = true;
@@ -2328,6 +3320,7 @@ pub const Runtime = struct {
             self.asset_catalog.deinit(self.allocator);
             self.prefab_tree_targets.deinit(self.allocator);
             self.prefab_override_targets.deinit(self.allocator);
+            self.data_picker_targets.deinit(self.allocator);
             if (self.validation_report) |*report| report.deinit();
             self.validation_report = null;
             if (self.node_clipboard) |*clipboard| clipboard.deinit();
@@ -2905,6 +3898,8 @@ pub const Runtime = struct {
                     .can_reset = true,
                     .mixed = !all_equal,
                     .asset_kind = componentFieldAssetKind(spec.name, field_spec.name),
+                    .data_ref = field_spec.kind == .data_ref,
+                    .data_schema = if (field_spec.kind == .data_ref) self.dataSchemaForNodeComponent(eligible_nodes.items[0].id, spec.name, field_spec.name) else "",
                 };
             }
             var reason: []const u8 = "";
@@ -2967,6 +3962,8 @@ pub const Runtime = struct {
                         .can_reset = true,
                         .mixed = !all_equal,
                         .asset_kind = behaviorParamAssetKind(param.kind),
+                        .data_ref = param.kind == .data,
+                        .data_schema = if (param.kind == .data) param.schema else "",
                     });
                 }
             } else {
@@ -3329,6 +4326,8 @@ pub const Runtime = struct {
                         .can_reset = can_reset,
                         .overridden = overridden,
                         .asset_kind = componentFieldAssetKind(spec.name, field_spec.name),
+                        .data_ref = field_spec.kind == .data_ref,
+                        .data_schema = if (field_spec.kind == .data_ref) self.dataSchemaForNodeInDocument(inspect_doc, inspect_node.id, spec.name, field_spec.name) else "",
                     };
                 }
                 try component_list.append(arena, .{
@@ -3417,6 +4416,8 @@ pub const Runtime = struct {
                                 .can_reset = can_reset,
                                 .overridden = overridden,
                                 .asset_kind = behaviorParamAssetKind(param.kind),
+                                .data_ref = param.kind == .data,
+                                .data_schema = if (param.kind == .data) param.schema else "",
                             });
                         }
                         var orphan_index: u32 = @intCast(decl.params.len);
@@ -3636,6 +4637,7 @@ pub const Runtime = struct {
             }
         }
 
+        const data_state = try self.buildDataShellState(arena);
         self.ensureAssetCatalog();
         const asset_filter_query = self.assetQuerySlice();
         var visible_asset_count: usize = 0;
@@ -3740,7 +4742,7 @@ pub const Runtime = struct {
             .paused = self.state.playing and self.play.isPaused(),
             .play_speed = self.play.timeScale(),
             .pause_on_script_error = self.pause_on_script_error,
-            .dirty = self.state.isDirty(),
+            .dirty = self.state.isDirty() or self.project.dirtyPrefabCount() > 0 or self.project.dirtyDataCount() > 0 or self.project.manifest_dirty,
             .can_undo = self.state.canUndo(),
             .can_redo = self.state.canRedo(),
             .active_panel = self.state.active_panel,
@@ -3781,6 +4783,17 @@ pub const Runtime = struct {
             .asset_picker_query = picker_query,
             .picker_asset_rows = picker_rows,
             .prefab_editing = self.prefabEditingName(),
+            .data_view = data_state.view,
+            .data_picker_open = data_state.picker_open,
+            .data_picker_schema = data_state.picker_schema,
+            .data_picker_query = data_state.picker_query,
+            .data_picker_rows = data_state.picker_rows,
+            .scenario_rows = data_state.scenario_rows,
+            .scenario_selected = @intCast(@min(self.scenario_selected, @as(usize, std.math.maxInt(u32)))),
+            .scenario_report = self.scenario_report,
+            .scenario_ran = self.scenario_ran,
+            .scenario_passed = @intCast(@min(self.scenario_passed, @as(usize, std.math.maxInt(u32)))),
+            .scenario_failed = @intCast(@min(self.scenario_failed, @as(usize, std.math.maxInt(u32)))),
             .validation_rows = validation_rows,
             .validation_ran = self.validation_ran,
             .validation_errors = validation_errors,
@@ -3821,6 +4834,12 @@ pub const Runtime = struct {
                 if (picker.focus_pending) {
                     picker.focus_pending = false;
                     _ = shell.focusKey("asset-picker-query");
+                }
+            }
+            if (self.data_picker) |*picker| {
+                if (picker.focus_pending) {
+                    picker.focus_pending = false;
+                    _ = shell.focusKey("data-picker-query");
                 }
             }
         }
@@ -5286,6 +6305,25 @@ pub const Runtime = struct {
             .prefab_revert_node => self.revertPrefabChild(),
             .prefab_apply_node => self.applyPrefabChild(),
             .prefab_remove_node => self.removePrefabChild(),
+            .select_data_table => |table_index| self.selectDataTable(table_index),
+            .set_data_search => |value| self.setDataSearch(value.slice()),
+            .clear_data_search => self.setDataSearch(""),
+            .select_data_record => |selection| self.selectDataRecord(self.selectedDataTableIndex(), selection),
+            .set_data_field => |field| self.setDataField(field.field_index, field.text.slice()),
+            .set_data_new_record_id => |value| self.setDataNewRecordId(value.slice()),
+            .add_data_record => self.addDataRecord(),
+            .delete_data_record => self.deleteDataRecord(),
+            .open_data_picker => |picker| self.openDataPicker(picker.schema_index, picker.field_index, picker.schema_name.slice()),
+            .close_data_picker => {
+                self.closeDataPicker();
+                self.setStatus("Data picker closed");
+            },
+            .set_data_picker_query => |value| self.setDataPickerQuery(value.slice()),
+            .pick_data_record => |target_index| self.pickDataRecord(target_index),
+            .clear_data_picker_field => self.clearDataPickerField(),
+            .select_scenario => |scenario_index| self.selectScenario(scenario_index),
+            .run_scenario => |scenario_index| self.runScenario(scenario_index),
+            .run_all_scenarios => self.runAllScenarios(),
             .align_selection => |align_action| self.applyShellCommandWithFlag(.align_selection, align_action.axis, align_action.mode, ""),
             .distribute_selection => |axis| self.applyShellCommand(.distribute_selection, axis),
             .copy_nodes => self.applyShellCommand(.copy_nodes, 0),
@@ -7517,12 +8555,12 @@ pub const Runtime = struct {
             .set_tree_filter => self.setTreeFilter(text),
             .clear_tree_filter => self.clearTreeFilter(),
             .set_panel => {
-                const panel_index: usize = @intCast(@max(0, @min(index, 6)));
+                const panel_index: usize = @intCast(@max(0, @min(index, 7)));
                 self.state.setPanel(@fromBackingInt(@intCast(panel_index)));
                 self.setStatusFmt("Panel: {s}", .{@tagName(self.state.active_panel)});
             },
             .set_mobile_panel => {
-                const panel_index: usize = @intCast(@max(0, @min(index, 6)));
+                const panel_index: usize = @intCast(@max(0, @min(index, 7)));
                 self.state.setMobilePanel(@fromBackingInt(@intCast(panel_index)));
                 self.setStatusFmt("Panel: {s}", .{@tagName(self.state.mobile_panel)});
             },
@@ -8221,6 +9259,39 @@ pub const Runtime = struct {
         }
     }
 
+    fn writeDirtyDataAssetsToHost(self: *Runtime, queued_mode: *c_int) void {
+        for (self.project.data.schemas.items) |*schema| {
+            if (!schema.dirty or schema.status != .ok) continue;
+            const bytes = schema.encode() catch continue;
+            defer self.allocator.free(bytes);
+            const mode = loomis_host_write_file(schema.path.ptr, schema.path.len, bytes.ptr, bytes.len);
+            if (mode != 0) {
+                queued_mode.* = mode;
+                schema.dirty = false;
+            }
+        }
+        for (self.project.data.tables.items) |*table| {
+            if (!table.dirty or table.status != .ok) continue;
+            const bytes = table.encode() catch continue;
+            defer self.allocator.free(bytes);
+            const mode = loomis_host_write_file(table.path.ptr, table.path.len, bytes.ptr, bytes.len);
+            if (mode != 0) {
+                queued_mode.* = mode;
+                table.dirty = false;
+            }
+        }
+        for (self.project.scenarios.items) |*scenario| {
+            if (!scenario.dirty) continue;
+            const bytes = scenario.encode() catch continue;
+            defer self.allocator.free(bytes);
+            const mode = loomis_host_write_file(scenario.path.ptr, scenario.path.len, bytes.ptr, bytes.len);
+            if (mode != 0) {
+                queued_mode.* = mode;
+                scenario.dirty = false;
+            }
+        }
+    }
+
     fn flushStateToSession(self: *Runtime) !void {
         if (self.prefab_edit != null) return;
         if (!self.state.isDirty()) return;
@@ -8379,6 +9450,12 @@ pub const Runtime = struct {
                             return;
                         };
                     }
+                    if (self.project.dirtyDataCount() > 0) {
+                        self.project.saveDataAssets(io) catch |err| {
+                            self.setStatusFmt("save data assets failed: {s}", .{@errorName(err)});
+                            return;
+                        };
+                    }
                     if (self.project.manifest_dirty) {
                         self.project.saveManifest(io) catch |err| {
                             self.setStatusFmt("save manifest failed: {s}", .{@errorName(err)});
@@ -8401,6 +9478,7 @@ pub const Runtime = struct {
             var queued_mode = loomis_host_write_file(entry.path.ptr, entry.path.len, bytes.ptr, bytes.len);
             if (queued_mode != 0) self.writeDirtyTileAssetsToHost(&queued_mode);
             self.writeDirtyPrefabsToHost(&queued_mode);
+            self.writeDirtyDataAssetsToHost(&queued_mode);
             if (queued_mode != 0) {
                 if (self.project.manifest_dirty) {
                     if (self.project.encodeManifest()) |manifest_bytes| {
@@ -8487,6 +9565,7 @@ pub const Runtime = struct {
             }
             if (queued_mode != 0) self.writeDirtyTileAssetsToHost(&queued_mode);
             self.writeDirtyPrefabsToHost(&queued_mode);
+            self.writeDirtyDataAssetsToHost(&queued_mode);
             if (queued_mode != 0) {
                 if (self.project.encodeManifest()) |manifest_bytes| {
                     defer self.allocator.free(manifest_bytes);
@@ -9901,7 +10980,23 @@ pub const Runtime = struct {
             .userdata = self,
             .resolve = historyResolveTilemap,
             .markDirty = historyMarkTilemapDirty,
+            .dataRestore = historyRestoreDataAsset,
         };
+    }
+
+    fn historyRestoreDataAsset(userdata: ?*anyopaque, kind: u8, name: []const u8, bytes: []const u8) void {
+        const runtime: *Runtime = @ptrCast(@alignCast(userdata.?));
+        _ = runtime.project.data.replaceAssetBytes(kind, name, bytes, true) catch return;
+        if (kind == 2) {
+            if (runtime.project.findScenario(name)) |scenario| {
+                scenario.replaceBytes(bytes, true) catch {};
+            }
+        }
+        runtime.asset_catalog_dirty = true;
+        runtime.preview_dirty = false;
+        runtime.ui_model_dirty = true;
+        runtime.redraw_requested = true;
+        _ = runtime.validateProjectInternal(false);
     }
 
     fn historyResolveTilemap(userdata: ?*anyopaque, asset: []const u8) ?*tile_assets.Tilemap {
@@ -13379,6 +14474,134 @@ pub const Runtime = struct {
 
     pub fn debugStatus(self: *const Runtime) []const u8 {
         return self.statusSlice();
+    }
+
+    pub fn debugDataTableCount(self: *const Runtime) i32 {
+        return @intCast(self.project.data.tables.items.len);
+    }
+
+    pub fn debugDataTableName(self: *const Runtime, index: i32) []const u8 {
+        if (index < 0 or @as(usize, @intCast(index)) >= self.project.data.tables.items.len) return "";
+        return self.project.data.tables.items[@intCast(index)].name;
+    }
+
+    pub fn debugDataSchemaCount(self: *const Runtime) i32 {
+        return @intCast(self.project.data.schemas.items.len);
+    }
+
+    pub fn debugDataDirtyCount(self: *const Runtime) usize {
+        return self.project.dirtyDataCount();
+    }
+
+    pub fn debugDataRecordCountForTable(self: *const Runtime, table_name: []const u8) i32 {
+        const table = self.project.data.findTableConst(table_name) orelse return -1;
+        return @intCast(table.records.len);
+    }
+
+    pub fn debugDataTableStatus(self: *const Runtime, table_name: []const u8) []const u8 {
+        const table = self.project.data.findTableConst(table_name) orelse return "missing";
+        return @tagName(table.status);
+    }
+
+    pub fn debugDataRecordFieldText(self: *Runtime, table_name: []const u8, record_id: []const u8, field_name: []const u8) []const u8 {
+        const table = self.project.data.findTable(table_name) orelse return "";
+        const record_index = table.findRecordIndex(record_id) orelse return "";
+        const field = table.records[record_index].findField(field_name) orelse return "";
+        return field.text;
+    }
+
+    pub fn debugDataTableSourceContribution(self: *Runtime, table_name: []const u8, needle: []const u8) bool {
+        const table = self.project.data.findTable(table_name) orelse return false;
+        const bytes = table.encode() catch return false;
+        defer self.allocator.free(bytes);
+        return std.mem.indexOf(u8, bytes, needle) != null;
+    }
+
+    pub fn debugSelectedDataRecordId(self: *const Runtime) []const u8 {
+        return if (self.data_selected_record_id) |id| id else "";
+    }
+
+    pub fn debugActiveDataTable(self: *const Runtime) []const u8 {
+        return self.activeDataTableName();
+    }
+
+    pub fn debugDataRecordVisibleCount(self: *Runtime) i32 {
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const view = self.buildDataView(arena_state.allocator()) catch return 0;
+        return @intCast(view.records.len);
+    }
+
+    pub fn debugDataFieldDisplayValue(self: *Runtime, field_index: i32) []const u8 {
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const view = self.buildDataView(arena_state.allocator()) catch return "";
+        if (field_index < 0 or @as(usize, @intCast(field_index)) >= view.fields.len) return "";
+        const value = view.fields[@intCast(field_index)].value;
+        const length = @min(value.len, self.data_debug_scratch.len - 1);
+        @memcpy(self.data_debug_scratch[0..length], value[0..length]);
+        self.data_debug_scratch[length] = 0;
+        return self.data_debug_scratch[0..length];
+    }
+
+    pub fn debugDataFieldInvalid(self: *Runtime, field_index: i32) bool {
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const view = self.buildDataView(arena_state.allocator()) catch return false;
+        if (field_index < 0 or @as(usize, @intCast(field_index)) >= view.fields.len) return false;
+        return view.fields[@intCast(field_index)].invalid;
+    }
+
+    pub fn debugDataPickerOpen(self: *const Runtime) bool {
+        return self.data_picker != null;
+    }
+
+    pub fn debugDataPickerRecordCount(self: *const Runtime) i32 {
+        return @intCast(self.data_picker_targets.items.len);
+    }
+
+    pub fn debugDataPickerRecordId(self: *const Runtime, index: i32) []const u8 {
+        if (index < 0 or @as(usize, @intCast(index)) >= self.data_picker_targets.items.len) return "";
+        return self.data_picker_targets.items[@intCast(index)].record_id;
+    }
+
+    pub fn debugScenarioCount(self: *const Runtime) i32 {
+        return @intCast(self.project.scenarios.items.len);
+    }
+
+    pub fn debugScenarioName(self: *const Runtime, index: i32) []const u8 {
+        if (index < 0 or @as(usize, @intCast(index)) >= self.project.scenarios.items.len) return "";
+        return self.project.scenarios.items[@intCast(index)].name;
+    }
+
+    pub fn debugScenarioStatus(self: *const Runtime, index: i32) []const u8 {
+        if (index < 0 or @as(usize, @intCast(index)) >= self.project.scenarios.items.len) return "";
+        return @tagName(self.project.scenarios.items[@intCast(index)].status);
+    }
+
+    pub fn debugScenarioReport(self: *const Runtime) []const u8 {
+        return self.scenario_report;
+    }
+
+    pub fn debugScenarioPassed(self: *const Runtime) i32 {
+        return @intCast(self.scenario_passed);
+    }
+
+    pub fn debugScenarioFailed(self: *const Runtime) i32 {
+        return @intCast(self.scenario_failed);
+    }
+
+    pub fn debugScenarioRan(self: *const Runtime) bool {
+        return self.scenario_ran;
+    }
+
+    pub fn debugRunScenario(self: *Runtime, index: i32) void {
+        if (index < 0) return;
+        self.runScenario(@intCast(index));
+    }
+
+    pub fn debugRunAllScenarios(self: *Runtime) void {
+        self.runAllScenarios();
     }
 
     pub fn debugSelectedX(self: *const Runtime) f64 {

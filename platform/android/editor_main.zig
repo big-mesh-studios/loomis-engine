@@ -63,6 +63,12 @@ const OwnedPrefabAsset = struct {
     path: []u8,
     bytes: []u8,
 };
+const OwnedDataFile = struct {
+    kind: runtime_mod.DataFileKind,
+    name: []u8,
+    path: []u8,
+    bytes: []u8,
+};
 
 var manifest_bytes: []u8 = &.{};
 var scenes: std.ArrayList(OwnedScene) = .empty;
@@ -72,6 +78,7 @@ var models: std.ArrayList(OwnedModel) = .empty;
 var meshes: std.ArrayList(OwnedMesh) = .empty;
 var tile_assets: std.ArrayList(OwnedTileAsset) = .empty;
 var prefab_assets: std.ArrayList(OwnedPrefabAsset) = .empty;
+var data_files: std.ArrayList(OwnedDataFile) = .empty;
 var font_bytes: []u8 = &.{};
 
 fn dupe(allocator: Allocator, bytes: []const u8) ![]u8 {
@@ -126,6 +133,12 @@ fn clearLoadedProject(allocator: Allocator) void {
         allocator.free(entry.bytes);
     }
     prefab_assets.clearRetainingCapacity();
+    for (data_files.items) |entry| {
+        allocator.free(entry.name);
+        allocator.free(entry.path);
+        allocator.free(entry.bytes);
+    }
+    data_files.clearRetainingCapacity();
     if (font_bytes.len != 0) allocator.free(font_bytes);
     font_bytes = &.{};
 }
@@ -210,6 +223,21 @@ fn loadProject(allocator: Allocator, io: std.Io, project_dir: []const u8, font_p
             .bytes = bytes,
         });
     }
+    for (project.data_schemas.items) |asset| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+        const bytes = readFile(allocator, io, full_path, 16 * 1024 * 1024) catch try dupe(allocator, "");
+        try data_files.append(allocator, .{ .kind = .schema, .name = try dupe(allocator, asset.name), .path = try dupe(allocator, asset.path), .bytes = bytes });
+    }
+    for (project.data_tables.items) |asset| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+        const bytes = readFile(allocator, io, full_path, 16 * 1024 * 1024) catch try dupe(allocator, "");
+        try data_files.append(allocator, .{ .kind = .table, .name = try dupe(allocator, asset.name), .path = try dupe(allocator, asset.path), .bytes = bytes });
+    }
+    for (project.scenarios.items) |asset| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+        const bytes = readFile(allocator, io, full_path, 16 * 1024 * 1024) catch try dupe(allocator, "");
+        try data_files.append(allocator, .{ .kind = .scenario, .name = try dupe(allocator, asset.name), .path = try dupe(allocator, asset.path), .bytes = bytes });
+    }
     font_bytes = try readFile(allocator, io, font_path, 8 * 1024 * 1024);
 }
 
@@ -269,6 +297,17 @@ fn prefabSlices(allocator: Allocator) ![]runtime_mod.PrefabFile {
     return result;
 }
 
+fn dataFileSlices(allocator: Allocator) ![]runtime_mod.DataFile {
+    const result = try allocator.alloc(runtime_mod.DataFile, data_files.items.len);
+    for (data_files.items, 0..) |entry, index| result[index] = .{
+        .kind = entry.kind,
+        .name = entry.name,
+        .path = entry.path,
+        .bytes = entry.bytes,
+    };
+    return result;
+}
+
 fn syncSoftKeyboard() void {
     if (!initialized) return;
     const active = runtime.debugTextInputActive();
@@ -300,6 +339,7 @@ export fn loomis_android_editor_init(
     const mesh_files = meshSlices(allocator) catch return 0;
     const tile_files = tileSlices(allocator) catch return 0;
     const prefab_files = prefabSlices(allocator) catch return 0;
+    const data_file_slices = dataFileSlices(allocator) catch return 0;
     runtime.init(
         @max(width, 1),
         @max(height, 1),
@@ -314,6 +354,7 @@ export fn loomis_android_editor_init(
         mesh_files,
         tile_files,
         prefab_files,
+        data_file_slices,
         font_bytes,
     ) catch |err| {
         std.debug.print("loomis-editor-android: runtime init failed: {s}\n", .{@errorName(err)});

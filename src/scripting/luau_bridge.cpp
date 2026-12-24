@@ -19,6 +19,10 @@
 
 extern "C" {
 
+// Increment when the host<->Luau C ABI structs or semantics change. The browser host checks
+// this before parsing behavior declarations so a stale cached luau_web.mjs fails clearly.
+int loomis_luau_bridge_abi_version(void) { return 2; }
+
 typedef struct LoomisScriptHost {
     void* userdata;
     void (*log_message)(void* userdata, const char* message);
@@ -74,6 +78,8 @@ typedef struct LoomisBehaviorParamMeta {
     const char* const* options;
     const size_t* option_lengths;
     size_t option_count;
+    const char* schema;
+    size_t schema_length;
 } LoomisBehaviorParamMeta;
 
 typedef struct LoomisBehaviorDeclarationMeta {
@@ -87,6 +93,16 @@ typedef struct LoomisBehaviorDeclarationMeta {
     size_t param_count;
 } LoomisBehaviorDeclarationMeta;
 
+typedef struct LoomisBehaviorValueField {
+    const char* name;
+    size_t name_length;
+    int kind;
+    double number;
+    int boolean;
+    const char* text;
+    size_t text_length;
+} LoomisBehaviorValueField;
+
 typedef struct LoomisBehaviorParamValue {
     const char* name;
     size_t name_length;
@@ -95,6 +111,8 @@ typedef struct LoomisBehaviorParamValue {
     int boolean;
     const char* text;
     size_t text_length;
+    const LoomisBehaviorValueField* fields;
+    size_t field_count;
 } LoomisBehaviorParamValue;
 
 struct LoomisEventSubscription {
@@ -158,6 +176,7 @@ struct LoomisBehaviorParamData {
     bool has_step = false;
     double step_value = 0.0;
     std::vector<std::string> options;
+    std::string schema;
 };
 
 struct LoomisBehaviorData {
@@ -979,6 +998,7 @@ static int map_behavior_param_kind(const std::string& raw) {
     if (type == "mesh") return 6;
     if (type == "model") return 7;
     if (type == "script") return 8;
+    if (type == "data" || type == "dataref" || type == "data_record" || type == "record") return 9;
     return -1;
 }
 
@@ -993,6 +1013,9 @@ static LoomisBehaviorParamData capture_behavior_param(lua_State* state, int tabl
     bool has_type = false;
     const std::string raw_type = lua_optional_string(state, table_index, "type", &has_type);
     if (has_type) param.kind = map_behavior_param_kind(raw_type);
+    param.schema = lua_optional_string(state, table_index, "schema");
+    if (param.schema.empty()) param.schema = lua_optional_string(state, table_index, "data_schema");
+    if (param.schema.empty()) param.schema = lua_optional_string(state, table_index, "record_schema");
 
     lua_getfield(state, table_index, "default");
     if (!lua_isnil(state, -1)) {
@@ -1811,6 +1834,8 @@ int loomis_luau_context_get_behavior_declaration(void* opaque_context, LoomisBeh
             meta.options = nullptr;
             meta.option_lengths = nullptr;
             meta.option_count = param.options.size();
+            meta.schema = param.schema.c_str();
+            meta.schema_length = param.schema.size();
             if (!param.options.empty()) {
                 meta.options = context->behavior_option_ptrs.data() + context->behavior_option_ptrs.size();
                 meta.option_lengths = context->behavior_option_lengths.data() + context->behavior_option_lengths.size();
@@ -1879,6 +1904,22 @@ int loomis_luau_context_invoke_behavior(
         switch (value.kind) {
             case 0: lua_pushnumber(state, value.number); break;
             case 1: lua_pushboolean(state, value.boolean != 0 ? 1 : 0); break;
+            case 9: {
+                lua_createtable(state, static_cast<int>(value.field_count), 0);
+                for (size_t field_index = 0; field_index < value.field_count; ++field_index) {
+                    const LoomisBehaviorValueField& field = value.fields[field_index];
+                    lua_pushlstring(state, field.name ? field.name : "", field.name ? field.name_length : 0);
+                    if (field.kind == 0) {
+                        lua_pushnumber(state, field.number);
+                    } else if (field.kind == 1) {
+                        lua_pushboolean(state, field.boolean != 0 ? 1 : 0);
+                    } else {
+                        lua_pushlstring(state, field.text ? field.text : "", field.text ? field.text_length : 0);
+                    }
+                    lua_settable(state, -3);
+                }
+                break;
+            }
             default:
                 lua_pushlstring(state, value.text ? value.text : "", value.text ? value.text_length : 0);
                 break;

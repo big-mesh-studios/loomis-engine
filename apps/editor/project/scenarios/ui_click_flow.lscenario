@@ -1,0 +1,10 @@
+# Project-level scenario exercising an emitted event and a component assertion.
+loomis_scenario = 1
+name = ui_click_flow
+scene = scenes/ui_demo.scene
+steps = 1
+event = ui.click | none
+steps = 1
+assert_component = HUD Label | ui.Text | text | Health 90
+assert_event = ui.click
+assert_event_count = 1

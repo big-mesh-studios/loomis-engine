@@ -12,6 +12,8 @@ const scene_document = @import("../scene_document.zig");
 const script_runtime = @import("../editor/script_runtime.zig");
 const behavior_schema = @import("../behavior_schema.zig");
 const prefab = @import("../prefab.zig");
+const data_assets = @import("../data_assets.zig");
+const scenario_mod = @import("../project/scenario.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -104,6 +106,8 @@ pub const Context = struct {
     assets: []const AssetInfo = &.{},
     mesh_handles: []const MeshHandleInfo = &.{},
     prefabs: []const prefab.Source = &.{},
+    data: ?*const data_assets.Store = null,
+    scenarios: []const scenario_mod.ScenarioAsset = &.{},
 };
 
 pub const Report = struct {
@@ -390,6 +394,25 @@ fn validateScene(
             }
         }
 
+        const data_schema_ref = componentText(node, "data.RecordRef", "schema");
+        const data_record_ref = componentText(node, "data.RecordRef", "record");
+        if (data_schema_ref.len != 0 or data_record_ref.len != 0) {
+            if (ctx.data) |store| {
+                if (data_schema_ref.len == 0) {
+                    try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, "data.RecordRef.schema", "data record reference on node '{s}' has no schema", .{node.name});
+                } else {
+                    const schema_asset = store.findSchemaConst(data_schema_ref);
+                    if (schema_asset == null or schema_asset.?.status != .ok) {
+                        try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, "data.RecordRef.schema", "node '{s}' references missing data schema '{s}'", .{ node.name, data_schema_ref });
+                    } else if (data_record_ref.len == 0) {
+                        try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, "data.RecordRef.record", "data record reference on node '{s}' has an empty record for schema '{s}'", .{ node.name, data_schema_ref });
+                    } else if (store.findRecordForSchema(data_schema_ref, data_record_ref) == null) {
+                        try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, "data.RecordRef.record", "node '{s}' references missing data record '{s}' in schema '{s}'", .{ node.name, data_record_ref, data_schema_ref });
+                    }
+                }
+            }
+        }
+
         for (node.behaviors, 0..) |attachment, behavior_index| {
             for (node.behaviors[0..behavior_index]) |earlier| {
                 if (std.mem.eql(u8, earlier.name, attachment.name)) {
@@ -419,6 +442,25 @@ fn validateScene(
                     }
                 }
                 for (decl.params) |*param| {
+                    if (param.kind == .data) {
+                        const value = if (storedBehaviorValue(attachment, param.name)) |stored|
+                            behavior_schema.resolveValue(param, stored)
+                        else
+                            behavior_schema.resolveValue(param, null);
+                        const record_id: []const u8 = if (value == .bytes) value.bytes else "";
+                        if (ctx.data) |store| {
+                            if (param.schema.len == 0) {
+                                try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, field_hint, "behavior '{s}' parameter '{s}' on '{s}' has no data schema", .{ attachment.name, param.name, node.name });
+                            } else if (store.findSchemaConst(param.schema) == null or store.findSchemaConst(param.schema).?.status != .ok) {
+                                try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, field_hint, "behavior '{s}' parameter '{s}' on '{s}' references missing data schema '{s}'", .{ attachment.name, param.name, node.name, param.schema });
+                            } else if (record_id.len == 0) {
+                                try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, field_hint, "behavior '{s}' parameter '{s}' on '{s}' has an empty data record in schema '{s}'", .{ attachment.name, param.name, node.name, param.schema });
+                            } else if (store.findRecordForSchema(param.schema, record_id) == null) {
+                                try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, field_hint, "behavior '{s}' parameter '{s}' on '{s}' references missing data record '{s}' in schema '{s}'", .{ attachment.name, param.name, node.name, record_id, param.schema });
+                            }
+                        }
+                        continue;
+                    }
                     const asset_kind = paramKindAsset(param.kind) orelse continue;
                     const value = if (storedBehaviorValue(attachment, param.name)) |stored|
                         behavior_schema.resolveValue(param, stored)
@@ -469,6 +511,233 @@ fn behaviorFieldHint(node: scene_document.SceneNode, attachment: scene_document.
     _ = node;
     _ = attachment;
     return "behaviors";
+}
+
+fn validateDataStore(list: *ArrayList(Issue), arena: Allocator, store: *const data_assets.Store) !void {
+    for (store.schemas.items) |*schema_asset| {
+        switch (schema_asset.status) {
+            .missing => {
+                try list.append(arena, .{
+                    .severity = .error_issue,
+                    .message = try std.fmt.allocPrint(arena, "data schema '{s}' is missing at '{s}'", .{ schema_asset.name, schema_asset.path }),
+                    .field_hint = "data",
+                });
+                continue;
+            },
+            .invalid => {
+                try list.append(arena, .{
+                    .severity = .error_issue,
+                    .message = try std.fmt.allocPrint(arena, "data schema '{s}' is malformed at '{s}': {s}", .{ schema_asset.name, schema_asset.path, schema_asset.diagnostic }),
+                    .field_hint = "data",
+                });
+                continue;
+            },
+            .ok => {},
+        }
+        const schema = schema_asset.schema orelse continue;
+        if (!std.mem.eql(u8, schema.name, schema_asset.name)) {
+            try list.append(arena, .{
+                .severity = .error_issue,
+                .message = try std.fmt.allocPrint(arena, "data schema name '{s}' does not match manifest name '{s}'", .{ schema.name, schema_asset.name }),
+                .field_hint = "data",
+            });
+        }
+        for (schema.fields, 0..) |field, field_index| {
+            if (field.name.len == 0) {
+                try list.append(arena, .{
+                    .severity = .error_issue,
+                    .message = try std.fmt.allocPrint(arena, "data schema '{s}' has an empty field name", .{schema_asset.name}),
+                    .field_hint = "data",
+                });
+            }
+            for (schema.fields[0..field_index]) |earlier| {
+                if (std.mem.eql(u8, earlier.name, field.name)) {
+                    try list.append(arena, .{
+                        .severity = .error_issue,
+                        .message = try std.fmt.allocPrint(arena, "data schema '{s}' has duplicate field '{s}'", .{ schema_asset.name, field.name }),
+                        .field_hint = "data",
+                    });
+                    break;
+                }
+            }
+            if (!field.default_valid) {
+                try list.append(arena, .{
+                    .severity = .error_issue,
+                    .message = try std.fmt.allocPrint(arena, "data schema '{s}' field '{s}' has an invalid default value", .{ schema_asset.name, field.name }),
+                    .field_hint = "data",
+                });
+            }
+            if (field.kind == .enumeration) {
+                if (field.options.len == 0) {
+                    try list.append(arena, .{
+                        .severity = .error_issue,
+                        .message = try std.fmt.allocPrint(arena, "data schema '{s}' enum field '{s}' has no options", .{ schema_asset.name, field.name }),
+                        .field_hint = "data",
+                    });
+                }
+                for (field.options, 0..) |option, option_index| {
+                    for (field.options[0..option_index]) |earlier| {
+                        if (std.mem.eql(u8, earlier, option)) {
+                            try list.append(arena, .{
+                                .severity = .error_issue,
+                                .message = try std.fmt.allocPrint(arena, "data schema '{s}' enum field '{s}' has duplicate option '{s}'", .{ schema_asset.name, field.name, option }),
+                                .field_hint = "data",
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (store.tables.items) |*table| {
+        switch (table.status) {
+            .missing => {
+                try list.append(arena, .{
+                    .severity = .error_issue,
+                    .message = try std.fmt.allocPrint(arena, "data table '{s}' is missing at '{s}'", .{ table.name, table.path }),
+                    .field_hint = "data",
+                });
+                continue;
+            },
+            .invalid => {
+                try list.append(arena, .{
+                    .severity = .error_issue,
+                    .message = try std.fmt.allocPrint(arena, "data table '{s}' is malformed at '{s}': {s}", .{ table.name, table.path, table.diagnostic }),
+                    .field_hint = "data",
+                });
+                continue;
+            },
+            .ok => {},
+        }
+        if (table.schema_name.len == 0) {
+            try list.append(arena, .{
+                .severity = .error_issue,
+                .message = try std.fmt.allocPrint(arena, "data table '{s}' has no schema reference", .{table.name}),
+                .field_hint = "data",
+            });
+        }
+        const schema_asset: ?*const data_assets.SchemaAsset = store.findSchemaConst(table.schema_name);
+        const schema: ?*const data_assets.Schema = if (schema_asset) |asset|
+            if (asset.status == .ok) if (asset.schema) |*decl| decl else null else null
+        else
+            null;
+        if (table.schema_name.len != 0 and schema == null) {
+            try list.append(arena, .{
+                .severity = .error_issue,
+                .message = try std.fmt.allocPrint(arena, "data table '{s}' references missing schema '{s}'", .{ table.name, table.schema_name }),
+                .field_hint = "data",
+            });
+        }
+        for (table.records, 0..) |record, record_index| {
+            if (record.id.len == 0) {
+                try list.append(arena, .{
+                    .severity = .error_issue,
+                    .message = try std.fmt.allocPrint(arena, "data table '{s}' has a record with an empty id", .{table.name}),
+                    .field_hint = "data",
+                });
+            }
+            for (table.records[0..record_index]) |earlier| {
+                if (std.mem.eql(u8, earlier.id, record.id)) {
+                    try list.append(arena, .{
+                        .severity = .error_issue,
+                        .message = try std.fmt.allocPrint(arena, "data table '{s}' has duplicate record id '{s}'", .{ table.name, record.id }),
+                        .field_hint = "data",
+                    });
+                    break;
+                }
+            }
+            for (record.fields, 0..) |field, field_index| {
+                for (record.fields[0..field_index]) |earlier| {
+                    if (std.mem.eql(u8, earlier.name, field.name)) {
+                        try list.append(arena, .{
+                            .severity = .error_issue,
+                            .message = try std.fmt.allocPrint(arena, "data record '{s}' has duplicate field '{s}'", .{ record.id, field.name }),
+                            .field_hint = "data",
+                        });
+                        break;
+                    }
+                }
+                const schema_field = if (schema) |decl| decl.findField(field.name) else null;
+                if (schema != null and schema_field == null) {
+                    try list.append(arena, .{
+                        .severity = .warning,
+                        .message = try std.fmt.allocPrint(arena, "data record '{s}' field '{s}' is not in schema '{s}'; preserved", .{ record.id, field.name, table.schema_name }),
+                        .field_hint = "data",
+                    });
+                    continue;
+                }
+                if (schema_field) |decl_field| {
+                    _ = data_assets.parseValue(arena, decl_field.kind, decl_field.options, field.text) catch |err| {
+                        try list.append(arena, .{
+                            .severity = .error_issue,
+                            .message = try std.fmt.allocPrint(arena, "data record '{s}' field '{s}' is invalid for schema '{s}': {s}", .{ record.id, field.name, table.schema_name, @errorName(err) }),
+                            .field_hint = "data",
+                        });
+                    };
+                }
+            }
+        }
+    }
+}
+
+fn validateScenarios(list: *ArrayList(Issue), arena: Allocator, ctx: Context) !void {
+    for (ctx.scenarios) |*asset| {
+        switch (asset.status) {
+            .missing => {
+                try list.append(arena, .{
+                    .severity = .error_issue,
+                    .message = try std.fmt.allocPrint(arena, "scenario '{s}' is missing at '{s}'", .{ asset.name, asset.path }),
+                    .field_hint = "scenario",
+                });
+                continue;
+            },
+            .invalid => {
+                try list.append(arena, .{
+                    .severity = .error_issue,
+                    .message = try std.fmt.allocPrint(arena, "scenario '{s}' is malformed at '{s}': {s}", .{ asset.name, asset.path, asset.diagnostic }),
+                    .field_hint = "scenario",
+                });
+                continue;
+            },
+            .ok => {},
+        }
+        const parsed = asset.scenario orelse continue;
+        if (parsed.name.len != 0 and !std.mem.eql(u8, parsed.name, asset.name)) {
+            try list.append(arena, .{
+                .severity = .warning,
+                .message = try std.fmt.allocPrint(arena, "scenario name '{s}' differs from manifest name '{s}'", .{ parsed.name, asset.name }),
+                .field_hint = "scenario",
+            });
+        }
+        var scene_found = false;
+        for (ctx.scene_paths) |scene_path| {
+            if (std.mem.eql(u8, scene_path, parsed.scene)) {
+                scene_found = true;
+                break;
+            }
+        }
+        if (!scene_found) {
+            try list.append(arena, .{
+                .severity = .error_issue,
+                .message = try std.fmt.allocPrint(arena, "scenario '{s}' references missing scene '{s}'", .{ asset.name, parsed.scene }),
+                .field_hint = "scenario",
+            });
+        }
+    }
+}
+
+fn componentText(node: scene_document.SceneNode, component_name: []const u8, field_name: []const u8) []const u8 {
+    for (node.components) |component| {
+        if (!std.mem.eql(u8, component.name, component_name)) continue;
+        for (component.fields) |field| {
+            if (!std.mem.eql(u8, field.name, field_name)) continue;
+            if (field.value == .bytes) return std.mem.sliceTo(field.value.bytes, 0);
+            return "";
+        }
+        return "";
+    }
+    return "";
 }
 
 fn validatePrefabData(
@@ -545,6 +814,10 @@ pub fn validate(backing: Allocator, ctx: Context) !Report {
     for (ctx.assets) |asset| {
         try addAssetIssue(&issues, allocator, asset);
     }
+    if (ctx.data) |store| {
+        try validateDataStore(&issues, allocator, store);
+    }
+    try validateScenarios(&issues, allocator, ctx);
     const scene_count = @min(ctx.scenes.len, ctx.scene_paths.len);
     for (ctx.scenes[0..scene_count], ctx.scene_paths[0..scene_count]) |document, scene_path| {
         const scene_index = indexOfScene(ctx, document);

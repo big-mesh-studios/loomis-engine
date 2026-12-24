@@ -1,10 +1,11 @@
 # Loomis editor: authoring-flow plan
 
-Status: active implementation plan. Phases 1–5 are implemented (multi-selection, tree/clipboard
+Status: active implementation plan. Phases 1–6 are implemented (multi-selection, tree/clipboard
 operations, snapping/grid, command palette/shortcuts, autosave recovery, asset palette/placement,
-shared project validation, and prefabs/overrides); Phase 6 is planned. This plan turns the current editor shell
-into a tight loop from an idea to a playable, correct scene. It builds on the existing
-command-driven document, reflected ECS components, forked play world, and script hot reload.
+shared project validation, prefabs/overrides, typed data assets, and project smoke scenarios).
+This plan turns the current editor shell into a tight loop from an idea to a playable, correct
+scene. It builds on the existing command-driven document, reflected ECS components, forked play
+world, and script hot reload.
 The 2D tile workflow remains owned by [`editor-2d-plan.md`](editor-2d-plan.md); this plan covers
 the shared authoring features it and 3D scenes both need.
 
@@ -416,7 +417,10 @@ Every phase is expected to keep these green unless it deliberately changes the c
   - [x] 5.1: prefab asset and resolution core: deterministic `.lprefab` source wrapper, manifest `prefab` entries, scene format v5 with per-node prefab links and embedded prefab-instance data (overrides, added children), transform/visibility/component/behavior overrides, removals, added children, nested prefab expansion, cycle detection with unresolved placeholders and diagnostics, and play/preview expansion through `SceneRuntime` without runtime override components
   - [x] 5.2: authoring flows: Promote to Prefab (moves the subtree into a source asset and replaces it with an instance), expanded prefab rows in the scene tree with prefab-child selection, inspector override markers, offset diffs/orphan list with one-tap revert, Revert to Prefab / Apply to Prefab (all or node), Add Child, Edit Source mode with Finish, Unpack Prefab, Break Link into an independent variant asset, and prefab asset placement through the Assets palette
   - [x] 5.3: validation and persistence: shared project validation reports missing/malformed prefab sources, cycles, orphaned overrides, and prefab-instance data issues; prefab files save atomically/deterministically and reopen with overrides; native hot reload replaces source data without discarding applicable overrides; headless smoke covers promote, multiple placements, behavior energy overrides, play expansion, source edits, save/reload, revert/apply, added children/removals, unpack/break link, and missing/cycle states
-- [ ] Phase 6: data assets and project testing tools
+- [x] Phase 6: data assets and project testing tools
+  - [x] 6.1: typed data assets: deterministic `.ldschema` schemas and `.ldata` record tables with stable record IDs, string/number/integer/boolean/enum field types, manifest `dataschema`/`data` entries, lossless unknown-field/record preservation, schema resolution and diagnostics, Data panel table/form/search/edit/add/delete with shared undo history, typed reference pickers for `data.RecordRef` component fields and behavior `type = "data"` parameters, Lua record tables exposed as behavior param values, and shared validation for missing/malformed schemas/tables, invalid field values, and missing records
+  - [x] 6.2: project testing tools: deterministic `.lscenario` fixed-step scenarios with setup actions, input/event actions, state/component/position/behavior-parameter/entity/log/event assertions, editor Data-panel Run Selected/Run All with recorded failure output, headless `--scenarios` project check using the same runner and messages, passing runs leaving authored state and saves untouched, and headless smoke coverage including mobile Data publishing
+  - [x] 6.3: follow-through: `apps/editor/project` data assets and typed `data.RecordRef` on the UI demo HUD, Pickup behavior data parameter plus `pickup_flow` and `ui_click_flow` scenarios, web/Android/headless preload and save parity, generated typings describe data parameters, and docs/README updated
 
 Check off individual slices inside a phase as they are completed. Keep this file as the shared
 status and sequencing record; update it when a slice is split, deferred, or superseded by an ADR.

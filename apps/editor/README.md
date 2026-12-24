@@ -1,6 +1,6 @@
 # Loomis editor shell
 
-`apps/editor` is the Phase 5 editor application shell. It wires the Loomis-owned editor
+`apps/editor` is the Phase 6 editor application shell. It wires the Loomis-owned editor
 backbone (`EditorState`, `ProjectSession`, `PlaySession`, `SceneDocument`, `SceneRuntime`, the
 RHI scene renderer, and the generic `editor.script_runtime`) behind the shared plain-data ECS
 UI shell on both native and browser targets.
@@ -213,6 +213,8 @@ dependency layouts.
 # Headless scripted UI smoke (no SDL/GL; runs in console/Termux)
 ./build.sh smoke-test
 ./zig-out/loomis_editor_headless_smoke apps/editor/project apps/editor/assets/LatoLatin-Regular.ttf
+# Run the project's smoke scenarios only (headless project check)
+./zig-out/loomis_editor_headless_smoke apps/editor/project apps/editor/assets/LatoLatin-Regular.ttf --scenarios
 ```
 
 The headless smoke covers the editor UI logic without a display: selection, rename/transform
@@ -226,8 +228,62 @@ command-palette and shortcut flows, recovery copy write/reload/restore/discard w
 redraw checks, asset palette search/filter/placement/drag-drop and picker assignment, project
 validation issue location with non-blocking play preflight, and prefab promote/placement/
 behavior overrides/play expansion/source editing/save-reload/revert-apply/added children/removals/
-unpack/break link/missing-source/cycle validation.
+unpack/break link/missing-source/cycle validation, data asset tables/form/search/edit/add/delete
+with unknown-field preservation and undo, typed component/behavior data pickers, scenario
+pass/fail reports, missing data/scenario validation, and a mobile Data-tab touch pass.
 
+## Data assets and project scenarios
+
+Projects can declare schema-driven tuning data without adding another hand-written panel per
+feature. Add `dataschema = name = path` entries for `.ldschema` files and `data = name = path`
+entries for `.ldata` files in `loomis.project`; both formats are deterministic line-oriented
+text. Schemas support `string`, `number`, `integer`, `boolean`, and `enum` fields with optional
+labels, defaults, and enum options. Record tables reference one schema (`schema = item`) and
+store stable record IDs (`record = health_pack`) with `field.<name> = value` lines. Unknown
+fields (for example fields added by a newer editor) and tables whose schema is temporarily
+missing are retained verbatim and reported through validation rather than rewritten.
+
+The shared Data panel (`Data / Test`) lists tables, searches records, edits fields in a
+generated form, adds/deletes records through undoable history entries, and opens typed record
+pickers for:
+
+- authored `data.RecordRef` component fields (`schema` + `record`); and
+- behavior parameters declared with `type = "data"` and `schema = "item"` (for example
+  `Pickup`'s `use_item` parameter), which arrive in Luau hooks as `self.params.<name>` tables
+  containing the record `id` and resolved typed fields.
+
+The demo project ships `data/item.ldschema`, `data/items.ldata`, a typed HUD reference on
+`scenes/ui_demo.scene`, and scenarios under `scenarios/`.
+
+Project smoke scenarios (`.lscenario`, declared with `scenario = name = path`) run the same
+fixed-step runner in the editor and headlessly. They select a scene, set behavior parameters or
+component fields, inject keys/events, advance fixed `steps`, and assert entities, components,
+positions, behavior parameters, logs, and events. Common directives look like:
+
+```text
+loomis_scenario = 1
+name = pickup_flow
+scene = scenes/level2.scene
+set_param = Pillar | Pickup | amount | 3
+set_param = Pillar | Pickup | use_item | sword
+steps = 2
+assert_entity = Pillar
+assert_param = Pillar | Pickup | amount | 3
+assert_position_y = Pillar | 3.75
+assert_log = Pickup start amount=3 sound=blip item=Sword
+```
+
+Run scenarios from the Data panel (`Run All`, `Run Selected`) or headlessly for a project
+check with the same runner and failure messages:
+
+```sh
+./zig-out/loomis_editor_headless_smoke apps/editor/project apps/editor/assets/LatoLatin-Regular.ttf --scenarios
+```
+
+A scenario run stops any current Play fork and leaves authored scenes, dirty state, and saves
+untouched. Real-time input and arbitrary Luau side effects are not promised to be reproducible.
+
+## UI components
 ## UI components
 
 The editor authoring catalogue (`src/editor/component_schema.zig`) includes the shared UI
@@ -260,7 +316,9 @@ splitter drag events.
 `apps/editor/project/scenes/ui_demo.scene` demonstrates the full shared UI vocabulary: a
 rounded/bordered panel, title label, fitted image child, button with a child text label,
 checkbox toggle row, range slider, text input, scrollable list with scrollbar, and a
-splitter bar. Widget hover/active/focus/disabled/selected visuals come from the built-in
+splitter bar. `HUD Label` also carries a typed `data.RecordRef` component (`schema = item`,
+`record = health_pack`) so the UI demo exercises the data picker and validation path alongside
+the shared UI components. Widget hover/active/focus/disabled/selected visuals come from the built-in
 `src/ui/theme.zig` dark theme; text inputs render their transient edit buffer, selection,
 caret, and IME preedit from the UI controller. Pressing Play/Play Here on the UI demo scene
 runs `scripts/hud_demo.luau`: play-mode HUD input is delivered as named script events

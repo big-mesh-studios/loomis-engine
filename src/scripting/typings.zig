@@ -67,6 +67,7 @@ fn appendBehaviorParamType(output: *ArrayList(u8), allocator: Allocator, param: 
             }
         },
         .sound, .texture, .mesh, .model, .script => try output.appendSlice(allocator, "string"),
+        .data => try output.appendSlice(allocator, "LoomisDataRecord"),
     }
 }
 
@@ -79,6 +80,11 @@ fn appendBehaviorParamComment(output: *ArrayList(u8), allocator: Allocator, para
         .mesh => try output.appendSlice(allocator, "mesh asset, "),
         .model => try output.appendSlice(allocator, "model asset, "),
         .script => try output.appendSlice(allocator, "script asset, "),
+        .data => {
+            try output.appendSlice(allocator, "data record from schema ");
+            try appendCommentText(output, allocator, param.schema);
+            try output.appendSlice(allocator, ", ");
+        },
     }
     if (param.kind == .enumeration) {
         try output.appendSlice(allocator, "options: ");

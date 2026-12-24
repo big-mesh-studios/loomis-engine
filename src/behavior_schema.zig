@@ -20,6 +20,7 @@ pub const ParamKind = enum(c_int) {
     mesh = 6,
     model = 7,
     script = 8,
+    data = 9,
 
     pub fn fromBackingInt(value: c_int) ?ParamKind {
         return std.enums.fromInt(ParamKind, value);
@@ -33,7 +34,11 @@ pub const ParamKind = enum(c_int) {
     }
 
     pub fn isText(self: ParamKind) bool {
-        return self == .string or self == .enumeration or self.isAsset();
+        return self == .string or self == .enumeration or self == .data or self.isAsset();
+    }
+
+    pub fn isData(self: ParamKind) bool {
+        return self == .data;
     }
 };
 
@@ -45,6 +50,8 @@ pub const ParamDecl = struct {
     /// Enumeration choices in declaration order. Empty for other kinds.
     options: []const []const u8 = &.{},
     default: Value,
+    /// Data schema name for `.data` references.
+    schema: []const u8 = "",
     min: ?f64 = null,
     max: ?f64 = null,
     step: ?f64 = null,
@@ -91,6 +98,7 @@ pub const ValidationError = error{
     InvalidConstraints,
     DefaultOutOfRange,
     DefaultNotAnOption,
+    MissingDataSchema,
 };
 
 pub const ValidationIssue = struct {
@@ -168,6 +176,10 @@ fn validateParam(param: *const ParamDecl) ?ValidationIssue {
             }
             return .{ .code = error.DefaultNotAnOption };
         },
+        .data => {
+            if (param.schema.len == 0) return .{ .code = error.MissingDataSchema };
+            if (param.default != .bytes) return .{ .code = error.BadDefaultType };
+        },
         .sound, .texture, .mesh, .model, .script => {
             if (param.default != .bytes) return .{ .code = error.BadDefaultType };
         },
@@ -189,6 +201,7 @@ pub fn describeIssue(issue: ValidationIssue) []const u8 {
         error.InvalidConstraints => "impossible parameter constraints",
         error.DefaultOutOfRange => "parameter default is outside its range",
         error.DefaultNotAnOption => "enum parameter default is not one of its options",
+        error.MissingDataSchema => "data parameter needs a schema name",
     };
     return base;
 }
@@ -217,7 +230,7 @@ pub fn defaultValue(allocator: Allocator, param: *const ParamDecl, owned: *?[]u8
             const choice = if (param.options.len != 0) param.options[0] else "";
             break :blk .{ .bytes = choice };
         },
-        .string, .sound, .texture, .mesh, .model, .script => blk: {
+        .string, .sound, .texture, .mesh, .model, .script, .data => blk: {
             if (param.default == .bytes) break :blk .{ .bytes = param.default.bytes };
             _ = allocator;
             _ = owned;
@@ -240,7 +253,7 @@ pub fn resolveValue(param: *const ParamDecl, override: ?Value) Value {
         } },
         .boolean => .{ .boolean = if (param.default == .boolean) param.default.boolean else false },
         .enumeration => .{ .bytes = if (param.default == .bytes) param.default.bytes else if (param.options.len != 0) param.options[0] else "" },
-        .string, .sound, .texture, .mesh, .model, .script => .{ .bytes = if (param.default == .bytes) param.default.bytes else "" },
+        .string, .sound, .texture, .mesh, .model, .script, .data => .{ .bytes = if (param.default == .bytes) param.default.bytes else "" },
     };
 }
 
@@ -282,7 +295,7 @@ pub fn validateOverride(param: *const ParamDecl, value: Value) bool {
             }
             return false;
         },
-        .sound, .texture, .mesh, .model, .script => value == .bytes,
+        .sound, .texture, .mesh, .model, .script, .data => value == .bytes,
     };
 }
 
@@ -338,7 +351,7 @@ pub fn parseValue(allocator: Allocator, param: *const ParamDecl, raw_text: []con
             const bytes = try allocator.dupe(u8, trimmed);
             return .{ .value = .{ .bytes = bytes }, .owned_bytes = bytes };
         },
-        .sound, .texture, .mesh, .model, .script => {
+        .sound, .texture, .mesh, .model, .script, .data => {
             const bytes = try allocator.dupe(u8, trimmed);
             return .{ .value = .{ .bytes = bytes }, .owned_bytes = bytes };
         },
@@ -355,7 +368,7 @@ pub fn formatValue(allocator: Allocator, param: *const ParamDecl, value: Value) 
             else => error.FieldTypeMismatch,
         },
         .boolean => if (value == .boolean) allocator.dupe(u8, if (value.boolean) "true" else "false") else error.FieldTypeMismatch,
-        .string, .enumeration, .sound, .texture, .mesh, .model, .script => if (value == .bytes) allocator.dupe(u8, value.bytes) else error.FieldTypeMismatch,
+        .string, .enumeration, .sound, .texture, .mesh, .model, .script, .data => if (value == .bytes) allocator.dupe(u8, value.bytes) else error.FieldTypeMismatch,
     };
 }
 

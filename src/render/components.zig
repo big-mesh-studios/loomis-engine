@@ -113,6 +113,14 @@ pub const TilemapRenderer = struct {
     dual_grid: u32 = 0,
 };
 
+/// Authored typed data-record reference. `schema` names a project data schema and `record`
+/// stores the stable record ID. Runtime gameplay reads this through the same data store used
+/// by behavior parameters.
+pub const DataRecordRef = extern struct {
+    schema: [128]u8 = @splat(0),
+    record: [128]u8 = @splat(0),
+};
+
 /// One-based handle into RenderAssets' GPU mesh table.
 pub const MeshInstance3D = struct {
     mesh: u32 = 0,

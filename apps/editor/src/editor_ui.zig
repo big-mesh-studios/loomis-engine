@@ -69,6 +69,8 @@ pub const ComponentFieldRow = struct {
     mixed: bool = false,
     overridden: bool = false,
     asset_kind: ?validation.AssetKind = null,
+    data_ref: bool = false,
+    data_schema: []const u8 = "",
 };
 
 pub const AssetRow = struct {
@@ -177,6 +179,55 @@ pub const PlayLogRow = struct {
     is_error: bool,
 };
 
+pub const DataRecordRow = struct {
+    index: u32,
+    id: []const u8,
+    summary: []const u8,
+    selected: bool = false,
+};
+
+pub const DataFieldRow = struct {
+    index: u32,
+    name: []const u8,
+    label: []const u8,
+    kind: []const u8,
+    value: []const u8,
+    removed: bool = false,
+    invalid: bool = false,
+};
+
+pub const DataTableView = struct {
+    table_names: []const []const u8 = &.{},
+    active_table: []const u8 = "",
+    table_path: []const u8 = "",
+    table_status: []const u8 = "",
+    table_diagnostic: []const u8 = "",
+    schema_name: []const u8 = "",
+    schema_label: []const u8 = "",
+    schema_status: []const u8 = "",
+    schema_diagnostic: []const u8 = "",
+    query: []const u8 = "",
+    records: []const DataRecordRow = &.{},
+    selected_record_id: []const u8 = "",
+    fields: []const DataFieldRow = &.{},
+    new_record_id: []const u8 = "new_record",
+};
+
+pub const DataPickerRow = struct {
+    index: u32,
+    record_id: []const u8,
+    table_name: []const u8,
+    summary: []const u8,
+};
+
+pub const ScenarioRow = struct {
+    index: u32,
+    name: []const u8,
+    scene: []const u8,
+    status: []const u8,
+    selected: bool = false,
+};
+
 pub const PrefabOverrideRow = struct {
     index: u32,
     label: []const u8,
@@ -273,6 +324,17 @@ pub const View = struct {
     asset_picker_query: []const u8 = "",
     picker_asset_rows: []const AssetRow = &.{},
     prefab_editing: []const u8 = "",
+    data_view: DataTableView = .{},
+    data_picker_open: bool = false,
+    data_picker_schema: []const u8 = "",
+    data_picker_query: []const u8 = "",
+    data_picker_rows: []const DataPickerRow = &.{},
+    scenario_rows: []const ScenarioRow = &.{},
+    scenario_selected: u32 = 0,
+    scenario_report: []const u8 = "",
+    scenario_ran: bool = false,
+    scenario_passed: u32 = 0,
+    scenario_failed: u32 = 0,
     validation_rows: []const ValidationRow = &.{},
     validation_ran: bool = false,
     validation_errors: u32 = 0,
@@ -518,6 +580,22 @@ pub const Action = union(enum) {
     prefab_revert_node,
     prefab_apply_node,
     prefab_remove_node,
+    select_data_table: u32,
+    set_data_search: FixedText,
+    clear_data_search,
+    select_data_record: u32,
+    set_data_field: struct { field_index: u32, text: FixedText },
+    set_data_new_record_id: FixedText,
+    add_data_record,
+    delete_data_record,
+    open_data_picker: struct { schema_index: u32, field_index: u32, schema_name: FixedText },
+    close_data_picker,
+    set_data_picker_query: FixedText,
+    pick_data_record: u32,
+    clear_data_picker_field,
+    select_scenario: u32,
+    run_scenario: u32,
+    run_all_scenarios,
     align_selection: struct { axis: u8, mode: u8 },
     distribute_selection: u8,
     copy_nodes,
@@ -599,6 +677,10 @@ const TextAction = union(enum) {
     asset_query,
     asset_picker_query,
     prefab_name,
+    data_field: u32,
+    data_new_record_id,
+    data_search,
+    data_picker_query,
 };
 
 fn makeFixedText(text: []const u8) FixedText {
@@ -617,8 +699,8 @@ fn makeFixedTextFromCopy(bytes: [components.text_capacity]u8, length: usize) Fix
     return result;
 }
 
-const desktop_tab_panels = [_]Panel{ .tools, .assets, .inspector, .reference, .file, .scripts };
-const mobile_tab_panels = [_]Panel{ .scene, .tools, .assets, .inspector, .reference, .file, .scripts };
+const desktop_tab_panels = [_]Panel{ .tools, .assets, .inspector, .reference, .file, .scripts, .data };
+const mobile_tab_panels = [_]Panel{ .scene, .tools, .assets, .inspector, .reference, .file, .scripts, .data };
 
 const topbar_height: f32 = 44;
 const status_height: f32 = 24;
@@ -768,11 +850,12 @@ pub const Shell = struct {
     ) !Entity {
         const entity = try self.ensureEntity(key);
         setParentIfNeeded(&self.world, entity, parent);
+        const horizontal_padding: f32 = if (kind == .tab) 4 else 6;
         try self.world.set(entity, components.Layout{
             .height = .{ .px = 28 },
             .padding = .{
-                .left = .{ .px = 6 },
-                .right = .{ .px = 6 },
+                .left = .{ .px = horizontal_padding },
+                .right = .{ .px = horizontal_padding },
                 .top = .{ .px = 0 },
                 .bottom = .{ .px = 0 },
             },
@@ -996,6 +1079,7 @@ pub const Shell = struct {
             .file => "FILE",
             .scripts => "SCRIPTS",
             .assets => "ASSETS",
+            .data => "DATA / TEST",
         };
     }
 
@@ -1008,6 +1092,7 @@ pub const Shell = struct {
             .file => "File",
             .scripts => "Script",
             .assets => "Assets",
+            .data => "Data",
         };
     }
 
@@ -1122,7 +1207,7 @@ pub const Shell = struct {
             .height = .{ .px = tab_height },
             .flex_direction = .row,
             .align_items = .center,
-            .gap = 4,
+            .gap = 3,
             .overflow = .hidden,
             .visible = !mobile,
         }, null);
@@ -1155,6 +1240,7 @@ pub const Shell = struct {
             .file => try self.buildFilePane(content, view),
             .scripts => try self.buildScriptsPane(content, view),
             .assets => try self.buildAssetsPane(content, view),
+            .data => try self.buildDataPane(content, view),
         }
     }
 
@@ -2320,6 +2406,17 @@ pub const Shell = struct {
                         },
                     }, false, false, .button, true);
                 }
+                if (field.data_ref) {
+                    var pick_key_buffer: [80]u8 = undefined;
+                    const pick_key = std.fmt.bufPrint(&pick_key_buffer, "cf-data-pick-{d}-{d}", .{ component.schema_index, field.field_index }) catch continue;
+                    _ = try self.button(pick_key, row, "Pick", .{
+                        .open_data_picker = .{
+                            .schema_index = component.schema_index,
+                            .field_index = field.field_index,
+                            .schema_name = makeFixedText(field.data_schema),
+                        },
+                    }, false, false, .button, true);
+                }
                 var reset_key_buffer: [80]u8 = undefined;
                 const reset_key = std.fmt.bufPrint(&reset_key_buffer, "cf-reset-{d}-{d}", .{ component.schema_index, field.field_index }) catch continue;
                 _ = try self.button(reset_key, row, "Def", .{
@@ -2949,6 +3046,325 @@ pub const Shell = struct {
         }
     }
 
+    fn buildDataPane(self: *Shell, parent: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        const data = view.data_view;
+        _ = try self.text("data-heading", parent, "DATA ASSETS", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        if (data.table_names.len == 0) {
+            _ = try self.text("data-empty", parent, "No data tables. Add dataschema = name = path and data = name = path entries to loomis.project.", 11, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        } else {
+            var table_index: usize = 0;
+            var table_row_index: usize = 0;
+            while (table_index < data.table_names.len) : (table_index += 2) {
+                var row_key_buffer: [48]u8 = undefined;
+                const row_key = std.fmt.bufPrint(&row_key_buffer, "data-tables-row-{d}", .{table_row_index}) catch continue;
+                table_row_index += 1;
+                const table_row = try self.container(row_key, parent, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                    .flex_direction = .row,
+                    .gap = 4,
+                    .flex_shrink = 0,
+                }, null);
+                const end = @min(table_index + 2, data.table_names.len);
+                var button_index = table_index;
+                while (button_index < end) : (button_index += 1) {
+                    var key_buffer: [48]u8 = undefined;
+                    const key = std.fmt.bufPrint(&key_buffer, "data-table-{d}", .{button_index}) catch continue;
+                    const table_name = data.table_names[button_index];
+                    const selected = std.mem.eql(u8, table_name, data.active_table);
+                    _ = try self.button(key, table_row, table_name, .{ .select_data_table = @intCast(button_index) }, selected, false, .button, true);
+                }
+            }
+            var info_buffer: [520]u8 = undefined;
+            const info = std.fmt.bufPrint(&info_buffer, "Table: {s} ({s}) [{s}]{s}{s}\nSchema: {s} [{s}]{s}", .{
+                data.active_table,
+                data.table_path,
+                data.table_status,
+                if (data.table_diagnostic.len > 0) " - " else "",
+                data.table_diagnostic,
+                if (data.schema_name.len > 0) data.schema_name else "(missing)",
+                data.schema_status,
+                if (data.schema_diagnostic.len > 0) data.schema_diagnostic else "",
+            }) catch data.active_table;
+            _ = try self.text("data-table-info", parent, info, 11, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+
+            const search_row = try self.container("data-search-row", parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .align_items = .center,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.textInputField("data-record-search", search_row, data.query, .data_search, .{
+                .width = .auto,
+                .height = .{ .px = 22 },
+                .flex_grow = 1,
+                .flex_basis = .{ .px = 0 },
+                .min_width = .{ .px = 50 },
+            });
+            _ = try self.button("btn-data-clear-search", search_row, "Clear", .clear_data_search, false, data.query.len == 0, .button, true);
+
+            const list_style = components.Style{
+                .background = palette.input_background,
+                .border = palette.input_border,
+                .border_width = 1,
+                .corner_radius = palette.radius_small,
+            };
+            const record_list = try self.beginVirtualList(
+                "data-record-list",
+                parent,
+                data.records.len,
+                26,
+                .{
+                    .width = .{ .percent = 100 },
+                    .height = .{ .px = 146 },
+                    .overflow = .hidden,
+                    .flex_shrink = 0,
+                },
+                list_style,
+                146,
+            );
+            var record_index = record_list.first;
+            while (record_index < record_list.last) : (record_index += 1) {
+                const row = data.records[record_index];
+                var key_buffer: [48]u8 = undefined;
+                const key = std.fmt.bufPrint(&key_buffer, "data-record-row-{d}", .{record_index}) catch continue;
+                var label_buffer: [260]u8 = undefined;
+                const label = if (row.summary.len > 0)
+                    std.fmt.bufPrint(&label_buffer, "{s} | {s}", .{ row.id, row.summary }) catch row.id
+                else
+                    row.id;
+                const color = if (row.selected) palette.text else palette.muted_text;
+                try self.listRow(key, record_list.content, record_index, record_list.row_height, label, .{ .select_data_record = row.index }, row.selected, 0, color);
+            }
+            if (data.records.len == 0) {
+                _ = try self.text("data-records-empty", parent, "No records match this search.", 11, palette.muted_text, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                }, null);
+            }
+            if (data.selected_record_id.len > 0) {
+                var record_heading_buffer: [180]u8 = undefined;
+                const record_heading = std.fmt.bufPrint(&record_heading_buffer, "RECORD: {s}", .{data.selected_record_id}) catch "RECORD";
+                _ = try self.text("data-record-heading", parent, record_heading, 12, palette.text, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                }, null);
+                if (data.fields.len == 0) {
+                    _ = try self.text("data-record-no-fields", parent, "This record has no fields and the schema has none.", 11, palette.muted_text, .{
+                        .width = .{ .percent = 100 },
+                        .height = .auto,
+                    }, null);
+                }
+                for (data.fields) |field| {
+                    var label_buffer: [180]u8 = undefined;
+                    const label = if (field.removed)
+                        std.fmt.bufPrint(&label_buffer, "{s} (removed)", .{field.label}) catch field.label
+                    else if (field.invalid)
+                        std.fmt.bufPrint(&label_buffer, "{s} (invalid)", .{field.label}) catch field.label
+                    else
+                        field.label;
+                    var key_buffer: [48]u8 = undefined;
+                    const key = std.fmt.bufPrint(&key_buffer, "data-field-{d}", .{field.index}) catch continue;
+                    try self.fieldRow(key, parent, label, field.value, .{ .data_field = field.index }, 112);
+                }
+                const record_actions = try self.container("data-record-actions", parent, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                    .flex_direction = .row,
+                    .align_items = .center,
+                    .gap = 4,
+                    .flex_shrink = 0,
+                }, null);
+                _ = try self.textInputField("data-new-record", record_actions, data.new_record_id, .data_new_record_id, .{
+                    .width = .auto,
+                    .height = .{ .px = 22 },
+                    .flex_grow = 1,
+                    .flex_basis = .{ .px = 0 },
+                    .min_width = .{ .px = 50 },
+                });
+                _ = try self.button("btn-data-add-record", record_actions, "Add", .add_data_record, false, false, .button, true);
+                _ = try self.button("btn-data-delete-record", record_actions, "Delete", .delete_data_record, false, false, .button, true);
+            } else {
+                _ = try self.text("data-select-record-hint", parent, "Select a record to edit its fields.", 11, palette.muted_text, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                }, null);
+                const record_actions = try self.container("data-record-actions-empty", parent, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                    .flex_direction = .row,
+                    .align_items = .center,
+                    .gap = 4,
+                    .flex_shrink = 0,
+                }, null);
+                _ = try self.textInputField("data-new-record", record_actions, data.new_record_id, .data_new_record_id, .{
+                    .width = .auto,
+                    .height = .{ .px = 22 },
+                    .flex_grow = 1,
+                    .flex_basis = .{ .px = 0 },
+                    .min_width = .{ .px = 50 },
+                });
+                _ = try self.button("btn-data-add-record", record_actions, "Add", .add_data_record, false, false, .button, true);
+                _ = try self.button("btn-data-delete-record", record_actions, "Delete", .delete_data_record, false, true, .button, true);
+            }
+        }
+
+        _ = try self.text("scenarios-heading", parent, "PROJECT SCENARIOS", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        if (view.scenario_rows.len == 0) {
+            _ = try self.text("scenarios-empty", parent, "No project scenarios. Add scenario = name = path entries to loomis.project.", 11, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        } else {
+            for (view.scenario_rows) |row| {
+                var key_buffer: [48]u8 = undefined;
+                const key = std.fmt.bufPrint(&key_buffer, "scenario-row-{d}", .{row.index}) catch continue;
+                var label_buffer: [220]u8 = undefined;
+                const label = std.fmt.bufPrint(&label_buffer, "{s} - {s} [{s}]", .{ row.name, row.scene, row.status }) catch row.name;
+                _ = try self.button(key, parent, label, .{ .select_scenario = row.index }, row.selected, false, .button, true);
+            }
+            const scenario_actions = try self.container("scenario-actions", parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.button("btn-run-scenarios", scenario_actions, "Run All", .run_all_scenarios, false, false, .button, true);
+            _ = try self.button("btn-run-scenario", scenario_actions, "Run Selected", .{ .run_scenario = view.scenario_selected }, false, false, .button, true);
+            if (view.scenario_ran) {
+                var status_buffer: [96]u8 = undefined;
+                const status_text = std.fmt.bufPrint(&status_buffer, "Project scenarios: {d} passed, {d} failed", .{ view.scenario_passed, view.scenario_failed }) catch "Project scenarios";
+                const color = if (view.scenario_failed > 0) types.Color{ .r = 0.98, .g = 0.48, .b = 0.48, .a = 1 } else types.Color{ .r = 0.5, .g = 0.9, .b = 0.62, .a = 1 };
+                _ = try self.text("scenario-status", parent, status_text, 11.5, color, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                }, null);
+            }
+        }
+        if (view.scenario_report.len > 0) {
+            _ = try self.text("scenario-report", parent, view.scenario_report, 11, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        }
+    }
+
+    fn buildDataPickerOverlay(self: *Shell, root: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        const backdrop = try self.container("data-picker-backdrop", root, .{
+            .position = .absolute,
+            .left = .{ .px = 0 },
+            .top = .{ .px = 0 },
+            .width = .{ .percent = 100 },
+            .height = .{ .percent = 100 },
+            .flex_direction = .column,
+            .align_items = .center,
+            .padding = .{ .top = .{ .px = 54 } },
+        }, .{
+            .background = ui.theme.withAlpha(types.Color{ .r = 0.02, .g = 0.03, .b = 0.05, .a = 1 }, 0.62),
+            .border_width = 0,
+            .corner_radius = 0,
+        });
+        const panel = try self.container("data-picker-panel", backdrop, .{
+            .width = .{ .px = 540 },
+            .max_width = .{ .percent = 92 },
+            .height = .auto,
+            .flex_direction = .column,
+            .padding = .{
+                .left = .{ .px = 10 },
+                .right = .{ .px = 10 },
+                .top = .{ .px = 10 },
+                .bottom = .{ .px = 10 },
+            },
+            .gap = 6,
+        }, stylePanel(palette));
+        const header = try self.container("data-picker-header", panel, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 26 },
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 6,
+            .flex_shrink = 0,
+        }, null);
+        var title_buffer: [120]u8 = undefined;
+        const title = std.fmt.bufPrint(&title_buffer, "PICK DATA RECORD ({s})", .{view.data_picker_schema}) catch "PICK DATA RECORD";
+        _ = try self.text("data-picker-heading", header, title, 12.5, palette.text, .{
+            .width = .auto,
+            .height = .{ .px = 18 },
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+        }, null);
+        _ = try self.button("btn-data-picker-close", header, "Close", .close_data_picker, false, false, .button, true);
+        const query_row = try self.container("data-picker-query-row", panel, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.textInputField("data-picker-query", query_row, view.data_picker_query, .data_picker_query, .{
+            .width = .auto,
+            .height = .{ .px = 24 },
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+            .min_width = .{ .px = 80 },
+        });
+        _ = try self.button("btn-data-picker-clear-query", query_row, "Clear", .{ .set_data_picker_query = makeFixedText("") }, false, view.data_picker_query.len == 0, .button, true);
+        _ = try self.button("btn-data-picker-clear-field", query_row, "Clear Field", .clear_data_picker_field, false, false, .button, true);
+        const list_style = components.Style{
+            .background = palette.input_background,
+            .border = palette.input_border,
+            .border_width = 1,
+            .corner_radius = palette.radius_small,
+        };
+        const list = try self.beginVirtualList(
+            "data-picker-list",
+            panel,
+            view.data_picker_rows.len,
+            44,
+            .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = 260 },
+                .overflow = .hidden,
+                .flex_shrink = 0,
+            },
+            list_style,
+            260,
+        );
+        var index = list.first;
+        while (index < list.last) : (index += 1) {
+            const row = view.data_picker_rows[index];
+            var key_buffer: [48]u8 = undefined;
+            const key = std.fmt.bufPrint(&key_buffer, "data-picker-row-{d}", .{index}) catch continue;
+            var label_buffer: [260]u8 = undefined;
+            const label = std.fmt.bufPrint(&label_buffer, "{s} [{s}] {s}", .{ row.record_id, row.table_name, row.summary }) catch row.record_id;
+            try self.listRow(key, list.content, index, list.row_height, label, .{ .pick_data_record = row.index }, false, 0, palette.muted_text);
+        }
+        if (view.data_picker_rows.len == 0) {
+            _ = try self.text("data-picker-empty", panel, "No records match this schema/search.", 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = 28 },
+            }, null);
+        }
+    }
+
     fn buildScriptsPane(self: *Shell, parent: Entity, view: View) !void {
         const palette = &ui.theme.default;
         _ = try self.text("pane-scripts-create-heading", parent, "CREATE SCRIPT", 12, palette.text, .{
@@ -3530,6 +3946,7 @@ pub const Shell = struct {
                 .file => "m-tab-file",
                 .scripts => "m-tab-scripts",
                 .assets => "m-tab-assets",
+                .data => "m-tab-data",
             };
             _ = try self.button(key, mobile_tabs, panelTabLabel(tab_panel), .{ .select_mobile_panel = tab_panel }, view.mobile_panel == tab_panel, false, .tab, view.mobile);
         }
@@ -3562,7 +3979,8 @@ pub const Shell = struct {
         if (view.command_palette_open) try self.buildPaletteOverlay(root, view);
         if (view.shortcuts_open) try self.buildShortcutsOverlay(root, view);
         if (view.asset_picker_open) try self.buildAssetPickerOverlay(root, view);
-        var root_children: [7]Entity = undefined;
+        if (view.data_picker_open) try self.buildDataPickerOverlay(root, view);
+        var root_children: [8]Entity = undefined;
         root_children[0] = self.keys.get("topbar").?;
         root_children[1] = body;
         root_children[2] = mobile_tabs;
@@ -3582,6 +4000,12 @@ pub const Shell = struct {
         }
         if (view.asset_picker_open) {
             if (self.keys.get("asset-picker-backdrop")) |overlay| {
+                root_children[root_child_count] = overlay;
+                root_child_count += 1;
+            }
+        }
+        if (view.data_picker_open) {
+            if (self.keys.get("data-picker-backdrop")) |overlay| {
                 root_children[root_child_count] = overlay;
                 root_child_count += 1;
             }
@@ -3753,6 +4177,18 @@ pub const Shell = struct {
                         },
                         .prefab_name => {
                             self.actions.append(self.allocator, .{ .set_prefab_name = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
+                        .data_field => |field_index| {
+                            self.actions.append(self.allocator, .{ .set_data_field = .{ .field_index = field_index, .text = makeFixedTextFromCopy(copy, length) } }) catch {};
+                        },
+                        .data_new_record_id => {
+                            self.actions.append(self.allocator, .{ .set_data_new_record_id = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
+                        .data_search => {
+                            self.actions.append(self.allocator, .{ .set_data_search = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
+                        .data_picker_query => {
+                            self.actions.append(self.allocator, .{ .set_data_picker_query = makeFixedTextFromCopy(copy, length) }) catch {};
                         },
                     }
                 },
@@ -3926,6 +4362,8 @@ pub const Shell = struct {
             .{ .prefix = "asset-row-", .list_key = "asset-list", .row_height = 44 },
             .{ .prefix = "picker-asset-", .list_key = "asset-picker-list", .row_height = 44 },
             .{ .prefix = "validation-row-", .list_key = "validation-list", .row_height = 34 },
+            .{ .prefix = "data-record-row-", .list_key = "data-record-list", .row_height = 26 },
+            .{ .prefix = "data-picker-row-", .list_key = "data-picker-list", .row_height = 44 },
         };
         for (lists) |entry| {
             if (!std.mem.startsWith(u8, key, entry.prefix)) continue;

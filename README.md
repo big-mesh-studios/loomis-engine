@@ -48,6 +48,8 @@ Headless editor smoke (no SDL/GL; runs in console/Termux):
 ./bootstrap.sh   # provides SDL3/Luau prefixes
 ./build.sh smoke-test
 ./zig-out/loomis_editor_headless_smoke apps/editor/project apps/editor/assets/LatoLatin-Regular.ttf
+# Optional: run only project smoke scenarios as a headless project check
+./zig-out/loomis_editor_headless_smoke apps/editor/project apps/editor/assets/LatoLatin-Regular.ttf --scenarios
 ```
 
 `./build.sh smoke-test` (or `tools/build_headless_smoke.sh`) builds the smoke binary. On Termux it falls back to a manual `clang++` link if Zig cannot link the final binary.

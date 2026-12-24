@@ -541,6 +541,9 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeClickId(runtime, "inp-name");
     smokeSelectAllAndType(runtime, "Jelly Mobile");
     try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Jelly Mobile"), "smoke: mobile inspector edit commits");
+    try smokeClickId(runtime, "m-tab-data");
+    _ = runtime.frame(0);
+    try smokeExpect(runtime.debugUiRect("data-table-0") != null and runtime.debugUiRect("btn-run-scenarios") != null, "smoke: mobile Data tab exposes data assets and scenario controls");
 
     // Desktop panel resize/dock and virtualized scene list.
     runtime.resize(1280, 800);
@@ -1441,7 +1444,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
 
         var files = try runtime_mod.readProjectFiles(allocator, io, temp_project_dir);
         defer files.deinit();
-        try runtime.openProject(temp_project_dir, files.manifest_bytes, files.scenes, files.scripts, files.textures, files.models, files.meshes, files.tiles, files.prefabs);
+        try runtime.openProject(temp_project_dir, files.manifest_bytes, files.scenes, files.scripts, files.textures, files.models, files.meshes, files.tiles, files.prefabs, files.data_files);
         runtime.setDiskIo(io);
         _ = runtime.frame(0);
         try smokeExpect(!runtime.debugDirty() and runtime.debugRecoveryAvailable() and runtime.debugRecoveryDiffers(), "smoke: reload detects recovery copy differing from saved scene");
@@ -1480,7 +1483,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
 
         var crash_files = try runtime_mod.readProjectFiles(allocator, io, temp_project_dir);
         defer crash_files.deinit();
-        try runtime.openProject(temp_project_dir, crash_files.manifest_bytes, crash_files.scenes, crash_files.scripts, crash_files.textures, crash_files.models, crash_files.meshes, crash_files.tiles, crash_files.prefabs);
+        try runtime.openProject(temp_project_dir, crash_files.manifest_bytes, crash_files.scenes, crash_files.scripts, crash_files.textures, crash_files.models, crash_files.meshes, crash_files.tiles, crash_files.prefabs, crash_files.data_files);
         runtime.setDiskIo(io);
         _ = runtime.frame(0);
         try smokeExpect(runtime.debugRecoveryAvailable() and runtime.debugRecoveryDiffers(), "smoke: updated recovery survives reload");
@@ -1494,7 +1497,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
 
         var final_files = try runtime_mod.readProjectFiles(allocator, io, temp_project_dir);
         defer final_files.deinit();
-        try runtime.openProject(temp_project_dir, final_files.manifest_bytes, final_files.scenes, final_files.scripts, final_files.textures, final_files.models, final_files.meshes, final_files.tiles, final_files.prefabs);
+        try runtime.openProject(temp_project_dir, final_files.manifest_bytes, final_files.scenes, final_files.scripts, final_files.textures, final_files.models, final_files.meshes, final_files.tiles, final_files.prefabs, final_files.data_files);
         runtime.setDiskIo(io);
         _ = runtime.frame(0);
         try smokeExpect(!runtime.debugRecoveryAvailable(), "smoke: discarded recovery does not return after reload");
@@ -2077,6 +2080,246 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         try smokeClickId(runtime, "btn-save-all");
         _ = runtime.frame(0);
         try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: phase5 scenario restores original project");
+        _ = runtime.frame(0);
+    }
+
+    // Phase 6: typed data assets, searchable/editable tables, typed reference picker,
+    // validation, and project scenarios (same runner shown in the editor Data panel).
+    {
+        const io = runtime.process_io orelse return error.SmokeMissingIo;
+        const allocator = std.heap.page_allocator;
+        const original_project_dir = try allocator.dupe(u8, runtime.project.project_dir orelse return error.SmokeMissingProjectDir);
+        defer allocator.free(original_project_dir);
+        const temp_project_dir = ".zig-cache/tmp/loomis-editor-smoke-phase6";
+        defer std.Io.Dir.cwd().deleteTree(io, temp_project_dir) catch {};
+        const saved_io = runtime.io;
+        defer runtime.setDiskIo(saved_io);
+        try smokeCopyTree(io, allocator, original_project_dir, temp_project_dir);
+        runtime.setDiskIo(io);
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: phase6 temp project opens");
+        _ = runtime.frame(0);
+
+        try smokeExpect(runtime.debugDataSchemaCount() == 1 and runtime.debugDataTableCount() == 1, "smoke: data schema and table load from manifest");
+        try smokeExpect(std.mem.eql(u8, runtime.debugDataTableName(0), "items") and runtime.debugDataRecordCountForTable("items") == 2, "smoke: data table exposes stable records");
+        try smokeExpect(std.mem.eql(u8, runtime.debugDataTableStatus("items"), "ok"), "smoke: data table parses cleanly");
+        try smokeExpect(runtime.debugScenarioCount() == 2 and std.mem.eql(u8, runtime.debugScenarioName(0), "pickup_flow") and std.mem.eql(u8, runtime.debugScenarioStatus(0), "ok"), "smoke: project scenarios load and parse");
+
+        // Data panel: table selection, searchable records, form view, field editing, undo, unknown field preservation.
+        try smokeClickId(runtime, "tab-data");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugActiveDataTable().len == 5 and std.mem.eql(u8, runtime.debugActiveDataTable(), "items"), "smoke: Data panel selects the first table");
+        try smokeExpect(runtime.debugDataRecordVisibleCount() == 2, "smoke: Data panel lists all records");
+        try smokeExpect(runtime.debugUiRect("data-table-0") != null and runtime.debugUiRect("data-table-info") != null, "smoke: Data panel shows table and schema metadata");
+        try smokeClickId(runtime, "data-record-search");
+        smokeSelectAllAndType(runtime, "sword");
+        try smokeExpect(runtime.debugDataRecordVisibleCount() == 1, "smoke: data record search filters records");
+        try smokeClickId(runtime, "btn-data-clear-search");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugDataRecordVisibleCount() == 2, "smoke: clearing data search restores records");
+        try smokeClickId(runtime, "data-record-row-0");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugSelectedDataRecordId(), "health_pack"), "smoke: selecting a data record shows its form");
+        try smokeExpect(std.mem.eql(u8, runtime.debugDataFieldDisplayValue(0), "\"Health Kit\"") and std.mem.eql(u8, runtime.debugDataFieldDisplayValue(1), "5"), "smoke: data form resolves typed field view");
+        try smokeExpect(runtime.debugUiRect("data-field-1") != null and runtime.debugUiRect("data-field-4") != null, "smoke: data form exposes known and unknown fields");
+        try smokeClickId(runtime, "data-field-1");
+        smokeSelectAllAndType(runtime, "7");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugDataRecordFieldText("items", "health_pack", "energy"), "7"), "smoke: editing a data field updates the record");
+        try smokeExpect(runtime.debugDataTableSourceContribution("items", "field.future_flag = raw_new_value"), "smoke: editing a data field preserves unknown fields");
+        try smokeExpect(runtime.debugDataDirtyCount() > 0, "smoke: data edit marks the project session dirty");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugDataRecordFieldText("items", "health_pack", "energy"), "5"), "smoke: data field edit participates in undo history");
+
+        // Invalid data is preserved and diagnosed before Play.
+        try smokeClickId(runtime, "data-field-1");
+        smokeSelectAllAndType(runtime, "not_a_number");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugDataRecordFieldText("items", "health_pack", "energy"), "not_a_number"), "smoke: invalid data field text is kept verbatim");
+        try smokeExpect(runtime.debugDataFieldInvalid(1), "smoke: data form marks invalid fields");
+        try smokeClickId(runtime, "tab-assets");
+        try smokeClickId(runtime, "btn-asset-validate");
+        _ = runtime.frame(0);
+        var saw_data_validation = false;
+        {
+            var issue: i32 = 0;
+            while (issue < runtime.debugValidationIssueCount()) : (issue += 1) {
+                if (std.mem.indexOf(u8, runtime.debugValidationMessage(issue), "invalid for schema 'item'") != null) {
+                    saw_data_validation = true;
+                    break;
+                }
+            }
+        }
+        try smokeExpect(saw_data_validation, "smoke: project validation reports invalid typed data values");
+        try smokeClickId(runtime, "tab-data");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugDataRecordFieldText("items", "health_pack", "energy"), "5") and !runtime.debugDataFieldInvalid(1), "smoke: undo restores valid data after a failed edit");
+
+        // Add and delete records, then save/reload to prove stable on-disk round trip.
+        try smokeClickId(runtime, "data-new-record");
+        smokeSelectAllAndType(runtime, "elixir");
+        try smokeClickId(runtime, "btn-data-add-record");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugDataRecordCountForTable("items") == 3 and std.mem.eql(u8, runtime.debugSelectedDataRecordId(), "elixir"), "smoke: Add creates a record with the typed schema defaults");
+        try smokeClickId(runtime, "btn-data-delete-record");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugDataRecordCountForTable("items") == 2 and runtime.debugSelectedDataRecordId().len == 0, "smoke: Delete removes the selected record");
+        try smokeClickId(runtime, "data-record-row-0");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "data-field-1");
+        smokeSelectAllAndType(runtime, "7");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-save");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: phase6 temp project reopens after data save");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugDataRecordFieldText("items", "health_pack", "energy"), "7"), "smoke: saved data record reloads from disk");
+        try smokeExpect(runtime.debugDataTableSourceContribution("items", "field.future_flag = raw_new_value"), "smoke: saved data keeps unknown fields");
+
+        // Typed component reference picker: add data.RecordRef to Coin and pick a record.
+        const coin_id = blk: {
+            for (runtime.state.document.nodes.items) |node| {
+                if (std.mem.eql(u8, node.name, "Coin")) break :blk node.id;
+            }
+            return error.SmokeMissingElement;
+        };
+        var schema_bytes: [128]u8 = @splat(0);
+        @memcpy(schema_bytes[0..4], "item");
+        var record_bytes: [128]u8 = @splat(0);
+        const data_fields = [_]loomis.model.FieldValue{
+            .{ .name = "schema", .value = .{ .bytes = schema_bytes[0..] } },
+            .{ .name = "record", .value = .{ .bytes = record_bytes[0..] } },
+        };
+        const data_components = [_]loomis.model.GeneratedComponent{
+            .{ .name = "data.RecordRef", .fields = &data_fields },
+        };
+        try smokeExpect(try runtime.state.addNodeComponent(coin_id, data_components[0]), "smoke: data.RecordRef component added for typed picker");
+        try smokeExpect(try runtime.state.addNodeBehavior(coin_id, "Pickup"), "smoke: Pickup attached for data parameter picker");
+        try smokeExpect(runtime.state.selectNode(coin_id), "smoke: Coin selected for data picker");
+        runtime.ui_model_dirty = true;
+        runtime.redraw_requested = true;
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "tab-inspector");
+        _ = runtime.frame(0);
+        const data_ref_schema = runtime.debugComponentSchemaIndex("data.RecordRef");
+        try smokeExpect(data_ref_schema >= 0, "smoke: data.RecordRef schema is inspectable");
+        var data_pick_key_buffer: [64]u8 = undefined;
+        const data_pick_key = try std.fmt.bufPrint(&data_pick_key_buffer, "cf-data-pick-{d}-1", .{data_ref_schema});
+        try smokeClickId(runtime, data_pick_key);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugDataPickerOpen() and runtime.debugUiRect("data-picker-panel") != null, "smoke: data-reference field opens typed record picker");
+        try smokeExpect(runtime.debugDataPickerRecordCount() == 2, "smoke: typed record picker lists schema records");
+        try smokeExpect(std.mem.eql(u8, runtime.debugDataPickerRecordId(0), "health_pack") and std.mem.eql(u8, runtime.debugDataPickerRecordId(1), "sword"), "smoke: typed record picker exposes stable record IDs");
+        try smokeClickId(runtime, "data-picker-row-1");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugDataPickerOpen(), "smoke: picking a record closes the data picker");
+        var picked_record: []const u8 = "";
+        if (runtime.state.document.findNodeComponentConst(coin_id, "data.RecordRef")) |component_value| {
+            for (component_value.fields) |field| {
+                if (std.mem.eql(u8, field.name, "record") and field.value == .bytes) {
+                    picked_record = std.mem.sliceTo(field.value.bytes, 0);
+                }
+            }
+        }
+        try smokeExpect(std.mem.eql(u8, picked_record, "sword"), "smoke: typed record picker writes the selected record ID");
+
+        // Behavior data parameter picker: Pickup declares `use_item` referencing schema `item`.
+        var data_pickup_schema: i32 = -1;
+        {
+            var behavior_index: i32 = 0;
+            while (behavior_index < runtime.debugBehaviorEntryCount()) : (behavior_index += 1) {
+                if (std.mem.eql(u8, runtime.debugBehaviorEntryName(behavior_index), "Pickup") and runtime.debugBehaviorEntryAttached(behavior_index)) {
+                    data_pickup_schema = runtime.debugBehaviorSchemaIndex(behavior_index);
+                    break;
+                }
+            }
+        }
+        try smokeExpect(data_pickup_schema >= 0, "smoke: Pickup data parameter schema exposed");
+        var behavior_pick_key_buffer: [64]u8 = undefined;
+        const behavior_pick_key = try std.fmt.bufPrint(&behavior_pick_key_buffer, "cf-data-pick-{d}-2", .{data_pickup_schema});
+        try smokeClickId(runtime, behavior_pick_key);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugDataPickerOpen() and runtime.debugDataPickerRecordCount() == 2, "smoke: behavior data parameter opens typed record picker");
+        try smokeClickId(runtime, "data-picker-row-1");
+        _ = runtime.frame(0);
+        var authored_behavior_item: []const u8 = "";
+        if (runtime.state.document.findBehaviorConst(coin_id, "Pickup")) |attachment| {
+            for (attachment.params) |param| {
+                if (std.mem.eql(u8, param.name, "use_item") and param.value == .bytes) authored_behavior_item = param.value.bytes;
+            }
+        }
+        try smokeExpect(std.mem.eql(u8, authored_behavior_item, "sword"), "smoke: behavior data parameter stores selected record ID");
+        try smokeExpect(runtime.debugUiRect("btn-undo") != null, "smoke: data picker assignment stays in shared history");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+
+        // Project scenarios: run all through the Data panel, then verify failure output and step detail.
+        try smokeClickId(runtime, "tab-data");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugUiRect("scenario-row-0") != null and runtime.debugUiRect("scenario-row-1") != null, "smoke: Data panel lists project scenarios");
+        try smokeClickId(runtime, "btn-run-scenarios");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugScenarioRan() and runtime.debugScenarioPassed() == 2 and runtime.debugScenarioFailed() == 0, "smoke: Run All executes project scenarios in the editor");
+        try smokeExpect(std.mem.indexOf(u8, runtime.debugScenarioReport(), "[PASS] pickup_flow") != null and std.mem.indexOf(u8, runtime.debugScenarioReport(), "[PASS] ui_click_flow") != null, "smoke: scenario report lists passing scenarios");
+        try smokeExpect(std.mem.indexOf(u8, runtime.debugScenarioReport(), "pickup_flow") != null, "smoke: scenario report names executed scenarios");
+        try smokeExpect(runtime.debugUiRect("scenario-status") != null, "smoke: scenario summary appears in the Data panel");
+        const scenario_asset = runtime.project.findScenario("pickup_flow") orelse return error.SmokeMissingElement;
+        const scenario_original = try allocator.dupe(u8, scenario_asset.source);
+        defer allocator.free(scenario_original);
+        try scenario_asset.replaceBytes(
+            \\loomis_scenario = 1
+            \\name = pickup_flow
+            \\scene = scenes/level2.scene
+            \\steps = 1
+            \\assert_param = Pillar | Pickup | amount | 99
+            \\
+        , true);
+        runtime.debugRunScenario(0);
+        try smokeExpect(runtime.debugScenarioFailed() == 1 and std.mem.indexOf(u8, runtime.debugScenarioReport(), "[FAIL] pickup_flow") != null and std.mem.indexOf(u8, runtime.debugScenarioReport(), "step 2: expected Pickup.amount = 99") != null, "smoke: failing scenario reports step, assertion, and actual value");
+        try scenario_asset.replaceBytes(scenario_original, false);
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-save-all");
+        _ = runtime.frame(0);
+
+        // Missing data/scenario files and malformed scenarios report validation diagnostics on load.
+        const missing_dir = ".zig-cache/tmp/loomis-editor-smoke-phase6-missing";
+        defer std.Io.Dir.cwd().deleteTree(io, missing_dir) catch {};
+        try smokeCopyTree(io, allocator, original_project_dir, missing_dir);
+        const manifest_path = try std.fs.path.join(allocator, &.{ missing_dir, "loomis.project" });
+        defer allocator.free(manifest_path);
+        const base_manifest = try std.Io.Dir.cwd().readFileAlloc(io, manifest_path, allocator, .limited(1024 * 1024));
+        defer allocator.free(base_manifest);
+        const extended_manifest = try std.fmt.allocPrint(allocator, "{s}\ndataschema = ghost_schema = data/ghost.ldschema\ndata = ghost = data/ghost.ldata\nscenario = bad = scenarios/bad.lscenario\n", .{base_manifest});
+        defer allocator.free(extended_manifest);
+        try std.Io.Dir.cwd().createDirPath(io, try std.fs.path.join(allocator, &.{ missing_dir, "scenarios" }));
+        const bad_scenario_path = try std.fs.path.join(allocator, &.{ missing_dir, "scenarios/bad.lscenario" });
+        defer allocator.free(bad_scenario_path);
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = bad_scenario_path, .data = "loomis_scenario = 1\nname = bad\nunknown = fail\n" });
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = manifest_path, .data = extended_manifest });
+        try smokeExpect(runtime.openProjectDirectory(missing_dir), "smoke: phase6 missing-asset project opens");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "tab-assets");
+        try smokeClickId(runtime, "btn-asset-validate");
+        _ = runtime.frame(0);
+        var saw_missing_schema = false;
+        var saw_missing_table = false;
+        var saw_bad_scenario = false;
+        {
+            var issue: i32 = 0;
+            while (issue < runtime.debugValidationIssueCount()) : (issue += 1) {
+                const message = runtime.debugValidationMessage(issue);
+                if (std.mem.indexOf(u8, message, "data schema 'ghost_schema' is missing") != null) saw_missing_schema = true;
+                if (std.mem.indexOf(u8, message, "data table 'ghost' is missing") != null) saw_missing_table = true;
+                if (std.mem.indexOf(u8, message, "scenario 'bad' is malformed") != null) saw_bad_scenario = true;
+            }
+        }
+        try smokeExpect(saw_missing_schema and saw_missing_table and saw_bad_scenario, "smoke: validation reports missing data assets and malformed scenarios");
+
+        try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: phase6 scenario restores original project");
         _ = runtime.frame(0);
     }
 

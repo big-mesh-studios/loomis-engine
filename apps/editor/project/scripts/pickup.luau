@@ -8,12 +8,15 @@ return loomis.behavior {
   params = {
     amount = { type = "number", default = 1, min = 0, step = 1, label = "Amount" },
     sound = { type = "sound", default = "blip", label = "Sound" },
+    use_item = { type = "data", schema = "item", default = "health_pack", label = "Item" },
   },
 
   on_start = function(self)
     local _, y = loomis.get_position3d(self.entity)
     base_y = y or 0
-    loomis.log("Pickup start amount=" .. tostring(self.params.amount) .. " sound=" .. tostring(self.params.sound))
+    local item_name = "?"
+    if self.params.use_item and self.params.use_item.name then item_name = tostring(self.params.use_item.name) end
+    loomis.log("Pickup start amount=" .. tostring(self.params.amount) .. " sound=" .. tostring(self.params.sound) .. " item=" .. item_name)
   end,
 
   update = function(self, _dt)

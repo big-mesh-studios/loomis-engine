@@ -13,3 +13,7 @@ tileset = island = assets/island.tileset
 tilemap = island_map = assets/island.tilemap
 mesh = pyramid = assets/pyramid.obj
 sound = blip = assets/blip.wav
+dataschema = item = data/item.ldschema
+data = items = data/items.ldata
+scenario = pickup_flow = scenarios/pickup_flow.lscenario
+scenario = ui_click_flow = scenarios/ui_click_flow.lscenario

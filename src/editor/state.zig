@@ -29,6 +29,7 @@ pub const Panel = enum {
     file,
     scripts,
     assets,
+    data,
 };
 
 pub const GizmoMode = enum {
@@ -611,6 +612,17 @@ pub const EditorState = struct {
             self.reconcileSelection();
         }
         return changed;
+    }
+
+    pub fn recordDataAssetEdit(
+        self: *EditorState,
+        kind: u8,
+        name: []const u8,
+        label: []const u8,
+        before: []const u8,
+        after: []const u8,
+    ) HistoryError!bool {
+        return self.history.recordDataAssetEdit(kind, name, label, before, after);
     }
 
     /// Record one sparse tilemap patch (brush/rectangle/fill) in the shared undo history.

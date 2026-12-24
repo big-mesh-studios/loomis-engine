@@ -247,7 +247,7 @@ pub fn build(b: *std.Build) void {
             "-sENVIRONMENT=web,node",
             "-sSINGLE_FILE=1",
             "-sALLOW_TABLE_GROWTH=1",
-            "-sEXPORTED_FUNCTIONS=[\"_loomis_luau_context_create\",\"_loomis_luau_context_update\",\"_loomis_luau_context_start\",\"_loomis_luau_context_destroy_entity\",\"_loomis_luau_context_frame\",\"_loomis_luau_context_advance\",\"_loomis_luau_context_dispatch_event\",\"_loomis_luau_context_set_budget\",\"_loomis_luau_context_set_memory_budget\",\"_loomis_luau_context_reload\",\"_loomis_luau_context_validate_source\",\"_loomis_luau_context_get_behavior_declaration\",\"_loomis_luau_context_invoke_behavior\",\"_loomis_luau_context_destroy\",\"_malloc\",\"_free\"]",
+            "-sEXPORTED_FUNCTIONS=[\"_loomis_luau_context_create\",\"_loomis_luau_context_update\",\"_loomis_luau_context_start\",\"_loomis_luau_context_destroy_entity\",\"_loomis_luau_context_frame\",\"_loomis_luau_context_advance\",\"_loomis_luau_context_dispatch_event\",\"_loomis_luau_context_set_budget\",\"_loomis_luau_context_set_memory_budget\",\"_loomis_luau_context_reload\",\"_loomis_luau_context_validate_source\",\"_loomis_luau_context_get_behavior_declaration\",\"_loomis_luau_context_invoke_behavior\",\"_loomis_luau_context_destroy\",\"_loomis_luau_bridge_abi_version\",\"_malloc\",\"_free\"]",
             "-sEXPORTED_RUNTIME_METHODS=[\"addFunction\",\"HEAPU8\",\"HEAP32\",\"HEAPF64\"]",
             "-o",
         });

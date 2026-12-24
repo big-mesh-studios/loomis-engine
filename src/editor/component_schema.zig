@@ -28,6 +28,7 @@ pub const FieldKind = enum {
     enum_value,
     length,
     edges,
+    data_ref,
 };
 
 pub const FieldSpec = struct {
@@ -44,8 +45,10 @@ pub const FieldSpec = struct {
     default_edges: ui_layout.Edges = .{},
     /// Optional display/parse names for enum fields.
     enum_names: []const []const u8 = &.{},
-    /// Fixed inline string capacity for `text` fields (matches the reflected byte array).
+    /// Fixed inline string capacity for `text`/`data_ref` fields (matches reflected storage).
     fixed_size: usize = 0,
+    /// Optional static data schema hint for typed data-reference fields.
+    data_schema: []const u8 = "",
     min: ?f64 = null,
     max: ?f64 = null,
     step: ?f64 = null,
@@ -199,6 +202,15 @@ pub const components = [_]ComponentSpec{
             .{ .name = "edit_z", .label = "Edit Z", .kind = .signed_integer, .default_integer = 0 },
             .{ .name = "edit_solid", .label = "Edit solid", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1 },
             .{ .name = "edit_material", .label = "Edit material", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0 },
+        },
+    },
+    .{
+        .name = "data.RecordRef",
+        .label = "Data Record Reference",
+        .category = "Data",
+        .fields = &.{
+            .{ .name = "schema", .label = "Schema", .kind = .text, .fixed_size = ui_components.text_capacity },
+            .{ .name = "record", .label = "Record", .kind = .data_ref, .fixed_size = ui_components.text_capacity },
         },
     },
     .{
@@ -464,7 +476,7 @@ pub fn defaultValue(field: *const FieldSpec) component.Value {
         .unsigned_integer => .{ .u64 = field.default_unsigned },
         .boolean => .{ .boolean = field.default_boolean },
         .vector, .color => .{ .bytes = std.mem.sliceAsBytes(field.default_vector) },
-        .text => .{ .bytes = zero_text_storage[0..field.fixed_size] },
+        .text, .data_ref => .{ .bytes = zero_text_storage[0..field.fixed_size] },
         .enum_value => .{ .bytes = &enum_byte_storage[@min(field.default_unsigned, 255)] },
         .length => .{ .bytes = std.mem.asBytes(&field.default_length) },
         .edges => .{ .bytes = std.mem.asBytes(&field.default_edges) },
@@ -511,7 +523,7 @@ pub fn validateValue(field: *const FieldSpec, value: component.Value) bool {
             }
             return true;
         },
-        .text => {
+        .text, .data_ref => {
             if (value != .bytes) return false;
             return value.bytes.len == field.fixed_size;
         },
@@ -566,7 +578,7 @@ pub fn formatValue(allocator: Allocator, field: *const FieldSpec, value: compone
             }
             return output.toOwnedSlice(allocator);
         },
-        .text => {
+        .text, .data_ref => {
             if (value != .bytes or value.bytes.len != field.fixed_size) return error.FieldTypeMismatch;
             return allocator.dupe(u8, std.mem.sliceTo(value.bytes, 0));
         },
@@ -666,7 +678,7 @@ pub fn parseValue(allocator: Allocator, field: *const FieldSpec, text: []const u
             if (!validateValue(field, value)) return error.OutOfRange;
             return .{ .value = value, .owned_bytes = bytes };
         },
-        .text => {
+        .text, .data_ref => {
             if (field.fixed_size == 0) return error.InvalidFieldSpec;
             if (text.len >= field.fixed_size) return error.TextTooLong;
             const bytes = try allocator.alloc(u8, field.fixed_size);
@@ -795,6 +807,7 @@ test "component catalogue matches runtime reflection field names and storage" {
         .{ .spec = "render.Terrain3D", .T = render.Terrain3D },
         .{ .spec = "render.Sdf3D", .T = render.Sdf3D },
         .{ .spec = "render.Voxel3D", .T = render.Voxel3D },
+        .{ .spec = "data.RecordRef", .T = render.DataRecordRef },
         .{ .spec = "ui.Root", .T = ui_components.Root },
         .{ .spec = "ui.Style", .T = ui_components.Style },
         .{ .spec = "ui.Text", .T = ui_components.Text },
@@ -821,7 +834,7 @@ test "component catalogue matches runtime reflection field names and storage" {
                 .signed_integer => .i64,
                 .unsigned_integer => .u64,
                 .boolean => .boolean,
-                .vector, .color, .text, .enum_value, .length, .edges => .bytes,
+                .vector, .color, .text, .enum_value, .length, .edges, .data_ref => .bytes,
             };
             if (field.kind == .enum_value) {
                 try testing.expect(meta.kind == .bytes or meta.kind == .u64);
@@ -831,7 +844,7 @@ test "component catalogue matches runtime reflection field names and storage" {
             if (field.kind == .vector or field.kind == .color) {
                 try testing.expectEqual(field.default_vector.len * @sizeOf(f32), meta.size);
             }
-            if (field.kind == .text) {
+            if (field.kind == .text or field.kind == .data_ref) {
                 try testing.expectEqual(field.fixed_size, meta.size);
                 if (std.mem.eql(u8, field.name, "placeholder")) {
                     try testing.expectEqual(ui_components.placeholder_capacity, field.fixed_size);

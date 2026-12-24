@@ -42,6 +42,16 @@
     <!-- The canvas is the entire editor surface: RHI viewport + ECS UI chrome. -->
     <canvas id="canvas" tabindex="0" aria-label="Loomis editor"></canvas>
     <pre id="status" role="alert"></pre>
-    <script src="./host.js"></script>
+    <script>
+      (() => {
+        const script = document.createElement("script");
+        script.src = `./host.js?v=${Date.now().toString(36)}`;
+        script.onerror = () => {
+          const status = document.getElementById("status");
+          if (status) status.textContent = "Could not load host.js";
+        };
+        document.body.appendChild(script);
+      })();
+    </script>
   </body>
 </html>

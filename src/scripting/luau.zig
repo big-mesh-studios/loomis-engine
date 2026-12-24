@@ -59,6 +59,8 @@ pub const BehaviorParamMeta = extern struct {
     options: ?[*]const [*]const u8,
     option_lengths: ?[*]const usize,
     option_count: usize,
+    schema: ?[*]const u8,
+    schema_length: usize,
 };
 
 pub const BehaviorDeclarationMeta = extern struct {
@@ -72,6 +74,16 @@ pub const BehaviorDeclarationMeta = extern struct {
     param_count: usize,
 };
 
+pub const BehaviorValueField = extern struct {
+    name: ?[*]const u8,
+    name_length: usize,
+    kind: c_int,
+    number: f64,
+    boolean: c_int,
+    text: ?[*]const u8,
+    text_length: usize,
+};
+
 pub const BehaviorParamValue = extern struct {
     name: ?[*]const u8,
     name_length: usize,
@@ -80,6 +92,8 @@ pub const BehaviorParamValue = extern struct {
     boolean: c_int,
     text: ?[*]const u8,
     text_length: usize,
+    fields: ?[*]const BehaviorValueField,
+    field_count: usize,
 };
 
 pub const Context = opaque {};

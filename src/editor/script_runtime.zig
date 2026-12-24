@@ -22,6 +22,7 @@ const luau = @import("../scripting/luau.zig");
 const script_events = @import("../scripting/events.zig");
 const behavior_schema = @import("../behavior_schema.zig");
 const scene_document = @import("../scene_document.zig");
+const data_assets = @import("../data_assets.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -184,6 +185,7 @@ fn captureDeclaration(allocator: Allocator, context: *luau.Context) !CaptureOutc
                 .label = try a.dupe(u8, sliceOf(pm.label, pm.label_length)),
                 .kind = kind,
                 .default = undefined,
+                .schema = try a.dupe(u8, sliceOf(pm.schema, pm.schema_length)),
                 .min = if (pm.has_min != 0) pm.min_value else null,
                 .max = if (pm.has_max != 0) pm.max_value else null,
                 .step = if (pm.has_step != 0) pm.step_value else null,
@@ -276,6 +278,20 @@ const ScriptCommand = union(enum) {
     set_position3d: struct { entity: u64, x: f32, y: f32, z: f32 },
 };
 
+pub const ScriptEventLogEntry = struct {
+    name: []u8,
+    kind: script_events.Kind,
+    number: f64,
+    boolean: bool,
+    text: []u8,
+
+    fn deinit(self: *ScriptEventLogEntry, allocator: Allocator) void {
+        allocator.free(self.name);
+        allocator.free(self.text);
+        self.* = undefined;
+    }
+};
+
 pub const ScriptRuntime = struct {
     allocator: Allocator,
     definitions: ArrayList(ScriptDefinition) = .empty,
@@ -283,7 +299,10 @@ pub const ScriptRuntime = struct {
     instances: ArrayList(Instance) = .empty,
     behavior_bindings: ArrayList(BehaviorBinding) = .empty,
     behavior_instances: ArrayList(BehaviorInstance) = .empty,
-    behavior_param_values: ArrayList(luau.BehaviorParamValue) = .empty,
+    behavior_value_arena: std.heap.ArenaAllocator,
+    data_store: ?*const data_assets.Store = null,
+    record_events: bool = false,
+    event_log: ArrayList(ScriptEventLogEntry) = .empty,
     commands: ArrayList(ScriptCommand) = .empty,
     mesh_names: ArrayList(MeshName) = .empty,
     world: ?*World = null,
@@ -302,13 +321,17 @@ pub const ScriptRuntime = struct {
     pub const max_log_entries: usize = 128;
 
     pub fn init(allocator: Allocator) ScriptRuntime {
-        return .{ .allocator = allocator };
+        return .{
+            .allocator = allocator,
+            .behavior_value_arena = std.heap.ArenaAllocator.init(allocator),
+        };
     }
 
     pub fn deinit(self: *ScriptRuntime) void {
         self.stop();
         self.logs.deinit(self.allocator);
-        self.behavior_param_values.deinit(self.allocator);
+        self.behavior_value_arena.deinit();
+        self.event_log.deinit(self.allocator);
         for (self.behavior_instances.items) |*instance| instance.deinit(self.allocator);
         self.behavior_instances.deinit(self.allocator);
         for (self.behavior_bindings.items) |*binding| binding.deinit(self.allocator);
@@ -321,6 +344,46 @@ pub const ScriptRuntime = struct {
         for (self.mesh_names.items) |entry| self.allocator.free(entry.name);
         self.mesh_names.deinit(self.allocator);
         self.* = undefined;
+    }
+
+    pub fn setDataStore(self: *ScriptRuntime, store: ?*const data_assets.Store) void {
+        self.data_store = store;
+    }
+
+    pub fn setRecordEvents(self: *ScriptRuntime, enabled: bool) void {
+        self.record_events = enabled;
+    }
+
+    pub fn clearEventLog(self: *ScriptRuntime) void {
+        for (self.event_log.items) |*entry| entry.deinit(self.allocator);
+        self.event_log.clearRetainingCapacity();
+    }
+
+    pub fn eventLogCount(self: *const ScriptRuntime) usize {
+        return self.event_log.items.len;
+    }
+
+    pub fn eventLogAt(self: *const ScriptRuntime, index: usize) ?*const ScriptEventLogEntry {
+        if (index >= self.event_log.items.len) return null;
+        return &self.event_log.items[index];
+    }
+
+    fn recordEventLog(self: *ScriptRuntime, event: script_events.Event) void {
+        const name_copy = self.allocator.dupe(u8, event.nameSlice()) catch return;
+        const text_copy = self.allocator.dupe(u8, event.textSlice()) catch {
+            self.allocator.free(name_copy);
+            return;
+        };
+        self.event_log.append(self.allocator, .{
+            .name = name_copy,
+            .kind = event.kind,
+            .number = event.number,
+            .boolean = event.boolean,
+            .text = text_copy,
+        }) catch {
+            self.allocator.free(name_copy);
+            self.allocator.free(text_copy);
+        };
     }
 
     fn clearDiagnostic(self: *ScriptRuntime, definition: *ScriptDefinition) void {
@@ -591,6 +654,8 @@ pub const ScriptRuntime = struct {
         self.log_context_script = null;
         self.log_context_entity = 0;
         self.clearLogs();
+        self.clearEventLog();
+        _ = self.behavior_value_arena.reset(.retain_capacity);
     }
 
     /// Find the script definition attached to a runtime entity, either directly or through one
@@ -739,13 +804,84 @@ pub const ScriptRuntime = struct {
         return null;
     }
 
+    fn appendDataValueFields(
+        self: *ScriptRuntime,
+        arena: Allocator,
+        param: *const behavior_schema.ParamDecl,
+        record_id: []const u8,
+    ) ?struct { ptr: [*]const luau.BehaviorValueField, count: usize } {
+        const store = self.data_store orelse return null;
+        const resolved_opt = store.resolveRecord(arena, param.schema, record_id) catch null;
+        if (resolved_opt) |resolved| {
+            const count = 1 + resolved.fields.len;
+            const fields = arena.alloc(luau.BehaviorValueField, count) catch return null;
+            const id_name: []const u8 = "id";
+            fields[0] = .{
+                .name = id_name.ptr,
+                .name_length = id_name.len,
+                .kind = 2,
+                .number = 0,
+                .boolean = 0,
+                .text = resolved.id.ptr,
+                .text_length = resolved.id.len,
+            };
+            for (resolved.fields, 0..) |field, index| {
+                var meta = luau.BehaviorValueField{
+                    .name = field.name.ptr,
+                    .name_length = field.name.len,
+                    .kind = 2,
+                    .number = 0,
+                    .boolean = 0,
+                    .text = null,
+                    .text_length = 0,
+                };
+                switch (field.value) {
+                    .number => |number| {
+                        meta.kind = 0;
+                        meta.number = number;
+                    },
+                    .integer => |integer| {
+                        meta.kind = 0;
+                        meta.number = @floatFromInt(integer);
+                    },
+                    .boolean => |flag| {
+                        meta.kind = 1;
+                        meta.boolean = if (flag) 1 else 0;
+                    },
+                    .string => |text| {
+                        meta.kind = 2;
+                        meta.text = text.ptr;
+                        meta.text_length = text.len;
+                    },
+                }
+                fields[index + 1] = meta;
+            }
+            return .{ .ptr = fields.ptr, .count = count };
+        }
+        if (record_id.len == 0) return null;
+        const fields = arena.alloc(luau.BehaviorValueField, 1) catch return null;
+        const id_name: []const u8 = "id";
+        fields[0] = .{
+            .name = id_name.ptr,
+            .name_length = id_name.len,
+            .kind = 2,
+            .number = 0,
+            .boolean = 0,
+            .text = record_id.ptr,
+            .text_length = record_id.len,
+        };
+        return .{ .ptr = fields.ptr, .count = 1 };
+    }
+
     fn buildBehaviorValues(
         self: *ScriptRuntime,
         binding: ?*const BehaviorBinding,
         declaration: *const behavior_schema.Declaration,
     ) []luau.BehaviorParamValue {
-        self.behavior_param_values.clearRetainingCapacity();
-        for (declaration.params) |*param| {
+        _ = self.behavior_value_arena.reset(.retain_capacity);
+        const arena = self.behavior_value_arena.allocator();
+        const values = arena.alloc(luau.BehaviorParamValue, declaration.params.len) catch return &.{};
+        for (declaration.params, 0..) |*param, param_index| {
             var override: ?ecs.Value = null;
             if (binding) |b| {
                 for (b.params) |stored| {
@@ -764,6 +900,8 @@ pub const ScriptRuntime = struct {
                 .boolean = 0,
                 .text = null,
                 .text_length = 0,
+                .fields = null,
+                .field_count = 0,
             };
             switch (param.kind) {
                 .number => meta.number = switch (resolved) {
@@ -774,6 +912,16 @@ pub const ScriptRuntime = struct {
                     else => 0,
                 },
                 .boolean => meta.boolean = if (resolved == .boolean and resolved.boolean) 1 else 0,
+                .data => {
+                    if (resolved == .bytes) {
+                        meta.text = resolved.bytes.ptr;
+                        meta.text_length = resolved.bytes.len;
+                        if (self.appendDataValueFields(arena, param, resolved.bytes)) |fields| {
+                            meta.fields = fields.ptr;
+                            meta.field_count = fields.count;
+                        }
+                    }
+                },
                 else => {
                     if (resolved == .bytes) {
                         meta.text = resolved.bytes.ptr;
@@ -781,9 +929,9 @@ pub const ScriptRuntime = struct {
                     }
                 },
             }
-            self.behavior_param_values.append(self.allocator, meta) catch break;
+            values[param_index] = meta;
         }
-        return self.behavior_param_values.items;
+        return values;
     }
 
     fn invokeBehaviorHook(
@@ -1536,7 +1684,9 @@ pub const ScriptRuntime = struct {
         };
         const event = script_events.Event.make(name, event_kind, .{ .number = number, .boolean = boolean, .text = text }) orelse return false;
         const queue = (world.resourceMut(script_events.Queue) catch return false) orelse return false;
-        return queue.push(event);
+        if (!queue.push(event)) return false;
+        if (self.record_events) self.recordEventLog(event);
+        return true;
     }
 
     fn queryIds(self: *ScriptRuntime, names: [3]?[]const u8, ids: *[3]ComponentId) ?usize {

@@ -46,6 +46,7 @@ pub const HistoryError = error{
     BadSceneDocumentMagic,
     UnsupportedSceneDocumentVersion,
     CorruptSceneDocument,
+    DataAssetContextMissing,
 } || scene_document.Error || tile_assets.Error;
 
 fn dupeValue(allocator: Allocator, value: Value) !Value {
@@ -488,6 +489,7 @@ pub const TilemapContext = struct {
     userdata: ?*anyopaque = null,
     resolve: ?*const fn (?*anyopaque, []const u8) ?*tile_assets.Tilemap = null,
     markDirty: ?*const fn (?*anyopaque, []const u8) void = null,
+    dataRestore: ?*const fn (?*anyopaque, u8, []const u8, []const u8) void = null,
 };
 
 const TilemapPatch = struct {
@@ -548,6 +550,12 @@ const Edit = union(enum) {
     duplicate_node: struct { added: []AddedNode },
     remove_node: struct { root: Id, removed: []RemovedNode },
     remove_nodes: struct { roots: []Id, removed: []RemovedNode },
+    data_asset: struct {
+        kind: u8,
+        name: []u8,
+        before: []u8,
+        after: []u8,
+    },
     move_node: struct {
         root_id: Id,
         before_parent: ?Id,
@@ -632,6 +640,11 @@ const Edit = union(enum) {
                 allocator.free(edit.roots);
                 for (edit.removed) |*removed| removed.node.deinit(allocator);
                 if (edit.removed.len != 0) allocator.free(edit.removed);
+            },
+            .data_asset => |*edit| {
+                allocator.free(edit.name);
+                allocator.free(edit.before);
+                allocator.free(edit.after);
             },
             .move_node => |*edit| {
                 for (edit.nodes) |*node| node.deinit(allocator);
@@ -849,6 +862,30 @@ pub const SceneHistory = struct {
             self.restoreDocument(document, before) catch {};
             return err;
         };
+        return true;
+    }
+
+    pub fn recordDataAssetEdit(
+        self: *SceneHistory,
+        kind: u8,
+        name: []const u8,
+        label: []const u8,
+        before: []const u8,
+        after: []const u8,
+    ) HistoryError!bool {
+        if (std.mem.eql(u8, before, after)) return false;
+        const name_copy = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(name_copy);
+        const before_copy = try self.allocator.dupe(u8, before);
+        errdefer self.allocator.free(before_copy);
+        const after_copy = try self.allocator.dupe(u8, after);
+        errdefer self.allocator.free(after_copy);
+        try self.append(label, .{ .data_asset = .{
+            .kind = kind,
+            .name = name_copy,
+            .before = before_copy,
+            .after = after_copy,
+        } });
         return true;
     }
 
@@ -1953,6 +1990,10 @@ pub const SceneHistory = struct {
             .set_model => |entry| try self.restoreModel(document, entry.before),
             .set_prefab => |entry| try self.restorePrefab(document, entry.before),
             .replace_document => |entry| try self.restoreDocument(document, entry.before),
+            .data_asset => |entry| {
+                const restore = context.dataRestore orelse return error.DataAssetContextMissing;
+                restore(context.userdata, entry.kind, entry.name, entry.before);
+            },
             .add_node => |entry| {
                 const index = document.nodeIndex(entry.node.node.id) orelse return error.NodeNotFound;
                 _ = document.removeNodeAt(index);
@@ -2046,6 +2087,10 @@ pub const SceneHistory = struct {
             .set_model => |entry| try self.restoreModel(document, entry.after),
             .set_prefab => |entry| try self.restorePrefab(document, entry.after),
             .replace_document => |entry| try self.restoreDocument(document, entry.after),
+            .data_asset => |entry| {
+                const restore = context.dataRestore orelse return error.DataAssetContextMissing;
+                restore(context.userdata, entry.kind, entry.name, entry.after);
+            },
             .add_node => |entry| try document.insertNode(entry.index, entry.node.node),
             .add_model_node => |entry| {
                 try self.restoreModel(document, entry.after_model);

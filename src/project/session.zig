@@ -14,6 +14,8 @@ const scene_document = @import("../scene_document.zig");
 const scene_runtime = @import("../scene_runtime.zig");
 const tile_assets = @import("../tile_assets.zig");
 const prefab = @import("../prefab.zig");
+const data_assets = @import("../data_assets.zig");
+const scenario_mod = @import("scenario.zig");
 const world_mod = @import("../ecs/world.zig");
 
 const Allocator = std.mem.Allocator;
@@ -54,6 +56,8 @@ pub const ProjectSession = struct {
     tilesets: ArrayList(TileAssetEntry) = .empty,
     tilemaps: ArrayList(TileAssetEntry) = .empty,
     prefabs: ArrayList(prefab.Source) = .empty,
+    data: data_assets.Store,
+    scenarios: ArrayList(scenario_mod.ScenarioAsset) = .empty,
     active_scene: usize = 0,
     project_dir: ?[]u8 = null,
     manifest_dirty: bool = false,
@@ -64,6 +68,7 @@ pub const ProjectSession = struct {
             .allocator = allocator,
             .manifest = manifest,
             .definitions = definitions,
+            .data = data_assets.Store.init(allocator),
         };
     }
 
@@ -83,6 +88,9 @@ pub const ProjectSession = struct {
             if (entry.owns_bytes) self.allocator.free(entry.bytes);
         }
         for (self.prefabs.items) |*source| source.deinit(self.allocator);
+        for (self.scenarios.items) |*scenario| scenario.deinit();
+        self.data.deinit();
+        self.scenarios.deinit(self.allocator);
         self.scenes.deinit(self.allocator);
         self.tilesets.deinit(self.allocator);
         self.tilemaps.deinit(self.allocator);
@@ -127,6 +135,27 @@ pub const ProjectSession = struct {
             var source = try prefab.makeSource(session.allocator, asset.name, asset.path, bytes, definitions);
             errdefer source.deinit(session.allocator);
             try session.prefabs.append(session.allocator, source);
+        }
+        for (session.manifest.data_schemas.items) |asset| {
+            const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+            defer allocator.free(full_path);
+            const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(max_file_bytes)) catch try allocator.dupe(u8, "");
+            defer allocator.free(bytes);
+            _ = try session.addDataSchemaSource(asset.name, asset.path, bytes);
+        }
+        for (session.manifest.data_tables.items) |asset| {
+            const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+            defer allocator.free(full_path);
+            const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(max_file_bytes)) catch try allocator.dupe(u8, "");
+            defer allocator.free(bytes);
+            _ = try session.addDataTableSource(asset.name, asset.path, bytes);
+        }
+        for (session.manifest.scenarios.items) |asset| {
+            const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+            defer allocator.free(full_path);
+            const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(max_file_bytes)) catch try allocator.dupe(u8, "");
+            defer allocator.free(bytes);
+            _ = try session.addScenarioSource(asset.name, asset.path, bytes);
         }
 
         const scene_count = session.manifest.scenes.items.len;
@@ -417,6 +446,73 @@ pub const ProjectSession = struct {
         }
     }
 
+    pub fn addDataSchemaSource(self: *ProjectSession, name: []const u8, path: []const u8, bytes: []const u8) !usize {
+        return self.data.addSchemaBytes(name, path, bytes);
+    }
+
+    pub fn addDataTableSource(self: *ProjectSession, name: []const u8, path: []const u8, bytes: []const u8) !usize {
+        return self.data.addTableBytes(name, path, bytes);
+    }
+
+    pub fn addScenarioSource(self: *ProjectSession, name: []const u8, path: []const u8, bytes: []const u8) !usize {
+        for (self.scenarios.items) |existing| {
+            if (std.mem.eql(u8, existing.name, name)) return error.DuplicateAssetName;
+        }
+        var asset = try scenario_mod.ScenarioAsset.init(self.allocator, name, path, bytes);
+        errdefer asset.deinit();
+        try self.scenarios.append(self.allocator, asset);
+        return self.scenarios.items.len - 1;
+    }
+
+    pub fn findScenarioIndex(self: *const ProjectSession, name: []const u8) ?usize {
+        for (self.scenarios.items, 0..) |scenario, index| {
+            if (std.mem.eql(u8, scenario.name, name)) return index;
+        }
+        return null;
+    }
+
+    pub fn findScenario(self: *ProjectSession, name: []const u8) ?*scenario_mod.ScenarioAsset {
+        const index = self.findScenarioIndex(name) orelse return null;
+        return &self.scenarios.items[index];
+    }
+
+    pub fn findScenarioConst(self: *const ProjectSession, name: []const u8) ?*const scenario_mod.ScenarioAsset {
+        const index = self.findScenarioIndex(name) orelse return null;
+        return &self.scenarios.items[index];
+    }
+
+    pub fn dirtyDataCount(self: *const ProjectSession) usize {
+        var count = self.data.dirtyCount();
+        for (self.scenarios.items) |scenario| if (scenario.dirty) {
+            count += 1;
+        };
+        return count;
+    }
+
+    pub fn saveDataAssets(self: *ProjectSession, io: std.Io) !void {
+        for (self.data.schemas.items) |*schema| {
+            if (schema.status != .ok or !schema.dirty) continue;
+            const bytes = try schema.encode();
+            defer self.allocator.free(bytes);
+            try self.writeProjectFile(io, schema.path, bytes);
+            schema.dirty = false;
+        }
+        for (self.data.tables.items) |*table| {
+            if (table.status != .ok or !table.dirty) continue;
+            const bytes = try table.encode();
+            defer self.allocator.free(bytes);
+            try self.writeProjectFile(io, table.path, bytes);
+            table.dirty = false;
+        }
+        for (self.scenarios.items) |*scenario| {
+            if (!scenario.dirty) continue;
+            const bytes = try scenario.encode();
+            defer self.allocator.free(bytes);
+            try self.writeProjectFile(io, scenario.path, bytes);
+            scenario.dirty = false;
+        }
+    }
+
     pub fn findSceneIndex(self: *const ProjectSession, path: []const u8) ?usize {
         for (self.scenes.items, 0..) |entry, index| {
             if (std.mem.eql(u8, entry.path, path)) return index;
@@ -513,7 +609,7 @@ pub const ProjectSession = struct {
     }
 
     pub fn hasUnsavedChanges(self: *const ProjectSession) bool {
-        return self.manifest_dirty or self.dirtySceneCount() > 0 or self.dirtyTileAssetCount() > 0 or self.dirtyPrefabCount() > 0;
+        return self.manifest_dirty or self.dirtySceneCount() > 0 or self.dirtyTileAssetCount() > 0 or self.dirtyPrefabCount() > 0 or self.dirtyDataCount() > 0;
     }
 
     pub fn encodeScene(self: *ProjectSession, index: usize) ![]u8 {
@@ -554,6 +650,7 @@ pub const ProjectSession = struct {
         for (self.scenes.items, 0..) |_, index| try self.saveScene(io, index);
         try self.saveTileAssets(io);
         try self.savePrefabs(io);
+        try self.saveDataAssets(io);
         try self.saveManifest(io);
     }
 

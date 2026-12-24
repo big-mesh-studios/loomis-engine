@@ -9,8 +9,13 @@ pub fn main(init: std.process.Init) !void {
 
     var positional: [2][]const u8 = undefined;
     var positional_count: usize = 0;
+    var run_scenarios_only = false;
     for (args[1..]) |argument| {
         if (std.mem.eql(u8, argument, "--smoke")) continue;
+        if (std.mem.eql(u8, argument, "--scenarios")) {
+            run_scenarios_only = true;
+            continue;
+        }
         if (positional_count < positional.len) {
             positional[positional_count] = argument;
             positional_count += 1;
@@ -74,6 +79,27 @@ pub fn main(init: std.process.Init) !void {
         const prefab_bytes = std.Io.Dir.cwd().readFileAlloc(init.io, prefab_full_path, arena, .limited(32 * 1024 * 1024)) catch try arena.dupe(u8, "");
         prefab_files[index] = .{ .name = prefab_file.name, .path = prefab_file.path, .bytes = prefab_bytes };
     }
+    const data_count = parsed_project.data_schemas.items.len + parsed_project.data_tables.items.len + parsed_project.scenarios.items.len;
+    const data_files = try arena.alloc(runtime_mod.DataFile, data_count);
+    var data_index: usize = 0;
+    for (parsed_project.data_schemas.items) |asset| {
+        const full_path = try std.fs.path.join(arena, &.{ project_dir, asset.path });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(init.io, full_path, arena, .limited(16 * 1024 * 1024)) catch try arena.dupe(u8, "");
+        data_files[data_index] = .{ .kind = .schema, .name = asset.name, .path = asset.path, .bytes = bytes };
+        data_index += 1;
+    }
+    for (parsed_project.data_tables.items) |asset| {
+        const full_path = try std.fs.path.join(arena, &.{ project_dir, asset.path });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(init.io, full_path, arena, .limited(16 * 1024 * 1024)) catch try arena.dupe(u8, "");
+        data_files[data_index] = .{ .kind = .table, .name = asset.name, .path = asset.path, .bytes = bytes };
+        data_index += 1;
+    }
+    for (parsed_project.scenarios.items) |asset| {
+        const full_path = try std.fs.path.join(arena, &.{ project_dir, asset.path });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(init.io, full_path, arena, .limited(16 * 1024 * 1024)) catch try arena.dupe(u8, "");
+        data_files[data_index] = .{ .kind = .scenario, .name = asset.name, .path = asset.path, .bytes = bytes };
+        data_index += 1;
+    }
     const font_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, font_path, arena, .limited(8 * 1024 * 1024));
 
     var runtime: runtime_mod.Runtime = undefined;
@@ -91,10 +117,18 @@ pub fn main(init: std.process.Init) !void {
         mesh_files,
         tile_files,
         prefab_files,
+        data_files,
         font_bytes,
     );
     defer runtime.deinit();
     runtime.setProcessIo(init.io);
+
+    if (run_scenarios_only) {
+        runtime.debugRunAllScenarios();
+        if (runtime.debugScenarioReport().len > 0) std.debug.print("{s}", .{runtime.debugScenarioReport()});
+        if (runtime.debugScenarioFailed() != 0) return error.ProjectScenariosFailed;
+        return;
+    }
 
     smoke.run(&runtime, script_files, model_files, mesh_files, false) catch |err| {
         std.debug.print("editor headless smoke failed: {s}\n", .{@errorName(err)});
