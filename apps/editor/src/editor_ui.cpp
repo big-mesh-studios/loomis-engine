@@ -3625,6 +3625,15 @@ int loomis_ui_copy_clipboard(const char* text, int length) {
     return 1;
 }
 
+int loomis_ui_get_clipboard(char* out, int capacity) {
+    if (!g_ui.initialized || !g_ui.system_interface || !out || capacity <= 0) return 0;
+    Rml::String text;
+    g_ui.system_interface->GetClipboardText(text);
+    const int length = std::min(static_cast<int>(text.size()), capacity);
+    if (length > 0) std::memcpy(out, text.data(), static_cast<size_t>(length));
+    return length;
+}
+
 int loomis_ui_text_input_active() {
     return g_ui.text_input_handler && g_ui.text_input_handler->activeContext() ? 1 : 0;
 }

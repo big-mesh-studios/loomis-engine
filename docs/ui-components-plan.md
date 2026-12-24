@@ -504,3 +504,11 @@ dependency.
   layout scroll resolver, touch/pointer scroll drag, and splitter drag deltas. Runtime hosts
   forward existing pointer/key/text/IME events into the HUD input controller before editor
   fallback; web, Android engine, and headless engine tests pass.
+- 2026-12-24: Milestone 4 polish: added `src/ui/theme.zig` default dark theme and derived
+  widget rendering for hover/active/focus/disabled/selected states, toggle markers, range
+  tracks/fills/knobs, scrollbars, splitter handles, focus rings, and text-input value,
+  placeholder, selection, caret, and IME preedit glyphs. HUD clipboard copy/cut/paste syncs
+  with host/OS clipboard hooks through the existing platform clipboard bridge. Expanded
+  `ui_demo.scene` into a complete interactive HUD kit demo (button + label child, toggle row,
+  range, text input, scrollable list, splitter, image and styled panel) so every engine UI
+  feature is inspectable in the editor viewport.

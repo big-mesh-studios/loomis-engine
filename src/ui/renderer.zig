@@ -11,6 +11,8 @@ const layout = @import("layout.zig");
 const components = @import("components.zig");
 const text_mod = @import("text.zig");
 const texture_mod = @import("texture.zig");
+const input_mod = @import("input.zig");
+const theme_mod = @import("theme.zig");
 const ecs_world = @import("../ecs/world.zig");
 const Entity = @import("../ecs/entity.zig").Entity;
 const rhi = @import("../render/rhi.zig");
@@ -41,6 +43,8 @@ pub const BuildOptions = struct {
     dp_ratio: f32 = 1,
     fonts: ?*text_mod.FontProvider = null,
     textures: ?*const texture_mod.TextureProvider = null,
+    input: ?*const input_mod.InputState = null,
+    theme: ?*const theme_mod.Theme = null,
 };
 
 pub const ShapeCommand = struct {
@@ -232,6 +236,323 @@ fn appendLineGlyphs(
     }
 }
 
+const transparent: types.Color = .{ .r = 0, .g = 0, .b = 0, .a = 0 };
+
+fn appendShape(
+    list: *DrawList,
+    allocator: Allocator,
+    rect: Rect,
+    clip: Rect,
+    color: types.Color,
+    border_color: types.Color,
+    border_width: f32,
+    corner_radius: f32,
+) !void {
+    if (rect.width <= 0 or rect.height <= 0) return;
+    const has_fill = color.a > 0.0001;
+    const has_border = border_width > 0 and border_color.a > 0.0001;
+    if (!has_fill and !has_border) return;
+    try list.commands.append(allocator, .{ .shape = .{
+        .rect = rect,
+        .clip = clip,
+        .color = color,
+        .border_color = border_color,
+        .border_width = @max(border_width, 0),
+        .corner_radius = @max(corner_radius, 0),
+    } });
+}
+
+fn widgetHovered(input: ?*const input_mod.InputState, entity: Entity) bool {
+    const state = input orelse return false;
+    return state.isHovered(entity);
+}
+
+fn widgetActive(input: ?*const input_mod.InputState, entity: Entity) bool {
+    const state = input orelse return false;
+    return state.isActive(entity);
+}
+
+fn widgetFocused(input: ?*const input_mod.InputState, entity: Entity) bool {
+    const state = input orelse return false;
+    return state.isFocused(entity);
+}
+
+fn stateColor(
+    authored: ?*const components.Style,
+    fallback: types.Color,
+    palette: *const theme_mod.Theme,
+    hovered: bool,
+    active: bool,
+    selected: bool,
+    disabled: bool,
+) types.Color {
+    if (authored) |style| {
+        if (style.background.a > 0.0001) {
+            var color = style.background;
+            if (selected) color = theme_mod.mix(color, palette.accent, 0.55);
+            if (disabled) return theme_mod.mix(color, palette.control_disabled, 0.7);
+            if (active) return theme_mod.mix(color, palette.control_active, 0.35);
+            if (hovered) return theme_mod.mix(color, palette.control_hover, 0.3);
+            return color;
+        }
+    }
+    if (disabled) return palette.control_disabled;
+    if (selected) {
+        if (active) return palette.accent_active;
+        if (hovered) return palette.accent_hover;
+        return palette.accent;
+    }
+    if (active) return palette.control_active;
+    if (hovered) return palette.control_hover;
+    return fallback;
+}
+
+fn stateBorder(
+    authored: ?*const components.Style,
+    fallback: types.Color,
+    palette: *const theme_mod.Theme,
+    disabled: bool,
+) types.Color {
+    if (authored) |style| {
+        if (style.border.a > 0.0001 and style.border_width > 0) {
+            return if (disabled) theme_mod.mix(style.border, palette.control_border, 0.6) else style.border;
+        }
+    }
+    if (disabled) return theme_mod.mix(fallback, palette.control_border, 0.6);
+    return fallback;
+}
+
+fn textInputStartX(fonts: *text_mod.FontProvider, label: *const components.Text, text: []const u8, content: Rect) f32 {
+    const width = fonts.rangeWidth(label.font, label.pixel_size, text);
+    return switch (label.alignment) {
+        .left => content.x,
+        .center => content.x + (content.width - width) * 0.5,
+        .right => content.x + content.width - width,
+    };
+}
+
+fn textOffsetX(fonts: *text_mod.FontProvider, label: *const components.Text, text: []const u8, byte_offset: usize) f32 {
+    var x: f32 = 0;
+    var previous: ?u21 = null;
+    var index: usize = 0;
+    const limit = @min(byte_offset, text.len);
+    while (index < limit) {
+        const decoded = text_mod.decodeNext(text, index);
+        x += fonts.codepointAdvance(label.font, label.pixel_size, previous, decoded.codepoint);
+        previous = decoded.codepoint;
+        index += decoded.length;
+    }
+    return x;
+}
+
+fn emitTextInputVisuals(
+    allocator: Allocator,
+    world: *const World,
+    entity: Entity,
+    bounds: *const components.Bounds,
+    options: BuildOptions,
+    palette: *const theme_mod.Theme,
+    list: *DrawList,
+) !void {
+    const fonts = options.fonts orelse return;
+    const input_comp = world.get(entity, components.TextInput) orelse return;
+    const content = bounds.content_rect;
+    if (content.width <= 0 or content.height <= 0) return;
+
+    var label = components.Text{
+        .font = 0,
+        .pixel_size = 14,
+        .color = palette.text,
+        .alignment = .left,
+        .wrap = false,
+        .overflow = .clip,
+    };
+    for (world.childrenOf(entity)) |child| {
+        if (world.get(child, components.Text)) |child_label| {
+            label.font = child_label.font;
+            label.pixel_size = child_label.pixel_size;
+            label.line_height = child_label.line_height;
+            label.alignment = child_label.alignment;
+            label.color = child_label.color;
+            break;
+        }
+    }
+
+    const edit = if (options.input) |state| state.editState(entity) else null;
+    const shown = if (edit) |editing| editing.bufferSlice() else input_comp.valueSlice();
+    var display_text = shown;
+    var text_color = label.color;
+    if (display_text.len == 0 and edit == null and input_comp.placeholderSlice().len > 0) {
+        display_text = input_comp.placeholderSlice();
+        text_color = palette.muted_text;
+    }
+
+    var rendered_label = label;
+    rendered_label.color = text_color;
+    if (display_text.len > 0) rendered_label.set(display_text);
+
+    const metrics = fonts.verticalMetrics(label.font, label.pixel_size);
+    const line_height = if (label.line_height > 0) label.line_height else metrics.line_height;
+    const font_height = metrics.ascent - metrics.descent;
+    const line_top = content.y + @max(line_height - font_height, 0) * 0.5;
+    const start_x = textInputStartX(fonts, &label, shown, content);
+
+    if (edit) |editing| {
+        const sel = editing.selection();
+        if (sel.end > sel.start) {
+            const x0 = start_x + textOffsetX(fonts, &label, shown, sel.start);
+            const x1 = start_x + textOffsetX(fonts, &label, shown, sel.end);
+            const selection_rect = Rect{ .x = x0, .y = line_top, .width = @max(x1 - x0, 1), .height = font_height };
+            try appendShape(list, allocator, selection_rect, bounds.clip, palette.selection, transparent, 0, 2);
+        }
+    }
+
+    if (display_text.len > 0) {
+        try appendTextGlyphs(list, fonts, &rendered_label, content, bounds.clip, options.dp_ratio);
+    }
+
+    if (edit) |editing| {
+        if (editing.preedit_len > 0) {
+            var preedit_label = label;
+            preedit_label.set(editing.preeditSlice());
+            preedit_label.color = palette.text;
+            var preedit_content = content;
+            const pen_x = start_x + textOffsetX(fonts, &label, shown, editing.caret);
+            preedit_content.x = pen_x;
+            preedit_content.width = @max(content.right() - pen_x, 1);
+            try appendTextGlyphs(list, fonts, &preedit_label, preedit_content, bounds.clip, options.dp_ratio);
+        }
+        const caret_x = start_x + textOffsetX(fonts, &label, shown, editing.caret);
+        const caret_rect = Rect{ .x = caret_x, .y = line_top, .width = 1.5, .height = font_height };
+        try appendShape(list, allocator, caret_rect, bounds.clip, palette.caret, transparent, 0, 0);
+    }
+}
+
+fn emitRangeVisuals(
+    allocator: Allocator,
+    world: *const World,
+    entity: Entity,
+    bounds: *const components.Bounds,
+    input: ?*const input_mod.InputState,
+    palette: *const theme_mod.Theme,
+    list: *DrawList,
+) !void {
+    const range = world.get(entity, components.Range) orelse return;
+    const content = bounds.content_rect;
+    if (content.width <= 0 or content.height <= 0) return;
+    const clip = Rect.intersect(bounds.clip, bounds.rect);
+    const disabled = range.disabled;
+    const hovered = widgetHovered(input, entity);
+    const active = widgetActive(input, entity);
+    const track_height = @min(@max(content.height * 0.22, 4), 8);
+    const track_y = content.y + (content.height - track_height) * 0.5;
+    const track_color = if (disabled) theme_mod.mix(palette.range_track, palette.control_disabled, 0.75) else palette.range_track;
+    try appendShape(
+        list,
+        allocator,
+        .{ .x = content.x, .y = track_y, .width = content.width, .height = track_height },
+        clip,
+        track_color,
+        transparent,
+        0,
+        track_height * 0.5,
+    );
+    const normalized = if (disabled) 0 else range.normalized();
+    const fill_width = content.width * normalized;
+    var fill_color = palette.range_fill;
+    if (disabled) fill_color = theme_mod.mix(fill_color, palette.control_disabled, 0.75);
+    if (active) fill_color = theme_mod.mix(fill_color, palette.accent_active, 0.3) else if (hovered) fill_color = theme_mod.mix(fill_color, palette.accent_hover, 0.3);
+    if (fill_width > 0) {
+        try appendShape(
+            list,
+            allocator,
+            .{ .x = content.x, .y = track_y, .width = fill_width, .height = track_height },
+            clip,
+            fill_color,
+            transparent,
+            0,
+            track_height * 0.5,
+        );
+    }
+    const knob_radius = @min(@max(content.height * 0.35, 4), 8);
+    const knob_x = content.x + fill_width - knob_radius;
+    const knob_y = content.y + (content.height - knob_radius * 2) * 0.5;
+    const knob_color = if (disabled) theme_mod.mix(palette.range_knob, palette.control_disabled, 0.7) else palette.range_knob;
+    try appendShape(
+        list,
+        allocator,
+        .{ .x = knob_x, .y = knob_y, .width = knob_radius * 2, .height = knob_radius * 2 },
+        clip,
+        knob_color,
+        if (active) palette.focus_ring else transparent,
+        if (active) 1.5 else 0,
+        knob_radius,
+    );
+}
+
+fn emitScrollVisuals(
+    allocator: Allocator,
+    world: *const World,
+    entity: Entity,
+    bounds: *const components.Bounds,
+    input: ?*const input_mod.InputState,
+    palette: *const theme_mod.Theme,
+    list: *DrawList,
+) !void {
+    const scroll = world.get(entity, components.Scroll) orelse return;
+    const state = input orelse return;
+    const extents = state.scrollExtents(world, entity);
+    const offset = state.scrollOffset(entity);
+    const content = bounds.content_rect;
+    if (content.width <= 0 or content.height <= 0) return;
+    const clip = Rect.intersect(bounds.clip, bounds.rect);
+    const thickness: f32 = 5;
+    if (scroll.vertical and extents[1] > 0.001) {
+        const track = Rect{
+            .x = bounds.rect.right() - thickness - 2,
+            .y = content.y,
+            .width = thickness,
+            .height = content.height,
+        };
+        try appendShape(list, allocator, track, clip, palette.scroll_track, transparent, 0, thickness * 0.5);
+        const thumb_height = @max(@min(content.height * (content.height / (content.height + extents[1])), content.height - 2), 8);
+        const travel = @max(content.height - thumb_height, 0);
+        const thumb_y = content.y + travel * std.math.clamp(offset[1] / extents[1], 0, 1);
+        try appendShape(
+            list,
+            allocator,
+            .{ .x = track.x, .y = thumb_y, .width = thickness, .height = thumb_height },
+            clip,
+            palette.scroll_thumb,
+            transparent,
+            0,
+            thickness * 0.5,
+        );
+    }
+    if (scroll.horizontal and extents[0] > 0.001) {
+        const track = Rect{
+            .x = content.x,
+            .y = bounds.rect.bottom() - thickness - 2,
+            .width = content.width,
+            .height = thickness,
+        };
+        try appendShape(list, allocator, track, clip, palette.scroll_track, transparent, 0, thickness * 0.5);
+        const thumb_width = @max(@min(content.width * (content.width / (content.width + extents[0])), content.width - 2), 8);
+        const travel = @max(content.width - thumb_width, 0);
+        const thumb_x = content.x + travel * std.math.clamp(offset[0] / extents[0], 0, 1);
+        try appendShape(
+            list,
+            allocator,
+            .{ .x = thumb_x, .y = track.y, .width = thumb_width, .height = thickness },
+            clip,
+            palette.scroll_thumb,
+            transparent,
+            0,
+            thickness * 0.5,
+        );
+    }
+}
+
 fn emitNode(
     allocator: Allocator,
     world: *const World,
@@ -241,21 +562,145 @@ fn emitNode(
 ) !void {
     const bounds = world.get(entity, components.Bounds) orelse return;
     if (!bounds.laid_out or !bounds.visible) return;
+    const palette = options.theme orelse &theme_mod.default;
     const clip = Rect.intersect(bounds.clip, bounds.rect);
+    const hovered = widgetHovered(options.input, entity);
+    const active = widgetActive(options.input, entity);
+    const focused = widgetFocused(options.input, entity);
+    const style = world.get(entity, components.Style);
+    const button_comp = world.get(entity, components.Button);
+    const toggle_comp = world.get(entity, components.Toggle);
+    const range_comp = world.get(entity, components.Range);
+    const text_input_comp = world.get(entity, components.TextInput);
+    const splitter_comp = world.get(entity, components.Splitter);
 
-    if (world.get(entity, components.Style)) |style| {
-        const has_fill = style.background.a > 0.0001;
-        const has_border = style.border_width > 0 and style.border.a > 0.0001;
-        if (has_fill or has_border) {
-            try list.commands.append(allocator, .{ .shape = .{
-                .rect = bounds.rect,
-                .clip = clip,
-                .color = style.background,
-                .border_color = style.border,
-                .border_width = @max(style.border_width, 0),
-                .corner_radius = @max(style.corner_radius, 0),
-            } });
+    if (button_comp) |button| {
+        const fallback: types.Color = if (button.selected)
+            (if (active) palette.accent_active else if (hovered) palette.accent_hover else palette.accent)
+        else if (active)
+            palette.control_active
+        else if (hovered)
+            palette.control_hover
+        else
+            palette.control;
+        const fill = stateColor(style, fallback, palette, hovered, active, button.selected or button.kind == .tab and button.selected, button.disabled);
+        const radius = if (style) |s| (if (s.corner_radius > 0) s.corner_radius else palette.radius) else palette.radius;
+        const border_color = if (button.selected) palette.accent_hover else stateBorder(style, palette.control_border, palette, button.disabled);
+        const border_width = if (style) |s| (if (s.border_width > 0) s.border_width else palette.border_width) else palette.border_width;
+        try appendShape(list, allocator, bounds.rect, clip, fill, border_color, border_width, radius);
+        if (focused and !button.disabled) {
+            try appendShape(list, allocator, bounds.rect, clip, transparent, palette.focus_ring, 2, radius);
         }
+    } else if (toggle_comp) |toggle| {
+        const fallback: types.Color = if (toggle.checked)
+            (if (active) palette.accent_active else if (hovered) palette.accent_hover else palette.accent)
+        else if (active)
+            palette.control_active
+        else if (hovered)
+            palette.control_hover
+        else
+            palette.control;
+        const fill = stateColor(style, fallback, palette, hovered, active, toggle.checked, toggle.disabled);
+        const radius = if (style) |s| (if (s.corner_radius > 0) s.corner_radius else palette.radius_small) else palette.radius_small;
+        const border_color = if (toggle.checked) palette.accent_hover else stateBorder(style, palette.control_border, palette, toggle.disabled);
+        const border_width = if (style) |s| (if (s.border_width > 0) s.border_width else palette.border_width) else palette.border_width;
+        try appendShape(list, allocator, bounds.rect, clip, fill, border_color, border_width, radius);
+        if (toggle.checked) {
+            const inset = @min(bounds.rect.width, bounds.rect.height) * 0.28;
+            const marker = Rect{
+                .x = bounds.rect.x + inset,
+                .y = bounds.rect.y + inset,
+                .width = @max(bounds.rect.width - inset * 2, 1),
+                .height = @max(bounds.rect.height - inset * 2, 1),
+            };
+            const marker_color = if (toggle.disabled) theme_mod.mix(palette.range_knob, palette.control_disabled, 0.7) else palette.range_knob;
+            try appendShape(list, allocator, marker, clip, marker_color, transparent, 0, @min(3, inset));
+        }
+        if (focused and !toggle.disabled) {
+            try appendShape(list, allocator, bounds.rect, clip, transparent, palette.focus_ring, 2, radius);
+        }
+    } else if (text_input_comp) |text_input| {
+        const fill = stateColor(
+            style,
+            palette.input_background,
+            palette,
+            hovered,
+            active,
+            false,
+            text_input.disabled,
+        );
+        const radius = if (style) |s| (if (s.corner_radius > 0) s.corner_radius else palette.radius_small) else palette.radius_small;
+        const border_color = if (focused and !text_input.disabled)
+            palette.focus_ring
+        else
+            stateBorder(style, palette.input_border, palette, text_input.disabled);
+        const border_width = if (style) |s| (if (s.border_width > 0) s.border_width else palette.border_width) else palette.border_width;
+        try appendShape(list, allocator, bounds.rect, clip, fill, border_color, if (focused) 2 else border_width, radius);
+    } else if (range_comp) |range| {
+        if (style) |s| {
+            const radius = if (s.corner_radius > 0) s.corner_radius else palette.radius_small;
+            const fill = stateColor(style, transparent, palette, hovered, active, false, range.disabled);
+            const border_color = stateBorder(style, palette.control_border, palette, range.disabled);
+            const border_width = if (s.border_width > 0) s.border_width else palette.border_width;
+            try appendShape(list, allocator, bounds.rect, clip, fill, border_color, border_width, radius);
+        }
+    } else if (splitter_comp) |splitter| {
+        if (style) |s| {
+            const radius = if (s.corner_radius > 0) s.corner_radius else palette.radius_small;
+            const fill = stateColor(style, transparent, palette, hovered, active, false, splitter.disabled);
+            const border_color = stateBorder(style, palette.control_border, palette, splitter.disabled);
+            const border_width = if (s.border_width > 0) s.border_width else palette.border_width;
+            try appendShape(list, allocator, bounds.rect, clip, fill, border_color, border_width, radius);
+        }
+    } else if (world.get(entity, components.Scroll) != null) {
+        if (style) |s| {
+            const radius = if (s.corner_radius > 0) s.corner_radius else 0;
+            try appendShape(list, allocator, bounds.rect, clip, s.background, s.border, s.border_width, radius);
+        }
+    } else if (style) |s| {
+        try appendShape(list, allocator, bounds.rect, clip, s.background, s.border, s.border_width, s.corner_radius);
+    }
+
+    if (range_comp) |range| {
+        try emitRangeVisuals(allocator, world, entity, bounds, options.input, palette, list);
+        if (focused and !range.disabled) {
+            const radius = if (style) |s| (if (s.corner_radius > 0) s.corner_radius else palette.radius_small) else palette.radius_small;
+            try appendShape(list, allocator, bounds.rect, clip, transparent, palette.focus_ring, 2, radius);
+        }
+    } else if (splitter_comp) |splitter| {
+        const active_color = if (splitter.disabled) palette.control_disabled else if (hovered or active) palette.splitter_hover else palette.splitter;
+        if (splitter.axis == .horizontal) {
+            const thickness: f32 = 2;
+            try appendShape(
+                list,
+                allocator,
+                .{ .x = bounds.rect.x + (bounds.rect.width - thickness) * 0.5, .y = bounds.rect.y, .width = thickness, .height = bounds.rect.height },
+                clip,
+                active_color,
+                transparent,
+                0,
+                1,
+            );
+        } else {
+            const thickness: f32 = 2;
+            try appendShape(
+                list,
+                allocator,
+                .{ .x = bounds.rect.x, .y = bounds.rect.y + (bounds.rect.height - thickness) * 0.5, .width = bounds.rect.width, .height = thickness },
+                clip,
+                active_color,
+                transparent,
+                0,
+                1,
+            );
+        }
+    }
+
+    if (text_input_comp != null) {
+        try emitTextInputVisuals(allocator, world, entity, bounds, options, palette, list);
+    }
+    if (world.has(entity, components.Scroll)) {
+        try emitScrollVisuals(allocator, world, entity, bounds, options.input, palette, list);
     }
 
     if (world.get(entity, components.Image)) |image| {
@@ -349,7 +794,7 @@ fn appendQuad(out: *ArrayList(Vertex), allocator: Allocator, x0: f32, y0: f32, x
     }
 }
 
-fn appendShape(out: *ArrayList(ShapeVertex), allocator: Allocator, x0: f32, y0: f32, x1: f32, y1: f32, shape: ShapeCommand, scale: f32) !void {
+fn appendShapeVertices(out: *ArrayList(ShapeVertex), allocator: Allocator, x0: f32, y0: f32, x1: f32, y1: f32, shape: ShapeCommand, scale: f32) !void {
     const width = x1 - x0;
     const height = y1 - y0;
     const corners = [4][2]f32{ .{ x0, y0 }, .{ x1, y0 }, .{ x1, y1 }, .{ x0, y1 } };
@@ -389,11 +834,13 @@ pub fn draw(
     viewport: Viewport,
     fonts: ?*text_mod.FontProvider,
     textures: ?*texture_mod.TextureProvider,
+    input: ?*const input_mod.InputState,
 ) !void {
     var list = try buildDrawList(allocator, world, .{
         .dp_ratio = viewport.dp_ratio,
         .fonts = fonts,
         .textures = if (textures) |provider| provider else null,
+        .input = input,
     });
     defer list.deinit();
     if (list.commands.items.len == 0) return;
@@ -451,7 +898,7 @@ pub fn draw(
                 const y1 = vy + (shape.rect.y + shape.rect.height) * scale;
                 if (x1 <= x0 or y1 <= y0) continue;
                 shape_vertices.clearRetainingCapacity();
-                try appendShape(&shape_vertices, allocator, x0, y0, x1, y1, shape, scale);
+                try appendShapeVertices(&shape_vertices, allocator, x0, y0, x1, y1, shape, scale);
                 renderer.drawUiShapes(shape_vertices.items, projection);
             },
             .image => |image| {
@@ -502,6 +949,12 @@ fn registerUiComponents(world: *World) !void {
     _ = try world.registerComponent(components.Style, "ui.Style");
     _ = try world.registerComponent(components.Text, "ui.Text");
     _ = try world.registerComponent(components.Image, "ui.Image");
+    _ = try world.registerComponent(components.Button, "ui.Button");
+    _ = try world.registerComponent(components.Toggle, "ui.Toggle");
+    _ = try world.registerComponent(components.Range, "ui.Range");
+    _ = try world.registerComponent(components.TextInput, "ui.TextInput");
+    _ = try world.registerComponent(components.Scroll, "ui.Scroll");
+    _ = try world.registerComponent(components.Splitter, "ui.Splitter");
     _ = try world.registerRuntimeComponent(components.Bounds, "ui.Bounds");
 }
 
@@ -619,4 +1072,103 @@ test "ui renderer: glyph rects are physical-rasterised and scaled back to logica
     try testing.expect(high.glyphs.items[0].rect.width * 2 > low.glyphs.items[0].rect.width * 1.5);
     try testing.expect(high.glyphs.items[0].uv[2] != low.glyphs.items[0].uv[2]);
     try testing.expectApproxEqAbs(low.glyphs.items[0].rect.x, high.glyphs.items[0].rect.x, 0.6);
+}
+
+fn hasShapeColor(list: *const DrawList, expected: types.Color) bool {
+    for (list.commands.items) |command| {
+        if (command != .shape) continue;
+        const shape = command.shape;
+        if (@abs(shape.color.r - expected.r) < 0.02 and
+            @abs(shape.color.g - expected.g) < 0.02 and
+            @abs(shape.color.b - expected.b) < 0.02 and
+            @abs(shape.color.a - expected.a) < 0.02) return true;
+        if (shape.border_width > 0 and
+            @abs(shape.border_color.r - expected.r) < 0.02 and
+            @abs(shape.border_color.g - expected.g) < 0.02 and
+            @abs(shape.border_color.b - expected.b) < 0.02 and
+            @abs(shape.border_color.a - expected.a) < 0.02) return true;
+    }
+    return false;
+}
+
+test "ui renderer: theme draws widget states, range/scroll chrome, and text editing caret/selection/preedit" {
+    const ui_world = @import("world.zig");
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const button = try world.spawn();
+    const toggle = try world.spawn();
+    const range = try world.spawn();
+    const field = try world.spawn();
+    const scroll = try world.spawn();
+    const content = try world.spawn();
+    const splitter = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(button, components.Layout{ .position = .absolute, .left = .{ .px = 10 }, .top = .{ .px = 10 }, .width = .{ .px = 90 }, .height = .{ .px = 28 } });
+    try world.set(button, components.Button{});
+    try world.set(toggle, components.Layout{ .position = .absolute, .left = .{ .px = 10 }, .top = .{ .px = 44 }, .width = .{ .px = 24 }, .height = .{ .px = 24 } });
+    try world.set(toggle, components.Toggle{ .checked = true });
+    try world.set(range, components.Layout{ .position = .absolute, .left = .{ .px = 10 }, .top = .{ .px = 74 }, .width = .{ .px = 120 }, .height = .{ .px = 20 } });
+    try world.set(range, components.Range{ .value = 5, .min = 0, .max = 10 });
+    try world.set(field, components.Layout{ .position = .absolute, .left = .{ .px = 10 }, .top = .{ .px = 102 }, .width = .{ .px = 140 }, .height = .{ .px = 24 } });
+    var text_input = components.TextInput{};
+    text_input.setValue("abc");
+    try world.set(field, text_input);
+    try world.set(scroll, components.Layout{ .position = .absolute, .left = .{ .px = 160 }, .top = .{ .px = 10 }, .width = .{ .px = 90 }, .height = .{ .px = 70 }, .overflow = .hidden });
+    try world.set(scroll, components.Scroll{ .vertical = true });
+    try world.set(content, components.Layout{ .width = .{ .px = 90 }, .height = .{ .px = 240 } });
+    try world.set(splitter, components.Layout{ .position = .absolute, .left = .{ .px = 150 }, .top = .{ .px = 0 }, .width = .{ .px = 8 }, .height = .{ .px = 100 } });
+    try world.set(splitter, components.Splitter{});
+    try world.setParent(button, root);
+    try world.setParent(toggle, root);
+    try world.setParent(range, root);
+    try world.setParent(field, root);
+    try world.setParent(scroll, root);
+    try world.setParent(content, scroll);
+    try world.setParent(splitter, root);
+
+    var input = input_mod.InputState.init(testing.allocator);
+    defer input.deinit();
+    _ = try ui_world.updateWithProviders(testing.allocator, &world, .{ .width = 320, .height = 180 }, .{
+        .scroll = input.scrollResolver(),
+    });
+    _ = input.pointerMove(&world, 20, 20);
+    _ = input.pointerDown(&world, 20, 20, 0);
+    _ = input.pointerUp(&world, 20, 20, 0);
+    _ = input.pointerDown(&world, 20, 110, 0);
+    _ = input.pointerUp(&world, 20, 110, 0);
+    _ = input.textInputUtf8(&world, "de");
+    _ = input.keyDown(&world, input_mod.key_letter_base + 0, input_mod.modifier_ctrl);
+    input.imeBegin();
+    input.imeUpdate("ni");
+    _ = input.wheel(&world, 180, 30, 0, 30);
+    _ = try ui_world.updateWithProviders(testing.allocator, &world, .{ .width = 320, .height = 180 }, .{
+        .scroll = input.scrollResolver(),
+    });
+
+    const font_path = "apps/editor/assets/LatoLatin-Regular.ttf";
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, font_path, testing.allocator, .limited(8 * 1024 * 1024));
+    defer testing.allocator.free(bytes);
+    var fonts = try text_mod.FontProvider.init(testing.allocator, bytes);
+    defer fonts.deinit();
+
+    var list = try buildDrawList(testing.allocator, &world, .{
+        .dp_ratio = 1,
+        .fonts = &fonts,
+        .input = &input,
+    });
+    defer list.deinit();
+    const palette = &theme_mod.default;
+    try testing.expect(list.shapeCount() >= 12);
+    try testing.expect(list.textCount() >= 1);
+    try testing.expect(list.glyphs.items.len >= 5);
+    try testing.expect(hasShapeColor(&list, palette.selection));
+    try testing.expect(hasShapeColor(&list, palette.caret));
+    try testing.expect(hasShapeColor(&list, palette.range_fill));
+    try testing.expect(hasShapeColor(&list, palette.accent));
+    try testing.expect(hasShapeColor(&list, palette.focus_ring));
+    try testing.expect(hasShapeColor(&list, palette.scroll_thumb));
+    try testing.expect(hasShapeColor(&list, palette.splitter));
 }

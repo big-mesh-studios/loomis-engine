@@ -686,6 +686,22 @@
       return withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_copy_clipboard(buffer, len));
     },
 
+    loomis_ui_get_clipboard(pointer, capacity) {
+      if (!rml || capacity <= 0) return 0;
+      const buffer = rml._malloc(capacity);
+      if (!buffer) return 0;
+      try {
+        const length = rml._loomis_ui_get_clipboard(buffer, capacity);
+        const copied = Math.max(0, Math.min(length, capacity));
+        if (copied > 0) {
+          bytes(pointer, copied).set(rml.HEAPU8.subarray(buffer, buffer + copied));
+        }
+        return length;
+      } finally {
+        rml._free(buffer);
+      }
+    },
+
     loomis_ui_text_input_active() {
       return rml._loomis_ui_text_input_active();
     },

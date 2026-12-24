@@ -201,9 +201,14 @@ provides the platform-neutral widget state machine: pointer/key hit testing, foc
 text editing with caret/selection/clipboard/IME, scroll offsets applied through layout, and
 splitter drag events.
 
-`apps/editor/project/scenes/ui_demo.scene` contains a rounded, bordered HUD panel with a text
-label and fitted image child. Engine-level HUD layout, text/image draw-list, snapshot rebuild,
-and glyph-atlas tests run under `zig build test` without SDL, RmlUi, or libc.
+`apps/editor/project/scenes/ui_demo.scene` demonstrates the full shared UI vocabulary: a
+rounded/bordered panel, title label, fitted image child, button with a child text label,
+checkbox toggle row, range slider, text input, scrollable list with scrollbar, and a
+splitter bar. Widget hover/active/focus/disabled/selected visuals come from the built-in
+`src/ui/theme.zig` dark theme; text inputs render their transient edit buffer, selection,
+caret, and IME preedit from the UI controller. Engine-level HUD layout, text/image draw-list,
+widget-state rendering, input interaction, snapshot rebuild, and glyph-atlas tests run under
+`zig build test` without SDL, RmlUi, or libc.
 
 ## Publishing to GitHub Pages
 

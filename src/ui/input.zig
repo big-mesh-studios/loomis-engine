@@ -126,6 +126,9 @@ pub const InputState = struct {
     scroll_offsets: std.AutoHashMapUnmanaged(u64, [2]f32) = .empty,
     clipboard: [clipboard_capacity]u8 = @splat(0),
     clipboard_len: usize = 0,
+    clipboard_context: ?*anyopaque = null,
+    clipboard_write: ?*const fn (?*anyopaque, []const u8) void = null,
+    clipboard_read: ?*const fn (?*anyopaque, []u8) usize = null,
     fonts: ?*const text_mod.FontProvider = null,
 
     pub fn init(allocator: Allocator) InputState {
@@ -155,11 +158,18 @@ pub const InputState = struct {
         self.clipboard_len = 0;
     }
 
-    pub fn setClipboard(self: *InputState, text: []const u8) void {
+    fn storeClipboard(self: *InputState, text: []const u8) void {
         const length = @min(text.len, self.clipboard.len - 1);
         @memset(&self.clipboard, 0);
         @memcpy(self.clipboard[0..length], text[0..length]);
         self.clipboard_len = length;
+    }
+
+    pub fn setClipboard(self: *InputState, text: []const u8) void {
+        self.storeClipboard(text);
+        if (self.clipboard_write) |write| {
+            write(self.clipboard_context, self.clipboard[0..self.clipboard_len]);
+        }
     }
 
     pub fn clipboardSlice(self: *const InputState) []const u8 {
@@ -624,7 +634,7 @@ pub const InputState = struct {
         }
     }
 
-    fn scrollExtents(self: *const InputState, world: *const World, entity: Entity) [2]f32 {
+    pub fn scrollExtents(self: *const InputState, world: *const World, entity: Entity) [2]f32 {
         const bounds = world.get(entity, components.Bounds) orelse return .{ 0, 0 };
         const scroll = world.get(entity, components.Scroll) orelse return .{ 0, 0 };
         var content_bounds: layout.Rect = .{};
@@ -767,6 +777,11 @@ pub const InputState = struct {
     }
 
     fn paste(self: *InputState, world: *const World) void {
+        if (self.clipboard_read) |read| {
+            var host_buffer: [clipboard_capacity]u8 = undefined;
+            const length = @min(read(self.clipboard_context, &host_buffer), host_buffer.len);
+            if (length > 0) self.storeClipboard(host_buffer[0..length]);
+        }
         if (self.clipboard_len == 0) return;
         const text = self.clipboard[0..self.clipboard_len];
         _ = self.insertText(world, text);
@@ -1146,6 +1161,60 @@ test "ui input: focus traversal and text editing commit, clipboard, selection, a
     input.setFocus(&world, field2);
     _ = input.textInputUtf8(&world, "12ab.5");
     try testing.expectEqualStrings("12.5", input.editState(field2).?.bufferSlice());
+    input.setFocus(&world, null);
+}
+
+const FakeClipboard = struct {
+    buffer: [clipboard_capacity]u8 = @splat(0),
+    len: usize = 0,
+
+    fn write(context: ?*anyopaque, text: []const u8) void {
+        const self: *FakeClipboard = @ptrCast(@alignCast(context.?));
+        const length = @min(text.len, self.buffer.len);
+        @memcpy(self.buffer[0..length], text[0..length]);
+        self.len = length;
+    }
+
+    fn read(context: ?*anyopaque, out: []u8) usize {
+        const self: *FakeClipboard = @ptrCast(@alignCast(context.?));
+        const length = @min(self.len, out.len);
+        @memcpy(out[0..length], self.buffer[0..length]);
+        return length;
+    }
+};
+
+test "ui input: text editing syncs clipboard copy/paste with host hooks" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const field = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(field, components.Layout{ .position = .absolute, .left = .{ .px = 0 }, .top = .{ .px = 0 }, .width = .{ .px = 120 }, .height = .{ .px = 24 } });
+    var text_input = components.TextInput{};
+    text_input.setValue("hello");
+    try world.set(field, text_input);
+    try world.setParent(field, root);
+
+    var host = FakeClipboard{};
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    input.clipboard_context = &host;
+    input.clipboard_write = FakeClipboard.write;
+    input.clipboard_read = FakeClipboard.read;
+    try layoutWorld(&world, &input, 200, 100);
+    input.setFocus(&world, field);
+    _ = input.keyDown(&world, key_letter_base + 0, modifier_ctrl);
+    _ = input.keyDown(&world, key_letter_base + 2, modifier_ctrl);
+    try testing.expectEqualStrings("hello", host.buffer[0..host.len]);
+
+    // A copy from another app/host source is picked up on paste.
+    const external = "external";
+    @memcpy(host.buffer[0..external.len], external);
+    host.len = external.len;
+    _ = input.keyDown(&world, key_letter_base + 21, modifier_ctrl);
+    try testing.expectEqualStrings("external", input.editState(field).?.bufferSlice());
     input.setFocus(&world, null);
 }
 

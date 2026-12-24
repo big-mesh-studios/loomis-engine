@@ -1512,7 +1512,7 @@ test "ui demo scene file decodes with UI components and parent link" {
     defer testing.allocator.free(bytes);
     var document = try decode(testing.allocator, bytes, &.{});
     defer document.deinit();
-    try testing.expectEqual(@as(usize, 4), document.nodes.items.len);
+    try testing.expectEqual(@as(usize, 21), document.nodes.items.len);
 
     var root_id: ?Id = null;
     var found_root = false;
@@ -1573,13 +1573,32 @@ test "ui demo scene file decodes with UI components and parent link" {
     const panel_background = findAuthoredField(&panel, "ui.Style", "background");
     try testing.expect(panel_background != null);
     // Background RGBA is stored as four f32 values (16 bytes).
-    const expected_background = std.mem.sliceAsBytes(&[_]f32{ 0.18, 0.22, 0.32, 0.92 });
+    const expected_background = std.mem.sliceAsBytes(&[_]f32{ 0.10, 0.14, 0.22, 0.94 });
     try testing.expectEqual(@as(usize, @sizeOf(f32) * 4), panel_background.?.bytes.len);
     try testing.expect(std.mem.eql(u8, expected_background, panel_background.?.bytes));
     try testing.expect(findAuthoredField(&panel, "ui.Style", "border_width").?.f32 > 0);
     try testing.expect(findAuthoredField(&panel, "ui.Style", "corner_radius").?.f32 > 0);
     const label_text = findAuthoredField(&label_node.?, "ui.Text", "text").?;
-    try testing.expectEqualStrings("Health 100", std.mem.sliceTo(label_text.bytes, 0));
+    try testing.expectEqualStrings("HUD Kit Demo", std.mem.sliceTo(label_text.bytes, 0));
     const icon_texture = findAuthoredField(&icon_node.?, "ui.Image", "texture").?;
     try testing.expect(icon_texture.u64 != 0);
+
+    const widget_checks = [_]struct { name: []const u8, component: []const u8 }{
+        .{ .name = "HUD Button", .component = "ui.Button" },
+        .{ .name = "HUD Toggle", .component = "ui.Toggle" },
+        .{ .name = "HUD Range", .component = "ui.Range" },
+        .{ .name = "HUD Input", .component = "ui.TextInput" },
+        .{ .name = "HUD Scroll", .component = "ui.Scroll" },
+        .{ .name = "HUD Splitter", .component = "ui.Splitter" },
+    };
+    for (widget_checks) |check| {
+        var found = false;
+        for (document.nodes.items) |node| {
+            if (!std.mem.eql(u8, node.name, check.name)) continue;
+            found = true;
+            try testing.expect(hasNodeComponent(&node, check.component));
+            try testing.expect(node.parent != null);
+        }
+        try testing.expect(found);
+    }
 }

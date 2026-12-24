@@ -110,6 +110,7 @@ extern fn loomis_ui_key_down(key: c_int, modifiers: c_int) void;
 extern fn loomis_ui_key_up(key: c_int, modifiers: c_int) void;
 extern fn loomis_ui_text_input_codepoint(codepoint: u32) void;
 extern fn loomis_ui_copy_clipboard(text: [*]const u8, length: c_int) c_int;
+extern fn loomis_ui_get_clipboard(out: [*]u8, capacity: c_int) c_int;
 extern fn loomis_ui_text_input_active() c_int;
 extern fn loomis_ui_ime_begin() void;
 extern fn loomis_ui_ime_update(data: [*]const u8, length: c_int) void;
@@ -758,6 +759,20 @@ fn fieldNumber(fields: []const model.FieldValue, name: []const u8) ?f64 {
     return null;
 }
 
+fn uiClipboardWrite(context: ?*anyopaque, text: []const u8) void {
+    _ = context;
+    var empty: [1]u8 = .{0};
+    const pointer: [*]const u8 = if (text.len > 0) text.ptr else &empty;
+    _ = loomis_ui_copy_clipboard(pointer, @intCast(@min(text.len, @as(usize, std.math.maxInt(c_int)))));
+}
+
+fn uiClipboardRead(context: ?*anyopaque, out: []u8) usize {
+    _ = context;
+    if (out.len == 0) return 0;
+    const read = loomis_ui_get_clipboard(out.ptr, @intCast(@min(out.len, @as(usize, std.math.maxInt(c_int)))));
+    return if (read > 0) @intCast(read) else 0;
+}
+
 fn hostPersistenceMode() c_int {
     if (comptime builtin.target.os.tag != .freestanding) return 0;
     return loomis_host_persistence_mode();
@@ -1272,6 +1287,8 @@ pub const Runtime = struct {
         self.ui_previews = loomis.ui.texture.PreviewCache.init(allocator, &self.ui_textures) catch null;
         self.ui_input = loomis.ui.input.InputState.init(allocator);
         self.ui_input.fonts = &self.ui_fonts;
+        self.ui_input.clipboard_write = uiClipboardWrite;
+        self.ui_input.clipboard_read = uiClipboardRead;
 
         if (gpu) {
             try self.renderer.init();
@@ -6811,7 +6828,7 @@ pub const Runtime = struct {
             .frame_height = self.height,
             .dp_ratio = self.dp_ratio,
         };
-        loomis.ui.renderer.draw(self.allocator, &self.renderer, world, viewport, &self.ui_fonts, &self.ui_textures) catch return;
+        loomis.ui.renderer.draw(self.allocator, &self.renderer, world, viewport, &self.ui_fonts, &self.ui_textures, &self.ui_input) catch return;
     }
 
     fn syncHeadlessViewport(self: *Runtime) void {
@@ -7256,6 +7273,7 @@ pub const Runtime = struct {
             .dp_ratio = self.dp_ratio,
             .fonts = &self.ui_fonts,
             .textures = &self.ui_textures,
+            .input = &self.ui_input,
         }) catch return .{};
         defer list.deinit();
         return .{

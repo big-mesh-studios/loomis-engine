@@ -1021,8 +1021,8 @@ test "ui demo scene syncs through the scene runtime bridge" {
     defer scene_runtime.deinit();
 
     const stats = try scene_runtime.sync(&document);
-    try testing.expectEqual(@as(usize, 4), stats.spawned);
-    try testing.expectEqual(@as(usize, 4), world.entityCount());
+    try testing.expectEqual(@as(usize, 21), stats.spawned);
+    try testing.expectEqual(@as(usize, 21), world.entityCount());
 
     // "HUD Panel" must be parented under "UI Root", and the runtime must resolve
     // ui.Bounds (runtime-only) on the HUD Panel entity.
@@ -1030,20 +1030,50 @@ test "ui demo scene syncs through the scene runtime bridge" {
     var panel_id: ?Id = null;
     var label_id: ?Id = null;
     var icon_id: ?Id = null;
+    var button_id: ?Id = null;
+    var toggle_id: ?Id = null;
+    var range_id: ?Id = null;
+    var input_id: ?Id = null;
+    var scroll_id: ?Id = null;
+    var splitter_id: ?Id = null;
     for (document.nodes.items) |node| {
         if (std.mem.eql(u8, node.name, "UI Root")) root_id = node.id;
         if (std.mem.eql(u8, node.name, "HUD Panel")) panel_id = node.id;
         if (std.mem.eql(u8, node.name, "HUD Label")) label_id = node.id;
         if (std.mem.eql(u8, node.name, "HUD Icon")) icon_id = node.id;
+        if (std.mem.eql(u8, node.name, "HUD Button")) button_id = node.id;
+        if (std.mem.eql(u8, node.name, "HUD Toggle")) toggle_id = node.id;
+        if (std.mem.eql(u8, node.name, "HUD Range")) range_id = node.id;
+        if (std.mem.eql(u8, node.name, "HUD Input")) input_id = node.id;
+        if (std.mem.eql(u8, node.name, "HUD Scroll")) scroll_id = node.id;
+        if (std.mem.eql(u8, node.name, "HUD Splitter")) splitter_id = node.id;
     }
     try testing.expect(root_id != null);
     try testing.expect(panel_id != null);
     try testing.expect(label_id != null);
     try testing.expect(icon_id != null);
+    try testing.expect(button_id != null);
+    try testing.expect(toggle_id != null);
+    try testing.expect(range_id != null);
+    try testing.expect(input_id != null);
+    try testing.expect(scroll_id != null);
+    try testing.expect(splitter_id != null);
     const root_entity = scene_runtime.entityFor(root_id.?) orelse return error.MissingRootEntity;
     const panel_entity = scene_runtime.entityFor(panel_id.?) orelse return error.MissingPanelEntity;
     const label_entity = scene_runtime.entityFor(label_id.?) orelse return error.MissingLabelEntity;
     const icon_entity = scene_runtime.entityFor(icon_id.?) orelse return error.MissingIconEntity;
+    const button_entity = scene_runtime.entityFor(button_id.?) orelse return error.MissingButtonEntity;
+    const toggle_entity = scene_runtime.entityFor(toggle_id.?) orelse return error.MissingToggleEntity;
+    const range_entity = scene_runtime.entityFor(range_id.?) orelse return error.MissingRangeEntity;
+    const input_entity = scene_runtime.entityFor(input_id.?) orelse return error.MissingInputEntity;
+    const scroll_entity = scene_runtime.entityFor(scroll_id.?) orelse return error.MissingScrollEntity;
+    const splitter_entity = scene_runtime.entityFor(splitter_id.?) orelse return error.MissingSplitterEntity;
+    try testing.expect(world.has(button_entity, ui_components.Button));
+    try testing.expect(world.has(toggle_entity, ui_components.Toggle));
+    try testing.expect(world.has(range_entity, ui_components.Range));
+    try testing.expect(world.has(input_entity, ui_components.TextInput));
+    try testing.expect(world.has(scroll_entity, ui_components.Scroll));
+    try testing.expect(world.has(splitter_entity, ui_components.Splitter));
     const parent = world.parentOf(panel_entity) orelse return error.MissingPanelParent;
     try testing.expect(parent.eql(root_entity));
     try testing.expect(world.parentOf(label_entity).?.eql(panel_entity));
@@ -1072,21 +1102,26 @@ test "ui demo scene syncs through the scene runtime bridge" {
     const icon_bounds = world.get(icon_entity, ui_components.Bounds).?;
     try testing.expect(root_bounds.laid_out and root_bounds.visible);
     try testing.expectApproxEqAbs(@as(f32, 640), root_bounds.rect.width, 0.01);
-    try testing.expectApproxEqAbs(@as(f32, 320), panel_bounds.rect.width, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 420), panel_bounds.rect.width, 0.01);
     try testing.expect(label_bounds.rect.width > 0 and label_bounds.rect.height > 0);
     try testing.expectApproxEqAbs(panel_bounds.rect.right() - 12 - 48, icon_bounds.rect.x, 0.01);
     try testing.expectApproxEqAbs(@as(f32, 12), icon_bounds.rect.y, 0.01);
+    try testing.expect(world.get(button_entity, ui_components.Bounds).?.rect.width > 0);
+    try testing.expect(world.get(input_entity, ui_components.Bounds).?.rect.height > 0);
 
+    var ui_input = @import("ui/input.zig").InputState.init(testing.allocator);
+    defer ui_input.deinit();
     var draw_list = try @import("ui/renderer.zig").buildDrawList(testing.allocator, &world, .{
         .dp_ratio = 1,
         .fonts = &fonts,
         .textures = &textures,
+        .input = &ui_input,
     });
     defer draw_list.deinit();
-    try testing.expectEqual(@as(usize, 1), draw_list.shapeCount());
+    try testing.expect(draw_list.shapeCount() >= 8);
     try testing.expectEqual(@as(usize, 1), draw_list.imageCount());
-    try testing.expectEqual(@as(usize, 1), draw_list.textCount());
-    try testing.expect(draw_list.glyphs.items.len >= 8);
+    try testing.expect(draw_list.textCount() >= 8);
+    try testing.expect(draw_list.glyphs.items.len >= 40);
 
     // Snapshot restore rebuilds identical bounds/draw output from authoritative components;
     // ui.Bounds never enters the snapshot.
