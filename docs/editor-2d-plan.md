@@ -1,11 +1,11 @@
 # Loomis editor: 2D tile-game workflow plan
 
-Status: active implementation plan. The tileset/tilemap data model, binary formats,
-manifest v2 compatibility, session asset loading, runtime preload wiring, editor camera,
-Camera2D node support, authoring UI, layered rendering, undo patches, painting tools,
-dual-grid mask editing, touch input handling, and Play Here validation are in place.
-Remaining release validation is Android device interaction verification and native/browser
-smoke parity.
+Status: implementation complete; pending physical Android device validation. The
+tileset/tilemap data model, binary formats, manifest v2 compatibility, session asset loading,
+runtime preload wiring, editor camera, Camera2D node support, authoring UI, layered rendering,
+undo patches, painting tools, dual-grid mask editing, touch input handling, and Play Here
+validation are in place. Headless editor smoke covers the end-to-end 2D authoring/save/reopen
+flow; the remaining checklist item is on-device Android interaction verification.
 
 ## Goals and non-goals
 
@@ -29,7 +29,9 @@ Out of scope for this release:
 - Rule-based blob/Wang autotiling beyond the 16 corner-mask set, animated tiles, random
   variants, or multi-tile stamps.
 - A general asset browser, prefabs, terrain/SDF/voxel sculpting, embedded Luau editor.
-- Native Android editor UI parity; the browser build is the supported Android path for now.
+- Full native Android editor UX parity beyond the shared runtime/editor host; browser and
+  NativeActivity builds both exist, with browser remaining the primary Android touch-testing
+  surface for now.
 - Script API changes; authored tilemaps feed the existing runtime and Luau API.
 
 ## UX direction
@@ -117,8 +119,9 @@ sparse sample patches (one brush stroke, rectangle, or fill per history entry).
 - Unit tests: tileset slicing, all 16 masks, edges/out-of-bounds, custom mapping/unassigned
   slots, layer compositing order and transparency, sample-to-output neighbor updates,
   rectangle/fill bounds, sparse patch undo/redo, deterministic save/reload.
-- Native and browser smoke: create 2D scene, import tileset, paint plain and auto-tile layers,
-  undo/redo, save/reload, preview camera, Play Here; rock over sand and grass transparency.
+- Headless editor smoke (shared runtime): create 2D scene, paint plain and auto-tile layers,
+  undo/redo, visual palette/mask/material previews, composited ghosts, touch pan/pinch,
+  save/reopen, and Play Here; rock over sand and grass transparency.
 - Web-on-Android touch check for paint, pinch/pan, palette, file import, and persistence.
 - Existing tests stay green; idle redraw remains zero.
 

@@ -1,10 +1,12 @@
 # Loomis editor: authoring-flow plan
 
-Status: proposed. This plan turns the current editor shell into a tight loop from an idea to a
-playable, correct scene. It builds on the existing command-driven document, reflected ECS
-components, forked play world, and script hot reload. The 2D tile workflow remains owned by
-[`editor-2d-plan.md`](editor-2d-plan.md); this plan covers the shared authoring features it and
-3D scenes both need.
+Status: active implementation plan. Phases 1–2 are implemented; Phase 3 is in progress
+(3.1 multi-selection and 3.2 multi-selection editing are complete; 3.3 tree/clipboard and 3.4
+snapping/discovery/recovery remain); Phases 4–6 are planned. This plan turns the current editor
+shell into a tight loop from an idea to a playable, correct scene. It builds on the existing
+command-driven document, reflected ECS components, forked play world, and script hot reload.
+The 2D tile workflow remains owned by [`editor-2d-plan.md`](editor-2d-plan.md); this plan covers
+the shared authoring features it and 3D scenes both need.
 
 ## Target loop
 
@@ -267,8 +269,9 @@ faster ways into the same runtime rather than a second play implementation.
   problems.
 - Preserve existing file watching, folder projects, and import/reimport behavior. Import and
   reimport settings should be inspectable after creation rather than one-time prompts.
-- Finish the visual tile palette, auto-tile material mapping, and composited material ghost in
-  [`editor-2d-plan.md`](editor-2d-plan.md) as the first concrete user of this palette.
+- The visual tile palette, auto-tile material mapping, and composited material ghost from
+  [`editor-2d-plan.md`](editor-2d-plan.md) are implemented and serve as the first concrete
+  palette reference.
 
 ### Project validation
 
@@ -404,6 +407,8 @@ Every phase is expected to keep these green unless it deliberately changes the c
 - [ ] Phase 3: everyday editing speed
   - [x] 3.1: multi-selection with a primary node (selection set + `selection` primary mirror), additive selection (`addToSelection`), toggle selection (`toggleNode`), `setSelection`, selection-driven tree row selected flags
   - [x] 3.2: multi-selection editing: Shift/Ctrl/Cmd tree and viewport selection, touch-friendly Multi toggle, 2D/3D box selection, shared inspector with honest mixed values, one-undo multi-node component/behavior edits, relative transform field edits, primary/center pivot, multi-node gizmo move/rotate/scale, align and distribute commands, and headless smoke coverage
+  - [ ] 3.3: tree and clipboard operations: subtree copy/cut/paste/duplicate with persistent ID remapping across scenes, drag reparent/reorder, independent visibility/edit-lock, tree search/filter, and touch equivalents
+  - [ ] 3.4: snapping (move/rotate/scale with editable increments and visible grids), command palette/shortcut reference, and autosave recovery copies
 - [ ] Phase 4: asset palette and project validation
 - [ ] Phase 5: prefabs and overrides
 - [ ] Phase 6: data assets and project testing tools

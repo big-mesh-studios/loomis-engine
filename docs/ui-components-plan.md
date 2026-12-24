@@ -8,7 +8,7 @@ Related documents:
 
 - [`docs/adr/0006-authoritative-game-state-in-ecs.md`](adr/0006-authoritative-game-state-in-ecs.md)
   governs what is simulation state and what is derived presentation state.
-- [`docs/PLAN.md`](PLAN.md) records the no-DOM editor and UI-toolkit direction.
+- [`docs/PLAN.md`](PLAN.md) records the no-DOM editor direction and engine roadmap.
 - [`docs/editor-2d-plan.md`](editor-2d-plan.md) and
   [`docs/editor-authoring-flow-plan.md`](editor-authoring-flow-plan.md) describe editor behavior
   that must keep working through the migration.
@@ -98,9 +98,9 @@ physical scale. In play/play-here, game HUD nodes draw inside the game viewport 
 chrome draws in the surrounding/overlapping chrome pass. Input routing checks editor chrome
 first, then viewport/game input, so the two worlds never share focus.
 
-### 2. Proposed UI components
+### 2. UI components
 
-Names are proposed and should be finalized with tests before implementation. Start small and
+Names were finalized during implementation and are covered by tests. Start small and
 grow only against the feature checklist. UI nodes compose through the existing ECS hierarchy:
 a control is an entity carrying layout/style/state components, and its content is child
 entities. For example, a button-like control is a container entity with `ui.Layout`,
@@ -108,7 +108,7 @@ entities. For example, a button-like control is a container entity with `ui.Layo
 components hold state and semantics, not embedded content.
 
 - `ui.Root` — root marker, viewport anchoring/scale, optional theme reference.
-- `ui.Layout` — required on every laid-out node. Proposed fields cover display/flex
+- `ui.Layout` — required on every laid-out node. Fields cover display/flex
   direction/wrap, justification/alignment, width/height and min/max sizing modes, flex
   grow/shrink/basis, margin/padding/gap, absolute/fixed/relative position with insets and
   normalized anchors, order/z-index, box sizing, overflow, visibility and opacity. The first
@@ -267,7 +267,7 @@ Editor text fields keep the current commit semantics: editing is local until Ent
 then a semantic action applies the value and records undo. The new controller never calls
 editor mutation code from inside layout or rendering.
 
-## Proposed module placement
+## Module placement
 
 New code should live behind clear boundaries so later removal is mechanical:
 

@@ -248,10 +248,11 @@ state. Core views:
   without changing the project format or script binding model; it is not required for the
   editor MVP.
 
-Do not write a general-purpose UI toolkit first. Evaluate **dvui** (Zig 0.17, SDL3, web,
-docking) behind a Loomis UI facade. Adopt base widgets if RHI and input integration work on
-both targets; keep tree views, inspectors, docking policy, and gizmos as editor-owned
-controls. A custom draw-list renderer remains the fallback.
+The editor and HUDs now share a small engine-owned ECS UI component, layout, renderer, and
+input path (`src/ui/`), rendered through the same RHI and canvas hosts. It is intentionally
+scoped to editor chrome and game HUD needs rather than a general DOM/CSS toolkit; see
+[`ui-components-plan.md`](ui-components-plan.md) for the component contract and removal
+record.
 
 Canvas text needs careful selection, clipboard, and browser IME handling. Screen-reader
 accessibility needs an optional semantic bridge later. Both are real editor work.
@@ -355,10 +356,10 @@ both hosts; ADR 0003 records the in-house RHI decision; footprint and build meas
 in `docs/measurements/2026-12-19-phase0-platform.md`. The Luau 0.751 direct-binding coroutine
 probe runs natively and as a wasm module in headless Chromium (`spikes/luau/`); the production
 Luau integration now uses a separately compiled Emscripten module with direct JS closures.
-The retained UI-toolkit evaluation is also complete: `spikes/rmlui/` proves RmlUi 6.3 behind a
-Loomis-owned C ABI facade on native SDL3/OpenGL and browser WebGL2 with retained widgets,
-editable text, mobile viewport/drawer layout, and event-driven redraw (idle frames do not
-advance). Still open for this phase: automated input coverage on the native host.
+The UI approach was evaluated with RmlUi behind a Loomis-owned C ABI facade and then
+superseded by the in-house ECS UI pipeline; RmlUi/FreeType were removed once the shared shell
+reached feature parity (see [`ui-components-plan.md`](ui-components-plan.md)). Still open for
+this phase: automated input coverage on the native host.
 
 **Gate:** the same minimal app runs natively and in a browser, and expensive unknowns have
 measured answers.
@@ -532,151 +533,38 @@ project save/load, play-in-editor, script-file panel, external-IDE launch, gener
 information/typings, diagnostics, and hot reload. No integrated Luau text editor is required
 in the MVP; an embedded editor remains an optional later addition over the same script files.
 
-UI model preference: **use retained-mode UI for the level editor**, with event-driven redraws
-and no continuous render loop while the editor is idle, to keep CPU/GPU activity and battery
-use low. Immediate-mode UI is acceptable—and often a good fit—for running games. This affects
-the toolkit evaluation in Phase 0: an immediate-only toolkit needs a retained wrapper or
-should be replaced for the editor chrome, while game UI can use an immediate path.
-
-Existing small platform-independent UI libraries are welcome where they reduce work behind a
-Loomis UI facade. Evaluate retained-mode options such as RmlUi, LVGL, or CEGUI/Crazy Eddie's
-GUI, smaller layout/text
-libraries, and immediate-mode options such as Dear ImGui/dvui for game and debug UI. Do not
-rewrite generic widgets, layout, text editing, or docking from scratch unless the available
-libraries fail the retained/input/renderer integration requirements. The editor's retained
-state, command model, undo integration, and redraw scheduling stay Loomis-owned so the UI
-library remains replaceable.
-
-Editor backbone progress (2026-12-19): `src/scene_document.zig` defines the deterministic
-authored scene format (stable node IDs, hierarchy, node kinds, authoring transforms, script
-attachments, reflected component fields, an optional editor-only reference-image annotation,
-and an embedded parametric model document). `src/editor/state.zig` owns selection, panel/
-drawer/mobile layout state, gizmo/tool mode, play state, dirty tracking, and the
-selection-based editing commands; `src/editor/history.zig` provides semantic undo/redo for
-scene node/reference edits including node add/remove. ECS snapshots capture/restore present
-resources (`format_version = 2`). `src/project/session.zig` opens/saves `loomis.project` and
-declared scene files with per-scene dirty state; `PlaySession` forks a fresh runtime world
-from the active scene and discards gameplay mutations on stop. `src/scene_runtime.zig`
-reconciles scene documents into ECS: stable node/entity mapping, hierarchy, authored Euler ->
-quaternion `Transform3D` conversion, optional `Scale3D`/`Shear3D`, `Transform2D` for 2D node
-kinds, reflected component fields, expanded parametric model instances with overrides, and
-host `ScriptBinder` callbacks. What remains before a usable editor app: cook/watch wiring,
-production RmlUi/RHI integration, optional play-apply-back/undo semantics, and the real
-viewport/gizmo/reference UI.
-
-UI direction update (2026-12-19): the RmlUi 6.3 spike (`spikes/rmlui/`) passed its native and
-WebGL2/browser evaluation behind a small C ABI facade, so RmlUi is the first retained-widget
-candidate behind a Loomis UI facade. The facade keeps selection, transforms, reference image
-state, gizmo mode, panel/drawer state, history, and dirty scheduling Loomis-owned; RmlUi supplies
-retained widgets/layout/text. The spike also records the editor interaction direction:
+UI model: the editor uses retained-mode, event-driven redraws with no continuous render loop
+while editing. The editor chrome and runtime HUDs share the engine-owned ECS UI components,
+layout engine, renderer, and input controller; RmlUi and FreeType were evaluated and then
+removed once that shared shell reached parity (see
+[`ui-components-plan.md`](ui-components-plan.md)). The editor interaction direction remains:
 
 - **Mobile is viewport-first.** Below the narrow/coarse-pointer breakpoint, scene graph and
-  panels disappear behind a top-bar Menu button that toggles a full-screen drawer under a
-  `Scene / Tools / Inspect / Ref / File` tab row. Closing the drawer leaves the level viewport
-  with only compact HUD pills, maximizing visible level-design area. Touch targets are at least
-  40px, tree rows 42px, fields 42px, and gizmo hit radius follows the references' finger-sized
-  22px rule. Desktop keeps the scene graph beside the viewport and a tabbed right-hand panel.
-- **Scene graph + inspector + viewport are linked.** The scene tree remains a primary navigation
-  surface, with numeric inspector fields as the exact/secondary path alongside viewport gizmos
-  (voxelscape/spacescape pattern).
-- **Reference-image tracing is editor-only chrome.** It carries placement/width/rotation/
-  opacity/visibility as a reference overlay, never level geometry or play-mode content, and is
-  edited from its own panel (`spacescape` image-plane/ReferencePanel pattern).
-- **Gizmo math stays renderer-independent.** Port the pure screen-space projection/hit-test/
-  drag arithmetic from spacescape's `move-handle` (originated in `sdf-modeller`) and rotate-handle
-  modules, and add scale handles with the same screen-projected approach. Gizmos draw over the
-  scene with depth testing off and are tested by numeric unit tests before rendering.
-- **The real 3D viewport remains Loomis-rendered.** RmlUi chrome and the Loomis scene renderer
-  must share the GL/WebGL2 context; the spike's direct RmlUi GL3 renderer is evaluation-only and
-  the production facade needs an RHI-backed render interface plus DPR/IME/clipboard handling.
+  panels move behind a top-bar Menu button toggling a full-screen drawer under a
+  `Scene / Tools / Inspect / Ref / File / Script` tab row; touch targets use finger-sized hit
+  regions. Desktop keeps the scene graph beside the viewport and a tabbed side panel.
+- **Scene graph + inspector + viewport are linked.** The scene tree remains a primary
+  navigation surface, with numeric inspector fields as the exact/secondary path alongside
+  viewport gizmos.
+- **Reference-image tracing is editor-only chrome.** Placement, rotation, width, opacity, and
+  visibility stay editor annotations, never level geometry or play-mode content.
+- **Gizmo math stays renderer-independent.** Screen-space projection, hit testing, and drag
+  arithmetic live in `src/editor/gizmo.zig` and are tested numerically before rendering.
+- **The real viewport remains Loomis-rendered through the shared RHI.** Editor chrome and
+  scene rendering share the GL/WebGL2 context on native and browser hosts.
 
-Editor shell progress (2026-12-19): `apps/editor/` now wires `EditorState`, `ProjectSession`,
-`PlaySession`, the RHI scene renderer, and the RmlUi facade into one shared runtime with native
-SDL3/OpenGL and browser WebGL2 hosts. `RHI.beginFrameRegion`/`SceneRenderer.renderCameraRegion`
-render the real preview or forked-play world only into the measured viewport pane, while RmlUi
-draws transparent retained chrome over the same frame. On the web, one canvas WebGL2 context is
-created by the minimal JS host and reused by the Emscripten RmlUi module; the freestanding Zig
-wasm forwards facade calls across memories, with lightweight `loomis_gl_*` glue as on the
-existing sandbox. The scene graph is built from the live authored document, inspector edits
-submit commands through Zig history, reference-image state drives an editor-only chrome overlay,
-and Save writes the encoded document through the project session (in-memory on web, disk on
-native). Redraws are event-driven in edit mode (verified idle-frame counts) and continuous only
-in play mode; the mobile layout stays viewport-first behind the Menu drawer. Both native
-(`--smoke`) and browser (`apps/editor/web/smoke.cjs`) smoke tests pass, covering selection,
-rename, transform edits, undo/redo, add/delete, save, play/stop, RHI mesh draw counts, and
-mobile drawer interaction. Known follow-ups before the Phase 5 gate: interactive gizmo handle
-projection/dragging, actual reference-image bitmap loading, virtualized/docking tree panels,
-wiring the Luau script binder/asset cooking into editor play mode, and DPR/IME/clipboard polish.
-
-Phase 5 progress update (2026-12-19, second pass): `apps/editor/` now covers the remaining
-editor interaction and runtime loop: renderer-independent screen-space gizmo math
-(`src/editor/gizmo.zig`) drives interactive RHI-overlaid move/rotate/scale handles and
-ray/AABB viewport picking with single-edit undo commits; right-drag/middle-drag/wheel camera
-navigation, reset-view, camera creation, and active camera selection work; the project demo
-includes two scenes and a model-instance scene plus a built-in `editor-box` definition, with a
-definition tree, model parameter editor, resolved/override display, and snapshot-based model
-undo/redo in scene history; the reference annotation now renders a real PPM project texture as
-editor-only RHI chrome; ProjectSession loads all manifest scenes with scene switching/new scene
-and Save/Save All; the generic `editor.script_runtime` attaches Luau scripts through the scene
-bridge in forked play worlds with direct `loomis.*` bindings, events, module loading, budgets,
-diagnostics, typings generation, external-IDE launch (native), and state-preserving script hot
-reload on both targets; PPM textures also hot reload. Native and browser smoke tests pass with
-the expanded coverage. Remaining polish: DPR/IME/clipboard, fuller virtualized docking beyond
-fixed panels, browser-side project download/upload persistence, and project-defined generator
-loading beyond the built-in demo definition.
-
-Phase 5 content-pipeline follow-up (2026-12-19): the editor now loads the full manifest asset
-set: OBJ/STL/3MF meshes with `scale`/`fit` options upload into `RenderAssets` and register
-script mesh names, PPM/PGM textures load into RHI textures, and project `.lmdef` files define
-parametric generators (typed parameters + generated node templates) registered beside the
-built-in `editor-box` definition. The demo uses `models/crate.lmdef` and a manifest OBJ mesh in
-the second scene. Scripts, textures, meshes, and model definitions all hot reload on native and
-browser. (The native Android editor target described below was subsequently implemented with
-GLES3 RHI, EGL/NativeActivity, RmlUi/Luau, and touch/DPR/IME.) Browser folder-backed projects are now implemented: `Connect Folder` in the browser editor
-uses the File System Access API directory picker, reads the manifest/scenes/scripts/models/
-textures/meshes into the live runtime, writes Save/Save All/typings back through directory
-handles, persists the handle in IndexedDB for reconnect, and polls folder handles for
-script/model/texture/mesh hot reload; browsers without directory pickers keep the served/
-in-memory fallback. The browser editor now also has a GitHub Actions workflow
-(`.github/workflows/pages.yml`) that builds/caches the pinned web dependencies, runs the browser
-smoke, and publishes `zig-out/editor-web` to the `gh-pages` branch for GitHub Pages on pushes to
-main via `peaceiris/actions-gh-pages` (with `./bootstrap.sh web` / `./build.sh web`, backed by
-`tools/build_web_deps.sh`, for reproducible Luau/RmlUi prefixes).
-
-Phase 5.1 input/display polish (2026-12-19): the browser host now sizes the canvas backing store
-by `devicePixelRatio`, passes physical dimensions to the engine/RmlUi, and scales RmlUi `dp`
-units via the context density-independent pixel ratio; logical viewport dimensions still drive
-the mobile layout, pointer/picking/gizmo/camera math stays in physical pixels, and overlay
-thickness/grab radii scale with the ratio. Native windows apply SDL pixel/logical scale the
-same way. Clipboard copy/cut/paste uses the browser Clipboard API with a synchronous host cache
-(async `readText` for paste) behind RmlUi's `SystemInterface`, and SDL clipboard on native. IME
-preedit/commit text is handled through a custom `RmlUi::TextInputHandler`: SDL text-editing
-events on native and a lazily created invisible textarea with composition/`beforeinput`/`input`
-events on the browser (no visible DOM UI); RmlUi renders preedit text in its own input widgets.
-Both smoke suites cover high-DPI backing/layout/pointer scaling, system clipboard round-trips,
-IME preedit/commit, and browser soft-keyboard input. Also fixed `model.Document` instances to
-own their copied `definition_name` strings so project definition hot reload can replace the
-parsed definition arena without invalidating scene documents. Phase 5.1 workflow polish (2026-12-19): desktop panels are resizable via draggable splitters,
-the side panel docks left/right, and panel widths/docking are Loomis runtime layout state; mobile
-stays viewport-first with hidden splitters. Scene, definition, and script lists are virtualized
-with spacer-windowed rows and scroll events, keeping RmlUi element counts bounded for large
-scenes while preserving selection/click lookup. Wheel scrolling is instant so event-driven
-redraws do not leave an animation pending. The editor exposes configurable native external-editor
-launch (`--editor`, `LOOMIS_EXTERNAL_EDITOR`, `{path}` substitution, structured launch/exit error
-reporting, default `xdg-open`), `Copy Path`, and browser path-copy fallback for `Open in IDE`.
-Browsers without File System Access directory handles now persist saves/typings as a complete
-project snapshot in OPFS, reopen it on startup, import a project folder via a hidden nonvisual
-file input, and download a stored ZIP archive via the host. Both smoke suites cover splitter
-resize, side docking/reset, virtualized scrolling/selection, configurable editor launch/copy
-fallback, OPFS reopen, ZIP contents, and file import. Phase 5.1 generator/UI finish (2026-12-19): `.lmdef` node templates now support nested
-`parent=<key>` hierarchies (root/cycle/missing-parent validation), parameter and arithmetic
-expressions (`+ - * /`, parentheses, unary signs, `min`/`max`/`clamp`/`abs`/`floor`/`ceil`/
-`round`), expression-capable mesh handles/tint/layer mask, `pitch`/`roll`, and Boolean-aware
-`visible` expressions. The model inspector now generates parameter rows from arbitrary
-definition specs (keeping stable width/height/depth input ids) and commits individual changes via
-`SET_MODEL_PARAM` undoable document snapshots; the demo `crate.lmdef` exercises nested parent and
-expression features. Phase 5.1 polish is complete for the desktop/browser editor; DPR/IME
-foundations will be reused later for Android, which remains parked behind Phase 6 world geometry.
+Editor progress: `apps/editor/` wires `EditorState`, `ProjectSession`, `PlaySession`, the RHI
+scene renderer, and the shared ECS UI shell into one runtime for native SDL3/OpenGL and browser
+WebGL2 hosts. The RHI renders the preview or forked-play world into the measured viewport while
+the UI renderer draws chrome over the same frame. Implemented editor features include scene and
+definition trees, inspector/component/behavior editing, viewport picking and move/rotate/scale
+gizmos, reference overlay, model parameters/overrides, multi-selection and box selection, tile
+authoring and auto-tile materials, project scenes/files, external-IDE script launch/diagnostics/
+typings, telemetry/profiler readout, virtualized lists, resizable/docked panels, mobile drawer,
+DPR/pointer scaling, clipboard, browser IME/soft-keyboard, folder-backed and OPFS/ZIP project
+persistence, hot reload, and project-defined model generators. Authoring-flow progress is tracked
+in [`editor-authoring-flow-plan.md`](editor-authoring-flow-plan.md); the 2D tile workflow is
+tracked in [`editor-2d-plan.md`](editor-2d-plan.md).
 
 **Gate:** a user can build, customize, save, and run the shed and tile scenes in Loomis,
 edit the associated Luau scripts in an external IDE with generated typings, and see script
@@ -745,11 +633,12 @@ primitive modes are rejected with explicit errors. The editor mesh pipeline now 
 `.gltf`/`.GLTF` and `.glb`/`.GLB` alongside OBJ/STL/3MF (including hot reload), and
 `apps/editor/project_world` includes `assets/gltf_pyramid.gltf` plus `scenes/gltf.scene`
 (verified by the native benchmark rendering the imported mesh). Added a Profiler readout in the
-Tools panel fed by a new `loomis_ui_set_profiler` facade: CPU frame time average/peak, draw calls,
-drawn/culled meshes, tile count, and terrain/SDF/voxel chunk/triangle/build counters, exposed in
-native/browser smoke checks and browser state. Remaining Phase 7 work: PNG/audio/font cooking,
-cooked pack project integration and incremental cache, stronger lighting/materials, collision
-queries, animation, modern native backend, and migration rules. Android platform target (2026-12-19): added the first arm64 Android
+Tools panel fed by the runtime profiler and displayed through the shared ECS UI shell: CPU frame
+time average/peak, draw calls, drawn/culled meshes, tile count, and terrain/SDF/voxel
+chunk/triangle/build counters, exposed in smoke checks. Remaining Phase 7 work: font cooking,
+cooked-pack project loading/streaming integration, incremental cache metadata, stronger
+lighting/materials, collision queries, animation, modern native backend, and migration rules.
+Android platform target (2026-12-19): added the first arm64 Android
 NativeActivity host (`platform/android/`) using EGL/GLES3 direct GL wrappers and a minimal
 ECS demo scene rendered through the shared RHI/SceneRenderer, an `android-engine` Zig build step
 (`zig build android-engine`) producing `libloomis_android_engine.a`, and
@@ -759,7 +648,7 @@ package/sign a debug APK (`zig-out/android/loomis-android-debug.apk`). A GitHub 
 uploads the APK + `.so` artifacts, and publishes the APK as the public `android-latest`
 prerelease asset. The editor Android port now builds the shared Loomis editor
 runtime (`platform/android/editor_main.zig` + `apps/editor/src/runtime.zig`) into a
-NativeActivity with EGL/GLES3, native RmlUi GL3 chrome, Luau scripts, touch/DPR input, and
+NativeActivity with EGL/GLES3, the shared ECS UI shell, Luau scripts, touch/DPR input, and
 bundled project/font assets (`zig-out/android/loomis-editor-android-debug.apk`). The root
 `./bootstrap.sh android` and `./build.sh android` wrappers (with `tools/deps.env` for pinned
 versions) reproduce that build.
@@ -773,8 +662,9 @@ Added `loomis_editor_native --cook <out.lmpack> [project]` to cook a project's m
 cooking `apps/editor/project_world` (which now includes `assets/tiles.png`, `assets/blip.wav`,
 and `scripts/world.luau`) produces byte-identical packs across runs
 (1 texture, 1 mesh, 1 sound, 1 script, 5823 bytes, sha256 cdc3c4ee...). Remaining Phase 7:
-cooked-pack project loading/streaming integration, incremental cook cache metadata, stronger
-lighting/materials, collision queries, animation, modern native backend, and migration rules.
+font cooking, cooked-pack project loading/streaming integration, incremental cook cache
+metadata, stronger lighting/materials, collision queries, animation, modern native backend,
+and migration rules.
 
 **Gate:** projects cook and package reproducibly; a modern native backend and WebGL2 web
 target run the same content; compatibility tests cover released file formats.
