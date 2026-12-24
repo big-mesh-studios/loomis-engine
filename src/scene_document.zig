@@ -20,8 +20,9 @@ const ArrayList = std.ArrayList;
 const Value = component.Value;
 
 pub const magic = "LMSCENE1";
-pub const format_version: u32 = 3;
-pub const previous_format_version: u32 = 2;
+pub const format_version: u32 = 4;
+pub const previous_format_version: u32 = 3;
+pub const v2_format_version: u32 = 2;
 pub const legacy_format_version: u32 = 1;
 
 pub const NodeKind = enum(u8) {
@@ -62,6 +63,8 @@ pub const SceneNode = struct {
     name: []const u8 = "",
     kind: NodeKind = .group,
     visible: bool = true,
+    /// Editor-only edit lock. Does not affect runtime visibility or rendering.
+    locked: bool = false,
     /// Authoring transform. 3D runtime orientation is converted to a quaternion at the
     /// editor/runtime boundary; authored Euler degrees are stored here.
     transform: model.Transform = .{},
@@ -182,14 +185,21 @@ pub const SceneDocument = struct {
     /// Remove a node and its full subtree. Returns the number of nodes removed.
     pub fn removeNode(self: *SceneDocument, id: Id) usize {
         if (self.findNode(id) == null) return 0;
+        // Mark the whole subtree before removing anything: removing an ancestor first would
+        // otherwise make descendant parent links unresolvable.
+        const allocator = self.arena.child_allocator;
+        const remove_flags = allocator.alloc(bool, self.nodes.items.len) catch return 0;
+        defer allocator.free(remove_flags);
+        for (self.nodes.items, 0..) |node, index| {
+            remove_flags[index] = self.isInSubtree(node.id, id);
+        }
         var removed: usize = 0;
-        var index: usize = 0;
-        while (index < self.nodes.items.len) {
-            if (self.isInSubtree(self.nodes.items[index].id, id)) {
+        var index = self.nodes.items.len;
+        while (index > 0) {
+            index -= 1;
+            if (remove_flags[index]) {
                 _ = self.nodes.orderedRemove(index);
                 removed += 1;
-            } else {
-                index += 1;
             }
         }
         return removed;
@@ -217,6 +227,11 @@ pub const SceneDocument = struct {
     pub fn setNodeVisible(self: *SceneDocument, id: Id, visible: bool) Error!void {
         const node = self.findNode(id) orelse return error.NodeNotFound;
         node.visible = visible;
+    }
+
+    pub fn setNodeLocked(self: *SceneDocument, id: Id, locked: bool) Error!void {
+        const node = self.findNode(id) orelse return error.NodeNotFound;
+        node.locked = locked;
     }
 
     pub fn setNodeTransform(self: *SceneDocument, id: Id, transform: model.Transform) Error!void {
@@ -1112,6 +1127,7 @@ pub fn encode(allocator: Allocator, document: *const SceneDocument, definitions:
         try writer.writeString(node.name);
         try writer.writeU8(@backingInt(node.kind));
         try writer.writeBool(node.visible);
+        try writer.writeBool(node.locked);
         try writer.writeTransform(node.transform);
         if (node.script) |script_name| {
             try writer.writeU8(1);
@@ -1159,7 +1175,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
     var reader: Reader = .{ .bytes = bytes };
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.BadSceneDocumentMagic;
     const encoded_version = try reader.readU32();
-    if (encoded_version != format_version and encoded_version != previous_format_version and encoded_version != legacy_format_version) return error.UnsupportedSceneDocumentVersion;
+    if (encoded_version != format_version and encoded_version != previous_format_version and encoded_version != v2_format_version and encoded_version != legacy_format_version) return error.UnsupportedSceneDocumentVersion;
 
     var document = SceneDocument.init(allocator);
     {
@@ -1183,6 +1199,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
             const kind_value = try reader.readU8();
             const kind = std.enums.fromInt(NodeKind, kind_value) orelse return error.CorruptSceneDocument;
             const visible = try reader.readBool();
+            const locked = if (encoded_version >= 4) try reader.readBool() else false;
             const transform = try reader.readTransform();
             const has_script = try reader.readU8();
             if (has_script > 1) return error.CorruptSceneDocument;
@@ -1209,6 +1226,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
                 .name = node_name,
                 .kind = kind,
                 .visible = visible,
+                .locked = locked,
                 .transform = transform,
                 .script = script_name,
                 .model_instance = model_instance,
@@ -1405,24 +1423,42 @@ test "scene document v2 stores tilemap node asset references and v1 still decode
     const restored_map = restored.findNodeConst(map_id).?;
     try testing.expectEqualStrings("tiles/main", restored_map.tilemap_asset.?);
 
-    // A v1 document has no per-node tilemap reference field.
-    var legacy_source = SceneDocument.init(testing.allocator);
-    defer legacy_source.deinit();
-    const legacy = try encode(testing.allocator, &legacy_source, &.{});
-    defer testing.allocator.free(legacy);
-    var version_buffer: [4]u8 = undefined;
-    std.mem.writeInt(u32, &version_buffer, legacy_format_version, .little);
-    const version_slice = legacy[magic.len .. magic.len + 4];
-    @memcpy(version_slice, version_buffer[0..4]);
-    var legacy_document = try decode(testing.allocator, legacy, &.{});
+    // A v1 document has no locked byte, tilemap field, or behaviors.
+    var v1_writer: Writer = .{ .allocator = testing.allocator };
+    defer v1_writer.deinit();
+    try v1_writer.raw(magic);
+    try v1_writer.writeU32(legacy_format_version);
+    try v1_writer.writeString("legacy-v1");
+    try v1_writer.writeU32(1);
+    const v1_id = Id.fromWords(9, 2);
+    try v1_writer.writeId(v1_id);
+    try v1_writer.writeU8(0);
+    try v1_writer.writeString("Root");
+    try v1_writer.writeU8(@backingInt(NodeKind.group));
+    try v1_writer.writeBool(true);
+    try v1_writer.writeTransform(.{});
+    try v1_writer.writeU8(0);
+    try v1_writer.writeU8(0);
+    try v1_writer.writeU32(0);
+    try v1_writer.writeU8(0);
+    const v1_model_bytes = try model_io.encode(testing.allocator, &(model.Document.init(testing.allocator)), &.{});
+    defer testing.allocator.free(v1_model_bytes);
+    try v1_writer.writeU32(@intCast(v1_model_bytes.len));
+    try v1_writer.raw(v1_model_bytes);
+    const v1_bytes = try v1_writer.bytes.toOwnedSlice(testing.allocator);
+    defer testing.allocator.free(v1_bytes);
+    var legacy_document = try decode(testing.allocator, v1_bytes, &.{});
     defer legacy_document.deinit();
+    try testing.expectEqualStrings("legacy-v1", legacy_document.name);
+    try testing.expect(!legacy_document.findNodeConst(v1_id).?.locked);
 }
 
-test "scene document v3 round-trips behavior attachments and preserves unresolved values" {
+test "scene document v4 round-trips behavior attachments, edit lock, and preserves unresolved values" {
     var document = SceneDocument.init(testing.allocator);
     defer document.deinit();
     const id = Id.fromWords(60, 1);
     try document.addNode(.{ .id = id, .name = "Coin", .kind = .mesh });
+    try document.setNodeLocked(id, true);
     try testing.expect(try document.addNodeBehavior(id, "Pickup"));
     try testing.expect(!try document.addNodeBehavior(id, "Pickup"));
     try testing.expect(try document.setNodeBehaviorParam(id, "Pickup", "amount", .{ .f64 = 3 }));
@@ -1435,10 +1471,11 @@ test "scene document v3 round-trips behavior attachments and preserves unresolve
 
     const encoded = try encode(testing.allocator, &document, &.{});
     defer testing.allocator.free(encoded);
-    try testing.expectEqual(@as(u32, 3), std.mem.readInt(u32, encoded[magic.len .. magic.len + 4][0..4], .little));
+    try testing.expectEqual(@as(u32, 4), std.mem.readInt(u32, encoded[magic.len .. magic.len + 4][0..4], .little));
 
     var restored = try decode(testing.allocator, encoded, &.{});
     defer restored.deinit();
+    try testing.expect(restored.findNodeConst(id).?.locked);
     try testing.expectEqual(@as(usize, 2), restored.findNodeConst(id).?.behaviors.len);
     const pickup = restored.findBehaviorConst(id, "Pickup").?;
     try testing.expectEqual(@as(usize, 2), pickup.params.len);
@@ -1459,7 +1496,7 @@ test "scene document decodes v2 documents without per-node behavior data" {
     var writer: Writer = .{ .allocator = testing.allocator };
     defer writer.deinit();
     try writer.raw(magic);
-    try writer.writeU32(previous_format_version);
+    try writer.writeU32(v2_format_version);
     try writer.writeString("legacy-v2");
     try writer.writeU32(1);
     const id = Id.fromWords(61, 1);

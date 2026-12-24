@@ -33,6 +33,8 @@ pub const SceneNodeRow = struct {
     kind: []const u8,
     depth: u8,
     selected: bool,
+    visible: bool = true,
+    locked: bool = false,
 };
 
 pub const DefinitionRow = struct {
@@ -152,6 +154,7 @@ pub const PlayLogRow = struct {
 
 pub const InspectorView = struct {
     has_selection: bool = false,
+    locked: bool = false,
     is_play: bool = false,
     multi_selection: bool = false,
     selected_count: u32 = 0,
@@ -191,6 +194,8 @@ pub const View = struct {
     pause_on_script_error: bool = false,
     multi_select: bool = false,
     pivot_center: bool = false,
+    clipboard_count: u32 = 0,
+    tree_filter: []const u8 = "",
     dirty: bool = false,
     can_undo: bool = false,
     can_redo: bool = false,
@@ -219,6 +224,13 @@ pub const View = struct {
     reference_visible: bool = false,
     reference_opacity: f32 = 0.5,
     tile_authoring: TileAuthoringView = .{},
+};
+
+pub const NodeRowHit = struct {
+    row_key_index: u32,
+    node_index: u32,
+    y_fraction: f32,
+    rect: layout.Rect,
 };
 
 pub const FixedText = struct {
@@ -280,6 +292,15 @@ pub const Action = union(enum) {
     toggle_pivot_center,
     align_selection: struct { axis: u8, mode: u8 },
     distribute_selection: u8,
+    copy_nodes,
+    cut_nodes,
+    paste_nodes,
+    toggle_lock,
+    move_node_up,
+    move_node_down,
+    outdent_node,
+    set_tree_filter: FixedText,
+    clear_tree_filter,
     reset_camera,
     add_camera,
     add_camera_2d,
@@ -344,6 +365,7 @@ const TextAction = union(enum) {
     reference_opacity,
     new_auto_set_name,
     new_script_name,
+    tree_filter,
 };
 
 fn makeFixedText(text: []const u8) FixedText {
@@ -351,6 +373,14 @@ fn makeFixedText(text: []const u8) FixedText {
     const length = @min(text.len, result.bytes.len - 1);
     @memcpy(result.bytes[0..length], text[0..length]);
     result.len = @intCast(length);
+    return result;
+}
+
+fn makeFixedTextFromCopy(bytes: [components.text_capacity]u8, length: usize) FixedText {
+    var result = FixedText{};
+    const count = @min(length, result.bytes.len - 1);
+    @memcpy(result.bytes[0..count], bytes[0..count]);
+    result.len = @intCast(count);
     return result;
 }
 
@@ -2146,6 +2176,22 @@ pub const Shell = struct {
             .flex_basis = .{ .px = 0 },
         }, null);
         _ = try self.button("btn-multi-select", heading_row, "Multi", .toggle_multi_select, view.multi_select, false, .button, true);
+        const filter_row = try self.container("scene-filter-row", panel, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.textInputField("scene-filter", filter_row, view.tree_filter, .tree_filter, .{
+            .width = .auto,
+            .height = .{ .px = 22 },
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+            .min_width = .{ .px = 50 },
+        });
+        _ = try self.button("btn-clear-scene-filter", filter_row, "Clear", .clear_tree_filter, false, view.tree_filter.len == 0, .button, true);
         const list_style = components.Style{
             .background = palette.input_background,
             .border = palette.input_border,
@@ -2181,10 +2227,20 @@ pub const Shell = struct {
             const row = view.nodes[index];
             var key_buffer: [48]u8 = undefined;
             const key = std.fmt.bufPrint(&key_buffer, "node-row-{d}", .{index}) catch continue;
-            var label_buffer: [128]u8 = undefined;
-            const label = std.fmt.bufPrint(&label_buffer, "{s}", .{row.name}) catch row.name;
+            var label_buffer: [160]u8 = undefined;
+            const label = std.fmt.bufPrint(&label_buffer, "{s}{s}{s}", .{
+                row.name,
+                if (row.visible) "" else " [hidden]",
+                if (row.locked) " [locked]" else "",
+            }) catch row.name;
             const color = if (row.selected) palette.text else palette.muted_text;
             try self.listRow(key, scene_list.content, index, scene_list.row_height, label, .{ .select_node = row.index }, row.selected, row.depth, color);
+        }
+        if (view.nodes.len == 0) {
+            _ = try self.text("scene-filter-empty", panel, if (view.tree_filter.len > 0) "No nodes match the filter." else "No nodes in this scene.", 11, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
         }
 
         _ = try self.text("definitions-heading", panel, "DEFINITIONS", 13, palette.text, .{
@@ -2252,8 +2308,37 @@ pub const Shell = struct {
             .gap = 4,
             .flex_shrink = 0,
         }, null);
-        _ = try self.button("btn-duplicate-node", actions_row_c, "Duplicate", .duplicate_node, false, false, .button, true);
-        _ = try self.button("btn-delete-node", actions_row_c, "Delete", .remove_node, false, false, .button, true);
+        _ = try self.button("btn-duplicate-node", actions_row_c, "Duplicate", .duplicate_node, false, !view.inspector.has_selection, .button, true);
+        _ = try self.button("btn-delete-node", actions_row_c, "Delete", .remove_node, false, !view.inspector.has_selection, .button, true);
+        const actions_row_d = try self.container("scene-actions-d", actions, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 28 },
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-node-copy", actions_row_d, "Copy", .copy_nodes, false, !view.inspector.has_selection, .button, true);
+        _ = try self.button("btn-node-cut", actions_row_d, "Cut", .cut_nodes, false, !view.inspector.has_selection, .button, true);
+        _ = try self.button("btn-node-paste", actions_row_d, "Paste", .paste_nodes, false, view.clipboard_count == 0, .button, true);
+        const actions_row_e = try self.container("scene-actions-e", actions, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 28 },
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-node-up", actions_row_e, "Up", .move_node_up, false, !view.inspector.has_selection, .button, true);
+        _ = try self.button("btn-node-down", actions_row_e, "Down", .move_node_down, false, !view.inspector.has_selection, .button, true);
+        _ = try self.button("btn-node-outdent", actions_row_e, "Out", .outdent_node, false, !view.inspector.has_selection, .button, true);
+        const actions_row_f = try self.container("scene-actions-f", actions, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 28 },
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-node-visible", actions_row_f, if (view.inspector.visible) "Hide" else "Show", .toggle_visible, false, !view.inspector.has_selection, .button, true);
+        _ = try self.button("btn-node-lock", actions_row_f, if (view.inspector.locked) "Unlock" else "Lock", .toggle_lock, view.inspector.locked, false, .button, true);
         if (view.nodes.len == 0) {
             _ = try self.text("scene-empty", panel, "No scene nodes. Use +Cube or +Terrain to start.", 11.5, palette.muted_text, .{
                 .width = .{ .percent = 100 },
@@ -2534,6 +2619,9 @@ pub const Shell = struct {
                         .new_auto_set_name => {
                             self.actions.append(self.allocator, .{ .add_auto_tile_set = .{ .bytes = copy, .len = @intCast(length) } }) catch {};
                         },
+                        .tree_filter => {
+                            self.actions.append(self.allocator, .{ .set_tree_filter = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
                     }
                 },
                 .scroll => self.needs_resync = true,
@@ -2570,6 +2658,39 @@ pub const Shell = struct {
     pub fn pointerLeave(self: *Shell) void {
         self.input.pointerLeave(&self.world);
         self.collectActionEvents();
+    }
+
+    pub fn cancelPointer(self: *Shell) void {
+        self.input.cancelPointer();
+    }
+
+    pub fn nodeRowHit(self: *const Shell, x: f32, y: f32) ?NodeRowHit {
+        var iterator = self.keys.iterator();
+        while (iterator.next()) |entry| {
+            const key = entry.key_ptr.*;
+            if (!std.mem.startsWith(u8, key, "node-row-")) continue;
+            if (std.mem.endsWith(u8, key, "-label")) continue;
+            const parsed = std.fmt.parseInt(u32, key["node-row-".len..], 10) catch continue;
+            const entity = entry.value_ptr.*;
+            const bounds = self.world.get(entity, components.Bounds) orelse continue;
+            if (!bounds.laid_out or !bounds.visible) continue;
+            const rect = bounds.rect;
+            if (x < rect.x or x >= rect.x + rect.width or y < rect.y or y >= rect.y + rect.height) continue;
+            const clip = bounds.clip;
+            if (x < clip.x or x >= clip.x + clip.width or y < clip.y or y >= clip.y + clip.height) continue;
+            const action = self.button_actions.get(entity.toBits()) orelse continue;
+            const node_index = switch (action) {
+                .select_node => |index| index,
+                else => continue,
+            };
+            return .{
+                .row_key_index = parsed,
+                .node_index = node_index,
+                .y_fraction = if (rect.height > 0) (y - rect.y) / rect.height else 0.5,
+                .rect = rect,
+            };
+        }
+        return null;
     }
 
     pub fn wheel(self: *Shell, x: f32, y: f32, dx: f32, dy: f32) bool {

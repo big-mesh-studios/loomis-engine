@@ -383,6 +383,93 @@ const AddedNode = struct {
     node: OwnedNode,
 };
 
+/// Deep-owned snapshot of one or more selected subtrees. The clipboard is independent of any
+/// scene, so copied nodes can be pasted into another scene with fresh IDs and remapped parents.
+pub const Clipboard = struct {
+    allocator: Allocator,
+    nodes: ArrayList(OwnedNode) = .empty,
+
+    pub fn init(allocator: Allocator) Clipboard {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *Clipboard) void {
+        self.clear();
+        self.nodes.deinit(self.allocator);
+        self.* = undefined;
+    }
+
+    pub fn clear(self: *Clipboard) void {
+        for (self.nodes.items) |*entry| entry.deinit(self.allocator);
+        self.nodes.clearRetainingCapacity();
+    }
+
+    fn hasId(self: *const Clipboard, id: Id) bool {
+        for (self.nodes.items) |entry| {
+            if (entry.node.id.eql(id)) return true;
+        }
+        return false;
+    }
+
+    fn indexOf(self: *const Clipboard, id: Id) ?usize {
+        for (self.nodes.items, 0..) |entry, index| {
+            if (entry.node.id.eql(id)) return index;
+        }
+        return null;
+    }
+
+    fn rootIndices(self: *const Clipboard, allocator: Allocator) ![]usize {
+        var roots: ArrayList(usize) = .empty;
+        errdefer roots.deinit(allocator);
+        for (self.nodes.items, 0..) |entry, index| {
+            if (entry.node.parent) |parent| {
+                if (self.hasId(parent)) continue;
+            }
+            try roots.append(allocator, index);
+        }
+        return roots.toOwnedSlice(allocator);
+    }
+
+    /// Capture all descendants of the selected roots in document order.
+    pub fn capture(self: *Clipboard, document: *const SceneDocument, selected: []const Id) HistoryError!usize {
+        self.clear();
+        for (document.nodes.items) |node| {
+            var include = false;
+            for (selected) |root_id| {
+                if (document.isInSubtree(node.id, root_id)) {
+                    include = true;
+                    break;
+                }
+            }
+            if (!include) continue;
+            var owned = try OwnedNode.init(self.allocator, node);
+            errdefer owned.deinit(self.allocator);
+            try self.nodes.append(self.allocator, owned);
+        }
+        return self.nodes.items.len;
+    }
+
+    pub fn rootCount(self: *const Clipboard) usize {
+        const roots = self.rootIndices(self.allocator) catch return 0;
+        defer self.allocator.free(roots);
+        return roots.len;
+    }
+
+    pub fn rootParentAt(self: *const Clipboard, ordinal: usize) ?Id {
+        const roots = self.rootIndices(self.allocator) catch return null;
+        defer self.allocator.free(roots);
+        if (ordinal >= roots.len) return null;
+        return self.nodes.items[roots[ordinal]].node.parent;
+    }
+
+    pub fn rootNameAt(self: *const Clipboard, ordinal: usize) ?[]const u8 {
+        const roots = self.rootIndices(self.allocator) catch return null;
+        defer self.allocator.free(roots);
+        if (ordinal >= roots.len) return null;
+        return self.nodes.items[roots[ordinal]].node.name;
+    }
+};
+
 /// Host callback context used to apply sparse tilemap cell/sample patches during undo and
 /// redo. The history module stays asset-store agnostic; the editor runtime resolves names to
 /// live tilemap assets and marks them dirty.
@@ -402,6 +489,7 @@ const TilemapPatch = struct {
 const Edit = union(enum) {
     set_name: struct { id: Id, before: []u8, after: []u8 },
     set_visible: struct { id: Id, before: bool, after: bool },
+    set_locked: struct { id: Id, before: bool, after: bool },
     set_parent: struct { id: Id, before: ?Id, after: ?Id },
     set_transform: struct { id: Id, before: model.Transform, after: model.Transform },
     transform_changes: []TransformChange,
@@ -440,6 +528,15 @@ const Edit = union(enum) {
     add_node: struct { index: usize, node: OwnedNode },
     duplicate_node: struct { added: []AddedNode },
     remove_node: struct { root: Id, removed: []RemovedNode },
+    remove_nodes: struct { roots: []Id, removed: []RemovedNode },
+    move_node: struct {
+        root_id: Id,
+        before_parent: ?Id,
+        after_parent: ?Id,
+        before_index: usize,
+        after_index: usize,
+        nodes: []OwnedNode,
+    },
     tilemap_patch: TilemapPatch,
 
     fn deinit(self: *Edit, allocator: Allocator) void {
@@ -448,7 +545,7 @@ const Edit = union(enum) {
                 allocator.free(edit.before);
                 allocator.free(edit.after);
             },
-            .set_visible, .set_parent, .set_transform => {},
+            .set_visible, .set_locked, .set_parent, .set_transform => {},
             .transform_changes => |*changes| {
                 if (changes.*.len != 0) allocator.free(changes.*);
             },
@@ -498,6 +595,15 @@ const Edit = union(enum) {
             .remove_node => |*edit| {
                 for (edit.removed) |*removed| removed.node.deinit(allocator);
                 if (edit.removed.len != 0) allocator.free(edit.removed);
+            },
+            .remove_nodes => |*edit| {
+                allocator.free(edit.roots);
+                for (edit.removed) |*removed| removed.node.deinit(allocator);
+                if (edit.removed.len != 0) allocator.free(edit.removed);
+            },
+            .move_node => |*edit| {
+                for (edit.nodes) |*node| node.deinit(allocator);
+                if (edit.nodes.len != 0) allocator.free(edit.nodes);
             },
             .tilemap_patch => |*edit| {
                 allocator.free(edit.asset);
@@ -680,6 +786,18 @@ pub const SceneHistory = struct {
         try document.setNodeVisible(id, visible);
         self.append("Toggle visibility", .{ .set_visible = .{ .id = id, .before = before, .after = visible } }) catch |err| {
             document.setNodeVisible(id, before) catch {};
+            return err;
+        };
+        return true;
+    }
+
+    pub fn setNodeLocked(self: *SceneHistory, document: *SceneDocument, id: Id, locked: bool) HistoryError!bool {
+        const node = document.findNode(id) orelse return error.NodeNotFound;
+        if (node.locked == locked) return false;
+        const before = node.locked;
+        try document.setNodeLocked(id, locked);
+        self.append("Toggle edit lock", .{ .set_locked = .{ .id = id, .before = before, .after = locked } }) catch |err| {
+            document.setNodeLocked(id, before) catch {};
             return err;
         };
         return true;
@@ -1225,6 +1343,274 @@ pub const SceneHistory = struct {
         return count;
     }
 
+    /// Remove several selected roots (normalized to avoid descendant duplicates) as one undoable
+    /// edit. The caller normally captures the clipboard before cutting.
+    pub fn removeNodes(self: *SceneHistory, document: *SceneDocument, ids: []const Id, label: []const u8) HistoryError!usize {
+        if (ids.len == 0) return 0;
+        var roots: ArrayList(Id) = .empty;
+        defer roots.deinit(self.allocator);
+        for (ids, 0..) |id, id_index| {
+            if (document.findNodeConst(id) == null) continue;
+            var covered = false;
+            for (ids, 0..) |other, other_index| {
+                if (id_index == other_index) continue;
+                if (id.eql(other)) {
+                    if (other_index < id_index) covered = true;
+                    continue;
+                }
+                if (document.isInSubtree(id, other)) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (covered) continue;
+            var duplicate = false;
+            for (roots.items) |existing| {
+                if (existing.eql(id)) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) try roots.append(self.allocator, id);
+        }
+        if (roots.items.len == 0) return 0;
+
+        var removed: ArrayList(RemovedNode) = .empty;
+        defer removed.deinit(self.allocator);
+        errdefer for (removed.items) |*entry| entry.node.deinit(self.allocator);
+        for (document.nodes.items, 0..) |node, index| {
+            var include = false;
+            for (roots.items) |root_id| {
+                if (document.isInSubtree(node.id, root_id)) {
+                    include = true;
+                    break;
+                }
+            }
+            if (!include) continue;
+            var owned = try OwnedNode.init(self.allocator, node);
+            errdefer owned.deinit(self.allocator);
+            try removed.append(self.allocator, .{ .index = index, .node = owned });
+        }
+        const roots_slice = try self.allocator.dupe(Id, roots.items);
+        errdefer self.allocator.free(roots_slice);
+        const removed_slice = try removed.toOwnedSlice(self.allocator);
+        removed = .empty;
+        errdefer {
+            for (removed_slice) |*entry| entry.node.deinit(self.allocator);
+            self.allocator.free(removed_slice);
+        }
+        var count: usize = 0;
+        for (roots_slice) |root_id| count += document.removeNode(root_id);
+        self.append(label, .{ .remove_nodes = .{ .roots = roots_slice, .removed = removed_slice } }) catch |err| {
+            for (removed_slice) |*entry| document.insertNode(entry.index, entry.node.node) catch {};
+            return err;
+        };
+        return count;
+    }
+
+    /// Move one authored node subtree to a new parent and sibling position as one undoable edit.
+    /// `before_id` inserts before that sibling; null appends after the target parent's subtree.
+    pub fn moveNode(
+        self: *SceneHistory,
+        document: *SceneDocument,
+        root_id: Id,
+        new_parent: ?Id,
+        before_id: ?Id,
+    ) HistoryError!bool {
+        const root = document.findNodeConst(root_id) orelse return error.NodeNotFound;
+        if (new_parent) |parent_id| {
+            if (parent_id.eql(root_id) or document.isInSubtree(parent_id, root_id)) return error.HierarchyCycle;
+            if (document.findNodeConst(parent_id) == null) return error.ParentNotFound;
+        }
+        if (before_id) |before| {
+            if (before.eql(root_id) or document.isInSubtree(before, root_id)) return error.HierarchyCycle;
+            if (document.findNodeConst(before) == null) return error.NodeNotFound;
+        }
+        const before_parent = root.parent;
+        const before_index = document.nodeIndex(root_id).?;
+        var moved: ArrayList(OwnedNode) = .empty;
+        defer moved.deinit(self.allocator);
+        errdefer for (moved.items) |*entry| entry.deinit(self.allocator);
+        for (document.nodes.items) |node| {
+            if (!document.isInSubtree(node.id, root_id)) continue;
+            var owned = try OwnedNode.init(self.allocator, node);
+            errdefer owned.deinit(self.allocator);
+            try moved.append(self.allocator, owned);
+        }
+        _ = document.removeNode(root_id);
+        var insert_at: usize = document.nodes.items.len;
+        if (before_id) |before| {
+            insert_at = document.nodeIndex(before) orelse {
+                try insertMovedNodes(document, moved.items, before_index, root_id, before_parent);
+                return error.NodeNotFound;
+            };
+        } else if (new_parent) |parent_id| {
+            var last_index: ?usize = null;
+            for (document.nodes.items, 0..) |node, index| {
+                if (document.isInSubtree(node.id, parent_id)) last_index = index;
+            }
+            insert_at = if (last_index) |last| last + 1 else (document.nodeIndex(parent_id) orelse document.nodes.items.len) + 1;
+        }
+        if (before_parent == null and new_parent == null and insert_at == before_index) {
+            try insertMovedNodes(document, moved.items, before_index, root_id, before_parent);
+            return false;
+        }
+        if (before_parent != null and new_parent != null and before_parent.?.eql(new_parent.?) and insert_at == before_index) {
+            try insertMovedNodes(document, moved.items, before_index, root_id, before_parent);
+            return false;
+        }
+        try insertMovedNodes(document, moved.items, insert_at, root_id, new_parent);
+        const nodes_slice = try moved.toOwnedSlice(self.allocator);
+        moved = .empty;
+        errdefer {
+            for (nodes_slice) |*entry| entry.deinit(self.allocator);
+            self.allocator.free(nodes_slice);
+        }
+        self.append("Move node", .{ .move_node = .{
+            .root_id = root_id,
+            .before_parent = before_parent,
+            .after_parent = new_parent,
+            .before_index = before_index,
+            .after_index = insert_at,
+            .nodes = nodes_slice,
+        } }) catch |err| {
+            _ = document.removeNode(root_id);
+            insertMovedNodes(document, nodes_slice, before_index, root_id, before_parent) catch {};
+            return err;
+        };
+        return true;
+    }
+
+    /// Paste a clipboard subtree snapshot into a document. Root IDs and parent targets are
+    /// supplied by the editor; descendants get deterministic fresh IDs and remapped parents.
+    pub fn pasteClipboard(
+        self: *SceneHistory,
+        document: *SceneDocument,
+        clipboard: *const Clipboard,
+        new_root_ids: []const Id,
+        root_parents: []const ?Id,
+        append_copy_suffix: bool,
+        label: []const u8,
+    ) HistoryError!void {
+        if (clipboard.nodes.items.len == 0) return error.InvalidNode;
+        const root_indices = try clipboard.rootIndices(self.allocator);
+        defer self.allocator.free(root_indices);
+        if (new_root_ids.len != root_indices.len or root_parents.len != root_indices.len) return error.InvalidNode;
+        for (new_root_ids, 0..) |new_id, index| {
+            if (new_id.isZero() or document.findNodeConst(new_id) != null) return error.DuplicateNodeId;
+            for (new_root_ids[0..index]) |earlier| {
+                if (earlier.eql(new_id)) return error.DuplicateNodeId;
+            }
+        }
+        const node_count = clipboard.nodes.items.len;
+        const new_ids = try self.allocator.alloc(Id, node_count);
+        defer self.allocator.free(new_ids);
+        const root_ordinals = try self.allocator.alloc(usize, node_count);
+        defer self.allocator.free(root_ordinals);
+        for (0..node_count) |node_index| {
+            var current = node_index;
+            while (true) {
+                const parent = clipboard.nodes.items[current].node.parent orelse break;
+                current = clipboard.indexOf(parent) orelse break;
+            }
+            var ordinal: usize = 0;
+            var found = false;
+            for (root_indices, 0..) |root_index, candidate_ordinal| {
+                if (root_index == current) {
+                    ordinal = candidate_ordinal;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return error.InvalidNode;
+            root_ordinals[node_index] = ordinal;
+        }
+        for (0..node_count) |node_index| {
+            if (root_ordinals[node_index] >= root_indices.len) return error.InvalidNode;
+            if (root_indices[root_ordinals[node_index]] == node_index) {
+                new_ids[node_index] = new_root_ids[root_ordinals[node_index]];
+                continue;
+            }
+            const old_hex = clipboard.nodes.items[node_index].node.id.toHex();
+            const seed_root = new_root_ids[root_ordinals[node_index]];
+            var suffix: usize = 1;
+            while (true) : (suffix += 1) {
+                var seed_buffer: [96]u8 = undefined;
+                const seed = if (suffix == 1)
+                    old_hex[0..]
+                else
+                    std.fmt.bufPrint(&seed_buffer, "{s}/{d}", .{ &old_hex, suffix }) catch unreachable;
+                const candidate = Id.derive(seed_root, seed);
+                var collision = document.findNodeConst(candidate) != null;
+                for (new_ids[0..node_index]) |existing| {
+                    if (existing.eql(candidate)) {
+                        collision = true;
+                        break;
+                    }
+                }
+                if (!collision) {
+                    new_ids[node_index] = candidate;
+                    break;
+                }
+            }
+        }
+
+        var added: ArrayList(AddedNode) = .empty;
+        defer added.deinit(self.allocator);
+        var inserted_roots: ArrayList(Id) = .empty;
+        defer inserted_roots.deinit(self.allocator);
+        errdefer {
+            var root_index = inserted_roots.items.len;
+            while (root_index > 0) {
+                root_index -= 1;
+                _ = document.removeNode(inserted_roots.items[root_index]);
+            }
+            for (added.items) |*entry| entry.node.deinit(self.allocator);
+        }
+        for (root_indices, 0..) |root_index, root_ordinal| {
+            const target_parent = root_parents[root_ordinal];
+            if (target_parent) |parent_id| {
+                if (document.findNodeConst(parent_id) == null) return error.ParentNotFound;
+            }
+            const insertion_index = insertionIndexForParent(document, target_parent);
+            var block_offset: usize = 0;
+            for (clipboard.nodes.items, 0..) |source_entry, node_index| {
+                if (root_ordinals[node_index] != root_ordinal) continue;
+                var copy = source_entry.node;
+                copy.id = new_ids[node_index];
+                if (node_index == root_index) {
+                    copy.parent = target_parent;
+                } else if (source_entry.node.parent) |old_parent| {
+                    const parent_index = clipboard.indexOf(old_parent) orelse return error.InvalidNode;
+                    copy.parent = new_ids[parent_index];
+                } else {
+                    copy.parent = target_parent;
+                }
+                var temporary_name: ?[]u8 = null;
+                defer if (temporary_name) |name| self.allocator.free(name);
+                if (append_copy_suffix and node_index == root_index) {
+                    temporary_name = try std.fmt.allocPrint(self.allocator, "{s} Copy", .{source_entry.node.name});
+                    copy.name = temporary_name.?;
+                }
+                const target_index = insertion_index + block_offset;
+                block_offset += 1;
+                const inserted_index = try insertClipboardNode(document, target_index, copy);
+                const inserted = document.findNodeConst(new_ids[node_index]).?;
+                var owned = try OwnedNode.init(self.allocator, inserted.*);
+                errdefer owned.deinit(self.allocator);
+                try added.append(self.allocator, .{ .index = inserted_index, .node = owned });
+            }
+            try inserted_roots.append(self.allocator, new_ids[root_index]);
+        }
+        const added_slice = try added.toOwnedSlice(self.allocator);
+        added = .empty;
+        errdefer {
+            for (added_slice) |*entry| entry.node.deinit(self.allocator);
+            self.allocator.free(added_slice);
+        }
+        self.append(label, .{ .duplicate_node = .{ .added = added_slice } }) catch |err| return err;
+    }
+
     /// Duplicate a node and its subtree under the same parent, assigning deterministic fresh
     /// IDs derived from `new_root_id`. Behaviors, overrides, behavior data, script attachment,
     /// components, and tilemap asset are copied verbatim as one semantic undo step.
@@ -1384,6 +1770,7 @@ pub const SceneHistory = struct {
         switch (edit.*) {
             .set_name => |entry| try document.setNodeName(entry.id, entry.before),
             .set_visible => |entry| try document.setNodeVisible(entry.id, entry.before),
+            .set_locked => |entry| try document.setNodeLocked(entry.id, entry.before),
             .set_parent => |entry| try document.setNodeParent(entry.id, entry.before),
             .set_transform => |entry| try document.setNodeTransform(entry.id, entry.before),
             .transform_changes => |*changes| {
@@ -1449,6 +1836,19 @@ pub const SceneHistory = struct {
                     try document.insertNode(removed_entry.index, removed_entry.node.node);
                 }
             },
+            .remove_nodes => |entry| {
+                for (entry.removed) |*removed_entry| {
+                    try document.insertNode(removed_entry.index, removed_entry.node.node);
+                }
+            },
+            .move_node => |entry| {
+                _ = document.removeNode(entry.root_id);
+                for (entry.nodes, 0..) |*owned, node_index| {
+                    var copy = owned.node;
+                    if (copy.id.eql(entry.root_id)) copy.parent = entry.before_parent;
+                    try document.insertNode(entry.before_index + node_index, copy);
+                }
+            },
             .tilemap_patch => |*entry| try self.applyTilemapEdit(entry, context, document, false),
         }
         self.cursor -= 1;
@@ -1464,6 +1864,7 @@ pub const SceneHistory = struct {
         switch (edit.*) {
             .set_name => |entry| try document.setNodeName(entry.id, entry.after),
             .set_visible => |entry| try document.setNodeVisible(entry.id, entry.after),
+            .set_locked => |entry| try document.setNodeLocked(entry.id, entry.after),
             .set_parent => |entry| try document.setNodeParent(entry.id, entry.after),
             .set_transform => |entry| try document.setNodeTransform(entry.id, entry.after),
             .transform_changes => |*changes| {
@@ -1508,11 +1909,52 @@ pub const SceneHistory = struct {
                 for (entry.added) |entry_added| try document.insertNode(entry_added.index, entry_added.node.node);
             },
             .remove_node => |entry| _ = document.removeNode(entry.root),
+            .remove_nodes => |entry| {
+                for (entry.roots) |root_id| _ = document.removeNode(root_id);
+            },
+            .move_node => |entry| {
+                _ = document.removeNode(entry.root_id);
+                for (entry.nodes, 0..) |*owned, node_index| {
+                    var copy = owned.node;
+                    if (copy.id.eql(entry.root_id)) copy.parent = entry.after_parent;
+                    try document.insertNode(entry.after_index + node_index, copy);
+                }
+            },
             .tilemap_patch => |*entry| try self.applyTilemapEdit(entry, context, document, true),
         }
         self.cursor += 1;
     }
 };
+
+fn insertionIndexForParent(document: *const SceneDocument, parent: ?Id) usize {
+    const parent_id = parent orelse return document.nodes.items.len;
+    var last: ?usize = null;
+    for (document.nodes.items, 0..) |node, index| {
+        if (document.isInSubtree(node.id, parent_id)) last = index;
+    }
+    if (last) |index| return index + 1;
+    return (document.nodeIndex(parent_id) orelse document.nodes.items.len) + 1;
+}
+
+fn insertClipboardNode(document: *SceneDocument, insert_index: usize, node: SceneNode) HistoryError!usize {
+    const clamped = @min(insert_index, document.nodes.items.len);
+    try document.insertNode(clamped, node);
+    return clamped;
+}
+
+fn insertMovedNodes(
+    document: *SceneDocument,
+    nodes: []const OwnedNode,
+    insert_index: usize,
+    root_id: Id,
+    root_parent: ?Id,
+) HistoryError!void {
+    for (nodes, 0..) |owned, offset| {
+        var copy = owned.node;
+        if (copy.id.eql(root_id)) copy.parent = root_parent;
+        try document.insertNode(@min(insert_index + offset, document.nodes.items.len), copy);
+    }
+}
 
 fn findField(document: *const SceneDocument, node: *const SceneNode, component_name: []const u8, field_name: []const u8) ?Value {
     _ = document;
@@ -1721,6 +2163,81 @@ test "scene history applies sparse tilemap patches through callback context and 
     try testing.expectError(error.TilemapPatchMismatch, history.undoContext(&document, wrong_kind_context));
     map.layers.items[auto_layer].kind = .auto_tile;
     try testing.expect(history.canRedo() == false);
+}
+
+test "scene history clipboard paste remaps subtree IDs and parents across documents" {
+    var source = scene_document.SceneDocument.init(testing.allocator);
+    defer source.deinit();
+    const source_root = Id.fromWords(20, 1);
+    const group_a = Id.fromWords(20, 2);
+    const child_b = Id.fromWords(20, 3);
+    try source.addNode(.{ .id = source_root, .name = "Root", .kind = .group });
+    try source.addNode(.{ .id = group_a, .parent = source_root, .name = "Door", .kind = .group });
+    try source.addNode(.{ .id = child_b, .parent = group_a, .name = "Hinge", .kind = .mesh });
+
+    var clipboard = Clipboard.init(testing.allocator);
+    defer clipboard.deinit();
+    try testing.expectEqual(@as(usize, 2), try clipboard.capture(&source, &.{group_a}));
+    try testing.expectEqual(@as(usize, 1), clipboard.rootCount());
+
+    var target = scene_document.SceneDocument.init(testing.allocator);
+    defer target.deinit();
+    const target_root = Id.fromWords(30, 1);
+    try target.addNode(.{ .id = target_root, .name = "Target", .kind = .group });
+    var history = SceneHistory.init(testing.allocator);
+    defer history.deinit();
+    const pasted_root = Id.fromWords(30, 100);
+    try history.pasteClipboard(&target, &clipboard, &.{pasted_root}, &.{target_root}, false, "Paste nodes");
+    const pasted_group = target.findNodeConst(pasted_root).?;
+    try testing.expectEqualStrings("Door", pasted_group.name);
+    try testing.expect(pasted_group.parent.?.eql(target_root));
+    var pasted_child: ?*const SceneNode = null;
+    for (target.nodes.items) |*node| {
+        if (node.parent != null and node.parent.?.eql(pasted_root)) {
+            pasted_child = node;
+            break;
+        }
+    }
+    const child = pasted_child orelse return error.NodeNotFound;
+    try testing.expectEqualStrings("Hinge", child.name);
+    try testing.expect(!child.id.eql(child_b));
+    try testing.expect(!child.parent.?.eql(group_a));
+
+    try history.undo(&target);
+    try testing.expect(target.findNodeConst(pasted_root) == null and target.nodes.items.len == 1);
+    try history.redo(&target);
+    try testing.expect(target.findNodeConst(pasted_root) != null and target.nodes.items.len == 3);
+}
+
+test "scene history moves subtrees, rejects cycles, and normalizes multi-root removal" {
+    var doc = scene_document.SceneDocument.init(testing.allocator);
+    defer doc.deinit();
+    const root = Id.fromWords(40, 1);
+    const a = Id.fromWords(40, 2);
+    const b = Id.fromWords(40, 3);
+    const c = Id.fromWords(40, 4);
+    try doc.addNode(.{ .id = root, .name = "Root", .kind = .group });
+    try doc.addNode(.{ .id = a, .parent = root, .name = "A", .kind = .group });
+    try doc.addNode(.{ .id = b, .parent = a, .name = "B", .kind = .mesh });
+    try doc.addNode(.{ .id = c, .parent = root, .name = "C", .kind = .mesh });
+    var history = SceneHistory.init(testing.allocator);
+    defer history.deinit();
+
+    try testing.expectError(error.HierarchyCycle, history.moveNode(&doc, a, b, null));
+    try testing.expect(try history.moveNode(&doc, a, c, null));
+    try testing.expect(doc.findNodeConst(a).?.parent.?.eql(c));
+    try testing.expect(doc.findNodeConst(b).?.parent.?.eql(a));
+    try history.undo(&doc);
+    try testing.expect(doc.findNodeConst(a).?.parent.?.eql(root));
+    try testing.expect(doc.nodeIndex(a).? < doc.nodeIndex(b).?);
+    try history.redo(&doc);
+    try testing.expect(doc.findNodeConst(a).?.parent.?.eql(c));
+
+    const removed = try history.removeNodes(&doc, &.{ a, b, c }, "Remove nodes");
+    try testing.expectEqual(@as(usize, 3), removed);
+    try testing.expect(doc.findNodeConst(a) == null and doc.findNodeConst(b) == null and doc.findNodeConst(c) == null);
+    try history.undo(&doc);
+    try testing.expect(doc.findNodeConst(a) != null and doc.findNodeConst(b) != null and doc.findNodeConst(c) != null);
 }
 
 test "scene history applies batched transforms as one undoable edit" {

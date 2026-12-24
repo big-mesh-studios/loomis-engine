@@ -1117,6 +1117,140 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         _ = runtime.frame(0);
     }
 
+    // Phase 3.3: tree filtering, visibility/edit-lock, clipboard/cut/paste across scenes,
+    // multi-duplicate, drag reparent/reorder, and touch reorder/outdent controls.
+    {
+        const io = runtime.process_io orelse return error.SmokeMissingIo;
+        const allocator = std.heap.page_allocator;
+        const original_project_dir = try allocator.dupe(u8, runtime.project.project_dir orelse return error.SmokeMissingProjectDir);
+        defer allocator.free(original_project_dir);
+        const temp_project_dir = ".zig-cache/tmp/loomis-editor-smoke-tree";
+        defer std.Io.Dir.cwd().deleteTree(io, temp_project_dir) catch {};
+        const saved_io = runtime.io;
+        defer runtime.setDiskIo(saved_io);
+        try smokeCopyTree(io, allocator, original_project_dir, temp_project_dir);
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: tree workflow temp project copy opens");
+        _ = runtime.frame(0);
+        runtime.setDiskIo(io);
+
+        try smokeExpect(runtime.debugSceneRowCount() == 8, "smoke: scene tree starts unfiltered");
+        try smokeClickId(runtime, "scene-filter");
+        smokeSelectAllAndType(runtime, "Coin");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugSceneRowCount() == 2 and runtime.debugUiRect("node-row-0") != null, "smoke: tree filter keeps matching nodes and ancestors");
+        try smokeClickId(runtime, "btn-clear-scene-filter");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugSceneRowCount() == 8, "smoke: clearing tree filter restores hierarchy");
+
+        try smokeClickId(runtime, "node-row-3");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Crate"), "smoke: Crate selected for lock test");
+        const crate_x_before_lock = runtime.debugNodePosition(3)[0];
+        try smokeClickId(runtime, "btn-node-lock");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeLocked(3) and std.mem.startsWith(u8, runtime.debugStatus(), "Locked Crate"), "smoke: edit lock toggled on");
+        try smokeExpect(runtime.debugGizmoArm(0) == null, "smoke: locked node hides viewport gizmo");
+        try smokeClickId(runtime, "inp-x");
+        smokeSelectAllAndType(runtime, "5.0");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugStatus(), "Node is locked") and @abs(runtime.debugNodePosition(3)[0] - crate_x_before_lock) < 0.001, "smoke: locked node refuses transform field edits");
+        try smokeClickId(runtime, "btn-node-visible");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugNodeVisible(3) and runtime.debugNodeLocked(3), "smoke: visibility toggles independently of edit lock");
+        try smokeClickId(runtime, "btn-node-visible");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeVisible(3), "smoke: hidden node shown again");
+        try smokeClickId(runtime, "btn-node-lock");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugNodeLocked(3), "smoke: edit lock toggled off");
+        try smokeClickId(runtime, "inp-x");
+        smokeSelectAllAndType(runtime, "5.0");
+        _ = runtime.frame(0);
+        try smokeExpect(@abs(runtime.debugNodePosition(3)[0] - 5.0) < 0.001, "smoke: unlocked node accepts transform edits");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+
+        const jelly_index = runtime.debugNodeIndexByName("Jelly Cube");
+        try smokeExpect(jelly_index >= 0 and std.mem.eql(u8, runtime.debugNodeParentName(jelly_index), "Scene"), "smoke: Jelly Cube starts under scene root");
+        const drag_row = runtime.debugUiRect("node-row-4") orelse return error.SmokeMissingElement;
+        const target_row = runtime.debugUiRect("node-row-3") orelse return error.SmokeMissingElement;
+        const drag_from_x = @as(f32, @floatFromInt(drag_row[0] + @divTrunc(drag_row[2], 2)));
+        const drag_from_y = @as(f32, @floatFromInt(drag_row[1] + @divTrunc(drag_row[3], 2)));
+        const drag_to_x = @as(f32, @floatFromInt(target_row[0] + @divTrunc(target_row[2], 2)));
+        const drag_to_y = @as(f32, @floatFromInt(target_row[1] + @divTrunc(target_row[3], 2)));
+        smokeDragScreen(runtime, drag_from_x, drag_from_y, drag_to_x, drag_to_y);
+        const dropped_jelly_index = runtime.debugNodeIndexByName("Jelly Cube");
+        try smokeExpect(dropped_jelly_index >= 0 and std.mem.eql(u8, runtime.debugNodeParentName(dropped_jelly_index), "Crate"), "smoke: dragging tree row reparents node inside target");
+        try smokeClickId(runtime, "btn-node-outdent");
+        _ = runtime.frame(0);
+        const outdented_jelly_index = runtime.debugNodeIndexByName("Jelly Cube");
+        try smokeExpect(outdented_jelly_index >= 0 and std.mem.eql(u8, runtime.debugNodeParentName(outdented_jelly_index), "Scene"), "smoke: Out button outdents selected node");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        const undo_outdent_index = runtime.debugNodeIndexByName("Jelly Cube");
+        try smokeExpect(std.mem.eql(u8, runtime.debugNodeParentName(undo_outdent_index), "Crate"), "smoke: undo restores outdented parent");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeIndexByName("Jelly Cube") == jelly_index and std.mem.eql(u8, runtime.debugNodeParentName(jelly_index), "Scene"), "smoke: undo restores dragged node order and parent");
+
+        try smokeClickId(runtime, "node-row-4");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-node-up");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeIndexByName("Jelly Cube") == jelly_index - 1, "smoke: touch Up button reorders sibling");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeIndexByName("Jelly Cube") == jelly_index, "smoke: undo restores sibling order");
+
+        try smokeClickId(runtime, "node-row-7");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Coin"), "smoke: Coin selected for cut");
+        try smokeClickId(runtime, "btn-node-cut");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeCount() == 7 and std.mem.startsWith(u8, runtime.debugStatus(), "Cut 1 node"), "smoke: Cut copies and removes selected subtree");
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "scene-row-1");
+        _ = runtime.frame(0);
+        const second_scene_nodes = runtime.debugNodeCount();
+        try smokeExpect(runtime.debugActiveScene() == 1, "smoke: switched to second scene for cross-scene paste");
+        try smokeClickId(runtime, "node-row-0");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-node-paste");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeCount() == second_scene_nodes + 1 and std.mem.eql(u8, runtime.debugSelectedName(), "Coin"), "smoke: Paste inserts clipboard subtree into another scene");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeCount() == second_scene_nodes, "smoke: paste is one undoable edit");
+        try smokeClickId(runtime, "btn-redo");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeCount() == second_scene_nodes + 1, "smoke: paste redo restores inserted subtree");
+
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "scene-row-0");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "node-row-3");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-multi-select");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "node-row-4");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-multi-select");
+        _ = runtime.frame(0);
+        const before_multi_dup = runtime.debugNodeCount();
+        try smokeClickId(runtime, "btn-duplicate-node");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeCount() == before_multi_dup + 2 and runtime.debugSelectedCount() == 2, "smoke: multi-selection duplicate clones each selected root");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeCount() == before_multi_dup, "smoke: multi-selection duplicate is one undoable edit");
+
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-save-all");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: tree workflow scenario restores original project");
+        _ = runtime.frame(0);
+    }
+
     if (!gpu) return;
 
     // Optional world geometry: terrain only exists once an entity has render.Terrain3D.

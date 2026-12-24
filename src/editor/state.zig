@@ -324,6 +324,12 @@ pub const EditorState = struct {
         return changed;
     }
 
+    pub fn setNodeLocked(self: *EditorState, id: Id, locked: bool) HistoryError!bool {
+        const changed = try self.history.setNodeLocked(&self.document, id, locked);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
     pub fn setNodeParent(self: *EditorState, id: Id, parent: ?Id) HistoryError!bool {
         const changed = try self.history.setNodeParent(&self.document, id, parent);
         if (changed) self.dirty = true;
@@ -398,6 +404,34 @@ pub const EditorState = struct {
         _ = self.selectNode(new_id);
         self.dirty = true;
         return new_id;
+    }
+
+    pub fn removeNodes(self: *EditorState, ids: []const Id, label: []const u8) HistoryError!usize {
+        const count = try self.history.removeNodes(&self.document, ids, label);
+        if (count > 0) {
+            self.dirty = true;
+            self.reconcileSelection();
+        }
+        return count;
+    }
+
+    pub fn pasteClipboard(
+        self: *EditorState,
+        clipboard: *const history_mod.Clipboard,
+        new_root_ids: []const Id,
+        root_parents: []const ?Id,
+        copy_suffix: bool,
+        label: []const u8,
+    ) HistoryError!void {
+        try self.history.pasteClipboard(&self.document, clipboard, new_root_ids, root_parents, copy_suffix, label);
+        self.dirty = true;
+        self.setSelection(new_root_ids);
+    }
+
+    pub fn moveNode(self: *EditorState, root_id: Id, new_parent: ?Id, before_id: ?Id) HistoryError!bool {
+        const changed = try self.history.moveNode(&self.document, root_id, new_parent, before_id);
+        if (changed) self.dirty = true;
+        return changed;
     }
 
     pub fn setReference(self: *EditorState, reference: ?ReferenceImage) HistoryError!bool {

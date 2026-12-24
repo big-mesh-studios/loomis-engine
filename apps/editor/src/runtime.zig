@@ -190,6 +190,15 @@ const CommandKind = enum(c_int) {
     toggle_pivot_center = 86,
     align_selection = 87,
     distribute_selection = 88,
+    copy_nodes = 89,
+    cut_nodes = 90,
+    paste_nodes = 91,
+    toggle_lock = 92,
+    move_node_up = 93,
+    move_node_down = 94,
+    outdent_node = 95,
+    set_tree_filter = 96,
+    clear_tree_filter = 97,
     _,
 };
 
@@ -388,6 +397,19 @@ const BoxSelectDrag = struct {
     current_x: f32,
     current_y: f32,
     additive: bool,
+};
+
+const TreeDropMode = enum { before, inside, after };
+
+const TreeDrag = struct {
+    node_id: Id,
+    start_x: f32,
+    start_y: f32,
+    active: bool = false,
+    target_node_index: ?u32 = null,
+    drop_mode: TreeDropMode = .inside,
+    target_row_index: ?u32 = null,
+    target_rect: [4]f32 = .{ 0, 0, 0, 0 },
 };
 
 const CameraDrag = struct {
@@ -768,6 +790,11 @@ pub const Runtime = struct {
     play_here_camera_id: ?Id = null,
     play_selection: ?ecs.Entity = null,
     play_edits: std.ArrayList(PlayEdit) = .empty,
+    node_clipboard: ?editor.history.Clipboard = null,
+    tree_filter: [128]u8 = @splat(0),
+    tree_filter_len: usize = 0,
+    ui_node_row_count: usize = 0,
+    tree_drag: ?TreeDrag = null,
     pause_on_script_error: bool = false,
     folder_pick_requested: bool = false,
     width: i32 = 1100,
@@ -1014,6 +1041,11 @@ pub const Runtime = struct {
     fn clearProjectData(self: *Runtime) void {
         self.clearBehaviorEntries();
         self.clearPlayEdits();
+        if (self.node_clipboard) |*clipboard| clipboard.clear();
+        self.tree_drag = null;
+        self.tree_filter_len = 0;
+        self.ui_node_row_count = 0;
+        @memset(&self.tree_filter, 0);
         self.play_selection = null;
         self.scripts.stop();
         self.scripts.deinit();
@@ -1164,6 +1196,7 @@ pub const Runtime = struct {
             .dp_ratio = clampDpRatio(dp_ratio),
             .gpu = gpu,
         };
+        self.node_clipboard = editor.history.Clipboard.init(allocator);
         self.ui_fonts = try loomis.ui.text.FontProvider.init(allocator, font_data);
         self.ui_textures = loomis.ui.texture.TextureProvider.init(allocator);
         self.ui_previews = loomis.ui.texture.PreviewCache.init(allocator, &self.ui_textures) catch null;
@@ -1299,6 +1332,8 @@ pub const Runtime = struct {
     pub fn deinit(self: *Runtime) void {
         if (self.initialized) {
             self.clearProjectData();
+            if (self.node_clipboard) |*clipboard| clipboard.deinit();
+            self.node_clipboard = null;
             self.scripts.deinit();
             self.behavior_entries.deinit(self.allocator);
             self.play_edits.deinit(self.allocator);
@@ -1643,6 +1678,12 @@ pub const Runtime = struct {
         inspector_view.has_selection = true;
         inspector_view.name = self.playEntityLabel(world, entity);
         const authored_id = self.playEntityAuthoredId(world, entity);
+        if (authored_id) |id| {
+            if (self.state.document.findNodeConst(id)) |authored_node| {
+                inspector_view.visible = authored_node.visible;
+                inspector_view.locked = authored_node.locked;
+            }
+        }
         inspector_view.runtime_only = authored_id == null;
         inspector_view.runtime_detail = try std.fmt.allocPrint(arena, "Runtime entity {d}{s}", .{
             entity.toBits(),
@@ -1807,6 +1848,8 @@ pub const Runtime = struct {
         inspector_view.has_selection = true;
         inspector_view.multi_selection = true;
         inspector_view.selected_count = @intCast(self.state.selectedCount());
+        inspector_view.visible = primary.visible;
+        inspector_view.locked = primary.locked;
         inspector_view.name = try std.fmt.allocPrint(arena, "Primary: {s} ({d} nodes selected)", .{ primary.name, self.state.selectedCount() });
         inspector_view.position = primary.transform.position;
         inspector_view.yaw = primary.transform.rotation_degrees[1];
@@ -1964,15 +2007,43 @@ pub const Runtime = struct {
         const scene_path = if (self.project.activeEntry()) |entry| entry.path else "";
         const selected_name = if (self.state.selectedNode()) |node| node.name else "";
 
-        const node_rows = try arena.alloc(editor_ui_mod.SceneNodeRow, self.state.document.nodes.items.len);
+        const filter_text = self.tree_filter[0..self.tree_filter_len];
+        const included = try arena.alloc(bool, self.state.document.nodes.items.len);
+        if (filter_text.len == 0) {
+            @memset(included, true);
+        } else {
+            @memset(included, false);
+            for (self.state.document.nodes.items, 0..) |node, index| {
+                if (!containsIgnoreCase(node.name, filter_text)) continue;
+                var current_index: ?usize = index;
+                while (current_index) |ancestor_index| {
+                    if (included[ancestor_index]) break;
+                    included[ancestor_index] = true;
+                    const ancestor = self.state.document.nodes.items[ancestor_index];
+                    const parent_id = ancestor.parent orelse break;
+                    current_index = self.state.document.nodeIndex(parent_id);
+                }
+            }
+        }
+        var visible_rows: usize = 0;
+        for (included) |keep| {
+            if (keep) visible_rows += 1;
+        }
+        self.ui_node_row_count = visible_rows;
+        const node_rows = try arena.alloc(editor_ui_mod.SceneNodeRow, visible_rows);
+        var row_write: usize = 0;
         for (self.state.document.nodes.items, 0..) |node, index| {
-            node_rows[index] = .{
+            if (!included[index]) continue;
+            node_rows[row_write] = .{
                 .index = @intCast(index),
                 .name = node.name,
                 .kind = @tagName(node.kind),
                 .depth = @intCast(depthOf(&self.state.document, node)),
                 .selected = self.state.isNodeSelected(node.id),
+                .visible = node.visible,
+                .locked = node.locked,
             };
+            row_write += 1;
         }
 
         const definition_rows = try arena.alloc(editor_ui_mod.DefinitionRow, self.definitions.len);
@@ -2028,6 +2099,7 @@ pub const Runtime = struct {
             inspector_view.name = node.name;
             inspector_view.script = if (node.script) |script| script else "";
             inspector_view.visible = node.visible;
+            inspector_view.locked = node.locked;
             inspector_view.position = node.transform.position;
             inspector_view.yaw = node.transform.rotation_degrees[1];
             inspector_view.scale = node.transform.scale;
@@ -2319,6 +2391,8 @@ pub const Runtime = struct {
             .gizmo = self.state.gizmo,
             .multi_select = self.state.multi_select,
             .pivot_center = self.state.pivot_center,
+            .clipboard_count = if (self.node_clipboard) |*clipboard| @intCast(clipboard.rootCount()) else 0,
+            .tree_filter = self.tree_filter[0..self.tree_filter_len],
             .node_count = self.state.document.nodes.items.len,
             .script_count = self.scripts.definitions.items.len,
             .nodes = node_rows,
@@ -2393,6 +2467,10 @@ pub const Runtime = struct {
 
     fn applyShellTextTransform(self: *Runtime, field: u8, text: []const u8) void {
         const node = self.selectedNode() orelse return;
+        if (node.locked) {
+            self.setStatus("Node is locked");
+            return;
+        }
         const parsed = std.fmt.parseFloat(f64, std.mem.trim(u8, text, " \t\r\n")) catch {
             self.setStatusFmt("Invalid transform value: {s}", .{text});
             return;
@@ -2496,6 +2574,15 @@ pub const Runtime = struct {
             .toggle_pivot_center => self.applyShellCommand(.toggle_pivot_center, 0),
             .align_selection => |align_action| self.applyShellCommandWithFlag(.align_selection, align_action.axis, align_action.mode, ""),
             .distribute_selection => |axis| self.applyShellCommand(.distribute_selection, axis),
+            .copy_nodes => self.applyShellCommand(.copy_nodes, 0),
+            .cut_nodes => self.applyShellCommand(.cut_nodes, 0),
+            .paste_nodes => self.applyShellCommand(.paste_nodes, 0),
+            .toggle_lock => self.applyShellCommand(.toggle_lock, 0),
+            .move_node_up => self.applyShellCommand(.move_node_up, 0),
+            .move_node_down => self.applyShellCommand(.move_node_down, 0),
+            .outdent_node => self.applyShellCommand(.outdent_node, 0),
+            .set_tree_filter => |value| self.applyShellCommandWithFlag(.set_tree_filter, 0, 0, value.slice()),
+            .clear_tree_filter => self.applyShellCommand(.clear_tree_filter, 0),
             .reset_camera => self.applyShellCommand(.reset_camera, 0),
             .add_camera => self.applyShellCommand(.add_camera, 0),
             .add_camera_2d => self.applyShellCommand(.add_camera_2d, 0),
@@ -2722,7 +2809,7 @@ pub const Runtime = struct {
     fn currentGizmoFrame(self: *const Runtime) ?gizmo.Frame {
         if (self.state.playing) return null;
         const node = self.state.selectedNode() orelse return null;
-        if (node.kind == .reference_image) return null;
+        if (node.kind == .reference_image or node.locked) return null;
         const rect = self.viewport_rect;
         if (rect[2] <= 1 or rect[3] <= 1) return null;
         const camera = self.currentCamera3D() orelse return null;
@@ -2774,6 +2861,9 @@ pub const Runtime = struct {
         const camera = self.currentCamera3D() orelse return null;
         const entity = self.pickEntityAt(world, camera, local) orelse return null;
         const identity = world.get(entity, scene_mod.NodeIdentity) orelse return null;
+        if (self.state.document.findNodeConst(identity.id)) |node| {
+            if (node.locked) return null;
+        }
         return identity.id;
     }
 
@@ -2803,7 +2893,7 @@ pub const Runtime = struct {
         var best_id: ?Id = null;
         var best_distance = @as(f32, 16.0 * @max(self.dp_ratio, 0.5)) * @as(f32, 16.0 * @max(self.dp_ratio, 0.5));
         for (self.state.document.nodes.items) |node| {
-            if (node.kind == .reference_image) continue;
+            if (node.kind == .reference_image or node.locked) continue;
             const screen = self.projectNodeToScreen(&node) orelse continue;
             const dx = screen[0] - screen_x;
             const dy = screen[1] - screen_y;
@@ -2837,7 +2927,7 @@ pub const Runtime = struct {
             for (self.state.selectedIds()) |existing| selected.append(self.allocator, existing) catch {};
         }
         for (self.state.document.nodes.items) |node| {
-            if (node.kind == .reference_image) continue;
+            if (node.kind == .reference_image or node.locked) continue;
             const screen = self.projectNodeToScreen(&node) orelse continue;
             if (screen[0] < min_x - margin or screen[0] > max_x + margin or
                 screen[1] < min_y - margin or screen[1] > max_y + margin) continue;
@@ -2854,6 +2944,122 @@ pub const Runtime = struct {
         self.setSelectionStatus();
         self.ui_model_dirty = true;
         self.redraw_requested = true;
+    }
+
+    fn updateTreeDrag(self: *Runtime, x: f32, y: f32) void {
+        const drag = &(self.tree_drag orelse return);
+        drag.target_node_index = null;
+        drag.target_row_index = null;
+        const shell = if (self.editor_shell) |*value| value else return;
+        const point = self.shellPointerCoords(x, y);
+        const hit = shell.nodeRowHit(point[0], point[1]) orelse return;
+        if (hit.node_index >= self.state.document.nodes.items.len) return;
+        const target = self.state.document.nodes.items[hit.node_index];
+        if (target.locked or target.id.eql(drag.node_id) or self.state.document.isInSubtree(target.id, drag.node_id)) return;
+        drag.target_node_index = hit.node_index;
+        drag.target_row_index = hit.row_key_index;
+        drag.drop_mode = if (hit.y_fraction < 0.25)
+            .before
+        else if (hit.y_fraction > 0.75)
+            .after
+        else
+            .inside;
+        const scale = @max(self.dp_ratio, 0.001);
+        drag.target_rect = .{
+            hit.rect.x * scale,
+            hit.rect.y * scale,
+            hit.rect.width * scale,
+            hit.rect.height * scale,
+        };
+    }
+
+    fn finishTreeDrag(self: *Runtime, drag: TreeDrag, x: f32, y: f32) void {
+        _ = x;
+        _ = y;
+        const target_index = drag.target_node_index orelse {
+            self.setStatus("Move cancelled");
+            return;
+        };
+        if (target_index >= self.state.document.nodes.items.len) return;
+        const target = self.state.document.nodes.items[target_index];
+        if (target.locked or target.id.eql(drag.node_id) or self.state.document.isInSubtree(target.id, drag.node_id)) {
+            self.setStatus("Invalid drop target");
+            return;
+        }
+        var new_parent: ?Id = null;
+        var before_id: ?Id = null;
+        var mode_label: []const u8 = "inside";
+        switch (drag.drop_mode) {
+            .before => {
+                new_parent = target.parent;
+                before_id = target.id;
+                mode_label = "before";
+            },
+            .after => {
+                new_parent = target.parent;
+                before_id = self.nextSiblingId(target.id);
+                mode_label = "after";
+            },
+            .inside => {
+                new_parent = target.id;
+                before_id = null;
+                mode_label = "inside";
+            },
+        }
+        const changed = self.state.moveNode(drag.node_id, new_parent, before_id) catch |err| {
+            self.setStatusFmt("Move failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (changed) {
+            const moved_name = if (self.state.document.findNodeConst(drag.node_id)) |node| node.name else "node";
+            _ = self.state.selectNode(drag.node_id);
+            self.preview_dirty = true;
+            self.ui_model_dirty = true;
+            self.setStatusFmt("Moved {s} {s} {s}", .{ moved_name, mode_label, target.name });
+        }
+    }
+
+    fn drawTreeDropOverlay(self: *Runtime) void {
+        if (self.state.playing) return;
+        const drag = self.tree_drag orelse return;
+        if (!drag.active or drag.target_node_index == null) return;
+        const rect = drag.target_rect;
+        if (rect[2] <= 1 or rect[3] <= 1) return;
+        self.overlay_vertices.clearRetainingCapacity();
+        const accent = types.Color{ .r = 0.35, .g = 0.88, .b = 1.0, .a = 0.95 };
+        const fill = types.Color{ .r = 0.25, .g = 0.82, .b = 1.0, .a = 0.16 };
+        const thickness = @max(2.0, self.dp_ratio * 2.0);
+        switch (drag.drop_mode) {
+            .before => appendOverlayLine(
+                &self.overlay_vertices,
+                self.allocator,
+                .{ .x = rect[0], .y = rect[1] },
+                .{ .x = rect[0] + rect[2], .y = rect[1] },
+                thickness,
+                accent,
+            ),
+            .after => appendOverlayLine(
+                &self.overlay_vertices,
+                self.allocator,
+                .{ .x = rect[0], .y = rect[1] + rect[3] },
+                .{ .x = rect[0] + rect[2], .y = rect[1] + rect[3] },
+                thickness,
+                accent,
+            ),
+            .inside => appendOverlayQuad(
+                &self.overlay_vertices,
+                self.allocator,
+                .{ .x = rect[0], .y = rect[1] },
+                .{ .x = rect[0] + rect[2], .y = rect[1] },
+                .{ .x = rect[0] + rect[2], .y = rect[1] + rect[3] },
+                .{ .x = rect[0], .y = rect[1] + rect[3] },
+                fill,
+            ),
+        }
+        if (self.overlay_vertices.items.len == 0) return;
+        self.renderer.beginOverlay(self.width, self.height);
+        const screen = math.ortho(0, @floatFromInt(self.width), @floatFromInt(self.height), 0, -1, 1);
+        self.renderer.drawBatch(self.overlay_vertices.items, self.renderer.solidTexture(), screen, false);
     }
 
     fn rotatePointAroundAxis(position: [3]f32, pivot: [3]f32, axis_index: usize, radians: f32) [3]f32 {
@@ -2896,14 +3102,14 @@ pub const Runtime = struct {
         var eligible_count: usize = 0;
         for (self.state.selectedIds()) |id| {
             const candidate = self.state.document.findNodeConst(id) orelse continue;
-            if (candidate.kind != .reference_image) eligible_count += 1;
+            if (candidate.kind != .reference_image and !candidate.locked) eligible_count += 1;
         }
         if (eligible_count == 0) return;
         const drag_nodes = self.allocator.alloc(GizmoDragNode, eligible_count) catch return;
         var write: usize = 0;
         for (self.state.selectedIds()) |id| {
             const candidate = self.state.document.findNodeConst(id) orelse continue;
-            if (candidate.kind == .reference_image) continue;
+            if (candidate.kind == .reference_image or candidate.locked) continue;
             drag_nodes[write] = .{ .id = id, .start_transform = candidate.transform };
             write += 1;
         }
@@ -3276,6 +3482,18 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.tree_drag) |*drag| {
+            const threshold = @max(6.0 * self.dp_ratio, 4.0);
+            if (!drag.active and (@abs(x - drag.start_x) > threshold or @abs(y - drag.start_y) > threshold)) {
+                drag.active = true;
+                if (self.editor_shell) |*shell| shell.cancelPointer();
+            }
+            if (drag.active) {
+                self.updateTreeDrag(x, y);
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(x, y);
             const consumed = shell.pointerMove(point[0], point[1]);
@@ -3343,6 +3561,23 @@ pub const Runtime = struct {
         self.pointer_modifiers = modifiers;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (!self.state.playing and button == 0) {
+            if (self.editor_shell) |*shell| {
+                const point = self.shellPointerCoords(x, y);
+                if (shell.nodeRowHit(point[0], point[1])) |hit| {
+                    if (hit.node_index < self.state.document.nodes.items.len) {
+                        const node = self.state.document.nodes.items[hit.node_index];
+                        if (!node.locked) {
+                            self.tree_drag = .{
+                                .node_id = node.id,
+                                .start_x = x,
+                                .start_y = y,
+                            };
+                        }
+                    }
+                }
+            }
+        }
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(x, y);
             const consumed = shell.pointerDown(point[0], point[1], button);
@@ -3461,6 +3696,14 @@ pub const Runtime = struct {
         defer self.pointer_modifiers = 0;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.tree_drag) |drag| {
+            self.tree_drag = null;
+            if (drag.active) {
+                self.finishTreeDrag(drag, x, y);
+                self.ui_model_dirty = true;
+                return;
+            }
+        }
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(x, y);
             const consumed = shell.pointerUp(point[0], point[1], button);
@@ -4065,7 +4308,7 @@ pub const Runtime = struct {
         var sum: f32 = 0;
         for (self.state.selectedIds()) |id| {
             const node = self.state.document.findNodeConst(id) orelse continue;
-            if (node.kind == .reference_image) continue;
+            if (node.kind == .reference_image or node.locked) continue;
             const value = node.transform.position[axis];
             if (value < min_value) min_value = value;
             if (value > max_value) max_value = value;
@@ -4085,7 +4328,7 @@ pub const Runtime = struct {
         defer requests.deinit(self.allocator);
         for (self.state.selectedIds()) |id| {
             const node = self.state.document.findNodeConst(id) orelse continue;
-            if (node.kind == .reference_image) continue;
+            if (node.kind == .reference_image or node.locked) continue;
             var next = node.transform;
             next.position[axis] = target;
             requests.append(self.allocator, .{ .id = id, .transform = next }) catch return;
@@ -4120,7 +4363,7 @@ pub const Runtime = struct {
         defer items.deinit(self.allocator);
         for (self.state.selectedIds()) |id| {
             const node = self.state.document.findNodeConst(id) orelse continue;
-            if (node.kind == .reference_image) continue;
+            if (node.kind == .reference_image or node.locked) continue;
             items.append(self.allocator, .{ .id = id, .transform = node.transform }) catch return;
         }
         if (items.items.len < 3) {
@@ -4183,6 +4426,12 @@ pub const Runtime = struct {
             },
             .rename_node => {
                 if (self.state.selection == null) return;
+                if (self.selectedNode()) |node| {
+                    if (node.locked) {
+                        self.setStatus("Node is locked");
+                        return;
+                    }
+                }
                 if (self.state.renameSelected(text) catch |err| {
                     self.setStatusFmt("rename failed: {s}", .{@errorName(err)});
                     return;
@@ -4193,6 +4442,10 @@ pub const Runtime = struct {
             },
             .set_transform => {
                 const node = self.selectedNode() orelse return;
+                if (node.locked) {
+                    self.setStatus("Node is locked");
+                    return;
+                }
                 var next = node.transform;
                 next.position = .{ @floatCast(values[0]), @floatCast(values[1]), @floatCast(values[2]) };
                 next.rotation_degrees[1] = @floatCast(values[3]);
@@ -4207,7 +4460,7 @@ pub const Runtime = struct {
                     const delta_yaw = next.rotation_degrees[1] - primary_old.rotation_degrees[1];
                     for (self.state.selectedIds()) |id| {
                         const selected = self.state.document.findNodeConst(id) orelse continue;
-                        if (selected.kind == .reference_image) continue;
+                        if (selected.kind == .reference_image or selected.locked) continue;
                         var selected_next = selected.transform;
                         selected_next.position[0] += next.position[0] - primary_old.position[0];
                         selected_next.position[1] += next.position[1] - primary_old.position[1];
@@ -4236,6 +4489,12 @@ pub const Runtime = struct {
             },
             .set_script => {
                 const id = self.state.selection orelse return;
+                if (self.selectedNode()) |node| {
+                    if (node.locked) {
+                        self.setStatus("Node is locked");
+                        return;
+                    }
+                }
                 const script_name: ?[]const u8 = if (text.len == 0) null else text;
                 if (self.state.setNodeScript(id, script_name) catch |err| {
                     self.setStatusFmt("script edit failed: {s}", .{@errorName(err)});
@@ -4275,6 +4534,15 @@ pub const Runtime = struct {
             },
             .align_selection => self.alignSelection(index, flag),
             .distribute_selection => self.distributeSelection(index),
+            .copy_nodes => self.copySelectedNodes(),
+            .cut_nodes => self.cutSelectedNodes(),
+            .paste_nodes => self.pasteNodesFromClipboard(),
+            .toggle_lock => self.toggleSelectedLock(),
+            .move_node_up => self.reorderSelectedSibling(-1),
+            .move_node_down => self.reorderSelectedSibling(1),
+            .outdent_node => self.outdentSelectedNode(),
+            .set_tree_filter => self.setTreeFilter(text),
+            .clear_tree_filter => self.clearTreeFilter(),
             .set_panel => {
                 const panel_index: usize = @intCast(@max(0, @min(index, 5)));
                 self.state.setPanel(@fromBackingInt(@intCast(panel_index)));
@@ -4315,12 +4583,16 @@ pub const Runtime = struct {
             .remove_node => self.removeSelected(),
             .reset_transform => {
                 const node = self.selectedNode() orelse return;
+                if (node.locked) {
+                    self.setStatus("Node is locked");
+                    return;
+                }
                 if (self.state.selectedCount() > 1) {
                     var requests: std.ArrayList(editor.history.TransformChangeRequest) = .empty;
                     defer requests.deinit(self.allocator);
                     for (self.state.selectedIds()) |id| {
                         const selected = self.state.document.findNodeConst(id) orelse continue;
-                        if (selected.kind == .reference_image) continue;
+                        if (selected.kind == .reference_image or selected.locked) continue;
                         requests.append(self.allocator, .{ .id = id, .transform = .{} }) catch return;
                     }
                     if (self.state.applyTransformChanges("Reset node transforms", requests.items)) |changed| {
@@ -5334,6 +5606,10 @@ pub const Runtime = struct {
             self.setStatus("Select a node before adding a component");
             return;
         };
+        if (node.locked) {
+            self.setStatus("Node is locked");
+            return;
+        }
         if (schema_index < 0) return;
         const requested: usize = @intCast(schema_index);
         if (requested >= component_schema.components.len) {
@@ -5376,6 +5652,10 @@ pub const Runtime = struct {
 
     fn removeSelectedComponent(self: *Runtime, schema_index: i32) void {
         const node = self.selectedNode() orelse return;
+        if (node.locked) {
+            self.setStatus("Node is locked");
+            return;
+        }
         if (schema_index < 0) return;
         const requested: usize = @intCast(schema_index);
         if (requested >= component_schema.components.len) {
@@ -5707,7 +5987,8 @@ pub const Runtime = struct {
             const default_value = behavior_schema.resolveValue(param, null);
             const request_value: ?ecs.Value = if (behavior_schema.valueEql(parsed.value, default_value)) null else parsed.value;
             for (self.state.selectedIds()) |id| {
-                if (self.state.document.findNodeConst(id) == null) continue;
+                const node = self.state.document.findNodeConst(id) orelse continue;
+                if (node.locked) continue;
                 if (self.state.document.findBehaviorConst(id, entry.name) == null) continue;
                 requests.append(self.allocator, .{
                     .id = id,
@@ -5739,6 +6020,7 @@ pub const Runtime = struct {
         defer parsed.deinit(self.allocator);
         for (self.state.selectedIds()) |id| {
             const node = self.state.document.findNodeConst(id) orelse continue;
+            if (node.locked) continue;
             if (!component_schema.providedByKind(node.kind, spec.name) and
                 self.state.document.findNodeComponentConst(id, spec.name) == null) continue;
             requests.append(self.allocator, .{
@@ -5774,6 +6056,8 @@ pub const Runtime = struct {
             if (field_index < 0 or @as(usize, @intCast(field_index)) >= declaration.params.len) return;
             const param = &declaration.params[@intCast(field_index)];
             for (self.state.selectedIds()) |id| {
+                const node = self.state.document.findNodeConst(id) orelse continue;
+                if (node.locked) continue;
                 if (self.state.document.findBehaviorConst(id, entry.name) == null) continue;
                 requests.append(self.allocator, .{
                     .id = id,
@@ -5800,6 +6084,7 @@ pub const Runtime = struct {
         const field = &spec.fields[@intCast(field_index)];
         for (self.state.selectedIds()) |id| {
             const node = self.state.document.findNodeConst(id) orelse continue;
+            if (node.locked) continue;
             const provided = component_schema.providedByKind(node.kind, spec.name);
             if (!provided and self.state.document.findNodeComponentConst(id, spec.name) == null) continue;
             requests.append(self.allocator, .{
@@ -5832,6 +6117,10 @@ pub const Runtime = struct {
             return;
         }
         const node = self.selectedNode() orelse return;
+        if (node.locked) {
+            self.setStatus("Node is locked");
+            return;
+        }
         if (schema_index < 0) return;
         const requested: usize = @intCast(schema_index);
         if (requested >= component_schema.components.len) {
@@ -5867,6 +6156,10 @@ pub const Runtime = struct {
             return;
         }
         const node = self.selectedNode() orelse return;
+        if (node.locked) {
+            self.setStatus("Node is locked");
+            return;
+        }
         if (schema_index < 0) return;
         const requested: usize = @intCast(schema_index);
         if (requested >= component_schema.components.len) {
@@ -7412,11 +7705,22 @@ pub const Runtime = struct {
     }
 
     fn removeSelected(self: *Runtime) void {
-        const id = self.state.selection orelse {
+        const selected = self.state.selectedIds();
+        if (selected.len == 0) {
             self.setStatus("No node selected");
             return;
-        };
-        const removed = self.state.removeNode(id) catch |err| {
+        }
+        for (selected) |id| {
+            if (self.state.document.findNodeConst(id)) |node| {
+                if (node.locked) {
+                    self.setStatus("Cannot delete locked nodes");
+                    return;
+                }
+            }
+        }
+        const ids = self.allocator.dupe(Id, selected) catch return;
+        defer self.allocator.free(ids);
+        const removed = self.state.removeNodes(ids, "Remove nodes") catch |err| {
             self.setStatusFmt("remove failed: {s}", .{@errorName(err)});
             return;
         };
@@ -7424,6 +7728,16 @@ pub const Runtime = struct {
             self.preview_dirty = true;
             self.setStatusFmt("Removed {d} node(s)", .{removed});
         }
+    }
+
+    fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+        if (needle.len == 0) return true;
+        if (needle.len > haystack.len) return false;
+        var index: usize = 0;
+        while (index + needle.len <= haystack.len) : (index += 1) {
+            if (std.ascii.eqlIgnoreCase(haystack[index .. index + needle.len], needle)) return true;
+        }
+        return false;
     }
 
     fn depthOf(document: *const scene_document.SceneDocument, node: scene_document.SceneNode) usize {
@@ -7644,26 +7958,277 @@ pub const Runtime = struct {
         }
     }
 
+    fn nextSiblingId(self: *Runtime, node_id: Id) ?Id {
+        const node = self.state.document.findNodeConst(node_id) orelse return null;
+        const index = self.state.document.nodeIndex(node_id) orelse return null;
+        for (self.state.document.nodes.items[index + 1 ..]) |candidate| {
+            if (candidate.parent == null and node.parent == null) return candidate.id;
+            if (candidate.parent != null and node.parent != null and candidate.parent.?.eql(node.parent.?)) return candidate.id;
+        }
+        return null;
+    }
+
+    fn previousSiblingId(self: *Runtime, node_id: Id) ?Id {
+        const node = self.state.document.findNodeConst(node_id) orelse return null;
+        const index = self.state.document.nodeIndex(node_id) orelse return null;
+        var previous: ?Id = null;
+        for (self.state.document.nodes.items[0..index]) |candidate| {
+            if (candidate.parent == null and node.parent == null) {
+                previous = candidate.id;
+            } else if (candidate.parent != null and node.parent != null and candidate.parent.?.eql(node.parent.?)) {
+                previous = candidate.id;
+            }
+        }
+        return previous;
+    }
+
     fn duplicateSelected(self: *Runtime) void {
-        const node = self.selectedNode() orelse {
+        const selected = self.state.selectedIds();
+        if (selected.len == 0) {
             self.setStatus("Select a node to duplicate");
             return;
-        };
-        var new_id = Id.fromWords(0xED17000C, self.next_node_id);
-        while (self.state.document.findNodeConst(new_id) != null) {
-            self.next_node_id += 1;
-            new_id = Id.fromWords(0xED17000C, self.next_node_id);
         }
-        self.next_node_id += 1;
-        const created = self.state.duplicateNode(node.id, new_id) catch |err| {
+        if (selected.len == 1) {
+            const node = self.selectedNode() orelse return;
+            var new_id = Id.fromWords(0xED17000C, self.next_node_id);
+            while (self.state.document.findNodeConst(new_id) != null) {
+                self.next_node_id += 1;
+                new_id = Id.fromWords(0xED17000C, self.next_node_id);
+            }
+            self.next_node_id += 1;
+            const created = self.state.duplicateNode(node.id, new_id) catch |err| {
+                self.setStatusFmt("Duplicate node failed: {s}", .{@errorName(err)});
+                return;
+            };
+            if (created != null) {
+                self.preview_dirty = true;
+                self.ui_model_dirty = true;
+                self.setStatusFmt("Duplicated {s}", .{node.name});
+            }
+            return;
+        }
+        var clipboard = editor.history.Clipboard.init(self.allocator);
+        defer clipboard.deinit();
+        _ = clipboard.capture(&self.state.document, selected) catch |err| {
+            self.setStatusFmt("Duplicate failed: {s}", .{@errorName(err)});
+            return;
+        };
+        const root_count = clipboard.rootCount();
+        if (root_count == 0) return;
+        const new_ids = self.allocator.alloc(Id, root_count) catch return;
+        defer self.allocator.free(new_ids);
+        const parents = self.allocator.alloc(?Id, root_count) catch return;
+        defer self.allocator.free(parents);
+        for (0..root_count) |index| {
+            new_ids[index] = self.allocateNodeId(0xED17000C);
+            parents[index] = clipboard.rootParentAt(index);
+        }
+        self.state.pasteClipboard(&clipboard, new_ids, parents, true, "Duplicate nodes") catch |err| {
             self.setStatusFmt("Duplicate node failed: {s}", .{@errorName(err)});
             return;
         };
-        if (created != null) {
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.setStatusFmt("Duplicated {d} nodes", .{root_count});
+    }
+
+    fn allocateNodeId(self: *Runtime, prefix: u32) Id {
+        var id = Id.fromWords(prefix, self.next_node_id);
+        while (self.state.document.findNodeConst(id) != null) {
+            self.next_node_id += 1;
+            id = Id.fromWords(prefix, self.next_node_id);
+        }
+        self.next_node_id += 1;
+        return id;
+    }
+
+    fn copySelectedNodes(self: *Runtime) void {
+        const selected = self.state.selectedIds();
+        if (selected.len == 0) {
+            self.setStatus("Select a node to copy");
+            return;
+        }
+        const clipboard = if (self.node_clipboard) |*value| value else return;
+        const count = clipboard.capture(&self.state.document, selected) catch |err| {
+            self.setStatusFmt("Copy failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (count == 0) return;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Copied {d} node(s) to clipboard", .{count});
+    }
+
+    fn cutSelectedNodes(self: *Runtime) void {
+        const selected = self.state.selectedIds();
+        if (selected.len == 0) {
+            self.setStatus("Select a node to cut");
+            return;
+        }
+        for (selected) |id| {
+            if (self.state.document.findNodeConst(id)) |node| {
+                if (node.locked) {
+                    self.setStatus("Cannot cut locked nodes");
+                    return;
+                }
+            }
+        }
+        const clipboard = if (self.node_clipboard) |*value| value else return;
+        _ = clipboard.capture(&self.state.document, selected) catch |err| {
+            self.setStatusFmt("Cut failed: {s}", .{@errorName(err)});
+            return;
+        };
+        const ids = self.allocator.dupe(Id, selected) catch return;
+        defer self.allocator.free(ids);
+        const removed = self.state.removeNodes(ids, "Cut nodes") catch |err| {
+            self.setStatusFmt("Cut failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (removed > 0) {
             self.preview_dirty = true;
             self.ui_model_dirty = true;
-            self.setStatusFmt("Duplicated {s}", .{node.name});
+            self.setStatusFmt("Cut {d} node(s)", .{removed});
         }
+    }
+
+    fn pasteNodesFromClipboard(self: *Runtime) void {
+        const clipboard = if (self.node_clipboard) |*value| value else return;
+        const root_count = clipboard.rootCount();
+        if (root_count == 0) {
+            self.setStatus("Clipboard is empty");
+            return;
+        }
+        var target_parent: ?Id = null;
+        if (self.selectedNode()) |node| {
+            if (node.locked) {
+                self.setStatus("Target node is locked");
+                return;
+            }
+            target_parent = node.id;
+        }
+        const new_ids = self.allocator.alloc(Id, root_count) catch return;
+        defer self.allocator.free(new_ids);
+        const parents = self.allocator.alloc(?Id, root_count) catch return;
+        defer self.allocator.free(parents);
+        for (0..root_count) |index| {
+            new_ids[index] = self.allocateNodeId(0xED17000D);
+            parents[index] = target_parent;
+        }
+        self.state.pasteClipboard(clipboard, new_ids, parents, false, "Paste nodes") catch |err| {
+            self.setStatusFmt("Paste failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.setStatusFmt("Pasted {d} node(s)", .{root_count});
+    }
+
+    fn toggleSelectedLock(self: *Runtime) void {
+        const node = self.selectedNode() orelse {
+            self.setStatus("Select a node to lock or unlock");
+            return;
+        };
+        const next_locked = !node.locked;
+        const changed = self.state.setNodeLocked(node.id, next_locked) catch |err| {
+            self.setStatusFmt("lock failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (changed) {
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            if (next_locked) {
+                self.setStatusFmt("Locked {s}", .{node.name});
+            } else {
+                self.setStatusFmt("Unlocked {s}", .{node.name});
+            }
+        }
+    }
+
+    fn reorderSelectedSibling(self: *Runtime, direction: i32) void {
+        const node = self.selectedNode() orelse {
+            self.setStatus("Select a node to reorder");
+            return;
+        };
+        if (node.locked) {
+            self.setStatus("Node is locked");
+            return;
+        }
+        const before_id = if (direction < 0) blk: {
+            const previous = self.previousSiblingId(node.id) orelse {
+                self.setStatus("Node is already first among siblings");
+                return;
+            };
+            break :blk previous;
+        } else blk: {
+            const next = self.nextSiblingId(node.id) orelse {
+                self.setStatus("Node is already last among siblings");
+                return;
+            };
+            break :blk self.nextSiblingId(next);
+        };
+        const new_parent = node.parent;
+        const changed = self.state.moveNode(node.id, new_parent, before_id) catch |err| {
+            self.setStatusFmt("reorder failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (changed) {
+            self.preview_dirty = true;
+            self.ui_model_dirty = true;
+            self.setStatusFmt("Reordered {s}", .{node.name});
+        }
+    }
+
+    fn outdentSelectedNode(self: *Runtime) void {
+        const node = self.selectedNode() orelse {
+            self.setStatus("Select a node to outdent");
+            return;
+        };
+        if (node.locked) {
+            self.setStatus("Node is locked");
+            return;
+        }
+        const parent_id = node.parent orelse {
+            self.setStatus("Node is already at root");
+            return;
+        };
+        const parent = self.state.document.findNodeConst(parent_id) orelse return;
+        if (parent.locked) {
+            self.setStatus("Parent node is locked");
+            return;
+        }
+        const before_id = self.nextSiblingId(parent_id);
+        const changed = self.state.moveNode(node.id, parent.parent, before_id) catch |err| {
+            self.setStatusFmt("outdent failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (changed) {
+            self.preview_dirty = true;
+            self.ui_model_dirty = true;
+            self.setStatusFmt("Outdented {s}", .{node.name});
+        }
+    }
+
+    fn setTreeFilter(self: *Runtime, raw: []const u8) void {
+        const text = std.mem.trim(u8, raw, " \t\r\n");
+        const length = @min(text.len, self.tree_filter.len - 1);
+        @memset(&self.tree_filter, 0);
+        @memcpy(self.tree_filter[0..length], text[0..length]);
+        self.tree_filter_len = length;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        if (length == 0) {
+            self.setStatus("Scene filter cleared");
+        } else {
+            self.setStatusFmt("Scene filter: {s}", .{self.tree_filter[0..length]});
+        }
+    }
+
+    fn clearTreeFilter(self: *Runtime) void {
+        self.tree_filter_len = 0;
+        @memset(&self.tree_filter, 0);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatus("Scene filter cleared");
     }
 
     fn syncUi(self: *Runtime) void {
@@ -8540,6 +9105,7 @@ pub const Runtime = struct {
             self.drawUiHud(world);
         }
         self.drawEditorShell();
+        self.drawTreeDropOverlay();
     }
 
     fn drawTileGhostQuad(
@@ -8802,6 +9368,35 @@ pub const Runtime = struct {
     pub fn debugNodeName(self: *const Runtime, index: i32) []const u8 {
         if (index < 0 or index >= self.state.document.nodes.items.len) return "";
         return self.state.document.nodes.items[@intCast(index)].name;
+    }
+
+    pub fn debugSceneRowCount(self: *const Runtime) i32 {
+        return @intCast(self.ui_node_row_count);
+    }
+
+    pub fn debugNodeLocked(self: *const Runtime, index: i32) bool {
+        if (index < 0 or index >= self.state.document.nodes.items.len) return false;
+        return self.state.document.nodes.items[@intCast(index)].locked;
+    }
+
+    pub fn debugNodeVisible(self: *const Runtime, index: i32) bool {
+        if (index < 0 or index >= self.state.document.nodes.items.len) return false;
+        return self.state.document.nodes.items[@intCast(index)].visible;
+    }
+
+    pub fn debugNodeParentName(self: *const Runtime, index: i32) []const u8 {
+        if (index < 0 or index >= self.state.document.nodes.items.len) return "";
+        const node = self.state.document.nodes.items[@intCast(index)];
+        const parent_id = node.parent orelse return "";
+        const parent = self.state.document.findNodeConst(parent_id) orelse return "";
+        return parent.name;
+    }
+
+    pub fn debugNodeIndexByName(self: *const Runtime, name: []const u8) i32 {
+        for (self.state.document.nodes.items, 0..) |node, index| {
+            if (std.mem.eql(u8, node.name, name)) return @intCast(index);
+        }
+        return -1;
     }
 
     pub fn debugNodePosition(self: *const Runtime, index: i32) [3]f32 {

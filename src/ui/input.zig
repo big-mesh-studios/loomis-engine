@@ -147,6 +147,14 @@ pub const InputState = struct {
         self.events.clearRetainingCapacity();
     }
 
+    /// Cancel an active pointer press/drag without emitting a click or change event.
+    pub fn cancelPointer(self: *InputState) void {
+        self.pointer_down = false;
+        self.active = null;
+        self.capture = null;
+        self.drag = null;
+    }
+
     pub fn reset(self: *InputState) void {
         self.events.clearRetainingCapacity();
         self.scroll_offsets.clearRetainingCapacity();
