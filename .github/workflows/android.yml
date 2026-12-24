@@ -61,10 +61,11 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            ~/.local/share/loomis/android/freetype/2.13.3
-            ~/.local/share/loomis/android/rmlui/6.3
             ~/.local/share/loomis/android/luau/0.751
-          key: ${{ runner.os }}-loomis-android-deps-v2-ft2.13.3-rmlui6.3-luau0.751-${{ hashFiles('tools/deps.env', 'tools/build_android_deps.sh', '.github/workflows/android.yml') }}
+          key: ${{ runner.os }}-loomis-android-deps-v3-luau0.751-${{ hashFiles('tools/deps.env', 'tools/build_android_deps.sh', '.github/workflows/android.yml') }}
+
+      - name: Check for removed UI-toolkit leftovers
+        run: ./tools/check_ui_clean.sh
 
       - name: Build pinned Android editor dependencies
         run: ./bootstrap.sh android

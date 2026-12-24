@@ -33,7 +33,7 @@ Out of scope for this release:
 
 ## UX direction
 
-- Retained RmlUi chrome, command-driven edits, no idle redraw.
+- Shared ECS UI shell chrome, command-driven edits, no idle redraw.
 - One viewport tool strip: Select, Brush, Eraser, Rectangle, Fill, Eyedropper, with shortcuts
   and visible active-tool state.
 - Direct manipulation and numeric fields edit the same authored data.
@@ -145,7 +145,7 @@ sparse sample patches (one brush stroke, rectangle, or fill per history entry).
 - [x] Slice 4 core: New 2D Scene, New Script, and authored tilemap validation before Play Here
 - [ ] Slice 4 finish: end-to-end save/reopen and Play Here verification
 
-Mobile web input is canvas-based because RmlUi is rendered into the canvas rather than DOM
+Mobile web input is canvas-based because the shared UI shell is rendered into the canvas rather than DOM
 elements. The editor canvas disables browser touch gestures, captures active pointers, closes
 drags on pointer cancellation, and sizes to the dynamic viewport. Android device verification
 is still required.

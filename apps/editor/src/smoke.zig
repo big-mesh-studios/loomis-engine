@@ -109,7 +109,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Native Crate"), "smoke: inspector rename commits");
     try smokeExpect(runtime.debugDirty() and runtime.debugCanUndo(), "smoke: edit marks dirty and builds history");
 
-    // System clipboard copy/paste through SDL and the RmlUi system interface.
+    // System clipboard copy/paste through the host clipboard bridge.
     try smokeClickId(runtime, "inp-name");
     runtime.keyDown(32, 1); // Ctrl+A
     runtime.keyUp(32, 1);

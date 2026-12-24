@@ -83,12 +83,9 @@ require_zig() {
 
 native_ready() {
   local sdl3="$LOOMIS_DEPS_PREFIX/sdl3/$LOOMIS_SDL3_VERSION"
-  local rmlui="$LOOMIS_DEPS_PREFIX/rmlui/$LOOMIS_RMLUI_VERSION"
   local luau="$LOOMIS_DEPS_PREFIX/luau/$LOOMIS_LUAU_VERSION"
   [ -f "$sdl3/include/SDL3/SDL.h" ] || return 1
   compgen -G "$sdl3/lib/libSDL3.*" >/dev/null || return 1
-  [ -f "$rmlui/lib/librmlui.a" ] || return 1
-  [ -f "$rmlui/backends/RmlUi_Renderer_GL3.cpp" ] || return 1
   [ -f "$luau/include/VM/lua.h" ] || return 1
   for library in VM Compiler Ast Bytecode Common; do
     [ -f "$luau/lib/libLuau.$library.a" ] || return 1
@@ -96,11 +93,9 @@ native_ready() {
 }
 
 web_ready() {
-  local rmlui_wasm="$LOOMIS_WEB_DEPS_PREFIX/rmlui/$LOOMIS_RMLUI_VERSION-wasm"
   local luau="$LOOMIS_WEB_DEPS_PREFIX/luau/$LOOMIS_LUAU_VERSION"
   local luau_wasm="$LOOMIS_WEB_DEPS_PREFIX/luau/$LOOMIS_LUAU_VERSION-wasm/lib"
   [ -n "${emxx:-}" ] || return 1
-  [ -f "$rmlui_wasm/lib/librmlui.a" ] || return 1
   [ -f "$luau/include/VM/lua.h" ] || return 1
   [ -f "$luau_wasm/libLuau.VM.a" ] || return 1
   for library in Compiler Ast Bytecode Common; do
@@ -110,8 +105,6 @@ web_ready() {
 
 android_ready() {
   local root="$LOOMIS_ANDROID_DEPS_PREFIX"
-  [ -f "$root/freetype/$LOOMIS_FREETYPE_VERSION/lib/libfreetype.a" ] || return 1
-  [ -f "$root/rmlui/$LOOMIS_RMLUI_VERSION/lib/librmlui.a" ] || return 1
   [ -f "$root/luau/$LOOMIS_LUAU_VERSION/lib/libLuau.VM.a" ] || return 1
   for library in Compiler Ast Bytecode Common; do
     [ -f "$root/luau/$LOOMIS_LUAU_VERSION/lib/libLuau.$library.a" ] || return 1
@@ -213,7 +206,6 @@ zig_args=(build "$step" "-Ddeps-prefix=$LOOMIS_DEPS_PREFIX")
 if [ "$deps" = web ]; then
   zig_args+=(
     "-Demxx=$emxx"
-    "-Drmlui-wasm-prefix=$LOOMIS_WEB_DEPS_PREFIX/rmlui/$LOOMIS_RMLUI_VERSION-wasm"
     "-Dluau-prefix=$LOOMIS_WEB_DEPS_PREFIX/luau/$LOOMIS_LUAU_VERSION"
     "-Dluau-wasm-lib=$LOOMIS_WEB_DEPS_PREFIX/luau/$LOOMIS_LUAU_VERSION-wasm/lib"
   )

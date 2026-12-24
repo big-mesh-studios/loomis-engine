@@ -24,7 +24,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libfreetype-dev
+          sudo apt-get install -y cmake ninja-build
 
       - name: Setup Zig 0.17.1
         uses: mlugg/setup-zig@v2
@@ -37,15 +37,13 @@ jobs:
           version: 3.1.74
           actions-cache-folder: emsdk-cache
 
-      - name: Cache pinned RmlUi and Luau prefixes
+      - name: Cache pinned Luau prefixes
         uses: actions/cache@v6
         with:
           path: |
-            ~/.local/share/loomis/rmlui/6.3
-            ~/.local/share/loomis/rmlui/6.3-wasm
             ~/.local/share/loomis/luau/0.751
             ~/.local/share/loomis/luau/0.751-wasm
-          key: ${{ runner.os }}-loomis-web-deps-v3-rmlui6.3-luau0.751-${{ hashFiles('tools/deps.env', 'tools/build_web_deps.sh', 'tools/build_native_deps.sh', 'spikes/rmlui/build_deps.sh', '.github/workflows/pages.yml') }}
+          key: ${{ runner.os }}-loomis-web-deps-v4-luau0.751-${{ hashFiles('tools/deps.env', 'tools/build_web_deps.sh', 'tools/build_native_deps.sh', '.github/workflows/pages.yml') }}
 
       - name: Build pinned web dependencies
         run: ./bootstrap.sh web
@@ -53,8 +51,10 @@ jobs:
       - name: Build native deps for headless smoke
         run: |
           ./bootstrap.sh native || true
-          test -f "$HOME/.local/share/loomis/rmlui/6.3/lib/librmlui.a"
           test -f "$HOME/.local/share/loomis/luau/0.751/lib/libLuau.VM.a"
+
+      - name: Check for removed UI-toolkit leftovers
+        run: ./tools/check_ui_clean.sh
 
       - name: Build headless smoke
         run: ./tools/build_headless_smoke.sh

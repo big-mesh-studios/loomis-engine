@@ -5,10 +5,6 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const deps_prefix = b.option([]const u8, "deps-prefix", "Dependency cache prefix (default: $LOOMIS_DEPS_PREFIX or ~/.local/share/loomis)") orelse defaultDepsPrefix(b);
     const cxx = b.option([]const u8, "cxx", "C++ compiler for native objects and C++ runtime lookup") orelse getEnv(b, "CXX") orelse "g++";
-    const zig_editor_ui = b.option(bool, "zig-editor-ui", "Use the new Zig editor shell (Milestone 6 vertical slice)") orelse false;
-    const editor_options = b.addOptions();
-    editor_options.addOption(bool, "zig_editor_ui", zig_editor_ui);
-    const editor_options_module = editor_options.createModule();
 
     const loomis = b.addModule("loomis", .{
         .root_source_file = b.path("src/loomis.zig"),
@@ -123,19 +119,6 @@ pub fn build(b: *std.Build) void {
         b.pathJoin(&.{ deps_prefix, "luau", "0.751-wasm", "lib" }),
         "libLuau.VM.a",
     );
-    const rmlui_prefix = prefixOrDefault(
-        b,
-        b.option([]const u8, "rmlui-prefix", "RmlUi 6.3 native prefix containing include/, backends/, and lib/librmlui.a"),
-        b.pathJoin(&.{ deps_prefix, "rmlui", "6.3" }),
-        "lib/librmlui.a",
-    );
-    const rmlui_wasm_prefix = prefixOrDefault(
-        b,
-        b.option([]const u8, "rmlui-wasm-prefix", "RmlUi 6.3 Emscripten prefix containing include/, backends/, and lib/librmlui.a"),
-        b.pathJoin(&.{ deps_prefix, "rmlui", "6.3-wasm" }),
-        "lib/librmlui.a",
-    );
-
     // Cook the checked-in sandbox project into a runtime pack. The same bytes are copied to
     // both host outputs and can be regenerated with `zig build sandbox-cook`.
     const run_cook = b.addRunArtifact(assetc_exe);
@@ -277,62 +260,17 @@ pub fn build(b: *std.Build) void {
         animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(luau_web_module, .prefix, "animal-hospital-web/luau_web.mjs").step);
     }
 
-    const rmlui_spike_web_step = b.step("rmlui-spike-web", "Build the RmlUi retained-UI spike for the browser");
-    const rmlui_spike_native_step = b.step("rmlui-spike-native", "Build the RmlUi retained-UI spike natively");
     const editor_web_step = b.step("editor-web", "Build the Loomis editor for the browser");
-    const editor_native_step = b.step("editor-native", "Build the Loomis editor natively with SDL3 + OpenGL + RmlUi");
+    const editor_native_step = b.step("editor-native", "Build the Loomis editor natively with SDL3 + OpenGL");
 
-    if (emxx != null and rmlui_wasm_prefix != null) {
-        const rmlui_web = b.addSystemCommand(&.{emxx.?});
-        rmlui_web.addArgs(&.{
-            "-O2",
-            "-std=c++17",
-            "-fexceptions",
-            "-DRMLUI_STATIC_LIB",
-            "-sUSE_FREETYPE=1",
-            "-sMAX_WEBGL_VERSION=2",
-            "-sMIN_WEBGL_VERSION=2",
-            "-sALLOW_MEMORY_GROWTH=1",
-        });
-        rmlui_web.addArg(b.fmt("-I{s}/include", .{rmlui_wasm_prefix.?}));
-        rmlui_web.addArg(b.fmt("-I{s}/backends", .{rmlui_wasm_prefix.?}));
-        rmlui_web.addFileArg(b.path("spikes/rmlui/src/facade.cpp"));
-        rmlui_web.addFileArg(.{
-            .cwd_relative = b.pathJoin(&.{ rmlui_wasm_prefix.?, "backends", "RmlUi_Renderer_GL3.cpp" }),
-        });
-        rmlui_web.addFileArg(.{
-            .cwd_relative = b.pathJoin(&.{ rmlui_wasm_prefix.?, "lib", "librmlui.a" }),
-        });
-        rmlui_web.addArgs(&.{
-            "--no-entry",
-            "-sMODULARIZE=1",
-            "-sEXPORT_ES6=1",
-            "-sENVIRONMENT=web,node",
-            "-sSINGLE_FILE=1",
-            "-sEXPORTED_FUNCTIONS=[\"_loomis_ui_init\",\"_loomis_ui_init_memory\",\"_loomis_ui_shutdown\",\"_loomis_ui_resize\",\"_loomis_ui_set_coarse_pointer\",\"_loomis_ui_is_dirty\",\"_loomis_ui_frame\",\"_loomis_ui_pointer_move\",\"_loomis_ui_pointer_down\",\"_loomis_ui_pointer_up\",\"_loomis_ui_pointer_leave\",\"_loomis_ui_wheel\",\"_loomis_ui_key_down\",\"_loomis_ui_key_up\",\"_loomis_ui_text_input\",\"_loomis_ui_text_input_codepoint\",\"_loomis_ui_selected_index\",\"_loomis_ui_selected_name\",\"_loomis_ui_gizmo_mode\",\"_loomis_ui_is_mobile\",\"_loomis_ui_drawer_open\",\"_loomis_ui_frame_count\",\"_loomis_ui_is_playing\",\"_malloc\",\"_free\"]",
-            "-sEXPORTED_RUNTIME_METHODS=[\"HEAPU8\",\"UTF8ToString\"]",
-            "-o",
-        });
-        const rmlui_web_module = rmlui_web.addOutputFileArg("rmlui_web.mjs");
-        rmlui_spike_web_step.dependOn(&b.addInstallFileWithDir(rmlui_web_module, .prefix, "rmlui-spike-web/rmlui_web.mjs").step);
-        rmlui_spike_web_step.dependOn(&b.addInstallFileWithDir(b.path("spikes/rmlui/web/index.html"), .prefix, "rmlui-spike-web/index.html").step);
-        rmlui_spike_web_step.dependOn(&b.addInstallFileWithDir(b.path("spikes/rmlui/web/host.js"), .prefix, "rmlui-spike-web/host.js").step);
-        rmlui_spike_web_step.dependOn(&b.addInstallFileWithDir(b.path("spikes/rmlui/assets/LatoLatin-Regular.ttf"), .prefix, "rmlui-spike-web/LatoLatin-Regular.ttf").step);
-    } else {
-        rmlui_spike_web_step.dependOn(&b.addFail(
-            "the RmlUi web spike needs em++ and the RmlUi wasm prefix; run ./bootstrap.sh web (or pass -Demxx=... -Ddeps-prefix=...)",
-        ).step);
-    }
-
-    // Loomis editor (browser): freestanding Zig runtime + Emscripten RmlUi facade sharing one
-    // WebGL2 context on the canvas. The engine wasm imports the UI facade helpers via host.js.
+    // Loomis editor (browser): freestanding Zig runtime with the shared RHI renderer and ECS UI
+    // shell, plus the optional Emscripten-built Luau VM module.
     const editor_web_module = b.createModule(.{
         .root_source_file = b.path("apps/editor/src/main_web.zig"),
         .target = wasm_target,
         .optimize = .ReleaseSmall,
     });
     editor_web_module.addImport("loomis", engine_web);
-    editor_web_module.addImport("editor_options", editor_options_module);
     const editor_web_exe = b.addExecutable(.{
         .name = "loomis_editor",
         .root_module = editor_web_module,
@@ -350,45 +288,12 @@ pub fn build(b: *std.Build) void {
         .install_subdir = "editor-web/project",
     });
     editor_web_step.dependOn(&editor_project_install.step);
-    if (emxx != null and rmlui_wasm_prefix != null and luau_web_output != null) {
-        const editor_ui_web = b.addSystemCommand(&.{emxx.?});
-        editor_ui_web.addArgs(&.{
-            "-O2",
-            "-std=c++17",
-            "-fexceptions",
-            "-DRMLUI_STATIC_LIB",
-            "-sUSE_FREETYPE=1",
-            "-sMAX_WEBGL_VERSION=2",
-            "-sMIN_WEBGL_VERSION=2",
-            "-sALLOW_MEMORY_GROWTH=1",
-        });
-        editor_ui_web.addArg(b.fmt("-I{s}/include", .{rmlui_wasm_prefix.?}));
-        editor_ui_web.addArg(b.fmt("-I{s}/backends", .{rmlui_wasm_prefix.?}));
-        editor_ui_web.addFileArg(b.path("apps/editor/src/editor_ui.cpp"));
-        editor_ui_web.addFileArg(.{
-            .cwd_relative = b.pathJoin(&.{ rmlui_wasm_prefix.?, "backends", "RmlUi_Renderer_GL3.cpp" }),
-        });
-        editor_ui_web.addFileArg(.{
-            .cwd_relative = b.pathJoin(&.{ rmlui_wasm_prefix.?, "lib", "librmlui.a" }),
-        });
-        editor_ui_web.addArgs(&.{
-            "--no-entry",
-            "-sMODULARIZE=1",
-            "-sEXPORT_ES6=1",
-            "-sENVIRONMENT=web,node",
-            "-sSINGLE_FILE=1",
-            "-sEXPORTED_FUNCTIONS=[\"_loomis_ui_init\",\"_loomis_ui_init_memory\",\"_loomis_ui_shutdown\",\"_loomis_ui_resize\",\"_loomis_ui_set_dp_ratio\",\"_loomis_ui_is_dirty\",\"_loomis_ui_invalidate\",\"_loomis_ui_frame\",\"_loomis_ui_pointer_move\",\"_loomis_ui_pointer_down\",\"_loomis_ui_pointer_up\",\"_loomis_ui_pointer_leave\",\"_loomis_ui_touch_scroll_begin\",\"_loomis_ui_touch_scroll_by\",\"_loomis_ui_touch_scroll_end\",\"_loomis_ui_wheel\",\"_loomis_ui_key_down\",\"_loomis_ui_key_up\",\"_loomis_ui_text_input_codepoint\",\"_loomis_ui_copy_clipboard\",\"_loomis_ui_get_clipboard\",\"_loomis_ui_text_input_active\",\"_loomis_ui_text_input_rect\",\"_loomis_ui_text_input_value_copy\",\"_loomis_ui_ime_begin\",\"_loomis_ui_ime_update\",\"_loomis_ui_ime_commit\",\"_loomis_ui_ime_cancel\",\"_loomis_ui_text_editing_utf8\",\"_loomis_ui_set_header\",\"_loomis_ui_set_play_state\",\"_loomis_ui_set_status\",\"_loomis_ui_set_profiler\",\"_loomis_ui_set_layout\",\"_loomis_ui_set_panel_layout\",\"_loomis_ui_clear_nodes\",\"_loomis_ui_add_node\",\"_loomis_ui_commit_nodes\",\"_loomis_ui_set_selection\",\"_loomis_ui_set_reference\",\"_loomis_ui_clear_definitions\",\"_loomis_ui_add_definition\",\"_loomis_ui_commit_definitions\",\"_loomis_ui_set_model\",\"_loomis_ui_set_terrain\",\"_loomis_ui_set_sdf\",\"_loomis_ui_set_voxel\",\"_loomis_ui_set_tilemap\",\"_loomis_ui_set_tile_authoring\",\"_loomis_ui_set_tileset_slice\",\"_loomis_ui_set_atlas_image\",\"_loomis_ui_set_auto_tile_state\",\"_loomis_ui_clear_model_params\",\"_loomis_ui_add_model_param\",\"_loomis_ui_commit_model_params\",\"_loomis_ui_clear_authoring_components\",\"_loomis_ui_add_available_component\",\"_loomis_ui_add_authoring_component\",\"_loomis_ui_add_authoring_field\",\"_loomis_ui_commit_authoring_components\",\"_loomis_ui_clear_scenes\",\"_loomis_ui_add_scene\",\"_loomis_ui_commit_scenes\",\"_loomis_ui_clear_scripts\",\"_loomis_ui_add_script\",\"_loomis_ui_commit_scripts\",\"_loomis_ui_set_script_details\",\"_loomis_ui_viewport_rect\",\"_loomis_ui_poll_command\",\"_loomis_ui_command_index\",\"_loomis_ui_command_flag\",\"_loomis_ui_command_value\",\"_loomis_ui_command_text_copy\",\"_loomis_ui_element_rect\",\"_loomis_ui_element_child_count\",\"_loomis_ui_scroll_element_into_view\",\"_malloc\",\"_free\"]",
-            "-sEXPORTED_RUNTIME_METHODS=[\"HEAPU8\",\"HEAP32\"]",
-            "-o",
-        });
-        const editor_ui_web_module = editor_ui_web.addOutputFileArg("editor_ui_web.mjs");
-        editor_web_step.dependOn(&editor_ui_web.step);
-        editor_web_step.dependOn(&b.addInstallFileWithDir(editor_ui_web_module, .prefix, "editor-web/editor_ui_web.mjs").step);
+    if (luau_web_output != null and luau_web_build_step != null) {
         editor_web_step.dependOn(luau_web_build_step.?);
         editor_web_step.dependOn(&b.addInstallFileWithDir(luau_web_output.?, .prefix, "editor-web/luau_web.mjs").step);
     } else {
         editor_web_step.dependOn(&b.addFail(
-            "the editor web build needs em++ and the web dependency prefixes; run ./bootstrap.sh web (or pass -Demxx=... -Ddeps-prefix=...)",
+            "the editor web build needs em++ and the Luau wasm libraries; run ./bootstrap.sh web (or pass -Demxx=... -Ddeps-prefix=...)",
         ).step);
     }
 
@@ -512,126 +417,47 @@ pub fn build(b: *std.Build) void {
                 "the native animal-hospital app needs a Luau prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
             ).step);
         }
-        if (rmlui_prefix) |rp| {
-            const rmlui_facade = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC", "-DRMLUI_STATIC_LIB" });
-            rmlui_facade.addArg(b.fmt("-I{s}/include", .{rp}));
-            rmlui_facade.addArg(b.fmt("-I{s}/backends", .{rp}));
-            // RmlUi may include freetype headers.
-            rmlui_facade.addArg("-I/usr/include/freetype2");
-            rmlui_facade.addArg("-I/data/data/com.termux/files/usr/include/freetype2");
-            rmlui_facade.addArg("-I/usr/local/include/freetype2");
-            rmlui_facade.addArg("-c");
-            rmlui_facade.addFileArg(b.path("spikes/rmlui/src/facade.cpp"));
-            rmlui_facade.addArg("-o");
-            const rmlui_facade_object = rmlui_facade.addOutputFileArg("rmlui_facade.o");
+        if (luau_prefix) |lp| {
+            const editor_luau_bridge = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC" });
+            for ([_][]const u8{ "VM", "Compiler", "Ast", "Common" }) |include_dir| {
+                editor_luau_bridge.addArg(b.fmt("-I{s}/include/{s}", .{ lp, include_dir }));
+            }
+            editor_luau_bridge.addArg("-c");
+            editor_luau_bridge.addFileArg(b.path("src/scripting/luau_bridge.cpp"));
+            editor_luau_bridge.addArg("-o");
+            const editor_luau_bridge_object = editor_luau_bridge.addOutputFileArg("editor_luau_bridge.o");
 
-            const rmlui_renderer = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC", "-DRMLUI_STATIC_LIB" });
-            rmlui_renderer.addArg(b.fmt("-I{s}/include", .{rp}));
-            rmlui_renderer.addArg(b.fmt("-I{s}/backends", .{rp}));
-            rmlui_renderer.addArg("-c");
-            rmlui_renderer.addFileArg(.{
-                .cwd_relative = b.pathJoin(&.{ rp, "backends", "RmlUi_Renderer_GL3.cpp" }),
-            });
-            rmlui_renderer.addArg("-o");
-            const rmlui_renderer_object = rmlui_renderer.addOutputFileArg("RmlUi_Renderer_GL3.o");
-
-            const rmlui_native_module = b.createModule(.{
-                .root_source_file = b.path("spikes/rmlui/src/main_native.zig"),
+            const editor_native_module = b.createModule(.{
+                .root_source_file = b.path("apps/editor/src/main_native.zig"),
                 .target = target,
                 .optimize = optimize,
             });
-            rmlui_native_module.addImport("sdl3", sdl3_module);
-            rmlui_native_module.link_libc = true;
-            rmlui_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
-            rmlui_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
-            rmlui_native_module.linkSystemLibrary("SDL3", .{});
-            rmlui_native_module.addObjectFile(rmlui_facade_object);
-            rmlui_native_module.addObjectFile(rmlui_renderer_object);
-            rmlui_native_module.addObjectFile(.{
-                .cwd_relative = b.pathJoin(&.{ rp, "lib", "librmlui.a" }),
+            editor_native_module.addImport("loomis", loomis);
+            editor_native_module.addImport("sdl3", sdl3_module);
+            editor_native_module.addImport("native_platform", native_platform_module);
+            editor_native_module.link_libc = true;
+            editor_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
+            editor_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
+            editor_native_module.linkSystemLibrary("SDL3", .{});
+            editor_native_module.addObjectFile(editor_luau_bridge_object);
+            for ([_][]const u8{ "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {
+                editor_native_module.addObjectFile(.{
+                    .cwd_relative = b.pathJoin(&.{ lp, "lib", b.fmt("libLuau.{s}.a", .{library}) }),
+                });
+            }
+            addCxxRuntime(b, cxx, editor_native_module);
+            editor_native_module.linkSystemLibrary("m", .{});
+            editor_native_module.linkSystemLibrary("dl", .{});
+            const editor_native_exe = b.addExecutable(.{
+                .name = "loomis_editor_native",
+                .root_module = editor_native_module,
             });
-            addCxxRuntime(b, cxx, rmlui_native_module);
-            rmlui_native_module.linkSystemLibrary("m", .{});
-            rmlui_native_module.linkSystemLibrary("dl", .{});
-            rmlui_native_module.linkSystemLibrary("freetype", .{});
-            const rmlui_native_exe = b.addExecutable(.{
-                .name = "loomis_rmlui_spike_native",
-                .root_module = rmlui_native_module,
-            });
-            rmlui_spike_native_step.dependOn(&b.addInstallArtifact(rmlui_native_exe, .{
+            editor_native_step.dependOn(&b.addInstallArtifact(editor_native_exe, .{
                 .dest_dir = .{ .override = .prefix },
             }).step);
-
-            // Loomis editor (native): shared Zig runtime + RmlUi facade on the SDL OpenGL context.
-            const editor_facade = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC", "-DRMLUI_STATIC_LIB" });
-            editor_facade.addArg(b.fmt("-I{s}/include", .{rp}));
-            editor_facade.addArg(b.fmt("-I{s}/backends", .{rp}));
-            editor_facade.addArg(b.fmt("-I{s}/include", .{prefix}));
-            // RmlUi may include freetype headers.
-            editor_facade.addArg("-I/usr/include/freetype2");
-            editor_facade.addArg("-I/data/data/com.termux/files/usr/include/freetype2");
-            editor_facade.addArg("-I/usr/local/include/freetype2");
-            editor_facade.addArg("-c");
-            editor_facade.addFileArg(b.path("apps/editor/src/editor_ui.cpp"));
-            editor_facade.addArg("-o");
-            const editor_facade_object = editor_facade.addOutputFileArg("editor_ui.o");
-
-            if (luau_prefix) |lp| {
-                const editor_luau_bridge = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC" });
-                for ([_][]const u8{ "VM", "Compiler", "Ast", "Common" }) |include_dir| {
-                    editor_luau_bridge.addArg(b.fmt("-I{s}/include/{s}", .{ lp, include_dir }));
-                }
-                editor_luau_bridge.addArg("-c");
-                editor_luau_bridge.addFileArg(b.path("src/scripting/luau_bridge.cpp"));
-                editor_luau_bridge.addArg("-o");
-                const editor_luau_bridge_object = editor_luau_bridge.addOutputFileArg("editor_luau_bridge.o");
-
-                const editor_native_module = b.createModule(.{
-                    .root_source_file = b.path("apps/editor/src/main_native.zig"),
-                    .target = target,
-                    .optimize = optimize,
-                });
-                editor_native_module.addImport("loomis", loomis);
-                editor_native_module.addImport("editor_options", editor_options_module);
-                editor_native_module.addImport("sdl3", sdl3_module);
-                editor_native_module.addImport("native_platform", native_platform_module);
-                editor_native_module.link_libc = true;
-                editor_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
-                editor_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
-                editor_native_module.linkSystemLibrary("SDL3", .{});
-                editor_native_module.addObjectFile(editor_facade_object);
-                editor_native_module.addObjectFile(rmlui_renderer_object);
-                editor_native_module.addObjectFile(.{
-                    .cwd_relative = b.pathJoin(&.{ rp, "lib", "librmlui.a" }),
-                });
-                editor_native_module.addObjectFile(editor_luau_bridge_object);
-                for ([_][]const u8{ "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {
-                    editor_native_module.addObjectFile(.{
-                        .cwd_relative = b.pathJoin(&.{ lp, "lib", b.fmt("libLuau.{s}.a", .{library}) }),
-                    });
-                }
-                addCxxRuntime(b, cxx, editor_native_module);
-                editor_native_module.linkSystemLibrary("m", .{});
-                editor_native_module.linkSystemLibrary("dl", .{});
-                editor_native_module.linkSystemLibrary("freetype", .{});
-                const editor_native_exe = b.addExecutable(.{
-                    .name = "loomis_editor_native",
-                    .root_module = editor_native_module,
-                });
-                editor_native_step.dependOn(&b.addInstallArtifact(editor_native_exe, .{
-                    .dest_dir = .{ .override = .prefix },
-                }).step);
-            } else {
-                editor_native_step.dependOn(&b.addFail(
-                    "the native editor needs a Luau prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
-                ).step);
-            }
         } else {
-            rmlui_spike_native_step.dependOn(&b.addFail(
-                "the RmlUi native spike needs an RmlUi prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
-            ).step);
             editor_native_step.dependOn(&b.addFail(
-                "the native editor needs an RmlUi prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
+                "the native editor needs a Luau prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
             ).step);
         }
     } else {
@@ -644,81 +470,58 @@ pub fn build(b: *std.Build) void {
         animal_hospital_native_step.dependOn(&b.addFail(
             "the native animal-hospital app needs an SDL3 prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
         ).step);
-        rmlui_spike_native_step.dependOn(&b.addFail(
-            "the native RmlUi spike needs an SDL3 prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
-        ).step);
         editor_native_step.dependOn(&b.addFail(
-            "the native editor needs SDL3, RmlUi, and Luau prefixes; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
+            "the native editor needs SDL3 and Luau prefixes; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
         ).step);
     }
 
     const editor_headless_smoke_step = b.step("editor-headless-smoke", "Build the headless Loomis editor UI smoke (no SDL/GL)");
-    if (rmlui_prefix) |rp| {
-        if (luau_prefix) |lp| {
-            const smoke_facade = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC", "-DRMLUI_STATIC_LIB", "-DLOOMIS_UI_HEADLESS" });
-            smoke_facade.addArg(b.fmt("-I{s}/include", .{rp}));
-            smoke_facade.addArg(b.fmt("-I{s}/backends", .{rp}));
-            // RmlUi may include freetype headers.
-            smoke_facade.addArg("-I/usr/include/freetype2");
-            smoke_facade.addArg("-I/data/data/com.termux/files/usr/include/freetype2");
-            smoke_facade.addArg("-I/usr/local/include/freetype2");
-            smoke_facade.addArg("-c");
-            smoke_facade.addFileArg(b.path("apps/editor/src/editor_ui.cpp"));
-            smoke_facade.addArg("-o");
-            const smoke_facade_object = smoke_facade.addOutputFileArg("editor_ui_headless.o");
+    if (luau_prefix) |lp| {
+        const smoke_stubs = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC" });
+        smoke_stubs.addArg("-c");
+        smoke_stubs.addFileArg(b.path("apps/editor/src/headless_stubs.c"));
+        smoke_stubs.addArg("-o");
+        const smoke_stubs_object = smoke_stubs.addOutputFileArg("headless_stubs.o");
 
-            const smoke_stubs = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC" });
-            smoke_stubs.addArg("-c");
-            smoke_stubs.addFileArg(b.path("apps/editor/src/headless_stubs.c"));
-            smoke_stubs.addArg("-o");
-            const smoke_stubs_object = smoke_stubs.addOutputFileArg("headless_stubs.o");
-
-            const smoke_luau_bridge = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC" });
-            for ([_][]const u8{ "VM", "Compiler", "Ast", "Common" }) |include_dir| {
-                smoke_luau_bridge.addArg(b.fmt("-I{s}/include/{s}", .{ lp, include_dir }));
-            }
-            smoke_luau_bridge.addArg("-c");
-            smoke_luau_bridge.addFileArg(b.path("src/scripting/luau_bridge.cpp"));
-            smoke_luau_bridge.addArg("-o");
-            const smoke_luau_bridge_object = smoke_luau_bridge.addOutputFileArg("editor_luau_bridge_headless.o");
-
-            const smoke_module = b.createModule(.{
-                .root_source_file = b.path("apps/editor/src/main_headless_smoke.zig"),
-                .target = target,
-                .optimize = optimize,
-            });
-            smoke_module.addImport("loomis", loomis);
-            smoke_module.addImport("editor_options", editor_options_module);
-            smoke_module.link_libc = true;
-            smoke_module.addObjectFile(smoke_facade_object);
-            smoke_module.addObjectFile(smoke_stubs_object);
-            smoke_module.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ rp, "lib", "librmlui.a" }) });
-            smoke_module.addObjectFile(smoke_luau_bridge_object);
-            for ([_][]const u8{ "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {
-                smoke_module.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ lp, "lib", b.fmt("libLuau.{s}.a", .{library}) }) });
-            }
-            addCxxRuntime(b, cxx, smoke_module);
-            // Termux/bionic does not ship standalone libm/libdl.
-            if (target.result.os.tag == .linux and target.result.abi == .android) {
-                smoke_module.addLibraryPath(.{ .cwd_relative = "/data/data/com.termux/files/usr/lib" });
-                smoke_module.addSystemIncludePath(.{ .cwd_relative = "/data/data/com.termux/files/usr/include" });
-            } else {
-                smoke_module.linkSystemLibrary("m", .{});
-                smoke_module.linkSystemLibrary("dl", .{});
-            }
-            smoke_module.linkSystemLibrary("freetype", .{});
-            const smoke_exe = b.addExecutable(.{
-                .name = "loomis_editor_headless_smoke",
-                .root_module = smoke_module,
-            });
-            editor_headless_smoke_step.dependOn(&b.addInstallArtifact(smoke_exe, .{
-                .dest_dir = .{ .override = .prefix },
-            }).step);
-        } else {
-            editor_headless_smoke_step.dependOn(&b.addFail("headless editor smoke needs a Luau prefix; run ./bootstrap.sh").step);
+        const smoke_luau_bridge = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC" });
+        for ([_][]const u8{ "VM", "Compiler", "Ast", "Common" }) |include_dir| {
+            smoke_luau_bridge.addArg(b.fmt("-I{s}/include/{s}", .{ lp, include_dir }));
         }
+        smoke_luau_bridge.addArg("-c");
+        smoke_luau_bridge.addFileArg(b.path("src/scripting/luau_bridge.cpp"));
+        smoke_luau_bridge.addArg("-o");
+        const smoke_luau_bridge_object = smoke_luau_bridge.addOutputFileArg("editor_luau_bridge_headless.o");
+
+        const smoke_module = b.createModule(.{
+            .root_source_file = b.path("apps/editor/src/main_headless_smoke.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        smoke_module.addImport("loomis", loomis);
+        smoke_module.link_libc = true;
+        smoke_module.addObjectFile(smoke_stubs_object);
+        smoke_module.addObjectFile(smoke_luau_bridge_object);
+        for ([_][]const u8{ "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {
+            smoke_module.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ lp, "lib", b.fmt("libLuau.{s}.a", .{library}) }) });
+        }
+        addCxxRuntime(b, cxx, smoke_module);
+        // Termux/bionic does not ship standalone libm/libdl.
+        if (target.result.os.tag == .linux and target.result.abi == .android) {
+            smoke_module.addLibraryPath(.{ .cwd_relative = "/data/data/com.termux/files/usr/lib" });
+            smoke_module.addSystemIncludePath(.{ .cwd_relative = "/data/data/com.termux/files/usr/include" });
+        } else {
+            smoke_module.linkSystemLibrary("m", .{});
+            smoke_module.linkSystemLibrary("dl", .{});
+        }
+        const smoke_exe = b.addExecutable(.{
+            .name = "loomis_editor_headless_smoke",
+            .root_module = smoke_module,
+        });
+        editor_headless_smoke_step.dependOn(&b.addInstallArtifact(smoke_exe, .{
+            .dest_dir = .{ .override = .prefix },
+        }).step);
     } else {
-        editor_headless_smoke_step.dependOn(&b.addFail("headless editor smoke needs an RmlUi prefix; run ./bootstrap.sh").step);
+        editor_headless_smoke_step.dependOn(&b.addFail("headless editor smoke needs a Luau prefix; run ./bootstrap.sh").step);
     }
 
     // Android arm64 engine library: a static archive linked by the NDK NativeActivity host
@@ -755,8 +558,8 @@ pub fn build(b: *std.Build) void {
     ).step);
 
     // Android editor core: the shared editor runtime + Android GLES3 wrappers as a static
-    // archive. The C++ RmlUi facade, Luau bridge and NativeActivity glue are compiled by the
-    // NDK toolchain in tools/build_android.sh and linked together into libloomis_android.so.
+    // archive. The Luau bridge and NativeActivity glue are compiled by the NDK toolchain in
+    // tools/build_android.sh and linked together into libloomis_android.so.
     const android_editor_runtime = b.createModule(.{
         .root_source_file = b.path("apps/editor/src/runtime.zig"),
         .target = android_target,
@@ -764,7 +567,6 @@ pub fn build(b: *std.Build) void {
         .pic = true,
     });
     android_editor_runtime.addImport("loomis", android_engine_loomis);
-    android_editor_runtime.addImport("editor_options", editor_options_module);
     const android_editor_module = b.createModule(.{
         .root_source_file = b.path("platform/android/editor_main.zig"),
         .target = android_target,

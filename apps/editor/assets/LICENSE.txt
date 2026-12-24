@@ -1,5 +1,5 @@
-The RmlUi samples include fonts that are separately licensed. They are listed
-below along with their licenses.
+The Lato font bundled with the editor is separately licensed under the SIL Open
+Font License. The license text follows below.
 
 -----------------------------------------------------------
 -----------------------------------------------------------

@@ -1,9 +1,9 @@
 //! Browser entry points for the Loomis editor.
 //!
 //! The freestanding Zig module owns the project/editor state, preview/play worlds, script
-//! runtime, and the Loomis RHI viewport. The minimal JS host supplies WebGL2 through
-//! `loomis_gl_*`, forwards the retained RmlUi facade calls to the co-loaded Emscripten UI
-//! module on the same canvas context, and bridges the Luau module's direct typed callbacks.
+//! runtime, the Loomis RHI viewport, and the shared ECS UI editor shell. The minimal JS host
+//! supplies WebGL2 through `loomis_gl_*`, bridges hidden-input/IME/clipboard host hooks, and
+//! bridges the Luau module's direct typed callbacks.
 
 const std = @import("std");
 const runtime_mod = @import("runtime.zig");
@@ -544,6 +544,43 @@ export fn loomis_editor_ime_cancel() void {
 export fn loomis_editor_debug_text_input_active() i32 {
     if (!initialized) return 0;
     return @intFromBool(runtime.debugTextInputActive());
+}
+
+export fn loomis_editor_text_input_rect(out: [*]i32) i32 {
+    if (!initialized) return 0;
+    const rect = runtime.textInputRect() orelse return 0;
+    out[0] = rect[0];
+    out[1] = rect[1];
+    out[2] = rect[2];
+    out[3] = rect[3];
+    return 1;
+}
+
+export fn loomis_editor_text_input_value_copy(out: [*]u8, capacity: i32) i32 {
+    if (!initialized or capacity <= 0) return 0;
+    const buf = out[0..@intCast(capacity)];
+    return @intCast(runtime.textInputValueCopy(buf));
+}
+
+export fn loomis_editor_debug_ui_rect(id_pointer: [*]const u8, id_length: usize, out: [*]i32) i32 {
+    if (!initialized) return 0;
+    const rect = runtime.debugUiRect(id_pointer[0..id_length]) orelse return 0;
+    out[0] = rect[0];
+    out[1] = rect[1];
+    out[2] = rect[2];
+    out[3] = rect[3];
+    return 1;
+}
+
+export fn loomis_editor_debug_child_count(id_pointer: [*]const u8, id_length: usize) i32 {
+    if (!initialized) return 0;
+    return runtime.debugUiChildCount(id_pointer[0..id_length]);
+}
+
+export fn loomis_editor_scroll_ui_element_into_view(id_pointer: [*]const u8, id_length: usize) i32 {
+    if (!initialized) return 0;
+    runtime.scrollUiElementIntoView(id_pointer[0..id_length]);
+    return 1;
 }
 
 export fn loomis_editor_debug_add_nodes(count: i32) i32 {

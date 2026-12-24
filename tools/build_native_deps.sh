@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Build the pinned native dependencies for Loomis:
-#   SDL3 3.4.x, RmlUi 6.3, and Luau 0.751 static libraries.
+#   SDL3 3.4.x and Luau 0.751 static libraries.
 #
 # Usage: tools/build_native_deps.sh
 # Prefixes are installed under ${LOOMIS_DEPS_PREFIX:-~/.local/share/loomis}:
 #   sdl3/3.4.22       include/SDL3, lib/libSDL3.*
-#   rmlui/6.3         include/RmlUi, backends/RmlUi_Renderer_GL3.*, lib/librmlui.a
 #   luau/0.751        include/{VM,Compiler,Ast,Common}, lib/libLuau.*.a
 # Existing prefixes are reused so this script is safe to call on every build.
 set -euo pipefail
@@ -16,18 +15,11 @@ source "$root/tools/deps.env"
 
 native_root="$LOOMIS_DEPS_PREFIX"
 sdl3_prefix="$native_root/sdl3/$LOOMIS_SDL3_VERSION"
-rmlui_prefix="$native_root/rmlui/$LOOMIS_RMLUI_VERSION"
 luau_prefix="$native_root/luau/$LOOMIS_LUAU_VERSION"
 
 sdl3_ready() {
   [ -f "$sdl3_prefix/include/SDL3/SDL.h" ] || return 1
   compgen -G "$sdl3_prefix/lib/libSDL3.*" >/dev/null
-}
-
-rmlui_ready() {
-  [ -f "$rmlui_prefix/lib/librmlui.a" ] \
-    && [ -f "$rmlui_prefix/backends/RmlUi_Renderer_GL3.cpp" ] \
-    && [ -d "$rmlui_prefix/include/RmlUi" ]
 }
 
 luau_ready() {
@@ -37,7 +29,7 @@ luau_ready() {
   done
 }
 
-if sdl3_ready && rmlui_ready && luau_ready; then
+if sdl3_ready && luau_ready; then
   echo "native dependencies already present under $native_root"
   exit 0
 fi
@@ -94,30 +86,6 @@ if ! luau_ready; then
   done
 fi
 
-if ! rmlui_ready; then
-  echo "Building RmlUi $LOOMIS_RMLUI_VERSION..."
-  rmlui_src="$work/RmlUi-$LOOMIS_RMLUI_VERSION"
-  rmlui_build="$work/rmlui-build"
-  git clone --depth 1 --branch "$LOOMIS_RMLUI_VERSION" --quiet \
-    https://github.com/mikke89/RmlUi.git "$rmlui_src"
-  cmake -S "$rmlui_src" -B "$rmlui_build" -G Ninja \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DBUILD_SHARED_LIBS=OFF \
-    -DRMLUI_SAMPLES=OFF \
-    -DRMLUI_TESTS=OFF \
-    -DRMLUI_FONT_ENGINE=freetype \
-    -DRMLUI_PRECOMPILED_HEADERS=OFF \
-    -DRMLUI_COMPILER_OPTIONS=OFF >/dev/null
-  cmake --build "$rmlui_build" --target rmlui_core -j "$jobs"
-  mkdir -p "$rmlui_prefix/include" "$rmlui_prefix/backends" "$rmlui_prefix/lib"
-  rm -rf "$rmlui_prefix/include/RmlUi"
-  cp -a "$rmlui_src/Include/RmlUi" "$rmlui_prefix/include/RmlUi"
-  cp "$rmlui_src/Backends/RmlUi_Renderer_GL3.h" "$rmlui_prefix/backends/"
-  cp "$rmlui_src/Backends/RmlUi_Renderer_GL3.cpp" "$rmlui_prefix/backends/"
-  cp "$rmlui_src/Backends/RmlUi_Include_GL3.h" "$rmlui_prefix/backends/"
-  cp "$rmlui_build/librmlui.a" "$rmlui_prefix/lib/librmlui.a"
-fi
-
 if ! sdl3_ready; then
   echo "Building SDL3 $LOOMIS_SDL3_VERSION..."
   sdl3_src="$work/SDL3-$LOOMIS_SDL3_VERSION"
@@ -135,7 +103,6 @@ if ! sdl3_ready; then
   cmake --install "$sdl3_build" >/dev/null
 fi
 
-echo "native dependencies ready under $native_root":"
+echo "native dependencies ready under $native_root"
 echo "  SDL3:  $sdl3_prefix"
-echo "  RmlUi: $rmlui_prefix"
 echo "  Luau:  $luau_prefix"

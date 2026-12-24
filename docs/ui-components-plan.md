@@ -1,9 +1,8 @@
 # Loomis ECS UI components and RmlUi removal plan
 
-Status: in progress. Milestones 0–3 are implemented headlessly on the engine side; the
-editor still uses RmlUi until milestone 7. This plan makes the editor chrome and game HUDs
-use the same plain-data ECS UI components, renderer, and input path, then removes RmlUi from
-the engine and editor builds.
+Status: complete. Milestones 0–7 are implemented: the editor chrome and game HUDs use the
+same plain-data ECS UI components, renderer, and input path, and RmlUi/FreeType have been
+removed from the engine and editor builds.
 
 Related documents:
 
@@ -549,3 +548,11 @@ dependency.
   IME, commit/blur and IME preedit rendering; touch wheel scroll reaches shell lists;
   debug child/scroll helpers are available for the Zig shell, along with empty states and
   inspector/scroll resync behavior.
+- 2026-12-24: Milestone 7 cut-over: the Zig editor shell is now the only editor UI backend;
+  removed `editor_ui.cpp`, the `loomis_ui_*` C ABI, RmlUi/FreeType build and dependency
+  plumbing, the `spikes/rmlui/` evaluation spike, and the `-Dzig-editor-ui` switch. Ported the
+  legacy inspector IDs/behaviors (node/model/terrain/SDF/voxel/tilemap fields, behavior
+  add/edit/reset, tools/gizmo/camera controls, File/Scripts actions, mobile drawer tabs) to
+  the shared ECS shell; added runtime-owned clipboard hooks and text-input active/rect/value
+  queries used by SDL, browser hidden-input/IME, and Android soft-keyboard bridges. Added
+  `tools/check_ui_clean.sh` to guard against reintroducing removed UI-toolkit dependencies.

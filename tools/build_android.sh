@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Build the Loomis editor Android arm64 debug APK with the Android NDK.
+# The engine renders its own ECS UI shell and fonts with the built-in font provider.
 #
 # Requirements:
 #   - Zig 0.17.1 on PATH
@@ -7,7 +8,7 @@
 #   - Android SDK (ANDROID_SDK_ROOT or ANDROID_HOME) with platforms/android-35 or newer,
 #     build-tools (aapt2/d8/apksigner/zipalign) and an NDK installation
 #   - Android arm64 dependencies from tools/bootstrap.sh android or tools/build_android_deps.sh
-#     (FreeType, RmlUi, Luau)
+#     (Luau)
 # Output:
 #   zig-out/android/loomis-editor-android-debug.apk
 set -euo pipefail
@@ -64,10 +65,8 @@ if [ ! -x "$d8" ]; then
 fi
 
 deps_root="$LOOMIS_ANDROID_DEPS_PREFIX"
-rmlui_prefix=${LOOMIS_ANDROID_RMLUI_PREFIX:-"$deps_root/rmlui/$LOOMIS_RMLUI_VERSION"}
-freetype_prefix=${LOOMIS_ANDROID_FREETYPE_PREFIX:-"$deps_root/freetype/$LOOMIS_FREETYPE_VERSION"}
 luau_prefix=${LOOMIS_ANDROID_LUAU_PREFIX:-"$deps_root/luau/$LOOMIS_LUAU_VERSION"}
-if [ ! -f "$rmlui_prefix/lib/librmlui.a" ] || [ ! -f "$freetype_prefix/lib/libfreetype.a" ] || [ ! -f "$luau_prefix/lib/libLuau.VM.a" ]; then
+if [ ! -f "$luau_prefix/lib/libLuau.VM.a" ]; then
   echo "Android editor dependencies missing under $deps_root; run ./bootstrap.sh android first" >&2
   exit 2
 fi
@@ -100,39 +99,25 @@ mkdir -p "$out/obj" "$out/lib/arm64-v8a" "$out/assets" "$out/classes" "$out/dex"
 
 cflags=(-O2 -fPIC -I"$glue_dir" -I"$root/platform/android")
 cxxflags=(
-  -O2 -fPIC -std=c++17 -fexceptions -frtti -DRMLUI_STATIC_LIB
-  -I"$rmlui_prefix/include"
-  -I"$rmlui_prefix/backends"
-  -I"$freetype_prefix/include/freetype2"
+  -O2 -fPIC -std=c++17 -fexceptions -frtti
   -I"$luau_prefix/include/VM"
   -I"$luau_prefix/include/Compiler"
   -I"$luau_prefix/include/Ast"
   -I"$luau_prefix/include/Common"
 )
 
-echo "Compiling Android NativeActivity glue and editor facade..."
+echo "Compiling Android NativeActivity glue and Luau bridge..."
 "$cc" "${cflags[@]}" -c "$glue_dir/android_native_app_glue.c" -o "$out/obj/native_app_glue.o"
 "$cc" "${cflags[@]}" -c "$root/platform/android/android_main.c" -o "$out/obj/android_main.o"
-"$cxx" "${cxxflags[@]}" -c "$root/apps/editor/src/editor_ui.cpp" -o "$out/obj/editor_ui.o"
-# RmlUi's Android GL3 backend asks for GLSL ES 3.20 / <GLES3/gl32.h> but only uses
-# ES 3.0 APIs. Compile a copy patched to ES 3.0 so the APK runs on wider hardware.
-rmlui_gl3_src="$out/obj/RmlUi_Renderer_GL3.cpp"
-sed -e 's/#version 320 es/#version 300 es/' -e 's|<GLES3/gl32.h>|<GLES3/gl3.h>|' \
-  "$rmlui_prefix/backends/RmlUi_Renderer_GL3.cpp" > "$rmlui_gl3_src"
-"$cxx" "${cxxflags[@]}" -c "$rmlui_gl3_src" -o "$out/obj/rmlui_gl3.o"
 "$cxx" "${cxxflags[@]}" -c "$root/src/scripting/luau_bridge.cpp" -o "$out/obj/luau_bridge.o"
 
 echo "Linking libloomis_android.so..."
 "$cxx" -shared -o "$out/lib/arm64-v8a/libloomis_android.so" \
   "$out/obj/android_main.o" \
   "$out/obj/native_app_glue.o" \
-  "$out/obj/editor_ui.o" \
-  "$out/obj/rmlui_gl3.o" \
   "$out/obj/luau_bridge.o" \
   -Wl,--start-group \
   "$root/zig-out/android/libloomis_android_editor_core.a" \
-  "$rmlui_prefix/lib/librmlui.a" \
-  "$freetype_prefix/lib/libfreetype.a" \
   "$luau_prefix/lib/libLuau.VM.a" \
   "$luau_prefix/lib/libLuau.Compiler.a" \
   "$luau_prefix/lib/libLuau.Ast.a" \

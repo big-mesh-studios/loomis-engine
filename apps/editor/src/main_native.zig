@@ -1,9 +1,9 @@
 //! Native SDL3 + OpenGL 3.3 host for the Loomis editor.
 //!
 //! SDL owns the window, the single OpenGL context, and raw input. The Loomis runtime owns the
-//! project session, authored scene, preview/play worlds, and the real RHI viewport; RmlUi
-//! renders retained chrome over that viewport through the shared GL context. Redraws are
-//! event-driven while editing and only run continuously while play mode is active.
+//! project session, authored scene, preview/play worlds, the real RHI viewport, and the shared
+//! ECS UI editor shell rendered through the same GL context. Redraws are event-driven while
+//! editing and only run continuously while play mode is active.
 
 const std = @import("std");
 const sdl = @import("sdl3");
@@ -77,6 +77,44 @@ fn mapButton(button: u8) c_int {
     return -1;
 }
 
+fn sdlClipboardWrite(_: ?*anyopaque, text: []const u8) void {
+    const allocator = std.heap.page_allocator;
+    const buffer = allocator.alloc(u8, text.len + 1) catch return;
+    defer allocator.free(buffer);
+    @memcpy(buffer[0..text.len], text);
+    buffer[text.len] = 0;
+    _ = sdl.SDL_SetClipboardText(@ptrCast(buffer.ptr));
+}
+
+fn sdlClipboardRead(_: ?*anyopaque, out: []u8) usize {
+    if (out.len == 0) return 0;
+    const raw = sdl.SDL_GetClipboardText();
+    if (raw == null) return 0;
+    defer sdl.SDL_free(@ptrCast(raw));
+    const pointer: [*:0]const u8 = @ptrCast(raw);
+    const text = std.mem.span(pointer);
+    const length = @min(text.len, out.len);
+    if (length > 0) @memcpy(out[0..length], text[0..length]);
+    return length;
+}
+
+fn syncTextInput(window: *sdl.SDL_Window, runtime: *runtime_mod.Runtime, active: *bool) void {
+    const next = runtime.debugTextInputActive();
+    if (next) {
+        if (runtime.textInputRect()) |rect| {
+            var area = sdl.SDL_Rect{ .x = rect[0], .y = rect[1], .w = rect[2], .h = rect[3] };
+            _ = sdl.SDL_SetTextInputArea(window, &area, 0);
+        }
+    }
+    if (next == active.*) return;
+    active.* = next;
+    if (next) {
+        _ = sdl.SDL_StartTextInput(window);
+    } else {
+        _ = sdl.SDL_StopTextInput(window);
+    }
+}
+
 fn windowDpr(window: *sdl.SDL_Window, pixel_width: i32, pixel_height: i32) f32 {
     var logical_width: c_int = 0;
     var logical_height: c_int = 0;
@@ -89,8 +127,6 @@ fn windowDpr(window: *sdl.SDL_Window, pixel_width: i32, pixel_height: i32) f32 {
     if (!(dpr > 0.0)) return 1.0;
     return std.math.clamp(dpr, 0.5, 4.0);
 }
-
-extern fn loomis_ui_set_native_window(window: ?*anyopaque) void;
 
 fn scaledPointer(window: *sdl.SDL_Window, runtime: *runtime_mod.Runtime, x: f32, y: f32, pixel_width: i32, pixel_height: i32) struct { x: f32, y: f32 } {
     var logical_width: c_int = 0;
@@ -856,7 +892,7 @@ pub fn main(init: std.process.Init) !void {
     defer runtime.deinit();
     runtime.setProcessIo(init.io);
     runtime.setExternalEditor(external_editor);
-    loomis_ui_set_native_window(@ptrCast(window));
+    runtime.setClipboardHooks(null, sdlClipboardWrite, sdlClipboardRead);
 
     if (benchmark) {
         runBenchmark(&runtime, init.io) catch |err| {
@@ -880,6 +916,7 @@ pub fn main(init: std.process.Init) !void {
     var event: sdl.SDL_Event = undefined;
     var previous_ticks = sdl.SDL_GetTicks();
     var last_script_check = previous_ticks;
+    var text_input_active = false;
     while (running) {
         pollFolderPicker(&runtime, window, init.io, &watches, &folder_dialog_open);
         const loop_now = sdl.SDL_GetTicks();
@@ -890,6 +927,7 @@ pub fn main(init: std.process.Init) !void {
         if (runtime.needsRedraw() or runtime.playRunning()) {
             while (sdl.SDL_PollEvent(&event)) {
                 dispatchEvent(&event, &runtime, window, &pixel_width, &pixel_height, &running);
+                syncTextInput(window, &runtime, &text_input_active);
                 if (!running) break;
             }
             if (!running) break;
@@ -901,16 +939,19 @@ pub fn main(init: std.process.Init) !void {
                 0;
             previous_ticks = now;
             _ = runtime.frame(delta_seconds);
+            syncTextInput(window, &runtime, &text_input_active);
             _ = sdl.SDL_GL_SwapWindow(window);
 
             if (runtime.playRunning() and !runtime.needsRedraw()) {
                 if (sdl.SDL_WaitEventTimeout(&event, 16)) {
                     dispatchEvent(&event, &runtime, window, &pixel_width, &pixel_height, &running);
+                    syncTextInput(window, &runtime, &text_input_active);
                 }
             }
         } else {
             if (!sdl.SDL_WaitEventTimeout(&event, 250)) continue;
             dispatchEvent(&event, &runtime, window, &pixel_width, &pixel_height, &running);
+            syncTextInput(window, &runtime, &text_input_active);
         }
     }
 }

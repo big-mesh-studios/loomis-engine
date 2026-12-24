@@ -2,8 +2,8 @@
 // Android NativeActivity host for the Loomis editor.
 //
 // The NDK glue owns lifecycle/input, EGL/GLES3 supplies the single context shared by the
-// Loomis RHI and the RmlUi GL3 renderer, and the bundled editor project/font are copied out
-// of the APK into app-private storage so the normal editor runtime can read and save them.
+// Loomis RHI and its ECS UI renderer, and the bundled editor project/font are copied out of
+// the APK into app-private storage so the normal editor runtime can read and save them.
 
 #include <android_native_app_glue.h>
 #include <android/asset_manager.h>
@@ -391,7 +391,7 @@ static int create_egl(struct engine_state *state) {
         LOGE("eglChooseConfig failed: 0x%x", eglGetError());
         return 0;
     }
-    // The editor and RmlUi GL3 backend target OpenGL ES 3.0.
+    // The editor and its shared RHI UI renderer target OpenGL ES 3.0.
     const EGLint context_attribs[] = {
         EGL_CONTEXT_CLIENT_VERSION, 3,
         EGL_NONE,

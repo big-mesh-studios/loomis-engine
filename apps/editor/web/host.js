@@ -1,10 +1,10 @@
 // Minimal browser host for the Loomis editor.
 //
 // This file owns only platform plumbing: one canvas WebGL2 context, the engine RHI's
-// `loomis_gl_*` imports, lightweight forwarding of the retained RmlUi facade ABI into the
-// Emscripten UI module on that same WebGL2 context, and event-driven rAF scheduling. All
-// editor policy, document ownership, commands, undo history, and scene rendering live in
-// the Zig runtime; all retained chrome lives in RmlUi.
+// `loomis_gl_*` imports, the engine-driven ECS UI shell inside `loomis_editor.wasm`,
+// text-input/IME/clipboard bridges, project persistence, and event-driven rAF scheduling.
+// All editor policy, document ownership, commands, undo history, scene rendering, and
+// editor chrome live in the Zig runtime.
 
 (() => {
   "use strict";
@@ -15,7 +15,6 @@
   const encoder = new TextEncoder();
 
   let gl = null;
-  let rml = null;
   let luau = null;
   let luauHostPointer = 0;
   let wasm = null;
@@ -89,27 +88,6 @@
   function readEngineString(pointer, length) {
     if (!pointer || !length) return "";
     return decoder.decode(bytes(pointer, length));
-  }
-
-  function copyToRml(pointer, length) {
-    if (!rml || !length) return 0;
-    const buffer = rml._malloc(length);
-    if (!buffer) return 0;
-    rml.HEAPU8.set(bytes(pointer, length), buffer);
-    return buffer;
-  }
-
-  function freeRml(pointer) {
-    if (pointer) rml._free(pointer);
-  }
-
-  function withRmlString(pointer, length, call) {
-    const buffer = copyToRml(pointer, length);
-    try {
-      return call(buffer, length);
-    } finally {
-      freeRml(buffer);
-    }
   }
 
   function installClipboardBridge() {
@@ -380,8 +358,7 @@
     return new Uint8Array(memory.buffer, pointer, length).slice();
   }
 
-  // Engine RHI imports plus RmlUi facade forwarding. The facade accepts (pointer, length)
-  // strings; crossing between the two wasm memories copies exact bytes only.
+  // Engine RHI imports, the engine clipboard bridge, and the Luau wasm module bridge.
   const imports = {
     loomis_log(pointer, length) {
       fatal(decoder.decode(bytes(pointer, length)));
@@ -603,547 +580,25 @@
       gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
     },
 
-    // ---- Retained RmlUi facade forwarding ----
-
-    loomis_ui_init_memory(width, height, fontPointer, fontLength) {
-      const fontInUi = copyToRml(fontPointer, fontLength);
-      try {
-        return rml._loomis_ui_init_memory(width, height, fontInUi, fontLength);
-      } finally {
-        freeRml(fontInUi);
+    // Engine clipboard bridge: the Zig shell/HUD input state calls these imports so the
+    // browser clipboard cache and Clipboard API stay in sync without a DOM UI.
+    loomis_host_clipboard_set(pointer, length) {
+      const text = length > 0 ? decoder.decode(bytes(pointer, length)) : "";
+      if (typeof globalThis.__loomisClipboardSet === "function") {
+        globalThis.__loomisClipboardSet(text);
+      } else {
+        clipboardCache = text;
       }
     },
 
-    loomis_ui_shutdown() {
-      if (rml) rml._loomis_ui_shutdown();
+    loomis_host_clipboard_get(pointer, capacity) {
+      if (!pointer || capacity <= 0 || !memory) return 0;
+      const encoded = encoder.encode(clipboardCache);
+      const count = Math.min(encoded.length, capacity);
+      if (count > 0) new Uint8Array(memory.buffer, pointer, count).set(encoded.subarray(0, count));
+      return count;
     },
 
-    loomis_ui_resize(width, height) {
-      rml._loomis_ui_resize(width, height);
-    },
-
-    loomis_ui_set_dp_ratio(ratio) {
-      rml._loomis_ui_set_dp_ratio(ratio);
-    },
-
-    loomis_ui_is_dirty() {
-      return rml._loomis_ui_is_dirty();
-    },
-
-    loomis_ui_invalidate() {
-      rml._loomis_ui_invalidate();
-    },
-
-    loomis_ui_frame() {
-      return rml._loomis_ui_frame();
-    },
-
-    loomis_ui_pointer_move(x, y) {
-      rml._loomis_ui_pointer_move(x, y);
-    },
-
-    loomis_ui_pointer_down(x, y, button) {
-      rml._loomis_ui_pointer_down(x, y, button);
-    },
-
-    loomis_ui_pointer_up(x, y, button) {
-      rml._loomis_ui_pointer_up(x, y, button);
-    },
-
-    loomis_ui_pointer_leave() {
-      rml._loomis_ui_pointer_leave();
-    },
-
-    loomis_ui_touch_scroll_begin(x, y) {
-      return rml._loomis_ui_touch_scroll_begin(x, y);
-    },
-
-    loomis_ui_touch_scroll_by(deltaY) {
-      rml._loomis_ui_touch_scroll_by(deltaY);
-    },
-
-    loomis_ui_touch_scroll_end() {
-      rml._loomis_ui_touch_scroll_end();
-    },
-
-    loomis_ui_wheel(dx, dy) {
-      rml._loomis_ui_wheel(dx, dy);
-    },
-
-    loomis_ui_key_down(key, modifiers) {
-      rml._loomis_ui_key_down(key, modifiers);
-    },
-
-    loomis_ui_key_up(key, modifiers) {
-      rml._loomis_ui_key_up(key, modifiers);
-    },
-
-    loomis_ui_text_input_codepoint(codepoint) {
-      rml._loomis_ui_text_input_codepoint(codepoint);
-    },
-
-    loomis_ui_copy_clipboard(pointer, length) {
-      return withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_copy_clipboard(buffer, len));
-    },
-
-    loomis_ui_get_clipboard(pointer, capacity) {
-      if (!rml || capacity <= 0) return 0;
-      const buffer = rml._malloc(capacity);
-      if (!buffer) return 0;
-      try {
-        const length = rml._loomis_ui_get_clipboard(buffer, capacity);
-        const copied = Math.max(0, Math.min(length, capacity));
-        if (copied > 0) {
-          bytes(pointer, copied).set(rml.HEAPU8.subarray(buffer, buffer + copied));
-        }
-        return length;
-      } finally {
-        rml._free(buffer);
-      }
-    },
-
-    loomis_ui_text_input_active() {
-      return rml._loomis_ui_text_input_active();
-    },
-
-    loomis_ui_ime_begin() {
-      rml._loomis_ui_ime_begin();
-    },
-
-    loomis_ui_ime_update(pointer, length) {
-      withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_ime_update(buffer, len));
-    },
-
-    loomis_ui_ime_commit(pointer, length) {
-      withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_ime_commit(buffer, len));
-    },
-
-    loomis_ui_ime_cancel() {
-      rml._loomis_ui_ime_cancel();
-    },
-
-    loomis_ui_text_editing_utf8(pointer, length, cursorStart, cursorLength) {
-      withRmlString(pointer, length, (buffer, len) =>
-        rml._loomis_ui_text_editing_utf8(buffer, len, cursorStart, cursorLength),
-      );
-    },
-
-    loomis_ui_set_header(projectPointer, projectLength, scenePointer, sceneLength, playing, dirty, canUndo, canRedo) {
-      const project = copyToRml(projectPointer, projectLength);
-      const scene = copyToRml(scenePointer, sceneLength);
-      try {
-        rml._loomis_ui_set_header(project, projectLength, scene, sceneLength, playing, dirty, canUndo, canRedo);
-      } finally {
-        freeRml(project);
-        freeRml(scene);
-      }
-    },
-
-    loomis_ui_set_play_state(playing, paused, speed) {
-      rml._loomis_ui_set_play_state(playing, paused, speed);
-    },
-
-    loomis_ui_set_status(pointer, length) {
-      withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_set_status(buffer, len));
-    },
-
-    loomis_ui_set_profiler(pointer, length) {
-      withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_set_profiler(buffer, len));
-    },
-
-    loomis_ui_set_layout(tool, gizmo, panel, mobilePanel, drawerOpen, mobile) {
-      rml._loomis_ui_set_layout(tool, gizmo, panel, mobilePanel, drawerOpen, mobile);
-    },
-
-    loomis_ui_set_panel_layout(leftWidth, rightWidth, sideDock) {
-      rml._loomis_ui_set_panel_layout(leftWidth, rightWidth, sideDock);
-    },
-
-    loomis_ui_set_terrain(visible, amplitude, frequency, baseHeight, seed, viewRadius, chunkSize, editX, editZ, editDelta) {
-      rml._loomis_ui_set_terrain(visible, amplitude, frequency, baseHeight, seed, viewRadius, chunkSize, editX, editZ, editDelta);
-    },
-
-    loomis_ui_set_sdf(
-      visible,
-      baseShape,
-      baseSize,
-      baseX,
-      baseY,
-      baseZ,
-      operandShape,
-      operandOp,
-      operandSize,
-      operandX,
-      operandY,
-      operandZ,
-      cellSize,
-      viewRadius,
-      chunkCells,
-      sharpEdges,
-      baseSecondary,
-      operandSecondary,
-      editActive,
-      editOp,
-      editShape,
-      editSize,
-      editSecondary,
-      editX,
-      editY,
-      editZ,
-    ) {
-      rml._loomis_ui_set_sdf(
-        visible,
-        baseShape,
-        baseSize,
-        baseX,
-        baseY,
-        baseZ,
-        operandShape,
-        operandOp,
-        operandSize,
-        operandX,
-        operandY,
-        operandZ,
-        cellSize,
-        viewRadius,
-        chunkCells,
-        sharpEdges,
-        baseSecondary,
-        operandSecondary,
-        editActive,
-        editOp,
-        editShape,
-        editSize,
-        editSecondary,
-        editX,
-        editY,
-        editZ,
-      );
-    },
-
-    loomis_ui_set_voxel(visible, shape, size, cx, cy, cz, voxelSize, viewRadius, chunkVoxels, greedy, editActive, editX, editY, editZ, editSolid, editMaterial) {
-      rml._loomis_ui_set_voxel(visible, shape, size, cx, cy, cz, voxelSize, viewRadius, chunkVoxels, greedy, editActive, editX, editY, editZ, editSolid, editMaterial);
-    },
-
-    loomis_ui_set_tilemap(visible, dualGrid, tileSize, atlasCols, atlasRows) {
-      rml._loomis_ui_set_tilemap(visible, dualGrid, tileSize, atlasCols, atlasRows);
-    },
-
-    loomis_ui_set_tile_authoring(activeLayer, layerCount, paletteTile, pointer, length) {
-      withRmlString(pointer, length, (buffer, len) => {
-        rml._loomis_ui_set_tile_authoring(activeLayer, layerCount, paletteTile, buffer, len);
-      });
-    },
-
-    loomis_ui_set_tileset_slice(tileWidth, tileHeight, margin, spacing) {
-      rml._loomis_ui_set_tileset_slice(tileWidth, tileHeight, margin, spacing);
-    },
-
-    loomis_ui_set_atlas_image(rgbaPtr, width, height, tileWidth, tileHeight, margin, spacing, tileCount, keyPtr, keyLen) {
-      const byteCount = (rgbaPtr && width > 0 && height > 0) ? width * height * 4 : 0;
-      const rgbaBuffer = byteCount > 0 ? copyToRml(rgbaPtr, byteCount) : 0;
-      const keyBuffer = keyLen > 0 ? copyToRml(keyPtr, keyLen) : 0;
-      try {
-        rml._loomis_ui_set_atlas_image(
-          rgbaBuffer,
-          width,
-          height,
-          tileWidth,
-          tileHeight,
-          margin,
-          spacing,
-          tileCount,
-          keyBuffer,
-          keyLen,
-        );
-      } finally {
-        if (rgbaBuffer) freeRml(rgbaBuffer);
-        if (keyBuffer) freeRml(keyBuffer);
-      }
-    },
-
-    loomis_ui_set_auto_tile_state(activeSetPtr, activeSetLen, slotsPtr, isAutoLayer, setNamesPtr, setNamesLen, setCount) {
-      const activeBuf = activeSetLen > 0 ? copyToRml(activeSetPtr, activeSetLen) : 0;
-      const slotsBuf = slotsPtr ? copyToRml(slotsPtr, 16 * 4) : 0;
-      const namesBuf = setNamesLen > 0 ? copyToRml(setNamesPtr, setNamesLen) : 0;
-      try {
-        rml._loomis_ui_set_auto_tile_state(
-          activeBuf,
-          activeSetLen,
-          slotsBuf,
-          isAutoLayer,
-          namesBuf,
-          setNamesLen,
-          setCount,
-        );
-      } finally {
-        if (activeBuf) freeRml(activeBuf);
-        if (slotsBuf) freeRml(slotsBuf);
-        if (namesBuf) freeRml(namesBuf);
-      }
-    },
-
-    loomis_ui_clear_nodes() {
-      rml._loomis_ui_clear_nodes();
-    },
-
-    loomis_ui_add_node(pointer, length, kind, depth, selected) {
-      withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_add_node(buffer, len, kind, depth, selected));
-    },
-
-    loomis_ui_commit_nodes() {
-      rml._loomis_ui_commit_nodes();
-    },
-
-    loomis_ui_set_selection(namePointer, nameLength, x, y, z, yaw, sx, sy, sz, visible, scriptPointer, scriptLength) {
-      const name = copyToRml(namePointer, nameLength);
-      const script = copyToRml(scriptPointer, scriptLength);
-      try {
-        rml._loomis_ui_set_selection(name, nameLength, x, y, z, yaw, sx, sy, sz, visible, script, scriptLength);
-      } finally {
-        freeRml(name);
-        freeRml(script);
-      }
-    },
-
-    loomis_ui_set_reference(pointer, length, opacity, visible) {
-      withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_set_reference(buffer, len, opacity, visible));
-    },
-
-    loomis_ui_clear_definitions() {
-      rml._loomis_ui_clear_definitions();
-    },
-
-    loomis_ui_add_definition(namePointer, nameLength, summaryPointer, summaryLength) {
-      const name = copyToRml(namePointer, nameLength);
-      const summary = copyToRml(summaryPointer, summaryLength);
-      try {
-        rml._loomis_ui_add_definition(name, nameLength, summary, summaryLength);
-      } finally {
-        freeRml(name);
-        freeRml(summary);
-      }
-    },
-
-    loomis_ui_commit_definitions() {
-      rml._loomis_ui_commit_definitions();
-    },
-
-    loomis_ui_clear_model_params() {
-      rml._loomis_ui_clear_model_params();
-    },
-
-    loomis_ui_add_model_param(namePointer, nameLength, kind, valuePointer, valueLength) {
-      withRmlString(namePointer, nameLength, (nameBuffer, nameLen) => {
-        withRmlString(valuePointer, valueLength, (valueBuffer, valueLen) => {
-          rml._loomis_ui_add_model_param(nameBuffer, nameLen, kind, valueBuffer, valueLen);
-        });
-      });
-    },
-
-    loomis_ui_commit_model_params() {
-      rml._loomis_ui_commit_model_params();
-    },
-
-    loomis_ui_clear_authoring_components() {
-      rml._loomis_ui_clear_authoring_components();
-    },
-
-    loomis_ui_add_available_component(schemaIndex, namePointer, nameLength, labelPointer, labelLength, categoryPointer, categoryLength) {
-      const name = copyToRml(namePointer, nameLength);
-      const label = copyToRml(labelPointer, labelLength);
-      const category = copyToRml(categoryPointer, categoryLength);
-      try {
-        rml._loomis_ui_add_available_component(schemaIndex, name, nameLength, label, labelLength, category, categoryLength);
-      } finally {
-        freeRml(name);
-        freeRml(label);
-        freeRml(category);
-      }
-    },
-
-    loomis_ui_add_authoring_component(schemaIndex, namePointer, nameLength, labelPointer, labelLength, removable, reasonPointer, reasonLength) {
-      const name = copyToRml(namePointer, nameLength);
-      const label = copyToRml(labelPointer, labelLength);
-      const reason = copyToRml(reasonPointer, reasonLength);
-      try {
-        rml._loomis_ui_add_authoring_component(schemaIndex, name, nameLength, label, labelLength, removable, reason, reasonLength);
-      } finally {
-        freeRml(name);
-        freeRml(label);
-        freeRml(reason);
-      }
-    },
-
-    loomis_ui_add_authoring_field(componentIndex, fieldIndex, kind, labelPointer, labelLength, valuePointer, valueLength, overridden, canReset, resetClears) {
-      const label = copyToRml(labelPointer, labelLength);
-      const value = copyToRml(valuePointer, valueLength);
-      try {
-        rml._loomis_ui_add_authoring_field(componentIndex, fieldIndex, kind, label, labelLength, value, valueLength, overridden, canReset, resetClears);
-      } finally {
-        freeRml(label);
-        freeRml(value);
-      }
-    },
-
-    loomis_ui_commit_authoring_components(hasSelection) {
-      rml._loomis_ui_commit_authoring_components(hasSelection);
-    },
-
-    loomis_ui_set_model(hasModel, namePointer, nameLength, width, height, depth, infoPointer, infoLength, overridesPointer, overridesLength) {
-      const name = copyToRml(namePointer, nameLength);
-      const info = copyToRml(infoPointer, infoLength);
-      const overrides = copyToRml(overridesPointer, overridesLength);
-      try {
-        rml._loomis_ui_set_model(hasModel, name, nameLength, width, height, depth, info, infoLength, overrides, overridesLength);
-      } finally {
-        freeRml(name);
-        freeRml(info);
-        freeRml(overrides);
-      }
-    },
-
-    loomis_ui_clear_scenes() {
-      rml._loomis_ui_clear_scenes();
-    },
-
-    loomis_ui_add_scene(namePointer, nameLength, pathPointer, pathLength, active, dirty) {
-      const name = copyToRml(namePointer, nameLength);
-      const path = copyToRml(pathPointer, pathLength);
-      try {
-        rml._loomis_ui_add_scene(name, nameLength, path, pathLength, active, dirty);
-      } finally {
-        freeRml(name);
-        freeRml(path);
-      }
-    },
-
-    loomis_ui_commit_scenes() {
-      rml._loomis_ui_commit_scenes();
-    },
-
-    loomis_ui_clear_scripts() {
-      rml._loomis_ui_clear_scripts();
-    },
-
-    loomis_ui_add_script(namePointer, nameLength, pathPointer, pathLength, ok, selected) {
-      const name = copyToRml(namePointer, nameLength);
-      const path = copyToRml(pathPointer, pathLength);
-      try {
-        rml._loomis_ui_add_script(name, nameLength, path, pathLength, ok, selected);
-      } finally {
-        freeRml(name);
-        freeRml(path);
-      }
-    },
-
-    loomis_ui_commit_scripts() {
-      rml._loomis_ui_commit_scripts();
-    },
-
-    loomis_ui_set_script_details(
-      namePointer, nameLength,
-      pathPointer, pathLength,
-      ok,
-      sourcePointer, sourceLength,
-      diagnosticPointer, diagnosticLength,
-      typingPointer, typingLength,
-    ) {
-      const name = copyToRml(namePointer, nameLength);
-      const scriptPath = copyToRml(pathPointer, pathLength);
-      const source = copyToRml(sourcePointer, sourceLength);
-      const diagnostic = copyToRml(diagnosticPointer, diagnosticLength);
-      const typing = copyToRml(typingPointer, typingLength);
-      try {
-        rml._loomis_ui_set_script_details(
-          name, nameLength,
-          scriptPath, pathLength,
-          ok,
-          source, sourceLength,
-          diagnostic, diagnosticLength,
-          typing, typingLength,
-        );
-      } finally {
-        freeRml(name);
-        freeRml(scriptPath);
-        freeRml(source);
-        freeRml(diagnostic);
-        freeRml(typing);
-      }
-    },
-
-    loomis_ui_viewport_rect(outX, outY, outWidth, outHeight) {
-      const buffer = rml._malloc(16);
-      try {
-        rml._loomis_ui_viewport_rect(buffer, buffer + 4, buffer + 8, buffer + 12);
-        const values = new Int32Array(rml.HEAP32.buffer, buffer, 4);
-        new Int32Array(memory.buffer, outX, 1)[0] = values[0];
-        new Int32Array(memory.buffer, outY, 1)[0] = values[1];
-        new Int32Array(memory.buffer, outWidth, 1)[0] = values[2];
-        new Int32Array(memory.buffer, outHeight, 1)[0] = values[3];
-      } finally {
-        rml._free(buffer);
-      }
-    },
-
-    loomis_ui_element_rect(pointer, length, outX, outY, outWidth, outHeight) {
-      return withRmlString(pointer, length, (buffer, len) => {
-        const out = rml._malloc(16);
-        if (!out) return 0;
-        try {
-          const ok = rml._loomis_ui_element_rect(buffer, len, out, out + 4, out + 8, out + 12);
-          if (!ok) return 0;
-          const values = new Int32Array(rml.HEAP32.buffer, out, 4);
-          new Int32Array(memory.buffer, outX, 1)[0] = values[0];
-          new Int32Array(memory.buffer, outY, 1)[0] = values[1];
-          new Int32Array(memory.buffer, outWidth, 1)[0] = values[2];
-          new Int32Array(memory.buffer, outHeight, 1)[0] = values[3];
-          return 1;
-        } finally {
-          rml._free(out);
-        }
-      });
-    },
-
-    loomis_ui_element_child_count(pointer, length) {
-      return withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_element_child_count(buffer, len));
-    },
-
-    loomis_ui_scroll_element_into_view(pointer, length) {
-      return withRmlString(pointer, length, (buffer, len) => rml._loomis_ui_scroll_element_into_view(buffer, len) ? 1 : 0);
-    },
-
-    loomis_ui_poll_command() {
-      return rml._loomis_ui_poll_command();
-    },
-
-    loomis_ui_command_index() {
-      return rml._loomis_ui_command_index();
-    },
-
-    loomis_ui_command_flag() {
-      return rml._loomis_ui_command_flag();
-    },
-
-    loomis_ui_command_value(index) {
-      return rml._loomis_ui_command_value(index);
-    },
-
-    loomis_ui_command_text_copy(out, capacity) {
-      if (!out || capacity <= 0) return 0;
-      const buffer = rml._malloc(capacity);
-      try {
-        const length = rml._loomis_ui_command_text_copy(buffer, capacity);
-        if (length > 0) {
-          new Uint8Array(memory.buffer, out, length).set(
-            new Uint8Array(rml.HEAPU8.buffer, buffer, length),
-          );
-        }
-        return length;
-      } finally {
-        rml._free(buffer);
-      }
-    },
     // Typed proxy to the Emscripten-build Luau VM module. Engine callbacks call back into
     // exported Zig functions directly with numbers; no JSON is involved.
     loomis_luau_context_create(_hostPointer, namePointer, nameLength, sourcePointer, sourceLength, _errorPointer, _errorCapacity) {
@@ -2025,8 +1480,8 @@
   }
 
   function syncImeInput() {
-    if (!ready || !rml) return;
-    const active = rml._loomis_ui_text_input_active() !== 0;
+    if (!ready || !wasm) return;
+    const active = wasm.loomis_editor_debug_text_input_active() !== 0;
     if (!active) {
       imeComposing = false;
       if (imeInput && document.activeElement === imeInput) {
@@ -2036,11 +1491,11 @@
       return;
     }
     const input = ensureImeInput();
-    const buffer = rml._malloc(16);
+    const buffer = wasm.loomis_alloc(16);
     if (buffer) {
       try {
-        if (rml._loomis_ui_text_input_rect(buffer, buffer + 4, buffer + 8, buffer + 12)) {
-          const values = new Int32Array(rml.HEAP32.buffer, buffer, 4);
+        if (wasm.loomis_editor_text_input_rect(buffer)) {
+          const values = new Int32Array(memory.buffer, buffer, 4);
           const rect = canvas.getBoundingClientRect();
           const scaleX = rect.width / Math.max(canvas.width, 1);
           const scaleY = rect.height / Math.max(canvas.height, 1);
@@ -2050,7 +1505,7 @@
           input.style.height = `${Math.max(values[3] * scaleY, 24)}px`;
         }
       } finally {
-        rml._free(buffer);
+        wasm.loomis_free(buffer, 16);
       }
     }
     if (document.activeElement !== input) {
@@ -3412,14 +2867,13 @@
     canvas.width = width;
     canvas.height = height;
 
-    // Create the single WebGL2 context before Emscripten's facade attaches to the same canvas;
-    // canvas.getContext("webgl2") then returns this same context. Stencil is enabled because
-    // RmlUi's GL3 renderer uses stencil clipping.
+    // The single canvas WebGL2 context is shared by the Loomis scene renderer and the ECS
+    // UI renderer in the engine wasm module.
     gl = canvas.getContext("webgl2", {
       alpha: false,
       antialias: !hasCoarsePointer(),
       depth: true,
-      stencil: true,
+      stencil: false,
       preserveDrawingBuffer: false,
       powerPreference: "high-performance",
     });
@@ -3431,8 +2885,7 @@
     try {
       const projectBase = new URL("./project/", window.location.href);
       httpProjectBase = projectBase;
-      const [uiFactory, wasmResponse, fontResponse, manifestResponse] = await Promise.all([
-        import("./editor_ui_web.mjs"),
+      const [wasmResponse, fontResponse, manifestResponse] = await Promise.all([
         fetch("./loomis_editor.wasm"),
         fetch("./LatoLatin-Regular.ttf"),
         fetch(new URL("loomis.project", projectBase), { cache: "no-store" }),
@@ -3512,7 +2965,6 @@
       seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries);
       seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries);
 
-      rml = await uiFactory.default({ canvas });
       const luauFactory = await import("./luau_web.mjs");
       luau = await luauFactory.default();
       installLuauHostCallbacks();
@@ -3676,23 +3128,20 @@
       return connectProjectDirectory(handle);
     },
     rect(id) {
-      if (!ready || !rml) return null;
+      if (!ready || !wasm) return null;
       const encoded = encoder.encode(id);
-      const idPointer = rml._malloc(Math.max(encoded.length, 1));
-      const outPointer = rml._malloc(16);
+      const idPointer = wasm.loomis_alloc(Math.max(encoded.length, 1));
+      const outPointer = wasm.loomis_alloc(16);
       if (!idPointer || !outPointer) {
-        if (idPointer) rml._free(idPointer);
-        if (outPointer) rml._free(outPointer);
+        if (idPointer) wasm.loomis_free(idPointer, Math.max(encoded.length, 1));
+        if (outPointer) wasm.loomis_free(outPointer, 16);
         return null;
       }
       try {
-        if (encoded.length > 0) rml.HEAPU8.set(encoded, idPointer);
-        const ok = rml._loomis_ui_element_rect(
-          idPointer, encoded.length,
-          outPointer, outPointer + 4, outPointer + 8, outPointer + 12,
-        );
+        if (encoded.length > 0) new Uint8Array(memory.buffer, idPointer, encoded.length).set(encoded);
+        const ok = wasm.loomis_editor_debug_ui_rect(idPointer, encoded.length, outPointer);
         if (!ok) return null;
-        const values = new Int32Array(rml.HEAP32.buffer, outPointer, 4);
+        const values = new Int32Array(memory.buffer, outPointer, 4);
         return {
           x: values[0],
           y: values[1],
@@ -3702,20 +3151,20 @@
           cy: values[1] + values[3] / 2,
         };
       } finally {
-        rml._free(idPointer);
-        rml._free(outPointer);
+        wasm.loomis_free(idPointer, Math.max(encoded.length, 1));
+        wasm.loomis_free(outPointer, 16);
       }
     },
     scrollIntoView(id) {
-      if (!ready || !rml) return false;
+      if (!ready || !wasm) return false;
       const encoded = encoder.encode(id);
-      const idPointer = rml._malloc(Math.max(encoded.length, 1));
+      const idPointer = wasm.loomis_alloc(Math.max(encoded.length, 1));
       if (!idPointer) return false;
       try {
-        if (encoded.length > 0) rml.HEAPU8.set(encoded, idPointer);
-        return rml._loomis_ui_scroll_element_into_view(idPointer, encoded.length) ? true : false;
+        if (encoded.length > 0) new Uint8Array(memory.buffer, idPointer, encoded.length).set(encoded);
+        return wasm.loomis_editor_scroll_ui_element_into_view(idPointer, encoded.length) !== 0;
       } finally {
-        rml._free(idPointer);
+        wasm.loomis_free(idPointer, Math.max(encoded.length, 1));
       }
     },
     state() {
@@ -3826,21 +3275,21 @@
       };
     },
     textInputActive() {
-      if (!ready || !rml) return false;
-      return rml._loomis_ui_text_input_active() !== 0;
+      if (!ready || !wasm) return false;
+      return wasm.loomis_editor_debug_text_input_active() !== 0;
     },
     textInputValue() {
-      if (!ready || !rml) return "";
+      if (!ready || !wasm) return "";
       const capacity = 1024;
-      const pointer = rml._malloc(capacity);
+      const pointer = wasm.loomis_alloc(capacity);
       if (!pointer) return "";
       try {
-        const length = rml._loomis_ui_text_input_value_copy(pointer, capacity);
+        const length = wasm.loomis_editor_text_input_value_copy(pointer, capacity);
         if (!length) return "";
-        const bytesCopy = new Uint8Array(rml.HEAPU8.slice(pointer, pointer + length));
-        return new TextDecoder().decode(bytesCopy);
+        const bytesCopy = new Uint8Array(memory.buffer, pointer, length).slice();
+        return decoder.decode(bytesCopy);
       } finally {
-        rml._free(pointer);
+        wasm.loomis_free(pointer, capacity);
       }
     },
     addNodes(count) {
@@ -3854,15 +3303,16 @@
       return wasm.loomis_editor_debug_selected_model_param(index);
     },
     childCount(id) {
-      if (!ready || !rml) return 0;
+      if (!ready || !wasm) return 0;
       const encoded = encoder.encode(id);
-      const pointer = rml._malloc(Math.max(encoded.length, 1));
+      const size = Math.max(encoded.length, 1);
+      const pointer = wasm.loomis_alloc(size);
       if (!pointer) return 0;
       try {
-        if (encoded.length > 0) rml.HEAPU8.set(encoded, pointer);
-        return rml._loomis_ui_element_child_count(pointer, encoded.length);
+        if (encoded.length > 0) new Uint8Array(memory.buffer, pointer, encoded.length).set(encoded);
+        return wasm.loomis_editor_debug_child_count(pointer, encoded.length);
       } finally {
-        rml._free(pointer);
+        wasm.loomis_free(pointer, size);
       }
     },
     importProjectFiles(entries) {

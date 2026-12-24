@@ -1,6 +1,6 @@
 //! Zig-owned retained editor state.
 //!
-//! This module is UI-toolkit agnostic. RmlUi (or any future facade) reads and mutates this
+//! This module is UI-toolkit agnostic. The ECS UI editor shell reads and mutates this
 //! state through commands; widgets never own the document, selection, history, panel layout,
 //! gizmo mode, or dirty flag.
 

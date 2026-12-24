@@ -1087,7 +1087,7 @@ test "ui demo scene syncs through the scene runtime bridge" {
     const bounds_id = world.componentIdByName("ui.Bounds") orelse return error.MissingBoundsId;
     try testing.expect(world.getWithId(panel_entity, bounds_id) != null);
 
-    // Engine-level HUD smoke (runs in `zig build test`, no SDL/RmlUi dependency): layout
+    // Engine-level HUD smoke (runs in `zig build test`, no SDL/UI-toolkit dependency): layout
     // measures text and images, reflows absolute children, and produces the shared draw list.
     const font_path = "apps/editor/assets/LatoLatin-Regular.ttf";
     const font_bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, font_path, testing.allocator, .limited(8 * 1024 * 1024));

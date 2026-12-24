@@ -2,9 +2,9 @@
 # Build and cache the pinned dependencies needed by Loomis targets.
 #
 # Usage: ./bootstrap.sh [native|web|android|all]...
-#   native   SDL3, RmlUi, and Luau for the desktop/native editor (default)
-#   web      RmlUi and Luau wasm/native headers for the browser editor
-#   android  FreeType, RmlUi, and Luau for the arm64 Android editor
+#   native   SDL3 and Luau for the desktop/native editor (default)
+#   web      Luau wasm/native headers and libraries for the browser editor
+#   android  Luau for the arm64 Android editor
 #   all      native + web + android
 #
 # Dependencies are cached under ${LOOMIS_DEPS_PREFIX:-~/.local/share/loomis}.
@@ -20,9 +20,9 @@ usage() {
 Usage: ./bootstrap.sh [target...]
 
 Targets:
-  native   SDL3, RmlUi, Luau for the native editor (default)
-  web      RmlUi and Luau for the browser editor
-  android  FreeType, RmlUi, Luau for the arm64 Android editor
+  native   SDL3 and Luau for the native editor (default)
+  web      Luau wasm/native libraries for the browser editor
+  android  Luau for the arm64 Android editor
   all      native + web + android
 
 Dependency cache: $LOOMIS_DEPS_PREFIX

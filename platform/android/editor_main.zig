@@ -3,7 +3,7 @@
 //! The C glue in `android_main.c` owns the EGL/GLES3 context, copies the bundled editor
 //! project out of the APK into app-private storage, and forwards lifecycle/input events here.
 //! This module owns the shared editor runtime: project session, authored scene, preview/play
-//! worlds, the real RHI viewport, and the retained RmlUi chrome.
+//! worlds, the real RHI viewport, and the shared ECS UI editor shell.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -19,9 +19,12 @@ const Allocator = std.mem.Allocator;
 
 extern fn loomis_android_request_project_folder() void;
 extern fn loomis_android_poll_project_folder(path: [*]u8, path_cap: usize, error_text: [*]u8, error_cap: usize) c_int;
+extern fn loomis_android_ime_show() void;
+extern fn loomis_android_ime_hide() void;
 
 var runtime: runtime_mod.Runtime = undefined;
 var initialized = false;
+var soft_keyboard_active = false;
 var threaded_io: std.Io.Threaded = .init_single_threaded;
 
 const OwnedScene = struct {
@@ -235,6 +238,14 @@ fn tileSlices(allocator: Allocator) ![]runtime_mod.TileFile {
     return result;
 }
 
+fn syncSoftKeyboard() void {
+    if (!initialized) return;
+    const active = runtime.debugTextInputActive();
+    if (active == soft_keyboard_active) return;
+    soft_keyboard_active = active;
+    if (active) loomis_android_ime_show() else loomis_android_ime_hide();
+}
+
 export fn loomis_android_editor_init(
     project_dir_ptr: [*:0]const u8,
     font_path_ptr: [*:0]const u8,
@@ -283,6 +294,10 @@ export fn loomis_android_editor_init(
 
 export fn loomis_android_editor_shutdown() callconv(.c) void {
     if (!initialized) return;
+    if (soft_keyboard_active) {
+        soft_keyboard_active = false;
+        loomis_android_ime_hide();
+    }
     runtime.deinit();
     clearLoadedProject(std.heap.page_allocator);
     initialized = false;
@@ -323,11 +338,13 @@ export fn loomis_android_editor_poll() callconv(.c) void {
         },
         else => {},
     }
+    syncSoftKeyboard();
 }
 
 export fn loomis_android_editor_render(dt: f32) callconv(.c) void {
     if (!initialized) return;
     _ = runtime.frame(dt);
+    syncSoftKeyboard();
 }
 
 export fn loomis_android_editor_needs_redraw() callconv(.c) i32 {
@@ -399,5 +416,10 @@ export fn loomis_android_editor_key_up(key: i32, modifiers: i32) callconv(.c) vo
 
 export fn loomis_android_editor_text_utf8(data: [*]const u8, length: usize) callconv(.c) void {
     if (!initialized or length == 0) return;
+    if (length == 1 and data[0] == '\n') {
+        runtime.keyDown(3, 0);
+        runtime.keyUp(3, 0);
+        return;
+    }
     runtime.textInputUtf8(data[0..length]);
 }

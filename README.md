@@ -8,7 +8,7 @@ It contains the core runtime (persistent IDs, a schema-backed deterministic ECS,
 snapshots, commands, schedules, events), the parametric model/override layer with domain edits,
 caching, persistence, and reconciliation, the sandbox and Animal Hospital proof projects, and
 `apps/editor`: a Loomis-owned editor runtime with an authored scene tree/inspector, preview and
-forked play worlds, and a real RHI viewport under retained RmlUi 6.3 chrome on native SDL3/OpenGL
+forked play worlds, and a real RHI viewport under the shared ECS UI shell on native SDL3/OpenGL
 and browser WebGL2.
 
 ## Toolchain
@@ -23,8 +23,9 @@ zig build web      # Phase 0 WebGL2 spike -> zig-out/web
 ```
 
 Install Zig 0.17.1 and put it on `PATH`. Editor builds also need Git, CMake, Ninja, and a C++17
-compiler. Native builds need FreeType development headers/libraries and an OpenGL 3.3 driver;
-browser builds need Emscripten; Android builds need a JDK plus the Android SDK and NDK.
+compiler. Native builds need an OpenGL 3.3 driver; browser builds need Emscripten; Android builds
+need a JDK plus the Android SDK and NDK. Fonts are rasterised by the engine's built-in
+`stb_truetype` provider, so no external font library installation is required.
 On Termux, target the browser editor (`./bootstrap.sh web` / `./build.sh web`); native editor
 builds are intended for desktop development machines.
 
@@ -44,7 +45,7 @@ Native editor:
 Headless editor smoke (no SDL/GL; runs in console/Termux):
 
 ```sh
-./bootstrap.sh   # provides RmlUi/Luau prefixes
+./bootstrap.sh   # provides SDL3/Luau prefixes
 ./build.sh smoke-test
 ./zig-out/loomis_editor_headless_smoke apps/editor/project apps/editor/assets/LatoLatin-Regular.ttf
 ```
@@ -89,14 +90,13 @@ LOOMIS_NO_BOOTSTRAP=1 ./build.sh web # fail instead of bootstrapping
 Dependencies default to `~/.local/share/loomis`:
 
 ```text
-sdl3/3.4.22/           rmlui/6.3/         rmlui/6.3-wasm/
-luau/0.751/            luau/0.751-wasm/   android/{freetype,rmlui,luau}/
+sdl3/3.4.22/           luau/0.751/        luau/0.751-wasm/
+android/luau/0.751/
 ```
 
 Override the cache with `LOOMIS_DEPS_PREFIX`, `LOOMIS_WEB_DEPS_PREFIX`, or
 `LOOMIS_ANDROID_DEPS_PREFIX`. `build.zig` also accepts a single `-Ddeps-prefix=/path` or the
-individual `-Dsdl3-prefix`, `-Drmlui-prefix`, `-Dluau-prefix`, `-Drmlui-wasm-prefix`, and
-`-Dluau-wasm-lib` options for manual setups.
+individual `-Dsdl3-prefix`, `-Dluau-prefix`, and `-Dluau-wasm-lib` options for manual setups.
 
 Pushes to `main` build and publish `zig-out/editor-web` to the `gh-pages` branch through
 `.github/workflows/pages.yml` (enable **Settings → Pages → Deploy from a branch → `gh-pages` /
@@ -105,8 +105,7 @@ headless smoke test, builds `editor-web`, and publishes the static site with
 `peaceiris/actions-gh-pages`.
 
 The native hosts additionally need an OpenGL 3.3 driver; `./bootstrap.sh` builds and caches
-the pinned SDL3 3.4.22 shared library, RmlUi 6.3, and Luau 0.751 prefixes. No Vulkan context is
-required. The browser Luau static libraries must be compiled with `-fexceptions` (and the bridge
+the pinned SDL3 3.4.22 shared library and Luau 0.751 prefixes. No Vulkan context is required. The browser Luau static libraries must be compiled with `-fexceptions` (and the bridge
 is compiled with the same flag) so Luau runtime errors and `pcall` are catchable in wasm; see
 `spikes/luau/build_wasm.sh`. Both sandbox hosts support script hot reload (the browser polls
 the project's served `scripts/<name>.luau` files and keeps the previous VM on compile errors).
@@ -148,13 +147,13 @@ optional browser interaction smoke test.
 - `apps/sandbox/project/` — checked-in sample project with manifest, scripts directory, and PPM/PGM/OBJ sources.
 - `apps/sandbox/` — Phase 3 running world: 2D collectible tile mini-game, 3D orbitable lit scene, web/native hosts.
 - `apps/animal-hospital/` — Phase 4 proof slice: hand-editable Loomis project recreating the `animal-hospital` intake loop (wall lines, props, patient journey, HUD, hot reload).
-- `apps/editor/` — Phase 5 editor shell: shared Zig runtime over `EditorState`/`ProjectSession`/`PlaySession`, real RHI viewport, retained RmlUi 6.3 chrome, native SDL3/OpenGL and browser WebGL2 hosts, folder-backed browser projects via File System Access API, and a headless UI smoke test.
+- `apps/editor/` — Phase 5 editor shell: shared Zig runtime over `EditorState`/`ProjectSession`/`PlaySession`, real RHI viewport, shared ECS UI shell, native SDL3/OpenGL and browser WebGL2 hosts, folder-backed browser projects via File System Access API, and a headless UI smoke test.
 - `platform/` — shared web and native host bindings (WebGL2/WebAudio host script, SDL3/OpenGL/audio wrappers), plus the `android/` EGL/GLES3 NativeActivity host.
 - Android: `platform/android/` hosts the compiled editor (`editor_main.zig` + the shared
-  `apps/editor/src/runtime.zig`) in a NativeActivity with EGL/GLES3, the native RmlUi GL3 chrome,
-  and Luau scripts. `./bootstrap.sh android` (`tools/build_android_deps.sh`) cross-builds the
-  pinned Android arm64 FreeType, RmlUi 6.3, and Luau 0.751 prefixes; `./build.sh android`
-  (`tools/build_android.sh`) builds the Zig editor core, links the NDK host + C++ facade into
+  `apps/editor/src/runtime.zig`) in a NativeActivity with EGL/GLES3, the shared ECS UI shell
+  rendered through the RHI, and Luau scripts. `./bootstrap.sh android` (`tools/build_android_deps.sh`)
+  cross-builds the pinned Android arm64 Luau 0.751 prefix; `./build.sh android`
+  (`tools/build_android.sh`) builds the Zig editor core, links the NDK host and Luau bridge into
   `libloomis_android.so`, bundles the default editor project and font as APK assets, and
   packages a signed debug APK
   (`zig-out/android/loomis-editor-android-debug.apk`). `.github/workflows/android.yml` builds
@@ -163,7 +162,6 @@ optional browser interaction smoke test.
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.
 - `spikes/luau/` — Phase 0 Luau direct-binding coroutine probe, natively and in wasm/browser.
-- `spikes/rmlui/` — Phase 5 evaluation spike: RmlUi 6.3 retained editor shell behind a Loomis facade, native SDL3/OpenGL + WebGL2/wasm, event-driven redraw and viewport-first mobile drawer.
 - `docs/PLAN.md` — agreed architecture and phased gates.
 - `docs/adr/` — decisions that affect formats or public contracts.
 - `docs/measurements/` — Phase 0 footprint and spike measurements.

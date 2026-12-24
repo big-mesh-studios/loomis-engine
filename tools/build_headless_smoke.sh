@@ -10,19 +10,17 @@ cd "$root"
 source "$root/tools/deps.env"
 
 deps_prefix=${LOOMIS_DEPS_PREFIX:-$HOME/.local/share/loomis}
-rmlui_prefix="$deps_prefix/rmlui/$LOOMIS_RMLUI_VERSION"
 luau_prefix="$deps_prefix/luau/$LOOMIS_LUAU_VERSION"
 cxx=${CXX:-c++}
 cc_bin=${CC:-cc}
 out="$root/zig-out/loomis_editor_headless_smoke"
 
 need_bootstrap=0
-[ -f "$rmlui_prefix/lib/librmlui.a" ] || need_bootstrap=1
 for lib in VM Compiler Ast Bytecode Common; do
   [ -f "$luau_prefix/lib/libLuau.$lib.a" ] || need_bootstrap=1
 done
 if [ "$need_bootstrap" -ne 0 ]; then
-  echo "Missing RmlUi/Luau native deps; running ./bootstrap.sh native..." >&2
+  echo "Missing Luau native deps; running ./bootstrap.sh native..." >&2
   "$root/bootstrap.sh" native
 fi
 
@@ -43,16 +41,14 @@ echo "attempting manual link fallback..." >&2
 
 # Collect newest compiled objects from the Zig cache.
 zcu=$(ls -t "$root"/.zig-cache/o/*/loomis_editor_headless_smoke_zcu.o 2>/dev/null | head -1 || true)
-ui_obj=$(ls -t "$root"/.zig-cache/o/*/editor_ui_headless.o 2>/dev/null | head -1 || true)
 bridge_obj=$(ls -t "$root"/.zig-cache/o/*/editor_luau_bridge_headless.o 2>/dev/null | head -1 || true)
-stubs_obj=$(ls -t "$root"/.zig-cache/o/*/headless_stubs.o 2>/dev/null | head -1 || true)
 
-if [ -z "$zcu" ] || [ -z "$ui_obj" ] || [ -z "$bridge_obj" ]; then
+if [ -z "$zcu" ] || [ -z "$bridge_obj" ]; then
   echo "Could not find compiled headless smoke objects in .zig-cache/o" >&2
   exit 1
 fi
 
-work=${TMPDIR:-$root/.zig-cache}/loomis-headless-link
+work="${TMPDIR:-$root/.zig-cache}/loomis-headless-link"
 mkdir -p "$work"
 
 # TLS alignment shim for Termux/Bionic + Zig-produced objects.
@@ -66,23 +62,21 @@ cat > "$work/tls_align.S" <<'ASM'
 ASM
 "$cc_bin" -c "$work/tls_align.S" -o "$work/tls_align.o"
 
-# Compile stubs if zig cache object is missing/mismatched.
+# Compile stubs if the Zig cache object is missing/mismatched.
 "$cc_bin" -O2 -fPIC -c "$root/apps/editor/src/headless_stubs.c" -o "$work/headless_stubs.o"
 
 link_args=(
   "$work/tls_align.o"
   "$zcu"
-  "$ui_obj"
   "$work/headless_stubs.o"
   "$bridge_obj"
-  "$rmlui_prefix/lib/librmlui.a"
   "$luau_prefix/lib/libLuau.VM.a"
   "$luau_prefix/lib/libLuau.Compiler.a"
   "$luau_prefix/lib/libLuau.Ast.a"
   "$luau_prefix/lib/libLuau.Bytecode.a"
   "$luau_prefix/lib/libLuau.Common.a"
   -L"${PREFIX:-/usr}/lib"
-  -lfreetype -lpthread
+  -lpthread
 )
 
 # Zig-produced objects may reference compiler-rt builtins (e.g. __extendxftf2).

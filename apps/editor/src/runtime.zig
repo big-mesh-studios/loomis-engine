@@ -1,9 +1,8 @@
 //! Shared Loomis editor runtime: owns ProjectSession, EditorState, preview/play worlds,
-//! the real RHI viewport, and the retained RmlUi facade bridge.
+//! the real RHI viewport, and the shared ECS UI editor shell.
 
 const std = @import("std");
 const builtin = @import("builtin");
-const editor_options = @import("editor_options");
 const editor_ui_mod = @import("editor_ui.zig");
 const loomis = @import("loomis");
 const project = loomis.project;
@@ -93,187 +92,8 @@ const script_binder = scene_runtime.ScriptBinder{
 fn stubAttach(_: ?*anyopaque, _: *ecs.World, _: ecs.Entity, _: []const u8) anyerror!void {}
 fn stubDetach(_: ?*anyopaque, _: *ecs.World, _: ecs.Entity) anyerror!void {}
 
-extern fn loomis_ui_init_memory(width: i32, height: i32, font_data: ?[*]const u8, font_length: c_int) c_int;
-extern fn loomis_ui_shutdown() void;
-extern fn loomis_ui_resize(width: i32, height: i32) void;
-extern fn loomis_ui_set_dp_ratio(ratio: f32) void;
-extern fn loomis_ui_is_dirty() c_int;
-extern fn loomis_ui_invalidate() void;
-extern fn loomis_ui_frame() c_int;
-extern fn loomis_ui_pointer_move(x: f64, y: f64) void;
-extern fn loomis_ui_pointer_down(x: f64, y: f64, button: c_int) void;
-extern fn loomis_ui_pointer_up(x: f64, y: f64, button: c_int) void;
-extern fn loomis_ui_pointer_leave() void;
-extern fn loomis_ui_touch_scroll_begin(x: f64, y: f64) c_int;
-extern fn loomis_ui_touch_scroll_by(delta_y: f64) void;
-extern fn loomis_ui_touch_scroll_end() void;
-extern fn loomis_ui_wheel(dx: f64, dy: f64) void;
-extern fn loomis_ui_key_down(key: c_int, modifiers: c_int) void;
-extern fn loomis_ui_key_up(key: c_int, modifiers: c_int) void;
-extern fn loomis_ui_text_input_codepoint(codepoint: u32) void;
-extern fn loomis_ui_copy_clipboard(text: [*]const u8, length: c_int) c_int;
-extern fn loomis_ui_get_clipboard(out: [*]u8, capacity: c_int) c_int;
-extern fn loomis_ui_text_input_active() c_int;
-extern fn loomis_ui_ime_begin() void;
-extern fn loomis_ui_ime_update(data: [*]const u8, length: c_int) void;
-extern fn loomis_ui_ime_commit(data: [*]const u8, length: c_int) void;
-extern fn loomis_ui_ime_cancel() void;
-extern fn loomis_ui_text_editing_utf8(data: [*]const u8, length: c_int, cursor_start: c_int, cursor_length: c_int) void;
-extern fn loomis_ui_set_header(
-    project_name: [*]const u8,
-    project_len: c_int,
-    scene_path: [*]const u8,
-    scene_len: c_int,
-    playing: c_int,
-    dirty: c_int,
-    can_undo: c_int,
-    can_redo: c_int,
-) void;
-extern fn loomis_ui_set_play_state(playing: c_int, paused: c_int, speed: f32) void;
-extern fn loomis_ui_set_status(text: [*]const u8, length: c_int) void;
-extern fn loomis_ui_set_layout(tool: c_int, gizmo: c_int, panel: c_int, mobile_panel: c_int, drawer_open: c_int, mobile: c_int) void;
-extern fn loomis_ui_set_panel_layout(left_width: f32, right_width: f32, side_dock: c_int) void;
-extern fn loomis_ui_clear_nodes() void;
-extern fn loomis_ui_add_node(name: [*]const u8, name_len: c_int, kind: c_int, depth: c_int, selected: c_int) void;
-extern fn loomis_ui_commit_nodes() void;
-extern fn loomis_ui_set_selection(
-    name: [*]const u8,
-    name_len: c_int,
-    x: f64,
-    y: f64,
-    z: f64,
-    yaw: f64,
-    sx: f64,
-    sy: f64,
-    sz: f64,
-    visible: c_int,
-    script: [*]const u8,
-    script_len: c_int,
-) void;
-extern fn loomis_ui_set_reference(path: [*]const u8, path_len: c_int, opacity: f64, visible: c_int) void;
-extern fn loomis_ui_clear_scenes() void;
-extern fn loomis_ui_add_scene(name: [*]const u8, name_len: c_int, path: [*]const u8, path_len: c_int, active: c_int, dirty: c_int) void;
-extern fn loomis_ui_commit_scenes() void;
-extern fn loomis_ui_clear_scripts() void;
-extern fn loomis_ui_add_script(name: [*]const u8, name_len: c_int, path: [*]const u8, path_len: c_int, ok: c_int, selected: c_int) void;
-extern fn loomis_ui_commit_scripts() void;
-extern fn loomis_ui_clear_definitions() void;
-extern fn loomis_ui_add_definition(name: [*]const u8, name_len: c_int, summary: [*]const u8, summary_len: c_int) void;
-extern fn loomis_ui_commit_definitions() void;
-extern fn loomis_ui_set_model(
-    has_model: c_int,
-    name: [*]const u8,
-    name_len: c_int,
-    width: f64,
-    height: f64,
-    depth: f64,
-    info: [*]const u8,
-    info_len: c_int,
-    overrides: [*]const u8,
-    overrides_len: c_int,
-) void;
-extern fn loomis_ui_clear_model_params() void;
-extern fn loomis_ui_add_model_param(name: [*]const u8, name_len: c_int, kind: c_int, value: [*]const u8, value_len: c_int) void;
-extern fn loomis_ui_commit_model_params() void;
-extern fn loomis_ui_clear_authoring_components() void;
-extern fn loomis_ui_add_available_component(schema_index: c_int, name: [*]const u8, name_len: c_int, label: [*]const u8, label_len: c_int, category: [*]const u8, category_len: c_int) void;
-extern fn loomis_ui_add_authoring_component(schema_index: c_int, name: [*]const u8, name_len: c_int, label: [*]const u8, label_len: c_int, removable: c_int, reason: [*]const u8, reason_len: c_int) void;
-extern fn loomis_ui_add_authoring_field(component_index: c_int, field_index: c_int, kind: c_int, label: [*]const u8, label_len: c_int, value: [*]const u8, value_len: c_int, overridden: c_int, can_reset: c_int, reset_clears: c_int) void;
-extern fn loomis_ui_commit_authoring_components(has_selection: c_int) void;
-extern fn loomis_ui_set_terrain(visible: c_int, amplitude: f64, frequency: f64, base_height: f64, seed: f64, view_radius: f64, chunk_size: f64, edit_x: f64, edit_z: f64, edit_delta: f64) void;
-extern fn loomis_ui_set_tilemap(visible: c_int, dual_grid: f64, tile_size: f64, atlas_cols: f64, atlas_rows: f64) void;
-extern fn loomis_ui_set_tile_authoring(active_layer: c_int, layer_count: c_int, palette_tile: c_int, details: [*]const u8, details_len: c_int) void;
-extern fn loomis_ui_set_tileset_slice(tile_width: f64, tile_height: f64, margin: f64, spacing: f64) void;
-extern fn loomis_ui_set_atlas_image(
-    rgba: ?[*]const u8,
-    width: c_int,
-    height: c_int,
-    tile_width: c_int,
-    tile_height: c_int,
-    margin: c_int,
-    spacing: c_int,
-    tile_count: c_int,
-    key: [*]const u8,
-    key_len: c_int,
-) void;
-extern fn loomis_ui_set_auto_tile_state(
-    active_set_name: [*]const u8,
-    active_set_len: c_int,
-    slots: [*]const c_int,
-    is_auto_layer: c_int,
-    set_names: [*]const u8,
-    set_names_len: c_int,
-    set_count: c_int,
-) void;
-extern fn loomis_ui_set_profiler(text: [*]const u8, length: usize) void;
-extern fn loomis_ui_set_voxel(
-    visible: c_int,
-    shape: f64,
-    size: f64,
-    center_x: f64,
-    center_y: f64,
-    center_z: f64,
-    voxel_size: f64,
-    view_radius: f64,
-    chunk_voxels: f64,
-    greedy: f64,
-    edit_active: f64,
-    edit_x: f64,
-    edit_y: f64,
-    edit_z: f64,
-    edit_solid: f64,
-    edit_material: f64,
-) void;
-extern fn loomis_ui_set_sdf(
-    visible: c_int,
-    base_shape: f64,
-    base_size: f64,
-    base_x: f64,
-    base_y: f64,
-    base_z: f64,
-    operand_shape: f64,
-    operand_op: f64,
-    operand_size: f64,
-    operand_x: f64,
-    operand_y: f64,
-    operand_z: f64,
-    cell_size: f64,
-    view_radius: f64,
-    chunk_cells: f64,
-    sharp_edges: f64,
-    base_secondary: f64,
-    operand_secondary: f64,
-    edit_active: f64,
-    edit_op: f64,
-    edit_shape: f64,
-    edit_size: f64,
-    edit_secondary: f64,
-    edit_x: f64,
-    edit_y: f64,
-    edit_z: f64,
-) void;
-extern fn loomis_ui_set_script_details(
-    name: [*]const u8,
-    name_len: c_int,
-    path: [*]const u8,
-    path_len: c_int,
-    ok: c_int,
-    source: [*]const u8,
-    source_len: c_int,
-    diagnostic: [*]const u8,
-    diagnostic_len: c_int,
-    typing_status: [*]const u8,
-    typing_status_len: c_int,
-) void;
-extern fn loomis_ui_viewport_rect(x: *i32, y: *i32, width: *i32, height: *i32) void;
-extern fn loomis_ui_poll_command() c_int;
-extern fn loomis_ui_command_index() c_int;
-extern fn loomis_ui_command_flag() c_int;
-extern fn loomis_ui_command_value(index: c_int) f64;
-extern fn loomis_ui_command_text_copy(out: [*]u8, capacity: c_int) c_int;
-extern fn loomis_ui_element_rect(id: [*]const u8, id_length: c_int, x: *i32, y: *i32, width: *i32, height: *i32) c_int;
-extern fn loomis_ui_element_child_count(id: [*]const u8, id_length: c_int) c_int;
-extern fn loomis_ui_scroll_element_into_view(id: [*]const u8, id_length: c_int) c_int;
+extern fn loomis_host_clipboard_set(text: [*]const u8, length: usize) void;
+extern fn loomis_host_clipboard_get(out: [*]u8, capacity: usize) usize;
 extern fn loomis_host_write_file(path: [*]const u8, path_len: usize, data: [*]const u8, data_len: usize) c_int;
 extern fn loomis_host_pick_folder() c_int;
 extern fn loomis_host_pick_files() c_int;
@@ -559,11 +379,6 @@ const SideDock = enum(c_int) {
     left = 1,
 };
 
-const UiBackend = enum {
-    rmlui,
-    zig,
-};
-
 const PanelSplitter = enum {
     scene,
     side,
@@ -766,18 +581,14 @@ fn fieldNumber(fields: []const model.FieldValue, name: []const u8) ?f64 {
     return null;
 }
 
-fn uiClipboardWrite(context: ?*anyopaque, text: []const u8) void {
-    _ = context;
-    var empty: [1]u8 = .{0};
-    const pointer: [*]const u8 = if (text.len > 0) text.ptr else &empty;
-    _ = loomis_ui_copy_clipboard(pointer, @intCast(@min(text.len, @as(usize, std.math.maxInt(c_int)))));
+fn runtimeClipboardWrite(context: ?*anyopaque, text: []const u8) void {
+    const self: *Runtime = @ptrCast(@alignCast(context orelse return));
+    self.writeClipboard(text);
 }
 
-fn uiClipboardRead(context: ?*anyopaque, out: []u8) usize {
-    _ = context;
-    if (out.len == 0) return 0;
-    const read = loomis_ui_get_clipboard(out.ptr, @intCast(@min(out.len, @as(usize, std.math.maxInt(c_int)))));
-    return if (read > 0) @intCast(read) else 0;
+fn runtimeClipboardRead(context: ?*anyopaque, out: []u8) usize {
+    const self: *Runtime = @ptrCast(@alignCast(context orelse return 0));
+    return self.readClipboard(out);
 }
 
 fn hostPersistenceMode() c_int {
@@ -897,8 +708,12 @@ pub const Runtime = struct {
     ui_textures: loomis.ui.texture.TextureProvider = undefined,
     ui_previews: ?loomis.ui.texture.PreviewCache = null,
     ui_input: loomis.ui.input.InputState = undefined,
-    editor_ui_backend: UiBackend = if (editor_options.zig_editor_ui) .zig else .rmlui,
     editor_shell: ?editor_ui_mod.Shell = null,
+    clipboard: [1024]u8 = @splat(0),
+    clipboard_len: usize = 0,
+    clipboard_context: ?*anyopaque = null,
+    clipboard_write_hook: ?*const fn (?*anyopaque, []const u8) void = null,
+    clipboard_read_hook: ?*const fn (?*anyopaque, []u8) usize = null,
     assets: scene_renderer.RenderAssets,
     scene_renderer: scene_renderer.SceneRenderer = undefined,
     gpu: bool = true,
@@ -1296,15 +1111,15 @@ pub const Runtime = struct {
         self.ui_previews = loomis.ui.texture.PreviewCache.init(allocator, &self.ui_textures) catch null;
         self.ui_input = loomis.ui.input.InputState.init(allocator);
         self.ui_input.fonts = &self.ui_fonts;
-        self.ui_input.clipboard_write = uiClipboardWrite;
-        self.ui_input.clipboard_read = uiClipboardRead;
-        if (self.editor_ui_backend == .zig) {
-            self.editor_shell = try editor_ui_mod.Shell.init(allocator);
-            if (self.editor_shell) |*shell| {
-                shell.input.fonts = &self.ui_fonts;
-                shell.input.clipboard_write = uiClipboardWrite;
-                shell.input.clipboard_read = uiClipboardRead;
-            }
+        self.ui_input.clipboard_context = self;
+        self.ui_input.clipboard_write = runtimeClipboardWrite;
+        self.ui_input.clipboard_read = runtimeClipboardRead;
+        self.editor_shell = try editor_ui_mod.Shell.init(allocator);
+        if (self.editor_shell) |*shell| {
+            shell.input.fonts = &self.ui_fonts;
+            shell.input.clipboard_context = self;
+            shell.input.clipboard_write = runtimeClipboardWrite;
+            shell.input.clipboard_read = runtimeClipboardRead;
         }
 
         if (gpu) {
@@ -1322,11 +1137,6 @@ pub const Runtime = struct {
             tile_files,
         );
 
-        const font_ptr: ?[*]const u8 = if (font_data.len > 0) font_data.ptr else null;
-        loomis_ui_set_dp_ratio(self.dp_ratio);
-        if (loomis_ui_init_memory(self.width, self.height, font_ptr, @intCast(font_data.len)) == 0) {
-            return error.UiInitFailed;
-        }
         self.initialized = true;
         self.setStatus("Editor ready");
         self.syncUi();
@@ -1430,7 +1240,6 @@ pub const Runtime = struct {
 
     pub fn deinit(self: *Runtime) void {
         if (self.initialized) {
-            loomis_ui_shutdown();
             self.clearProjectData();
             self.scripts.deinit();
             self.behavior_entries.deinit(self.allocator);
@@ -1475,7 +1284,6 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         const old_layout = self.state.layout;
         self.updateStateViewport();
-        loomis_ui_resize(self.width, self.height);
         if (self.state.layout != old_layout) self.ui_model_dirty = true;
         self.redraw_requested = true;
     }
@@ -1485,7 +1293,6 @@ pub const Runtime = struct {
         self.dp_ratio = clamped;
         if (!self.initialized) return;
         const old_layout = self.state.layout;
-        loomis_ui_set_dp_ratio(clamped);
         self.updateStateViewport();
         if (self.state.layout != old_layout) self.ui_model_dirty = true;
         self.redraw_requested = true;
@@ -1504,12 +1311,251 @@ pub const Runtime = struct {
 
     fn syncPanelLayoutToUi(self: *Runtime) void {
         if (!self.initialized) return;
-        if (self.zigShellActive()) return;
-        loomis_ui_set_panel_layout(self.left_panel_width, self.right_panel_width, @backingInt(self.side_dock));
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
     }
 
     fn zigShellActive(self: *const Runtime) bool {
-        return self.editor_ui_backend == .zig and self.editor_shell != null;
+        return self.editor_shell != null;
+    }
+
+    fn writeClipboard(self: *Runtime, text: []const u8) void {
+        const length = @min(text.len, self.clipboard.len);
+        @memset(&self.clipboard, 0);
+        @memcpy(self.clipboard[0..length], text[0..length]);
+        self.clipboard_len = length;
+        if (self.clipboard_write_hook) |hook| {
+            hook(self.clipboard_context, text);
+            return;
+        }
+        if (comptime builtin.target.os.tag == .freestanding) {
+            var empty: [1]u8 = .{0};
+            const pointer: [*]const u8 = if (length > 0) self.clipboard[0..length].ptr else &empty;
+            loomis_host_clipboard_set(pointer, length);
+        }
+    }
+
+    fn readClipboard(self: *Runtime, out: []u8) usize {
+        if (out.len == 0) return 0;
+        if (self.clipboard_read_hook) |hook| {
+            const read = hook(self.clipboard_context, out);
+            if (read > 0) return @min(read, out.len);
+        } else if (comptime builtin.target.os.tag == .freestanding) {
+            const read = loomis_host_clipboard_get(out.ptr, out.len);
+            if (read > 0) return @min(read, out.len);
+        }
+        const length = @min(self.clipboard_len, out.len);
+        if (length > 0) @memcpy(out[0..length], self.clipboard[0..length]);
+        return length;
+    }
+
+    pub fn setClipboardHooks(
+        self: *Runtime,
+        context: ?*anyopaque,
+        write_hook: ?*const fn (?*anyopaque, []const u8) void,
+        read_hook: ?*const fn (?*anyopaque, []u8) usize,
+    ) void {
+        self.clipboard_context = context;
+        self.clipboard_write_hook = write_hook;
+        self.clipboard_read_hook = read_hook;
+    }
+
+    const LegacyFieldDef = struct {
+        id: []const u8,
+        field_name: []const u8,
+        label: []const u8,
+    };
+
+    const terrain_legacy_fields = [_]LegacyFieldDef{
+        .{ .id = "inp-terrain-amplitude", .field_name = "amplitude", .label = "Amplitude" },
+        .{ .id = "inp-terrain-frequency", .field_name = "frequency", .label = "Frequency" },
+        .{ .id = "inp-terrain-base", .field_name = "base_height", .label = "Base H" },
+        .{ .id = "inp-terrain-seed", .field_name = "seed", .label = "Seed" },
+        .{ .id = "inp-terrain-radius", .field_name = "view_radius", .label = "Radius" },
+        .{ .id = "inp-terrain-chunk", .field_name = "chunk_size", .label = "Chunk" },
+        .{ .id = "inp-terrain-edit-x", .field_name = "edit_x", .label = "Edit X" },
+        .{ .id = "inp-terrain-edit-z", .field_name = "edit_z", .label = "Edit Z" },
+        .{ .id = "inp-terrain-edit-delta", .field_name = "edit_delta", .label = "Edit Delta" },
+    };
+
+    const sdf_legacy_fields = [_]LegacyFieldDef{
+        .{ .id = "inp-sdf-base-shape", .field_name = "base_shape", .label = "Base Shape" },
+        .{ .id = "inp-sdf-base-size", .field_name = "base_size", .label = "Base Size" },
+        .{ .id = "inp-sdf-base-x", .field_name = "base_x", .label = "Base X" },
+        .{ .id = "inp-sdf-base-y", .field_name = "base_y", .label = "Base Y" },
+        .{ .id = "inp-sdf-base-z", .field_name = "base_z", .label = "Base Z" },
+        .{ .id = "inp-sdf-operand-shape", .field_name = "operand_shape", .label = "Op Shape" },
+        .{ .id = "inp-sdf-operand-op", .field_name = "operand_op", .label = "Op" },
+        .{ .id = "inp-sdf-operand-size", .field_name = "operand_size", .label = "Op Size" },
+        .{ .id = "inp-sdf-operand-x", .field_name = "operand_x", .label = "Op X" },
+        .{ .id = "inp-sdf-operand-y", .field_name = "operand_y", .label = "Op Y" },
+        .{ .id = "inp-sdf-operand-z", .field_name = "operand_z", .label = "Op Z" },
+        .{ .id = "inp-sdf-cell-size", .field_name = "cell_size", .label = "Cell Size" },
+        .{ .id = "inp-sdf-radius", .field_name = "view_radius", .label = "View Radius" },
+        .{ .id = "inp-sdf-chunk-cells", .field_name = "chunk_cells", .label = "Chunk Cells" },
+        .{ .id = "inp-sdf-sharp", .field_name = "sharp_edges", .label = "Sharp Edges" },
+        .{ .id = "inp-sdf-base-secondary", .field_name = "base_secondary", .label = "Base Secondary" },
+        .{ .id = "inp-sdf-operand-secondary", .field_name = "operand_secondary", .label = "Op Secondary" },
+        .{ .id = "inp-sdf-edit-active", .field_name = "edit_active", .label = "Edit Active" },
+        .{ .id = "inp-sdf-edit-op", .field_name = "edit_op", .label = "Edit Op" },
+        .{ .id = "inp-sdf-edit-shape", .field_name = "edit_shape", .label = "Edit Shape" },
+        .{ .id = "inp-sdf-edit-size", .field_name = "edit_size", .label = "Edit Size" },
+        .{ .id = "inp-sdf-edit-secondary", .field_name = "edit_secondary", .label = "Edit Secondary" },
+        .{ .id = "inp-sdf-edit-x", .field_name = "edit_x", .label = "Edit X" },
+        .{ .id = "inp-sdf-edit-y", .field_name = "edit_y", .label = "Edit Y" },
+        .{ .id = "inp-sdf-edit-z", .field_name = "edit_z", .label = "Edit Z" },
+    };
+
+    const voxel_legacy_fields = [_]LegacyFieldDef{
+        .{ .id = "inp-voxel-shape", .field_name = "shape", .label = "Shape" },
+        .{ .id = "inp-voxel-size", .field_name = "size", .label = "Size" },
+        .{ .id = "inp-voxel-x", .field_name = "center_x", .label = "Center X" },
+        .{ .id = "inp-voxel-y", .field_name = "center_y", .label = "Center Y" },
+        .{ .id = "inp-voxel-z", .field_name = "center_z", .label = "Center Z" },
+        .{ .id = "inp-voxel-voxel-size", .field_name = "voxel_size", .label = "Voxel Size" },
+        .{ .id = "inp-voxel-chunk-voxels", .field_name = "chunk_voxels", .label = "Chunk Voxels" },
+        .{ .id = "inp-voxel-radius", .field_name = "view_radius", .label = "View Radius" },
+        .{ .id = "inp-voxel-greedy", .field_name = "greedy", .label = "Greedy" },
+        .{ .id = "inp-voxel-edit-active", .field_name = "edit_active", .label = "Edit Active" },
+        .{ .id = "inp-voxel-edit-x", .field_name = "edit_x", .label = "Edit X" },
+        .{ .id = "inp-voxel-edit-y", .field_name = "edit_y", .label = "Edit Y" },
+        .{ .id = "inp-voxel-edit-z", .field_name = "edit_z", .label = "Edit Z" },
+        .{ .id = "inp-voxel-edit-solid", .field_name = "edit_solid", .label = "Edit Solid" },
+        .{ .id = "inp-voxel-edit-material", .field_name = "edit_material", .label = "Edit Material" },
+    };
+
+    const tilemap_legacy_fields = [_]LegacyFieldDef{
+        .{ .id = "inp-tilemap-dual-grid", .field_name = "dual_grid", .label = "Dual Grid" },
+        .{ .id = "inp-tilemap-tile-size", .field_name = "tile_size", .label = "Tile Size" },
+        .{ .id = "inp-tilemap-atlas-cols", .field_name = "atlas_columns", .label = "Atlas Cols" },
+        .{ .id = "inp-tilemap-atlas-rows", .field_name = "atlas_rows", .label = "Atlas Rows" },
+    };
+
+    fn findSchemaField(component_name: []const u8, field_name: []const u8) ?*const component_schema.FieldSpec {
+        for (&component_schema.components) |*spec| {
+            if (!std.mem.eql(u8, spec.name, component_name)) continue;
+            for (spec.fields) |*field| {
+                if (std.mem.eql(u8, field.name, field_name)) return field;
+            }
+            return null;
+        }
+        return null;
+    }
+
+    fn buildLegacyView(
+        self: *Runtime,
+        arena: Allocator,
+        node: *const scene_document.SceneNode,
+        component_name: []const u8,
+        defs: []const LegacyFieldDef,
+    ) !editor_ui_mod.LegacyComponentView {
+        const provided = component_schema.providedByKind(node.kind, component_name);
+        const authored = self.state.document.findNodeComponentConst(node.id, component_name);
+        if (!provided and authored == null) return .{};
+        const rows = try arena.alloc(editor_ui_mod.LegacyFieldRow, defs.len);
+        for (defs, 0..) |def, index| {
+            const field_spec = findSchemaField(component_name, def.field_name);
+            var value: ecs.Value = if (field_spec) |fs| component_schema.defaultValue(fs) else .{ .u64 = 0 };
+            if (authored) |component| {
+                for (component.fields) |field| {
+                    if (std.mem.eql(u8, field.name, def.field_name)) {
+                        value = field.value;
+                        break;
+                    }
+                }
+            }
+            const formatted = if (field_spec) |fs|
+                component_schema.formatValue(arena, fs, value) catch ""
+            else
+                formatBehaviorValue(arena, value) catch "";
+            rows[index] = .{
+                .id = def.id,
+                .label = def.label,
+                .value = formatted,
+                .field = @intCast(index),
+            };
+        }
+        return .{ .visible = true, .fields = rows };
+    }
+
+    fn formatBehaviorValue(arena: Allocator, value: ecs.Value) ![]const u8 {
+        return switch (value) {
+            .f32 => |number| std.fmt.allocPrint(arena, "{d}", .{number}),
+            .f64 => |number| std.fmt.allocPrint(arena, "{d}", .{number}),
+            .i64 => |number| std.fmt.allocPrint(arena, "{d}", .{number}),
+            .u64 => |number| std.fmt.allocPrint(arena, "{d}", .{number}),
+            .boolean => |flag| arena.dupe(u8, if (flag) "true" else "false"),
+            .bytes => |bytes| arena.dupe(u8, bytes),
+        };
+    }
+
+    fn buildModelView(self: *Runtime, arena: Allocator, node: *const scene_document.SceneNode) !editor_ui_mod.ModelView {
+        if (node.kind != .model_instance) return .{};
+        const instance_id = node.model_instance orelse return .{};
+        const context = self.selectedModelContext() orelse return .{};
+        var instance_values: ?[]const model.ParamValue = null;
+        for (self.state.document.models.instances.items) |instance| {
+            if (instance.id.eql(instance_id)) {
+                instance_values = instance.values;
+                break;
+            }
+        }
+        var info_buffer: [256]u8 = undefined;
+        var info: []const u8 = "Model document instance";
+        if (model.expand(arena, &self.state.document.models, self.definitions)) |resolved| {
+            if (resolved.find(instance_id, "")) |root| {
+                info = std.fmt.bufPrint(&info_buffer, "Resolved scale {d:.2} x {d:.2} x {d:.2} - {d} node(s) - {d} component(s)", .{
+                    root.local.scale[0],
+                    root.local.scale[1],
+                    root.local.scale[2],
+                    resolved.activeCount(),
+                    root.components.len,
+                }) catch info;
+            }
+        } else |_| {}
+        var override_buffer: [192]u8 = undefined;
+        var override_text: []const u8 = "Overrides: none (generated values)";
+        if (self.state.document.models.getOverride(instance_id, "")) |existing| {
+            override_text = std.fmt.bufPrint(&override_buffer, "Overrides active: {s}removed={s} fields={d}", .{
+                if (existing.local != null or existing.material != null or existing.visible != null) "transform/material/visibility, " else "",
+                if (existing.removed) "yes" else "no",
+                existing.fields.len,
+            }) catch override_text;
+        }
+        const params = try arena.alloc(editor_ui_mod.ModelParamRow, context.definition.specs.len);
+        for (context.definition.specs, 0..) |spec, spec_index| {
+            const value = if (instance_values) |values|
+                if (spec_index < values.len) values[spec_index] else spec.default
+            else
+                spec.default;
+            var value_buffer: [64]u8 = undefined;
+            const value_text = switch (value) {
+                .float => |number| std.fmt.bufPrint(&value_buffer, "{d:.3}", .{number}) catch "0",
+                .int => |number| std.fmt.bufPrint(&value_buffer, "{d}", .{number}) catch "0",
+                .boolean => |flag| if (flag) "true" else "false",
+            };
+            const input_id = if (std.mem.eql(u8, spec.name, "width"))
+                "inp-mw"
+            else if (std.mem.eql(u8, spec.name, "height"))
+                "inp-mh"
+            else if (std.mem.eql(u8, spec.name, "depth"))
+                "inp-md"
+            else
+                try std.fmt.allocPrint(arena, "inp-mp-{d}", .{spec_index});
+            params[spec_index] = .{
+                .index = @intCast(spec_index),
+                .name = spec.name,
+                .input_id = input_id,
+                .value = try arena.dupe(u8, value_text),
+            };
+        }
+        return .{
+            .has_model = true,
+            .name = context.definition.name,
+            .info = try arena.dupe(u8, info),
+            .overrides = try arena.dupe(u8, override_text),
+            .params = params,
+        };
     }
 
     fn buildEditorShellView(self: *Runtime, arena: Allocator) !editor_ui_mod.View {
@@ -1579,6 +1625,11 @@ pub const Runtime = struct {
             inspector_view.position = node.transform.position;
             inspector_view.yaw = node.transform.rotation_degrees[1];
             inspector_view.scale = node.transform.scale;
+            inspector_view.model = try self.buildModelView(arena, node);
+            inspector_view.terrain = try self.buildLegacyView(arena, node, "render.Terrain3D", &terrain_legacy_fields);
+            inspector_view.sdf = try self.buildLegacyView(arena, node, "render.Sdf3D", &sdf_legacy_fields);
+            inspector_view.voxel = try self.buildLegacyView(arena, node, "render.Voxel3D", &voxel_legacy_fields);
+            inspector_view.tilemap = try self.buildLegacyView(arena, node, "render.TilemapRenderer", &tilemap_legacy_fields);
             var component_list: std.ArrayList(editor_ui_mod.ComponentRow) = .empty;
             var available_list: std.ArrayList(editor_ui_mod.AvailableComponentRow) = .empty;
             for (&component_schema.components, 0..) |*spec, schema_index| {
@@ -1595,20 +1646,24 @@ pub const Runtime = struct {
                 const field_rows = try arena.alloc(editor_ui_mod.ComponentFieldRow, spec.fields.len);
                 for (spec.fields, 0..) |*field_spec, field_index| {
                     var value: ecs.Value = component_schema.defaultValue(field_spec);
+                    var authored_value: ?ecs.Value = null;
                     if (authored) |authored_comp| {
                         for (authored_comp.fields) |field| {
                             if (std.mem.eql(u8, field.name, field_spec.name)) {
+                                authored_value = field.value;
                                 value = field.value;
                                 break;
                             }
                         }
                     }
                     const formatted = component_schema.formatValue(arena, field_spec, value) catch "";
+                    const is_default = component_schema.valueEql(value, component_schema.defaultValue(field_spec));
                     field_rows[field_index] = .{
                         .schema_index = @intCast(schema_index),
                         .field_index = @intCast(field_index),
                         .label = field_spec.label,
                         .value = formatted,
+                        .can_reset = authored_value != null and (!provided or !is_default),
                     };
                 }
                 try component_list.append(arena, .{
@@ -1617,6 +1672,131 @@ pub const Runtime = struct {
                     .name = spec.name,
                     .removable = true,
                     .fields = field_rows,
+                });
+            }
+            self.rebuildBehaviorEntries(node);
+            for (self.behavior_entries.items, 0..) |*entry, entry_index| {
+                const schema_index: u32 = @intCast(component_schema.components.len + entry_index);
+                const declaration = self.declarationForBehaviorEntry(entry);
+                const decl_label: []const u8 = if (declaration) |decl| decl.displayLabel() else entry.name;
+                const label: []const u8 = if (decl_label.len != 0) decl_label else if (entry.name.len != 0) entry.name else "Behavior";
+                if (!entry.attached) {
+                    try available_list.append(arena, .{
+                        .schema_index = schema_index,
+                        .label = label,
+                        .category = "Behavior",
+                    });
+                    continue;
+                }
+                var reason: ?[]const u8 = null;
+                if (declaration == null) {
+                    var diagnostic: []const u8 = "";
+                    for (self.scripts.definitions.items) |definition| {
+                        if (definition.diagnostic.len != 0) {
+                            diagnostic = definition.diagnostic;
+                            break;
+                        }
+                    }
+                    if (diagnostic.len != 0) {
+                        reason = try std.fmt.allocPrint(arena, "Unresolved behavior '{s}': {s}", .{ entry.name, diagnostic });
+                    } else {
+                        reason = try std.fmt.allocPrint(arena, "Unresolved behavior '{s}': no loaded script declares it; stored values are kept.", .{entry.name});
+                    }
+                } else if (entry.declaration_index) |definition_index| {
+                    if (self.scripts.definitionAt(definition_index)) |definition| {
+                        if (definition.diagnostic.len != 0) {
+                            reason = try std.fmt.allocPrint(arena, "Script diagnostic: {s}", .{definition.diagnostic});
+                        }
+                    }
+                }
+                var behavior_fields: std.ArrayList(editor_ui_mod.ComponentFieldRow) = .empty;
+                const attachment = self.state.document.findBehaviorConst(node.id, entry.name);
+                if (attachment) |attach| {
+                    if (declaration) |decl| {
+                        for (decl.params, 0..) |*param, param_index| {
+                            const stored = storedBehaviorValue(attach, param.name);
+                            var is_override = false;
+                            var value: ecs.Value = undefined;
+                            var suffix: []const u8 = "";
+                            if (stored) |stored_value| {
+                                is_override = true;
+                                value = stored_value;
+                                if (!behavior_schema.validateOverride(param, stored_value)) {
+                                    suffix = behaviorInvalidOverrideSuffix(param, stored_value);
+                                }
+                            } else {
+                                value = behavior_schema.resolveValue(param, null);
+                            }
+                            const value_text = formatBehaviorValue(arena, value) catch continue;
+                            var full_label: []const u8 = param.displayLabel();
+                            if (suffix.len != 0) {
+                                full_label = try std.fmt.allocPrint(arena, "{s}{s}", .{ param.displayLabel(), suffix });
+                            }
+                            try behavior_fields.append(arena, .{
+                                .schema_index = schema_index,
+                                .field_index = @intCast(param_index),
+                                .label = full_label,
+                                .value = value_text,
+                                .can_reset = is_override,
+                            });
+                        }
+                        var orphan_index: u32 = @intCast(decl.params.len);
+                        for (attach.params) |stored| {
+                            if (decl.findParam(stored.name) != null) continue;
+                            const value_text = formatBehaviorValue(arena, stored.value) catch continue;
+                            try behavior_fields.append(arena, .{
+                                .schema_index = schema_index,
+                                .field_index = orphan_index,
+                                .label = try std.fmt.allocPrint(arena, "{s} (removed)", .{stored.name}),
+                                .value = value_text,
+                                .can_reset = true,
+                            });
+                            orphan_index += 1;
+                        }
+                        for (attach.data) |entry_data| {
+                            const value_text = formatBehaviorValue(arena, entry_data.value) catch continue;
+                            try behavior_fields.append(arena, .{
+                                .schema_index = schema_index,
+                                .field_index = orphan_index,
+                                .label = try std.fmt.allocPrint(arena, "{s} (data)", .{entry_data.name}),
+                                .value = value_text,
+                                .can_reset = false,
+                            });
+                            orphan_index += 1;
+                        }
+                    } else {
+                        var field_index: u32 = 0;
+                        for (attach.params) |stored| {
+                            const value_text = formatBehaviorValue(arena, stored.value) catch continue;
+                            try behavior_fields.append(arena, .{
+                                .schema_index = schema_index,
+                                .field_index = field_index,
+                                .label = try std.fmt.allocPrint(arena, "{s} (unresolved)", .{stored.name}),
+                                .value = value_text,
+                                .can_reset = true,
+                            });
+                            field_index += 1;
+                        }
+                        for (attach.data) |entry_data| {
+                            const value_text = formatBehaviorValue(arena, entry_data.value) catch continue;
+                            try behavior_fields.append(arena, .{
+                                .schema_index = schema_index,
+                                .field_index = field_index,
+                                .label = try std.fmt.allocPrint(arena, "{s} (data)", .{entry_data.name}),
+                                .value = value_text,
+                                .can_reset = false,
+                            });
+                            field_index += 1;
+                        }
+                    }
+                }
+                try component_list.append(arena, .{
+                    .schema_index = schema_index,
+                    .label = label,
+                    .name = entry.name,
+                    .removable = true,
+                    .fields = behavior_fields.items,
+                    .reason = reason orelse "",
                 });
             }
             inspector_view.components = component_list.items;
@@ -1629,6 +1809,8 @@ pub const Runtime = struct {
             definition.source[0..@min(definition.source.len, 120)]
         else
             "";
+        const selected_script_name: []const u8 = if (selected_script) |definition| definition.name else "";
+        const selected_script_path: []const u8 = if (selected_script) |definition| definition.path else "";
         const reference = self.state.document.reference;
 
         var tile_view = editor_ui_mod.TileAuthoringView{
@@ -1717,8 +1899,11 @@ pub const Runtime = struct {
             .definitions = definition_rows,
             .scripts = script_rows,
             .scene_files = scene_rows,
+            .selected_script_name = selected_script_name,
+            .selected_script_path = selected_script_path,
             .selected_script_diagnostic = selected_diagnostic,
             .selected_script_source = selected_source,
+            .typing_status = self.typing_status[0..self.typing_status_len],
             .inspector = inspector_view,
             .reference_path = if (reference) |ref| ref.asset_path else "",
             .reference_visible = if (reference) |ref| ref.visible else false,
@@ -1739,7 +1924,6 @@ pub const Runtime = struct {
     }
 
     fn updateEditorShellLayout(self: *Runtime) void {
-        if (self.editor_ui_backend != .zig) return;
         if (self.editor_shell) |*shell| {
             const logical = self.logicalViewportSize();
             shell.updateLayout(.{
@@ -1851,8 +2035,44 @@ pub const Runtime = struct {
                 self.redraw_requested = true;
             },
             .set_transform_field => |field| self.applyShellTextTransform(field.field, field.text[0..field.text_len]),
+            .apply_transform => {
+                if (self.editor_shell) |*shell| {
+                    const inspector = shell.last_view.inspector;
+                    if (!inspector.has_selection) return;
+                    var values: [8]f64 = @splat(0);
+                    values[0] = inspector.position[0];
+                    values[1] = inspector.position[1];
+                    values[2] = inspector.position[2];
+                    values[3] = inspector.yaw;
+                    values[4] = inspector.scale[0];
+                    values[5] = inspector.scale[1];
+                    values[6] = inspector.scale[2];
+                    self.applyCommand(.set_transform, 0, 0, values, "");
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                }
+            },
             .reset_transform => self.applyShellCommand(.reset_transform, 0),
+            .toggle_visible => {
+                const node = self.selectedNode() orelse return;
+                self.applyShellCommandWithFlag(.set_visible, 0, @intFromBool(!node.visible), "");
+            },
+            .rename_node => |value| self.applyShellCommandWithFlag(.rename_node, 0, 0, value.slice()),
+            .set_script => |value| self.applyShellCommandWithFlag(.set_script, 0, 0, value.slice()),
+            .set_tool => |tool| self.applyShellCommand(.set_tool, @backingInt(tool)),
+            .set_gizmo => |gizmo_mode| self.applyShellCommand(.set_gizmo, @backingInt(gizmo_mode)),
+            .reset_camera => self.applyShellCommand(.reset_camera, 0),
+            .add_camera => self.applyShellCommand(.add_camera, 0),
+            .add_camera_2d => self.applyShellCommand(.add_camera_2d, 0),
+            .fit_camera => self.applyShellCommand(.fit_camera, 0),
+            .use_camera => self.applyShellCommand(.use_camera, 0),
+            .new_scene => self.applyShellCommand(.new_scene, 0),
             .new_scene_2d => self.applyShellCommand(.new_scene_2d, 0),
+            .create_script => {
+                if (self.editor_shell) |*shell| {
+                    self.applyShellCommandWithFlag(.new_script, 0, 0, shell.new_script_name.slice());
+                }
+            },
             .add_node => self.applyShellCommand(.add_node, 0),
             .duplicate_node => self.applyShellCommand(.duplicate_node, 0),
             .remove_node => self.applyShellCommand(.remove_node, 0),
@@ -1861,8 +2081,32 @@ pub const Runtime = struct {
             .add_voxel => self.applyShellCommand(.add_voxel, 0),
             .add_tilemap => self.applyShellCommand(.add_tilemap, 0),
             .reload_script => self.applyShellCommand(.reload_script, 0),
+            .open_script_ide => self.applyShellCommand(.open_script_ide, 0),
             .generate_typings => self.applyShellCommand(.generate_typings, 0),
             .copy_script_path => self.applyShellCommand(.copy_script_path, 0),
+            .connect_folder => self.applyShellCommand(.connect_folder, 0),
+            .import_project => self.applyShellCommand(.import_project, 0),
+            .download_project => self.applyShellCommand(.download_project, 0),
+            .set_model_param => |param| self.applyShellCommandWithFlag(.set_model_param, @intCast(@min(param.index, @as(u32, std.math.maxInt(i32)))), 0, param.text.slice()),
+            .apply_model_params => {
+                if (self.editor_shell) |*shell| {
+                    const params = shell.last_view.inspector.model.params;
+                    if (!shell.last_view.inspector.model.has_model) return;
+                    const values: [8]f64 = @splat(0);
+                    for (params) |param| {
+                        self.applyCommand(.set_model_param, @intCast(param.index), 0, values, param.value);
+                    }
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                }
+            },
+            .override_model_tint => self.applyShellCommand(.override_model_tint, 0),
+            .toggle_model_removed => self.applyShellCommand(.remove_model_generated, 0),
+            .clear_model_overrides => self.applyShellCommand(.clear_model_overrides, 0),
+            .set_terrain_field => |value| self.applyShellCommandWithFlag(.set_terrain_field, value.field, 0, value.text.slice()),
+            .set_sdf_field => |value| self.applyShellCommandWithFlag(.set_sdf_field, value.field, 0, value.text.slice()),
+            .set_voxel_field => |value| self.applyShellCommandWithFlag(.set_voxel_field, value.field, 0, value.text.slice()),
+            .set_tilemap_field => |value| self.applyShellCommandWithFlag(.set_tilemap_field, value.field, 0, value.text.slice()),
             .add_tileset => self.applyShellCommand(.add_tileset, 0),
             .add_plain_layer => self.applyShellCommandWithFlag(.add_tilemap_layer, 0, 0, ""),
             .add_dual_layer => self.applyShellCommandWithFlag(.add_tilemap_layer, 0, 1, ""),
@@ -1975,32 +2219,18 @@ pub const Runtime = struct {
     fn updateViewportRect(self: *Runtime) void {
         var rx: i32 = 0;
         var ry: i32 = 0;
-        var rw: i32 = 0;
-        var rh: i32 = 0;
-        if (self.editor_ui_backend == .zig) {
-            self.updateEditorShellLayout();
-            if (self.editor_shell) |*shell| {
-                const rect = shell.viewportRect();
-                if (rect.width > 0 and rect.height > 0) {
-                    const scale = @max(self.dp_ratio, 0.001);
-                    rx = @intFromFloat(@round(rect.x * scale));
-                    ry = @intFromFloat(@round(rect.y * scale));
-                    rw = @intFromFloat(@round(rect.width * scale));
-                    rh = @intFromFloat(@round(rect.height * scale));
-                } else {
-                    rx = 0;
-                    ry = 0;
-                    rw = self.width;
-                    rh = self.height;
-                }
-            } else {
-                rx = 0;
-                ry = 0;
-                rw = self.width;
-                rh = self.height;
+        var rw: i32 = self.width;
+        var rh: i32 = self.height;
+        self.updateEditorShellLayout();
+        if (self.editor_shell) |*shell| {
+            const rect = shell.viewportRect();
+            if (rect.width > 0 and rect.height > 0) {
+                const scale = @max(self.dp_ratio, 0.001);
+                rx = @intFromFloat(@round(rect.x * scale));
+                ry = @intFromFloat(@round(rect.y * scale));
+                rw = @intFromFloat(@round(rect.width * scale));
+                rh = @intFromFloat(@round(rect.height * scale));
             }
-        } else {
-            loomis_ui_viewport_rect(&rx, &ry, &rw, &rh);
         }
         rx = std.math.clamp(rx, 0, @max(self.width - 1, 0));
         ry = std.math.clamp(ry, 0, @max(self.height - 1, 0));
@@ -2394,14 +2624,12 @@ pub const Runtime = struct {
         self.last_pointer = .{ x, y };
         self.markInput();
         if (self.editor_shell) |*shell| {
-            if (self.editor_ui_backend == .zig) {
-                const point = self.shellPointerCoords(x, y);
-                const consumed = shell.pointerMove(point[0], point[1]);
-                self.processShellActions();
-                if (consumed) {
-                    self.redraw_requested = true;
-                    return;
-                }
+            const point = self.shellPointerCoords(x, y);
+            const consumed = shell.pointerMove(point[0], point[1]);
+            self.processShellActions();
+            if (consumed) {
+                self.redraw_requested = true;
+                return;
             }
         }
         if (self.activeUiWorld()) |world| {
@@ -2430,10 +2658,6 @@ pub const Runtime = struct {
                 }
             }
         }
-        if (!self.zigShellActive() and self.panel_drag != null) {
-            self.updatePanelDrag(x);
-            return;
-        }
         if (self.viewportInteractive()) {
             if (self.stroke != null and self.pointInViewport(x, y) != null) {
                 self.continueTileStroke(x, y);
@@ -2450,7 +2674,6 @@ pub const Runtime = struct {
                 self.applyCameraDrag(x, y);
             }
         }
-        if (!self.zigShellActive()) loomis_ui_pointer_move(x, y);
     }
 
     pub fn pointerDown(self: *Runtime, x: f32, y: f32, button: c_int) void {
@@ -2458,31 +2681,17 @@ pub const Runtime = struct {
         self.last_pointer = .{ x, y };
         self.markInput();
         if (self.editor_shell) |*shell| {
-            if (self.editor_ui_backend == .zig) {
-                const point = self.shellPointerCoords(x, y);
-                const consumed = shell.pointerDown(point[0], point[1], button);
-                self.processShellActions();
-                if (consumed) {
-                    self.redraw_requested = true;
-                    return;
-                }
+            const point = self.shellPointerCoords(x, y);
+            const consumed = shell.pointerDown(point[0], point[1], button);
+            self.processShellActions();
+            if (consumed) {
+                self.redraw_requested = true;
+                return;
             }
         }
         if (self.activeUiWorld()) |world| {
             const point = self.uiPointerCoords(x, y);
             if (self.ui_input.pointerDown(world, point[0], point[1], button)) {
-                self.redraw_requested = true;
-                return;
-            }
-        }
-        if (button == 0 and !self.state.playing and !self.zigShellActive()) {
-            if (self.splitterUnderPointer(x, y)) |splitter| {
-                self.panel_drag = .{
-                    .splitter = splitter,
-                    .start_x = x,
-                    .start_left = self.left_panel_width,
-                    .start_right = self.right_panel_width,
-                };
                 self.redraw_requested = true;
                 return;
             }
@@ -2493,16 +2702,13 @@ pub const Runtime = struct {
                     if (button == 1 or button == 2) {
                         self.camera_2d_pan = .{ .button = button, .last_x = x, .last_y = y };
                         self.redraw_requested = true;
-                        if (!self.zigShellActive()) loomis_ui_pointer_down(x, y, button);
                         return;
                     }
                     if (button == 0) {
                         if (self.handleTilePointerDown(local, x, y)) {
-                            if (!self.zigShellActive()) loomis_ui_pointer_down(x, y, button);
                             return;
                         }
                     }
-                    if (!self.zigShellActive()) loomis_ui_pointer_down(x, y, button);
                     return;
                 }
                 if (button == 0) {
@@ -2536,7 +2742,6 @@ pub const Runtime = struct {
                                         };
                                         self.active_gizmo_axis = hit_axis;
                                         self.redraw_requested = true;
-                                        if (!self.zigShellActive()) loomis_ui_pointer_down(x, y, button);
                                         return;
                                     }
                                 }
@@ -2564,7 +2769,6 @@ pub const Runtime = struct {
                 }
             }
         }
-        if (!self.zigShellActive()) loomis_ui_pointer_down(x, y, button);
     }
 
     pub fn pointerUp(self: *Runtime, x: f32, y: f32, button: c_int) void {
@@ -2572,14 +2776,12 @@ pub const Runtime = struct {
         self.last_pointer = .{ x, y };
         self.markInput();
         if (self.editor_shell) |*shell| {
-            if (self.editor_ui_backend == .zig) {
-                const point = self.shellPointerCoords(x, y);
-                const consumed = shell.pointerUp(point[0], point[1], button);
-                self.processShellActions();
-                if (consumed) {
-                    self.redraw_requested = true;
-                    return;
-                }
+            const point = self.shellPointerCoords(x, y);
+            const consumed = shell.pointerUp(point[0], point[1], button);
+            self.processShellActions();
+            if (consumed) {
+                self.redraw_requested = true;
+                return;
             }
         }
         if (self.activeUiWorld()) |world| {
@@ -2608,37 +2810,34 @@ pub const Runtime = struct {
         if (self.camera_drag) |drag| {
             if (drag.button == button) self.camera_drag = null;
         }
-        if (!self.zigShellActive()) loomis_ui_pointer_up(x, y, button);
     }
 
     pub fn pointerLeave(self: *Runtime) void {
         if (!self.initialized) return;
         self.markInput();
-        if (self.zigShellActive()) {
-            if (self.editor_shell) |*shell| shell.pointerLeave();
-        }
+        if (self.editor_shell) |*shell| shell.pointerLeave();
         if (self.activeUiWorld()) |world| self.ui_input.pointerLeave(world);
-        if (!self.zigShellActive()) loomis_ui_pointer_leave();
     }
 
     pub fn beginUiTouchScroll(self: *Runtime, x: f32, y: f32) bool {
-        if (!self.initialized) return false;
-        if (self.zigShellActive()) return false;
-        return loomis_ui_touch_scroll_begin(x, y) != 0;
+        _ = self;
+        _ = x;
+        _ = y;
+        // Touch drags scroll shell/HUD scroll containers through the shared pointer state
+        // machine; no separate toolkit touch-scroll context is needed.
+        return false;
     }
 
     pub fn updateUiTouchScroll(self: *Runtime, delta_y: f32) void {
         if (!self.initialized) return;
         self.markInput();
         if (self.editor_shell) |*shell| {
-            if (self.editor_ui_backend == .zig) {
-                const point = self.shellPointerCoords(self.last_pointer[0], self.last_pointer[1]);
-                const scale = @max(self.dp_ratio, 0.001);
-                if (shell.wheel(point[0], point[1], 0, delta_y / scale)) {
-                    self.processShellActions();
-                    self.redraw_requested = true;
-                    return;
-                }
+            const point = self.shellPointerCoords(self.last_pointer[0], self.last_pointer[1]);
+            const scale = @max(self.dp_ratio, 0.001);
+            if (shell.wheel(point[0], point[1], 0, delta_y / scale)) {
+                self.processShellActions();
+                self.redraw_requested = true;
+                return;
             }
         }
         if (self.activeUiWorld()) |world| {
@@ -2649,26 +2848,22 @@ pub const Runtime = struct {
                 return;
             }
         }
-        if (!self.zigShellActive()) loomis_ui_touch_scroll_by(delta_y);
     }
 
     pub fn endUiTouchScroll(self: *Runtime) void {
-        if (!self.initialized) return;
-        if (!self.zigShellActive()) loomis_ui_touch_scroll_end();
+        _ = self;
     }
 
     pub fn wheel(self: *Runtime, dx: f32, dy: f32) void {
         if (!self.initialized) return;
         self.markInput();
         if (self.editor_shell) |*shell| {
-            if (self.editor_ui_backend == .zig) {
-                const point = self.shellPointerCoords(self.last_pointer[0], self.last_pointer[1]);
-                const scale = @max(self.dp_ratio, 0.001);
-                if (shell.wheel(point[0], point[1], dx / scale, dy / scale)) {
-                    self.processShellActions();
-                    self.redraw_requested = true;
-                    return;
-                }
+            const point = self.shellPointerCoords(self.last_pointer[0], self.last_pointer[1]);
+            const scale = @max(self.dp_ratio, 0.001);
+            if (shell.wheel(point[0], point[1], dx / scale, dy / scale)) {
+                self.processShellActions();
+                self.redraw_requested = true;
+                return;
             }
         }
         if (self.activeUiWorld()) |world| {
@@ -2692,7 +2887,6 @@ pub const Runtime = struct {
                 return;
             }
         }
-        if (!self.zigShellActive()) loomis_ui_wheel(dx, dy);
     }
 
     pub fn canStartTouchGesture(self: *Runtime, x: f32, y: f32) bool {
@@ -2807,12 +3001,10 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         self.markInput();
         if (self.editor_shell) |*shell| {
-            if (self.editor_ui_backend == .zig) {
-                if (shell.keyDown(key, modifiers)) {
-                    self.processShellActions();
-                    self.redraw_requested = true;
-                    return;
-                }
+            if (shell.keyDown(key, modifiers)) {
+                self.processShellActions();
+                self.redraw_requested = true;
+                return;
             }
         }
         if (self.ui_input.focus != null or self.ui_input.edit != null) {
@@ -2824,19 +3016,16 @@ pub const Runtime = struct {
             }
         }
         scriptKey(key, true, self);
-        if (!self.zigShellActive()) loomis_ui_key_down(key, modifiers);
     }
 
     pub fn keyUp(self: *Runtime, key: c_int, modifiers: c_int) void {
         if (!self.initialized) return;
         self.markInput();
         if (self.editor_shell) |*shell| {
-            if (self.editor_ui_backend == .zig) {
-                if (shell.keyUp(key, modifiers)) {
-                    self.processShellActions();
-                    self.redraw_requested = true;
-                    return;
-                }
+            if (shell.keyUp(key, modifiers)) {
+                self.processShellActions();
+                self.redraw_requested = true;
+                return;
             }
         }
         if (self.ui_input.focus != null or self.ui_input.edit != null) {
@@ -2848,14 +3037,13 @@ pub const Runtime = struct {
             }
         }
         scriptKey(key, false, self);
-        if (!self.zigShellActive()) loomis_ui_key_up(key, modifiers);
     }
 
     pub fn textInputCodepoint(self: *Runtime, codepoint: u32) void {
         if (!self.initialized) return;
         self.markInput();
         if (self.editor_shell) |*shell| {
-            if (self.editor_ui_backend == .zig and shell.input.edit != null) {
+            if (shell.input.edit != null) {
                 if (shell.textInputCodepoint(@intCast(codepoint & 0x1FFFFF))) {
                     self.processShellActions();
                     self.redraw_requested = true;
@@ -2871,23 +3059,13 @@ pub const Runtime = struct {
                 }
             }
         }
-        if (!self.zigShellActive()) loomis_ui_text_input_codepoint(codepoint);
-    }
-
-    fn inputBytes(text: []const u8) struct { pointer: [*]const u8, length: c_int } {
-        const empty: [1]u8 = .{0};
-        const length: usize = @min(text.len, @as(usize, std.math.maxInt(c_int)));
-        return .{
-            .pointer = if (length == 0) @ptrCast(&empty) else text.ptr,
-            .length = @intCast(length),
-        };
     }
 
     pub fn imeBegin(self: *Runtime) void {
         if (!self.initialized) return;
         self.markInput();
         if (self.editor_shell) |*shell| {
-            if (self.editor_ui_backend == .zig and shell.input.edit != null) {
+            if (shell.input.edit != null) {
                 shell.imeBegin();
                 self.redraw_requested = true;
                 return;
@@ -2896,16 +3074,14 @@ pub const Runtime = struct {
         if (self.ui_input.edit != null) {
             self.ui_input.imeBegin();
             self.redraw_requested = true;
-            return;
         }
-        if (!self.zigShellActive()) loomis_ui_ime_begin();
     }
 
     pub fn imeUpdateUtf8(self: *Runtime, text: []const u8) void {
         if (!self.initialized) return;
         self.markInput();
         if (self.editor_shell) |*shell| {
-            if (self.editor_ui_backend == .zig and shell.input.edit != null) {
+            if (shell.input.edit != null) {
                 shell.imeUpdate(text);
                 self.redraw_requested = true;
                 return;
@@ -2914,18 +3090,14 @@ pub const Runtime = struct {
         if (self.ui_input.edit != null) {
             self.ui_input.imeUpdate(text);
             self.redraw_requested = true;
-            return;
         }
-        if (self.zigShellActive()) return;
-        const input = inputBytes(text);
-        loomis_ui_ime_update(input.pointer, input.length);
     }
 
     pub fn imeCommitUtf8(self: *Runtime, text: []const u8) void {
         if (!self.initialized) return;
         self.markInput();
         if (self.editor_shell) |*shell| {
-            if (self.editor_ui_backend == .zig and shell.input.edit != null) {
+            if (shell.input.edit != null) {
                 shell.imeCommit(text);
                 self.processShellActions();
                 self.redraw_requested = true;
@@ -2936,19 +3108,15 @@ pub const Runtime = struct {
             if (self.activeUiWorld()) |world| {
                 self.ui_input.imeCommit(world, text);
                 self.redraw_requested = true;
-                return;
             }
         }
-        if (self.zigShellActive()) return;
-        const input = inputBytes(text);
-        loomis_ui_ime_commit(input.pointer, input.length);
     }
 
     pub fn imeCancel(self: *Runtime) void {
         if (!self.initialized) return;
         self.markInput();
         if (self.editor_shell) |*shell| {
-            if (self.editor_ui_backend == .zig and shell.input.edit != null) {
+            if (shell.input.edit != null) {
                 shell.imeCancel();
                 self.redraw_requested = true;
                 return;
@@ -2957,16 +3125,16 @@ pub const Runtime = struct {
         if (self.ui_input.edit != null) {
             self.ui_input.imeCancel();
             self.redraw_requested = true;
-            return;
         }
-        if (!self.zigShellActive()) loomis_ui_ime_cancel();
     }
 
     pub fn textEditingUtf8(self: *Runtime, text: []const u8, cursor_start: i32, cursor_length: i32) void {
+        _ = cursor_start;
+        _ = cursor_length;
         if (!self.initialized) return;
         self.markInput();
         if (self.editor_shell) |*shell| {
-            if (self.editor_ui_backend == .zig and shell.input.edit != null) {
+            if (shell.input.edit != null) {
                 if (text.len > 0) shell.imeUpdate(text) else shell.imeCancel();
                 self.redraw_requested = true;
                 return;
@@ -2975,17 +3143,13 @@ pub const Runtime = struct {
         if (self.ui_input.edit != null) {
             if (text.len > 0) self.ui_input.imeUpdate(text) else self.ui_input.imeCancel();
             self.redraw_requested = true;
-            return;
         }
-        if (self.zigShellActive()) return;
-        const input = inputBytes(text);
-        loomis_ui_text_editing_utf8(input.pointer, input.length, cursor_start, cursor_length);
     }
 
     pub fn textInputUtf8(self: *Runtime, text: []const u8) void {
         if (!self.initialized) return;
         if (self.editor_shell) |*shell| {
-            if (self.editor_ui_backend == .zig and shell.input.edit != null) {
+            if (shell.input.edit != null) {
                 if (shell.textInputUtf8(text)) {
                     self.processShellActions();
                     self.markInput();
@@ -3058,10 +3222,9 @@ pub const Runtime = struct {
         const geometry_busy = self.gpu and (self.scene_renderer.terrainBusy() or self.scene_renderer.sdfBusy() or self.scene_renderer.voxelBusy());
         // Continuous redraw follows the run only while the play is running; a paused
         // play still redraws when UI/input work requests it.
-        const rmlui_dirty = !self.zigShellActive() and loomis_ui_is_dirty() != 0;
         return self.redraw_requested or
             (self.state.playing and self.play.isRunning()) or
-            self.ui_model_dirty or self.preview_dirty or geometry_busy or rmlui_dirty;
+            self.ui_model_dirty or self.preview_dirty or geometry_busy;
     }
 
     /// True while the play is started and running (not paused).
@@ -3096,10 +3259,6 @@ pub const Runtime = struct {
         }
         if (self.gpu) self.renderViewport() else self.syncHeadlessViewport();
         self.updateProfiler(frame_start_ns, clamped_dt);
-        if (!self.zigShellActive()) {
-            loomis_ui_invalidate();
-            _ = loomis_ui_frame();
-        }
         self.redraw_requested = false;
         return self.playRunning();
     }
@@ -3131,7 +3290,6 @@ pub const Runtime = struct {
                 self.profile_peak_ms,
             }) catch self.profile_text[0..];
             self.profile_len = text.len;
-            loomis_ui_set_profiler(text.ptr, text.len);
             return;
         }
         const stats = self.scene_renderer.stats;
@@ -3157,30 +3315,10 @@ pub const Runtime = struct {
             @min(self.scene_renderer.voxel.stats.mesh_builds, std.math.maxInt(u64)),
         }) catch self.profile_text[0..];
         self.profile_len = text.len;
-        loomis_ui_set_profiler(text.ptr, text.len);
     }
 
     fn processUiCommands(self: *Runtime) void {
-        if (self.zigShellActive()) {
-            self.processShellActions();
-            return;
-        }
-        var text_buffer: [512]u8 = undefined;
-        while (true) {
-            const raw_kind = loomis_ui_poll_command();
-            if (raw_kind == 0) break;
-            const kind: CommandKind = @fromBackingInt(@intCast(raw_kind));
-            const index = loomis_ui_command_index();
-            const flag = loomis_ui_command_flag();
-            var values: [8]f64 = @splat(0);
-            for (&values, 0..) |*value, i| value.* = loomis_ui_command_value(@intCast(i));
-            const text_length_raw = loomis_ui_command_text_copy(&text_buffer, text_buffer.len);
-            const text_length: usize = @intCast(@max(0, @min(text_length_raw, @as(c_int, text_buffer.len))));
-            const text = text_buffer[0..text_length];
-            self.applyCommand(kind, index, flag, values, text);
-            self.ui_model_dirty = true;
-            self.redraw_requested = true;
-        }
+        self.processShellActions();
     }
 
     fn selectedNode(self: *Runtime) ?*scene_document.SceneNode {
@@ -4409,45 +4547,6 @@ pub const Runtime = struct {
         self.setStatusFmt("Updated terrain.{s}", .{field_name});
     }
 
-    fn syncTerrainUi(self: *Runtime) void {
-        const node = self.state.selectedNode() orelse {
-            loomis_ui_set_terrain(0, 7.0, 0.032, 0.0, 1337.0, 4.0, 32.0, 0.0, 0.0, 0.0);
-            return;
-        };
-        var found = false;
-        var params = comp.Terrain3D{};
-        for (node.components) |component| {
-            if (!std.mem.eql(u8, component.name, "render.Terrain3D")) continue;
-            found = true;
-            if (fieldNumber(component.fields, "seed")) |value| params.seed = @intFromFloat(@max(value, 0.0));
-            if (fieldNumber(component.fields, "amplitude")) |value| params.amplitude = @floatCast(value);
-            if (fieldNumber(component.fields, "frequency")) |value| params.frequency = @floatCast(value);
-            if (fieldNumber(component.fields, "base_height")) |value| params.base_height = @floatCast(value);
-            if (fieldNumber(component.fields, "chunk_size")) |value| params.chunk_size = @floatCast(value);
-            if (fieldNumber(component.fields, "view_radius")) |value| params.view_radius = @intFromFloat(@max(value, 0.0));
-            if (fieldNumber(component.fields, "edit_x")) |value| params.edit_x = @intFromFloat(value);
-            if (fieldNumber(component.fields, "edit_z")) |value| params.edit_z = @intFromFloat(value);
-            if (fieldNumber(component.fields, "edit_delta")) |value| params.edit_delta = @floatCast(value);
-            break;
-        }
-        if (!found) {
-            loomis_ui_set_terrain(0, 7.0, 0.032, 0.0, 1337.0, 4.0, 32.0, 0.0, 0.0, 0.0);
-            return;
-        }
-        loomis_ui_set_terrain(
-            1,
-            params.amplitude,
-            params.frequency,
-            params.base_height,
-            @floatFromInt(params.seed),
-            @floatFromInt(params.view_radius),
-            params.chunk_size,
-            @floatFromInt(params.edit_x),
-            @floatFromInt(params.edit_z),
-            params.edit_delta,
-        );
-    }
-
     fn addSdfNode(self: *Runtime) void {
         var id = Id.fromWords(0xED170005, self.next_node_id);
         while (self.state.document.findNodeConst(id) != null) {
@@ -4647,78 +4746,6 @@ pub const Runtime = struct {
         self.setStatusFmt("Updated sdf.{s}", .{field_name});
     }
 
-    fn syncSdfUi(self: *Runtime) void {
-        const defaults = comp.Sdf3D{};
-        const node = self.state.selectedNode() orelse {
-            loomis_ui_set_sdf(0, 1, defaults.base_size, defaults.base_x, defaults.base_y, defaults.base_z, 0, defaults.operand_op, defaults.operand_size, defaults.operand_x, defaults.operand_y, defaults.operand_z, defaults.cell_size, defaults.view_radius, defaults.chunk_cells, defaults.sharp_edges, defaults.base_secondary, defaults.operand_secondary, defaults.edit_active, defaults.edit_op, defaults.edit_shape, defaults.edit_size, defaults.edit_secondary, defaults.edit_x, defaults.edit_y, defaults.edit_z);
-            return;
-        };
-        var found = false;
-        var params = comp.Sdf3D{};
-        for (node.components) |component| {
-            if (!std.mem.eql(u8, component.name, "render.Sdf3D")) continue;
-            found = true;
-            if (fieldNumber(component.fields, "base_shape")) |value| params.base_shape = @intFromFloat(@max(value, 0.0));
-            if (fieldNumber(component.fields, "base_size")) |value| params.base_size = @floatCast(value);
-            if (fieldNumber(component.fields, "base_secondary")) |value| params.base_secondary = @floatCast(value);
-            if (fieldNumber(component.fields, "base_x")) |value| params.base_x = @floatCast(value);
-            if (fieldNumber(component.fields, "base_y")) |value| params.base_y = @floatCast(value);
-            if (fieldNumber(component.fields, "base_z")) |value| params.base_z = @floatCast(value);
-            if (fieldNumber(component.fields, "operand_shape")) |value| params.operand_shape = @intFromFloat(@max(value, 0.0));
-            if (fieldNumber(component.fields, "operand_op")) |value| params.operand_op = @intFromFloat(@max(value, 0.0));
-            if (fieldNumber(component.fields, "operand_size")) |value| params.operand_size = @floatCast(value);
-            if (fieldNumber(component.fields, "operand_secondary")) |value| params.operand_secondary = @floatCast(value);
-            if (fieldNumber(component.fields, "operand_x")) |value| params.operand_x = @floatCast(value);
-            if (fieldNumber(component.fields, "operand_y")) |value| params.operand_y = @floatCast(value);
-            if (fieldNumber(component.fields, "operand_z")) |value| params.operand_z = @floatCast(value);
-            if (fieldNumber(component.fields, "cell_size")) |value| params.cell_size = @floatCast(value);
-            if (fieldNumber(component.fields, "view_radius")) |value| params.view_radius = @intFromFloat(@max(value, 0.0));
-            if (fieldNumber(component.fields, "chunk_cells")) |value| params.chunk_cells = @intFromFloat(@max(value, 0.0));
-            if (fieldNumber(component.fields, "sharp_edges")) |value| params.sharp_edges = if (value == 0.0) 0 else 1;
-            if (fieldNumber(component.fields, "edit_active")) |value| params.edit_active = if (value == 0.0) 0 else 1;
-            if (fieldNumber(component.fields, "edit_op")) |value| params.edit_op = @intFromFloat(@max(value, 0.0));
-            if (fieldNumber(component.fields, "edit_shape")) |value| params.edit_shape = @intFromFloat(@max(value, 0.0));
-            if (fieldNumber(component.fields, "edit_size")) |value| params.edit_size = @floatCast(value);
-            if (fieldNumber(component.fields, "edit_secondary")) |value| params.edit_secondary = @floatCast(value);
-            if (fieldNumber(component.fields, "edit_x")) |value| params.edit_x = @floatCast(value);
-            if (fieldNumber(component.fields, "edit_y")) |value| params.edit_y = @floatCast(value);
-            if (fieldNumber(component.fields, "edit_z")) |value| params.edit_z = @floatCast(value);
-            break;
-        }
-        if (!found) {
-            loomis_ui_set_sdf(0, 1, defaults.base_size, defaults.base_x, defaults.base_y, defaults.base_z, 0, defaults.operand_op, defaults.operand_size, defaults.operand_x, defaults.operand_y, defaults.operand_z, defaults.cell_size, defaults.view_radius, defaults.chunk_cells, defaults.sharp_edges, defaults.base_secondary, defaults.operand_secondary, defaults.edit_active, defaults.edit_op, defaults.edit_shape, defaults.edit_size, defaults.edit_secondary, defaults.edit_x, defaults.edit_y, defaults.edit_z);
-            return;
-        }
-        loomis_ui_set_sdf(
-            1,
-            @floatFromInt(params.base_shape),
-            params.base_size,
-            params.base_x,
-            params.base_y,
-            params.base_z,
-            @floatFromInt(params.operand_shape),
-            @floatFromInt(params.operand_op),
-            params.operand_size,
-            params.operand_x,
-            params.operand_y,
-            params.operand_z,
-            params.cell_size,
-            @floatFromInt(params.view_radius),
-            @floatFromInt(params.chunk_cells),
-            @floatFromInt(params.sharp_edges),
-            params.base_secondary,
-            params.operand_secondary,
-            @floatFromInt(params.edit_active),
-            @floatFromInt(params.edit_op),
-            @floatFromInt(params.edit_shape),
-            params.edit_size,
-            params.edit_secondary,
-            params.edit_x,
-            params.edit_y,
-            params.edit_z,
-        );
-    }
-
     fn addVoxelNode(self: *Runtime) void {
         var id = Id.fromWords(0xED170007, self.next_node_id);
         while (self.state.document.findNodeConst(id) != null) {
@@ -4855,58 +4882,6 @@ pub const Runtime = struct {
         self.ui_model_dirty = true;
         self.redraw_requested = true;
         self.setStatusFmt("Updated voxel.{s}", .{field_name});
-    }
-
-    fn syncVoxelUi(self: *Runtime) void {
-        const defaults = comp.Voxel3D{};
-        const node = self.state.selectedNode() orelse {
-            loomis_ui_set_voxel(0, 1, defaults.size, defaults.center_x, defaults.center_y, defaults.center_z, defaults.voxel_size, defaults.view_radius, defaults.chunk_voxels, defaults.greedy, defaults.edit_active, defaults.edit_x, defaults.edit_y, defaults.edit_z, defaults.edit_solid, defaults.edit_material);
-            return;
-        };
-        var found = false;
-        var params = comp.Voxel3D{};
-        for (node.components) |component| {
-            if (!std.mem.eql(u8, component.name, "render.Voxel3D")) continue;
-            found = true;
-            if (fieldNumber(component.fields, "shape")) |value| params.shape = @intFromFloat(@max(value, 0.0));
-            if (fieldNumber(component.fields, "size")) |value| params.size = @floatCast(value);
-            if (fieldNumber(component.fields, "center_x")) |value| params.center_x = @floatCast(value);
-            if (fieldNumber(component.fields, "center_y")) |value| params.center_y = @floatCast(value);
-            if (fieldNumber(component.fields, "center_z")) |value| params.center_z = @floatCast(value);
-            if (fieldNumber(component.fields, "voxel_size")) |value| params.voxel_size = @floatCast(value);
-            if (fieldNumber(component.fields, "chunk_voxels")) |value| params.chunk_voxels = @intFromFloat(@max(value, 0.0));
-            if (fieldNumber(component.fields, "view_radius")) |value| params.view_radius = @intFromFloat(@max(value, 0.0));
-            if (fieldNumber(component.fields, "greedy")) |value| params.greedy = if (value == 0.0) 0 else 1;
-            if (fieldNumber(component.fields, "edit_active")) |value| params.edit_active = if (value == 0.0) 0 else 1;
-            if (fieldNumber(component.fields, "edit_x")) |value| params.edit_x = @intFromFloat(value);
-            if (fieldNumber(component.fields, "edit_y")) |value| params.edit_y = @intFromFloat(value);
-            if (fieldNumber(component.fields, "edit_z")) |value| params.edit_z = @intFromFloat(value);
-            if (fieldNumber(component.fields, "edit_solid")) |value| params.edit_solid = if (value == 0.0) 0 else 1;
-            if (fieldNumber(component.fields, "edit_material")) |value| params.edit_material = @intFromFloat(@max(value, 0.0));
-            break;
-        }
-        if (!found) {
-            loomis_ui_set_voxel(0, 1, defaults.size, defaults.center_x, defaults.center_y, defaults.center_z, defaults.voxel_size, defaults.view_radius, defaults.chunk_voxels, defaults.greedy, defaults.edit_active, defaults.edit_x, defaults.edit_y, defaults.edit_z, defaults.edit_solid, defaults.edit_material);
-            return;
-        }
-        loomis_ui_set_voxel(
-            1,
-            @floatFromInt(params.shape),
-            params.size,
-            params.center_x,
-            params.center_y,
-            params.center_z,
-            params.voxel_size,
-            @floatFromInt(params.view_radius),
-            @floatFromInt(params.chunk_voxels),
-            @floatFromInt(params.greedy),
-            @floatFromInt(params.edit_active),
-            @floatFromInt(params.edit_x),
-            @floatFromInt(params.edit_y),
-            @floatFromInt(params.edit_z),
-            @floatFromInt(params.edit_solid),
-            @floatFromInt(params.edit_material),
-        );
     }
 
     fn historyTilemapContext(self: *Runtime) editor.history.TilemapContext {
@@ -5450,31 +5425,8 @@ pub const Runtime = struct {
     }
 
     fn syncTilemapUi(self: *Runtime) void {
-        var details: []u8 = self.allocator.dupe(u8, "No tilemap asset") catch return;
-        defer self.allocator.free(details);
-        var layer_count: usize = 0;
-        if (self.active_tilemap_name) |map_name| {
-            if (self.findTilemap(map_name)) |map| {
-                layer_count = map.asset.layers.items.len;
-                if (layer_count > 0 and self.active_layer_index < layer_count) {
-                    self.allocator.free(details);
-                    details = std.fmt.allocPrint(self.allocator, "{s} · {s}", .{ map_name, map.asset.layers.items[self.active_layer_index].name }) catch return;
-                } else {
-                    self.allocator.free(details);
-                    details = self.allocator.dupe(u8, map_name) catch return;
-                }
-            }
-        }
-        loomis_ui_set_tile_authoring(
-            @intCast(@min(self.active_layer_index, @as(usize, std.math.maxInt(i32)))),
-            @intCast(@min(layer_count, @as(usize, std.math.maxInt(i32)))),
-            @intCast(@min(self.palette_tile, @as(u32, std.math.maxInt(i32)))),
-            details.ptr,
-            @intCast(details.len),
-        );
         if (self.active_tileset_name) |tileset_name| {
             if (self.findTileset(tileset_name)) |tileset| {
-                loomis_ui_set_tileset_slice(@floatFromInt(tileset.asset.tile_width), @floatFromInt(tileset.asset.tile_height), @floatFromInt(tileset.asset.margin), @floatFromInt(tileset.asset.spacing));
                 if (self.findReferenceTexture(tileset.asset.atlas_texture)) |texture| {
                     const key = std.fmt.allocPrint(
                         self.allocator,
@@ -5494,18 +5446,6 @@ pub const Runtime = struct {
                         defer self.allocator.free(k);
                         const changed = if (self.ui_atlas_key) |prev| !std.mem.eql(u8, prev, k) else true;
                         if (changed and texture.rgba.len == @as(usize, texture.width) * @as(usize, texture.height) * 4) {
-                            loomis_ui_set_atlas_image(
-                                texture.rgba.ptr,
-                                @intCast(texture.width),
-                                @intCast(texture.height),
-                                @intCast(tileset.asset.tile_width),
-                                @intCast(tileset.asset.tile_height),
-                                @intCast(tileset.asset.margin),
-                                @intCast(tileset.asset.spacing),
-                                @intCast(tileset.asset.tileCount()),
-                                k.ptr,
-                                @intCast(k.len),
-                            );
                             if (self.ui_previews) |*previews| {
                                 previews.setAtlas(
                                     loomis.ui.texture.idFromName(tileset.name),
@@ -5524,66 +5464,10 @@ pub const Runtime = struct {
                         }
                     }
                 }
-                var slots: [16]c_int = @splat(0);
-                var active_set_name: []const u8 = "";
-                if (self.activeAutoSetIndex(tileset)) |set_idx| {
-                    const set = &tileset.asset.auto_sets.items[set_idx];
-                    active_set_name = set.name;
-                    for (set.tiles, 0..) |tid, i| slots[i] = @intCast(@min(tid, @as(u32, std.math.maxInt(c_int))));
-                }
-                var is_auto_layer: c_int = 0;
-                if (self.active_tilemap_name) |map_name| {
-                    if (self.findTilemap(map_name)) |map| {
-                        if (self.active_layer_index < map.asset.layers.items.len) {
-                            is_auto_layer = if (map.asset.layers.items[self.active_layer_index].kind == .auto_tile) 1 else 0;
-                        }
-                    }
-                }
-                var joined: std.ArrayList(u8) = .empty;
-                defer joined.deinit(self.allocator);
-                for (tileset.asset.auto_sets.items, 0..) |set, i| {
-                    if (i > 0) joined.append(self.allocator, '\n') catch {};
-                    joined.appendSlice(self.allocator, set.name) catch {};
-                }
-                loomis_ui_set_auto_tile_state(
-                    active_set_name.ptr,
-                    @intCast(active_set_name.len),
-                    &slots,
-                    is_auto_layer,
-                    if (joined.items.len > 0) joined.items.ptr else "".ptr,
-                    @intCast(joined.items.len),
-                    @intCast(tileset.asset.auto_sets.items.len),
-                );
             }
         } else {
-            const empty_slots: [16]c_int = @splat(0);
-            loomis_ui_set_atlas_image(null, 0, 0, 0, 0, 0, 0, 0, "".ptr, 0);
-            loomis_ui_set_auto_tile_state("".ptr, 0, &empty_slots, 0, "".ptr, 0, 0);
             if (self.ui_previews) |*previews| previews.clearAtlas();
         }
-        const node = self.state.selectedNode() orelse {
-            loomis_ui_set_tilemap(0, 1, 1, 4, 4);
-            return;
-        };
-        var found = false;
-        var dual_grid: u32 = 1;
-        var tile_size: f32 = 1.0;
-        var atlas_columns: u32 = 4;
-        var atlas_rows: u32 = 4;
-        for (node.components) |component| {
-            if (!std.mem.eql(u8, component.name, "render.TilemapRenderer")) continue;
-            found = true;
-            if (fieldNumber(component.fields, "dual_grid")) |value| dual_grid = if (value == 0.0) 0 else 1;
-            if (fieldNumber(component.fields, "tile_size")) |value| tile_size = @floatCast(value);
-            if (fieldNumber(component.fields, "atlas_columns")) |value| atlas_columns = @intFromFloat(@max(value, 1.0));
-            if (fieldNumber(component.fields, "atlas_rows")) |value| atlas_rows = @intFromFloat(@max(value, 1.0));
-            break;
-        }
-        if (!found) {
-            loomis_ui_set_tilemap(0, 1, 1, 4, 4);
-            return;
-        }
-        loomis_ui_set_tilemap(1, @floatFromInt(dual_grid), tile_size, @floatFromInt(atlas_columns), @floatFromInt(atlas_rows));
     }
 
     fn addCameraNode(self: *Runtime) void {
@@ -5765,7 +5649,8 @@ pub const Runtime = struct {
 
     fn copyScriptPath(self: *Runtime, path: []const u8) bool {
         if (!self.initialized or path.len == 0) return false;
-        return loomis_ui_copy_clipboard(path.ptr, @intCast(path.len)) != 0;
+        self.writeClipboard(path);
+        return true;
     }
 
     fn copySelectedScriptPath(self: *Runtime) void {
@@ -5991,104 +5876,6 @@ pub const Runtime = struct {
         return @min(depth, 5);
     }
 
-    fn clearModelUi(self: *Runtime) void {
-        _ = self;
-        const empty = "";
-        loomis_ui_set_model(0, empty.ptr, 0, 1, 1, 1, empty.ptr, 0, empty.ptr, 0);
-        loomis_ui_clear_model_params();
-        loomis_ui_commit_model_params();
-    }
-
-    fn syncModelUi(self: *Runtime) void {
-        const node = self.state.selectedNode() orelse {
-            self.clearModelUi();
-            return;
-        };
-        if (node.kind != .model_instance) {
-            self.clearModelUi();
-            return;
-        }
-        const instance_id = node.model_instance orelse {
-            self.clearModelUi();
-            return;
-        };
-        var definition_name: []const u8 = "";
-        var definition_opt: ?*const model.Definition = null;
-        var instance_index: ?usize = null;
-        for (self.state.document.models.instances.items, 0..) |*instance, index| {
-            if (!instance.id.eql(instance_id)) continue;
-            definition_name = instance.definition_name;
-            definition_opt = model.findDefinition(self.definitions, instance.definition_name);
-            instance_index = index;
-            break;
-        }
-
-        var info_buffer: [256]u8 = undefined;
-        var info: []const u8 = "Model document instance";
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
-        defer arena.deinit();
-        if (model.expand(arena.allocator(), &self.state.document.models, self.definitions)) |resolved| {
-            if (resolved.find(instance_id, "")) |root| {
-                info = std.fmt.bufPrint(&info_buffer, "Resolved scale {d:.2} x {d:.2} x {d:.2} · {d} node(s) · {d} component(s)", .{
-                    root.local.scale[0],
-                    root.local.scale[1],
-                    root.local.scale[2],
-                    resolved.activeCount(),
-                    root.components.len,
-                }) catch info;
-            }
-        } else |_| {}
-        var override_buffer: [192]u8 = undefined;
-        var override_text: []const u8 = "Overrides: none (generated values)";
-        if (self.state.document.models.getOverride(instance_id, "")) |existing| {
-            override_text = std.fmt.bufPrint(&override_buffer, "Overrides active: {s}removed={s} fields={d}", .{
-                if (existing.local != null or existing.material != null or existing.visible != null) "transform/material/visibility, " else "",
-                if (existing.removed) "yes" else "no",
-                existing.fields.len,
-            }) catch override_text;
-        }
-        loomis_ui_set_model(
-            1,
-            definition_name.ptr,
-            @intCast(definition_name.len),
-            1,
-            1,
-            1,
-            info.ptr,
-            @intCast(info.len),
-            override_text.ptr,
-            @intCast(override_text.len),
-        );
-        loomis_ui_clear_model_params();
-        if (definition_opt) |definition| {
-            if (instance_index) |model_index| {
-                const instance = self.state.document.models.instances.items[model_index];
-                for (definition.specs, 0..) |spec, spec_index| {
-                    const value = if (spec_index < instance.values.len) instance.values[spec_index] else spec.default;
-                    var value_buffer: [64]u8 = undefined;
-                    const value_text = switch (value) {
-                        .float => |number| std.fmt.bufPrint(&value_buffer, "{d:.3}", .{number}) catch "0",
-                        .int => |number| std.fmt.bufPrint(&value_buffer, "{d}", .{number}) catch "0",
-                        .boolean => |flag| if (flag) "true" else "false",
-                    };
-                    const kind_value: c_int = switch (spec.kind) {
-                        .float => 0,
-                        .int => 1,
-                        .boolean => 2,
-                    };
-                    loomis_ui_add_model_param(
-                        spec.name.ptr,
-                        @intCast(spec.name.len),
-                        kind_value,
-                        value_text.ptr,
-                        @intCast(value_text.len),
-                    );
-                }
-            }
-        }
-        loomis_ui_commit_model_params();
-    }
-
     fn behaviorEntryAt(self: *Runtime, schema_index: usize) ?*BehaviorUiEntry {
         const base = component_schema.components.len;
         if (schema_index < base) return null;
@@ -6166,181 +5953,6 @@ pub const Runtime = struct {
             .number => " (out of range)",
             else => " (invalid)",
         };
-    }
-
-    fn formatBehaviorRawValue(self: *Runtime, value: ecs.Value) ![]u8 {
-        return switch (value) {
-            .f32 => |number| std.fmt.allocPrint(self.allocator, "{d}", .{number}),
-            .f64 => |number| std.fmt.allocPrint(self.allocator, "{d}", .{number}),
-            .i64 => |number| std.fmt.allocPrint(self.allocator, "{d}", .{number}),
-            .u64 => |number| std.fmt.allocPrint(self.allocator, "{d}", .{number}),
-            .boolean => |flag| self.allocator.dupe(u8, if (flag) "true" else "false"),
-            .bytes => |bytes| self.allocator.dupe(u8, bytes),
-        };
-    }
-
-    fn addBehaviorFieldToUi(
-        self: *Runtime,
-        schema_index: usize,
-        field_index: usize,
-        kind: c_int,
-        label: []const u8,
-        text: []const u8,
-        overridden: bool,
-        can_reset: bool,
-        reset_clears: bool,
-    ) void {
-        _ = self;
-        loomis_ui_add_authoring_field(
-            @intCast(schema_index),
-            @intCast(field_index),
-            kind,
-            label.ptr,
-            @intCast(label.len),
-            text.ptr,
-            @intCast(text.len),
-            @intFromBool(overridden),
-            @intFromBool(can_reset),
-            @intFromBool(reset_clears),
-        );
-    }
-
-    fn addBehaviorStoredField(
-        self: *Runtime,
-        schema_index: usize,
-        field_index: usize,
-        label: []const u8,
-        suffix: []const u8,
-        value: ecs.Value,
-        can_reset: bool,
-        reset_clears: bool,
-    ) void {
-        const value_text = self.formatBehaviorRawValue(value) catch return;
-        defer self.allocator.free(value_text);
-        if (suffix.len == 0) {
-            self.addBehaviorFieldToUi(schema_index, field_index, 0, label, value_text, true, can_reset, reset_clears);
-            return;
-        }
-        const full_label = std.fmt.allocPrint(self.allocator, "{s}{s}", .{ label, suffix }) catch return;
-        defer self.allocator.free(full_label);
-        self.addBehaviorFieldToUi(schema_index, field_index, 0, full_label, value_text, true, can_reset, reset_clears);
-    }
-
-    fn syncBehaviorEntryUi(
-        self: *Runtime,
-        node: *const scene_document.SceneNode,
-        schema_index: usize,
-        entry: *const BehaviorUiEntry,
-    ) void {
-        const declaration = self.declarationForBehaviorEntry(entry);
-        const decl_label: []const u8 = if (declaration) |decl| decl.displayLabel() else entry.name;
-        const label: []const u8 = if (decl_label.len != 0) decl_label else if (entry.name.len != 0) entry.name else "Behavior";
-        if (!entry.attached) {
-            loomis_ui_add_available_component(
-                @intCast(schema_index),
-                entry.name.ptr,
-                @intCast(entry.name.len),
-                label.ptr,
-                @intCast(label.len),
-                "Behavior".ptr,
-                "Behavior".len,
-            );
-            return;
-        }
-
-        var reason: ?[]u8 = null;
-        defer if (reason) |text| self.allocator.free(text);
-        if (declaration == null) {
-            var diagnostic: []const u8 = "";
-            for (self.scripts.definitions.items) |definition| {
-                if (definition.diagnostic.len != 0) {
-                    diagnostic = definition.diagnostic;
-                    break;
-                }
-            }
-            if (diagnostic.len != 0) {
-                reason = std.fmt.allocPrint(self.allocator, "Unresolved behavior '{s}': {s}", .{ entry.name, diagnostic }) catch null;
-            } else {
-                reason = std.fmt.allocPrint(self.allocator, "Unresolved behavior '{s}': no loaded script declares it; stored values are kept.", .{entry.name}) catch null;
-            }
-        } else if (entry.declaration_index) |definition_index| {
-            if (self.scripts.definitionAt(definition_index)) |definition| {
-                if (definition.diagnostic.len != 0) {
-                    reason = std.fmt.allocPrint(self.allocator, "Script diagnostic: {s}", .{definition.diagnostic}) catch null;
-                }
-            }
-        }
-        const reason_slice: []const u8 = if (reason) |text| text else "";
-        loomis_ui_add_authoring_component(
-            @intCast(schema_index),
-            entry.name.ptr,
-            @intCast(entry.name.len),
-            label.ptr,
-            @intCast(label.len),
-            1,
-            reason_slice.ptr,
-            @intCast(reason_slice.len),
-        );
-
-        const attachment = self.state.document.findBehaviorConst(node.id, entry.name) orelse return;
-        if (declaration) |decl| {
-            for (decl.params, 0..) |*param, param_index| {
-                const stored = storedBehaviorValue(attachment, param.name);
-                var is_override = false;
-                var value: ecs.Value = undefined;
-                var suffix: []const u8 = "";
-                if (stored) |stored_value| {
-                    is_override = true;
-                    value = stored_value;
-                    if (!behavior_schema.validateOverride(param, stored_value)) {
-                        suffix = behaviorInvalidOverrideSuffix(param, stored_value);
-                    }
-                } else {
-                    value = behavior_schema.resolveValue(param, null);
-                }
-                const value_text = self.formatBehaviorRawValue(value) catch continue;
-                defer self.allocator.free(value_text);
-                var full_label: ?[]u8 = null;
-                defer if (full_label) |text| self.allocator.free(text);
-                const display_label: []const u8 = if (suffix.len == 0)
-                    param.displayLabel()
-                else blk: {
-                    full_label = std.fmt.allocPrint(self.allocator, "{s}{s}", .{ param.displayLabel(), suffix }) catch continue;
-                    break :blk full_label.?;
-                };
-                const ui_kind: c_int = if (param.kind == .boolean) 3 else 0;
-                self.addBehaviorFieldToUi(
-                    schema_index,
-                    param_index,
-                    ui_kind,
-                    display_label,
-                    value_text,
-                    is_override,
-                    is_override,
-                    true,
-                );
-            }
-            var field_index = decl.params.len;
-            for (attachment.params) |stored| {
-                if (decl.findParam(stored.name) != null) continue;
-                self.addBehaviorStoredField(schema_index, field_index, stored.name, " (removed)", stored.value, true, true);
-                field_index += 1;
-            }
-            for (attachment.data) |entry_data| {
-                self.addBehaviorStoredField(schema_index, field_index, entry_data.name, " (data)", entry_data.value, false, false);
-                field_index += 1;
-            }
-        } else {
-            var field_index: usize = 0;
-            for (attachment.params) |stored| {
-                self.addBehaviorStoredField(schema_index, field_index, stored.name, " (unresolved)", stored.value, true, true);
-                field_index += 1;
-            }
-            for (attachment.data) |entry_data| {
-                self.addBehaviorStoredField(schema_index, field_index, entry_data.name, " (data)", entry_data.value, false, false);
-                field_index += 1;
-            }
-        }
     }
 
     fn setSelectedBehaviorField(
@@ -6458,232 +6070,8 @@ pub const Runtime = struct {
         }
     }
 
-    fn syncAuthoringComponentsUi(self: *Runtime) void {
-        loomis_ui_clear_authoring_components();
-        const node = self.state.selectedNode() orelse {
-            self.clearBehaviorEntries();
-            loomis_ui_commit_authoring_components(0);
-            return;
-        };
-        self.rebuildBehaviorEntries(node);
-        for (&component_schema.components, 0..) |*spec, schema_index| {
-            const provided = component_schema.providedByKind(node.kind, spec.name);
-            const authored = self.state.document.findNodeComponentConst(node.id, spec.name);
-            if (!provided and authored == null) {
-                loomis_ui_add_available_component(
-                    @intCast(schema_index),
-                    spec.name.ptr,
-                    @intCast(spec.name.len),
-                    spec.label.ptr,
-                    @intCast(spec.label.len),
-                    spec.category.ptr,
-                    @intCast(spec.category.len),
-                );
-                continue;
-            }
-            const reason: []const u8 = "";
-            loomis_ui_add_authoring_component(
-                @intCast(schema_index),
-                spec.name.ptr,
-                @intCast(spec.name.len),
-                spec.label.ptr,
-                @intCast(spec.label.len),
-                @intFromBool(true),
-                reason.ptr,
-                @intCast(reason.len),
-            );
-            for (spec.fields, 0..) |*field_spec, field_index| {
-                var authored_value: ?ecs.Value = null;
-                if (authored) |authored_comp| {
-                    for (authored_comp.fields) |field| {
-                        if (std.mem.eql(u8, field.name, field_spec.name)) {
-                            authored_value = field.value;
-                            break;
-                        }
-                    }
-                }
-                const value = authored_value orelse component_schema.defaultValue(field_spec);
-                const value_text = component_schema.formatValue(self.allocator, field_spec, value) catch |err| {
-                    self.setStatusFmt("component value display failed: {s}", .{@errorName(err)});
-                    continue;
-                };
-                defer self.allocator.free(value_text);
-                const is_default = component_schema.valueEql(value, component_schema.defaultValue(field_spec));
-                const can_reset = authored_value != null and (!provided or !is_default);
-                loomis_ui_add_authoring_field(
-                    @intCast(schema_index),
-                    @intCast(field_index),
-                    @backingInt(field_spec.kind),
-                    field_spec.label.ptr,
-                    @intCast(field_spec.label.len),
-                    value_text.ptr,
-                    @intCast(value_text.len),
-                    @intFromBool(authored_value != null),
-                    @intFromBool(can_reset),
-                    @intFromBool(provided),
-                );
-            }
-        }
-        for (self.behavior_entries.items, 0..) |*entry, entry_index| {
-            self.syncBehaviorEntryUi(node, component_schema.components.len + entry_index, entry);
-        }
-        loomis_ui_commit_authoring_components(1);
-    }
-
     fn syncUi(self: *Runtime) void {
-        if (self.zigShellActive()) {
-            self.syncEditorShell();
-            return;
-        }
-        const project_name = self.project.manifest.name;
-        const scene_path = if (self.project.activeEntry()) |entry| entry.path else "";
-        loomis_ui_set_header(
-            project_name.ptr,
-            @intCast(project_name.len),
-            scene_path.ptr,
-            @intCast(scene_path.len),
-            @intFromBool(self.state.playing),
-            @intFromBool(self.state.isDirty()),
-            @intFromBool(self.state.canUndo()),
-            @intFromBool(self.state.canRedo()),
-        );
-        loomis_ui_set_play_state(
-            @intFromBool(self.state.playing),
-            @intFromBool(self.state.playing and self.play.isPaused()),
-            self.play.timeScale(),
-        );
-        const status = self.statusSlice();
-        loomis_ui_set_status(status.ptr, @intCast(status.len));
-        loomis_ui_set_layout(
-            @backingInt(self.state.tool),
-            @backingInt(self.state.gizmo),
-            @backingInt(self.state.active_panel),
-            @backingInt(self.state.mobile_panel),
-            @intFromBool(self.state.drawer_open),
-            @intFromBool(self.state.layout == .mobile),
-        );
-        self.syncPanelLayoutToUi();
-
-        loomis_ui_clear_nodes();
-        for (self.state.document.nodes.items) |node| {
-            const selected = self.state.isNodeSelected(node.id);
-            loomis_ui_add_node(
-                node.name.ptr,
-                @intCast(node.name.len),
-                @backingInt(node.kind),
-                @intCast(depthOf(&self.state.document, node)),
-                @intFromBool(selected),
-            );
-        }
-        loomis_ui_commit_nodes();
-
-        if (self.state.selectedNode()) |node| {
-            const script = node.script orelse "";
-            loomis_ui_set_selection(
-                node.name.ptr,
-                @intCast(node.name.len),
-                node.transform.position[0],
-                node.transform.position[1],
-                node.transform.position[2],
-                node.transform.rotation_degrees[1],
-                node.transform.scale[0],
-                node.transform.scale[1],
-                node.transform.scale[2],
-                @intFromBool(node.visible),
-                script.ptr,
-                @intCast(script.len),
-            );
-        } else {
-            const empty = "";
-            loomis_ui_set_selection(empty.ptr, 0, 0, 0, 0, 0, 1, 1, 1, 1, empty.ptr, 0);
-        }
-        self.syncAuthoringComponentsUi();
-
-        if (self.state.document.reference) |reference| {
-            loomis_ui_set_reference(
-                reference.asset_path.ptr,
-                @intCast(reference.asset_path.len),
-                reference.opacity,
-                @intFromBool(reference.visible),
-            );
-        } else {
-            const empty = "";
-            loomis_ui_set_reference(empty.ptr, 0, 0.5, 0);
-        }
-
-        loomis_ui_clear_definitions();
-        for (self.definitions) |definition| {
-            var summary_buffer: [192]u8 = undefined;
-            var summary_len: usize = 0;
-            for (definition.specs, 0..) |spec, spec_index| {
-                if (spec_index > 0 and summary_len + 2 <= summary_buffer.len) {
-                    summary_buffer[summary_len] = ',';
-                    summary_buffer[summary_len + 1] = ' ';
-                    summary_len += 2;
-                }
-                const copy_len = @min(spec.name.len, summary_buffer.len - summary_len);
-                @memcpy(summary_buffer[summary_len .. summary_len + copy_len], spec.name[0..copy_len]);
-                summary_len += copy_len;
-            }
-            loomis_ui_add_definition(definition.name.ptr, @intCast(definition.name.len), summary_buffer[0..summary_len].ptr, @intCast(summary_len));
-        }
-        loomis_ui_commit_definitions();
-
-        self.syncModelUi();
-        self.syncTerrainUi();
-        self.syncSdfUi();
-        self.syncVoxelUi();
-        self.syncTilemapUi();
-
-        loomis_ui_clear_scenes();
-        for (self.project.scenes.items, 0..) |entry, index| {
-            const active = index == self.project.active_scene;
-            const dirty = entry.dirty or (active and self.state.isDirty());
-            loomis_ui_add_scene(
-                entry.path.ptr,
-                @intCast(entry.path.len),
-                entry.path.ptr,
-                @intCast(entry.path.len),
-                @intFromBool(active),
-                @intFromBool(dirty),
-            );
-        }
-        loomis_ui_commit_scenes();
-
-        loomis_ui_clear_scripts();
-        for (self.scripts.definitions.items, 0..) |definition, index| {
-            const ok = definition.valid and definition.diagnostic.len == 0;
-            loomis_ui_add_script(
-                definition.name.ptr,
-                @intCast(definition.name.len),
-                definition.path.ptr,
-                @intCast(definition.path.len),
-                @intFromBool(ok),
-                @intFromBool(index == self.selected_script),
-            );
-        }
-        loomis_ui_commit_scripts();
-        if (self.scripts.definitionAt(self.selected_script)) |definition| {
-            const source_len = @min(definition.source.len, 1024);
-            const diagnostic = definition.diagnostic;
-            const typing = self.typing_status[0..self.typing_status_len];
-            loomis_ui_set_script_details(
-                definition.name.ptr,
-                @intCast(definition.name.len),
-                definition.path.ptr,
-                @intCast(definition.path.len),
-                @intFromBool(definition.valid and diagnostic.len == 0),
-                definition.source.ptr,
-                @intCast(source_len),
-                diagnostic.ptr,
-                @intCast(diagnostic.len),
-                typing.ptr,
-                @intCast(typing.len),
-            );
-        } else {
-            const empty = "";
-            loomis_ui_set_script_details(empty.ptr, 0, empty.ptr, 0, 1, empty.ptr, 0, empty.ptr, 0, empty.ptr, 0);
-        }
+        self.syncEditorShell();
     }
 
     fn findOrCreateCamera(world: *ecs.World, fallback: *?ecs.Entity) !ecs.Entity {
@@ -7922,9 +7310,68 @@ pub const Runtime = struct {
         return self.state.playing;
     }
 
-    pub fn debugTextInputActive(self: *const Runtime) bool {
+    fn activeTextInput(self: *Runtime) ?struct { input: *loomis.ui.input.InputState, world: *ecs.World } {
+        if (self.editor_shell) |*shell| {
+            if (shell.input.edit != null) return .{ .input = &shell.input, .world = &shell.world };
+        }
+        if (self.ui_input.edit != null) {
+            if (self.activeUiWorld()) |world| return .{ .input = &self.ui_input, .world = world };
+        }
+        return null;
+    }
+
+    pub fn debugTextInputActive(self: *Runtime) bool {
         if (!self.initialized) return false;
-        return loomis_ui_text_input_active() != 0;
+        return self.activeTextInput() != null;
+    }
+
+    pub fn textInputValue(self: *Runtime) []const u8 {
+        const state = self.activeTextInput() orelse return "";
+        const edit = if (state.input.edit) |*value| value else return "";
+        return edit.bufferSlice();
+    }
+
+    pub fn textInputValueCopy(self: *const Runtime, out: []u8) usize {
+        if (out.len == 0) return 0;
+        if (self.editor_shell) |*shell| {
+            if (shell.input.edit) |*edit| {
+                const source = edit.bufferSlice();
+                const length = @min(source.len, out.len);
+                if (length > 0) @memcpy(out[0..length], source[0..length]);
+                return length;
+            }
+        }
+        if (self.ui_input.edit) |*edit| {
+            const source = edit.bufferSlice();
+            const length = @min(source.len, out.len);
+            if (length > 0) @memcpy(out[0..length], source[0..length]);
+            return length;
+        }
+        return 0;
+    }
+
+    pub fn textInputRect(self: *Runtime) ?[4]i32 {
+        const state = self.activeTextInput() orelse return null;
+        const edit = if (state.input.edit) |*value| value else return null;
+        const bounds = state.world.get(edit.entity, loomis.ui.components.Bounds) orelse return null;
+        if (!bounds.laid_out or !bounds.visible) return null;
+        const rect = bounds.rect;
+        if (rect.width <= 0 or rect.height <= 0) return null;
+        const scale = @max(self.dp_ratio, 0.001);
+        var offset_x: f32 = 0;
+        var offset_y: f32 = 0;
+        if (self.editor_shell) |*shell| {
+            if (state.world != &shell.world) {
+                offset_x = @floatFromInt(self.viewport_rect[0]);
+                offset_y = @floatFromInt(self.viewport_rect[1]);
+            }
+        }
+        return .{
+            @intFromFloat(@round(offset_x + rect.x * scale)),
+            @intFromFloat(@round(offset_y + rect.y * scale)),
+            @intFromFloat(@round(rect.width * scale)),
+            @intFromFloat(@round(rect.height * scale)),
+        };
     }
 
     pub fn debugTerrainChunksDrawn(self: *const Runtime) i32 {
@@ -8021,48 +7468,31 @@ pub const Runtime = struct {
 
     pub fn debugUiRect(self: *const Runtime, id: []const u8) ?[4]i32 {
         if (!self.initialized) return null;
-        if (self.zigShellActive()) {
-            if (self.editor_shell) |*shell| {
-                const rect = shell.debugRect(id) orelse return null;
-                const scale = @max(self.dp_ratio, 0.001);
-                return .{
-                    @intFromFloat(@round(rect.x * scale)),
-                    @intFromFloat(@round(rect.y * scale)),
-                    @intFromFloat(@round(rect.width * scale)),
-                    @intFromFloat(@round(rect.height * scale)),
-                };
-            }
-            return null;
-        }
-        var x: i32 = 0;
-        var y: i32 = 0;
-        var w: i32 = 0;
-        var h: i32 = 0;
-        if (loomis_ui_element_rect(id.ptr, @intCast(id.len), &x, &y, &w, &h) == 0) return null;
-        return .{ x, y, w, h };
+        const shell = if (self.editor_shell) |*value| value else return null;
+        const rect = shell.debugRect(id) orelse return null;
+        const scale = @max(self.dp_ratio, 0.001);
+        return .{
+            @intFromFloat(@round(rect.x * scale)),
+            @intFromFloat(@round(rect.y * scale)),
+            @intFromFloat(@round(rect.width * scale)),
+            @intFromFloat(@round(rect.height * scale)),
+        };
     }
 
     pub fn debugUiChildCount(self: *const Runtime, id: []const u8) i32 {
         if (!self.initialized) return 0;
-        if (self.zigShellActive()) {
-            if (self.editor_shell) |*shell| return shell.debugChildCount(id);
-            return 0;
-        }
-        return loomis_ui_element_child_count(id.ptr, @intCast(id.len));
+        const shell = if (self.editor_shell) |*value| value else return 0;
+        return shell.debugChildCount(id);
     }
 
     pub fn scrollUiElementIntoView(self: *Runtime, id: []const u8) void {
         if (!self.initialized) return;
-        if (self.zigShellActive()) {
-            if (self.editor_shell) |*shell| {
-                if (shell.scrollKeyIntoView(id)) {
-                    self.ui_model_dirty = true;
-                    self.redraw_requested = true;
-                }
+        if (self.editor_shell) |*shell| {
+            if (shell.scrollKeyIntoView(id)) {
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
             }
-            return;
         }
-        _ = loomis_ui_scroll_element_into_view(id.ptr, @intCast(id.len));
     }
 
     pub fn debugAddNodes(self: *Runtime, count: i32) i32 {

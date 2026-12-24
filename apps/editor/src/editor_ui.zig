@@ -60,6 +60,7 @@ pub const ComponentFieldRow = struct {
     field_index: u32,
     label: []const u8,
     value: []const u8,
+    can_reset: bool = false,
 };
 
 pub const ComponentRow = struct {
@@ -68,6 +69,7 @@ pub const ComponentRow = struct {
     name: []const u8,
     removable: bool,
     fields: []const ComponentFieldRow,
+    reason: []const u8 = "",
 };
 
 pub const AvailableComponentRow = struct {
@@ -104,6 +106,33 @@ pub const TileAuthoringView = struct {
     mask_preview_ids: [16]u32 = @splat(0),
 };
 
+pub const ModelParamRow = struct {
+    index: u32,
+    name: []const u8,
+    input_id: []const u8,
+    value: []const u8,
+};
+
+pub const ModelView = struct {
+    has_model: bool = false,
+    name: []const u8 = "",
+    info: []const u8 = "",
+    overrides: []const u8 = "",
+    params: []const ModelParamRow = &.{},
+};
+
+pub const LegacyFieldRow = struct {
+    id: []const u8,
+    label: []const u8,
+    value: []const u8,
+    field: u8,
+};
+
+pub const LegacyComponentView = struct {
+    visible: bool = false,
+    fields: []const LegacyFieldRow = &.{},
+};
+
 pub const InspectorView = struct {
     has_selection: bool = false,
     name: []const u8 = "",
@@ -114,6 +143,11 @@ pub const InspectorView = struct {
     scale: [3]f32 = .{ 1, 1, 1 },
     components: []const ComponentRow = &.{},
     available_components: []const AvailableComponentRow = &.{},
+    model: ModelView = .{},
+    terrain: LegacyComponentView = .{},
+    sdf: LegacyComponentView = .{},
+    voxel: LegacyComponentView = .{},
+    tilemap: LegacyComponentView = .{},
 };
 
 pub const View = struct {
@@ -143,8 +177,11 @@ pub const View = struct {
     definitions: []const DefinitionRow = &.{},
     scripts: []const ScriptRow = &.{},
     scene_files: []const SceneFileRow = &.{},
+    selected_script_name: []const u8 = "",
+    selected_script_path: []const u8 = "",
     selected_script_diagnostic: []const u8 = "",
     selected_script_source: []const u8 = "",
+    typing_status: []const u8 = "",
     inspector: InspectorView = .{},
     reference_path: []const u8 = "",
     reference_visible: bool = false,
@@ -195,8 +232,21 @@ pub const Action = union(enum) {
         text: [components.text_capacity]u8,
         text_len: u16,
     },
+    apply_transform,
     reset_transform,
+    toggle_visible,
+    rename_node: FixedText,
+    set_script: FixedText,
+    set_tool: Tool,
+    set_gizmo: GizmoMode,
+    reset_camera,
+    add_camera,
+    add_camera_2d,
+    fit_camera,
+    use_camera,
+    new_scene,
     new_scene_2d,
+    create_script,
     add_node,
     duplicate_node,
     remove_node,
@@ -205,8 +255,21 @@ pub const Action = union(enum) {
     add_voxel,
     add_tilemap,
     reload_script,
+    open_script_ide,
     generate_typings,
     copy_script_path,
+    connect_folder,
+    import_project,
+    download_project,
+    set_model_param: struct { index: u32, text: FixedText },
+    apply_model_params,
+    override_model_tint,
+    toggle_model_removed,
+    clear_model_overrides,
+    set_terrain_field: struct { field: u8, text: FixedText },
+    set_sdf_field: struct { field: u8, text: FixedText },
+    set_voxel_field: struct { field: u8, text: FixedText },
+    set_tilemap_field: struct { field: u8, text: FixedText },
     add_tileset,
     add_plain_layer,
     add_dual_layer,
@@ -228,10 +291,18 @@ pub const Action = union(enum) {
 const TextAction = union(enum) {
     component_field: struct { schema_index: u32, field_index: u32 },
     transform_field: u8,
+    node_name,
+    node_script,
+    model_param: u32,
+    terrain_field: u8,
+    sdf_field: u8,
+    voxel_field: u8,
+    tilemap_field: u8,
     tileset_field: u8,
     auto_tile_slot: u8,
     reference_opacity,
     new_auto_set_name,
+    new_script_name,
 };
 
 fn makeFixedText(text: []const u8) FixedText {
@@ -242,7 +313,8 @@ fn makeFixedText(text: []const u8) FixedText {
     return result;
 }
 
-const tab_panels = [_]Panel{ .scene, .tools, .inspector, .reference, .file, .scripts };
+const desktop_tab_panels = [_]Panel{ .tools, .inspector, .reference, .file, .scripts };
+const mobile_tab_panels = [_]Panel{ .scene, .tools, .inspector, .reference, .file, .scripts };
 
 const topbar_height: f32 = 44;
 const status_height: f32 = 24;
@@ -263,6 +335,7 @@ pub const Shell = struct {
     needs_resync: bool = false,
     last_view: View = .{},
     last_viewport: layout.Size = .{ .width = 1100, .height = 700 },
+    new_script_name: FixedText = makeFixedText("new_script"),
 
     pub fn init(allocator: Allocator) !Shell {
         var world = World.init(allocator);
@@ -644,9 +717,11 @@ pub const Shell = struct {
             .flex_shrink = 0,
         }, bar_style);
 
+        _ = try self.button("btn-menu", bar, if (view.drawer_open) "Close" else "Menu", .toggle_drawer, view.drawer_open, false, .button, view.mobile);
+
         var title_buffer: [224]u8 = undefined;
         const title = if (view.scene_path.len > 0)
-            std.fmt.bufPrint(&title_buffer, "{s} - {s}", .{ view.project_name, view.scene_path }) catch view.project_name
+            std.fmt.bufPrint(&title_buffer, "{s} - {s}{s}", .{ view.project_name, view.scene_path, if (view.dirty) " *" else "" }) catch view.project_name
         else
             view.project_name;
         _ = try self.text("topbar-title", bar, if (title.len > 0) title else "Loomis Editor", 14, palette.text, .{
@@ -657,32 +732,32 @@ pub const Shell = struct {
             .min_width = .{ .px = 60 },
         }, null);
 
-        _ = try self.button("btn-play", bar, if (view.playing) "Stop" else "Play", .toggle_play, view.playing, false, .button, true);
-        _ = try self.button("btn-play-here", bar, "Play Here", .play_here, false, view.playing, .button, true);
-        _ = try self.button("btn-pause", bar, if (view.paused) "Resume" else "Pause", .toggle_pause, view.paused, !view.playing, .button, true);
-        _ = try self.button("btn-step", bar, "Step", .step_play, false, !view.playing, .button, !view.mobile);
-        var slow_buffer: [32]u8 = undefined;
-        const slow_label = std.fmt.bufPrint(&slow_buffer, "Slow {d:.2}x", .{view.play_speed}) catch "Slow";
-        _ = try self.button("btn-slow", bar, slow_label, .cycle_speed, view.play_speed != 1.0, !view.playing, .button, !view.mobile);
-        _ = try self.button("btn-restart", bar, "Restart", .restart_play, false, !view.playing, .button, !view.mobile);
-        _ = try self.button("btn-save", bar, if (view.dirty) "Save*" else "Save", .save, view.dirty, false, .button, true);
+        _ = try self.button("btn-dock-side", bar, if (view.side_dock == .right) "Dock Left" else "Dock Right", .dock_side, view.side_dock == .left, false, .button, !view.mobile);
         _ = try self.button("btn-undo", bar, "Undo", .undo, false, !view.can_undo, .button, !view.mobile);
         _ = try self.button("btn-redo", bar, "Redo", .redo, false, !view.can_redo, .button, !view.mobile);
-        _ = try self.button("btn-dock", bar, if (view.side_dock == .right) "Dock Left" else "Dock Right", .dock_side, view.side_dock == .left, false, .button, !view.mobile);
-        _ = try self.button("btn-reset-panels", bar, "Reset Panels", .reset_panels, false, false, .button, !view.mobile);
-        _ = try self.button("btn-drawer", bar, "Panels", .toggle_drawer, view.drawer_open, false, .button, view.mobile);
+        _ = try self.button("btn-play", bar, if (view.playing) "Stop" else "Play", .toggle_play, view.playing, false, .button, true);
+        _ = try self.button("btn-play-pause", bar, if (view.paused) "Resume" else "Pause", .toggle_pause, view.paused, !view.playing, .button, true);
+        _ = try self.button("btn-play-step", bar, "Step", .step_play, false, !view.playing, .button, !view.mobile);
+        _ = try self.button("btn-play-slow", bar, "Slow", .cycle_speed, view.play_speed != 1.0, !view.playing, .button, !view.mobile);
+        _ = try self.button("btn-play-restart", bar, "Restart", .restart_play, false, !view.playing, .button, !view.mobile);
     }
 
     fn buildSidePanel(self: *Shell, body: Entity, view: View) !void {
         const palette = &ui.theme.default;
         const mobile = view.mobile;
+        const effective_panel: Panel = if (mobile)
+            view.mobile_panel
+        else if (view.active_panel == .scene)
+            .inspector
+        else
+            view.active_panel;
         const panel_visible = if (mobile) view.drawer_open else true;
         const panel_layout: layout.Layout = if (mobile)
             .{
                 .position = .absolute,
                 .left = .{ .px = 0 },
                 .top = .{ .px = 0 },
-                .width = .{ .percent = 88 },
+                .width = .{ .percent = 100 },
                 .height = .{ .percent = 100 },
                 .flex_direction = .column,
                 .padding = .{
@@ -717,12 +792,13 @@ pub const Shell = struct {
             .flex_direction = .row,
             .align_items = .center,
             .gap = 6,
+            .visible = !mobile,
         }, null);
-        _ = try self.text("side-heading", header, panelTitle(view.active_panel), 14, palette.text, .{
+        _ = try self.text("side-heading", header, panelTitle(effective_panel), 14, palette.text, .{
             .width = .auto,
             .flex_grow = 1,
         }, null);
-        _ = try self.button("btn-drawer-close", header, "Close", .toggle_drawer, false, false, .button, mobile);
+        _ = try self.button("btn-drawer-close", header, "Close", .toggle_drawer, false, false, .button, false);
 
         const tabs = try self.container("panel-tabs", panel, .{
             .width = .{ .percent = 100 },
@@ -731,15 +807,12 @@ pub const Shell = struct {
             .align_items = .center,
             .gap = 4,
             .overflow = .hidden,
+            .visible = !mobile,
         }, null);
-        for (tab_panels) |tab_panel| {
+        for (desktop_tab_panels) |tab_panel| {
             var key_buffer: [48]u8 = undefined;
             const key = std.fmt.bufPrint(&key_buffer, "tab-{s}", .{@tagName(tab_panel)}) catch continue;
-            const action: Action = if (mobile)
-                .{ .select_mobile_panel = tab_panel }
-            else
-                .{ .select_panel = tab_panel };
-            _ = try self.button(key, tabs, panelTabLabel(tab_panel), action, view.active_panel == tab_panel, false, .tab, true);
+            _ = try self.button(key, tabs, panelTabLabel(tab_panel), .{ .select_panel = tab_panel }, view.active_panel == tab_panel, false, .tab, !mobile);
         }
 
         const scroll = try self.container("side-panel-scroll", panel, .{
@@ -757,28 +830,14 @@ pub const Shell = struct {
             .flex_direction = .column,
             .gap = 6,
         }, null);
-        switch (view.active_panel) {
-            .scene => try self.buildScenePane(content, view),
+        switch (effective_panel) {
+            .scene => try self.buildSceneContent(content, view),
             .tools => try self.buildToolsPane(content, view),
             .inspector => try self.buildInspectorPane(content, view),
             .reference => try self.buildReferencePane(content, view),
             .file => try self.buildFilePane(content, view),
             .scripts => try self.buildScriptsPane(content, view),
         }
-    }
-
-    fn buildScenePane(self: *Shell, parent: Entity, view: View) !void {
-        const palette = &ui.theme.default;
-        var info_buffer: [192]u8 = undefined;
-        const info = std.fmt.bufPrint(&info_buffer, "Scene: {s}\nNodes: {d}", .{
-            if (view.scene_path.len > 0) view.scene_path else "(unsaved)",
-            view.node_count,
-        }) catch "";
-        _ = try self.text("pane-scene-info", parent, info, 12, palette.muted_text, .{
-            .width = .{ .percent = 100 },
-            .height = .auto,
-        }, null);
-        _ = try self.button("btn-new-scene-2d", parent, "New 2D Scene", .new_scene_2d, false, false, .button, true);
     }
 
     fn buildToolsPane(self: *Shell, parent: Entity, view: View) !void {
@@ -790,6 +849,92 @@ pub const Shell = struct {
             @tagName(view.gizmo),
         }) catch "";
         _ = try self.text("pane-tools-info", parent, info, 12, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+
+        _ = try self.text("tools-tool-heading", parent, "TOOL", 11.5, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        const tool_defs = [_]struct { id: []const u8, label: []const u8, tool: Tool }{
+            .{ .id = "tool-select", .label = "Select", .tool = .select },
+            .{ .id = "tool-walls", .label = "Walls", .tool = .walls },
+            .{ .id = "tool-prop", .label = "Prop", .tool = .prop },
+            .{ .id = "tool-image", .label = "Image", .tool = .image },
+            .{ .id = "tool-brush", .label = "Brush", .tool = .brush },
+            .{ .id = "tool-eraser", .label = "Eraser", .tool = .eraser },
+            .{ .id = "tool-rectangle", .label = "Rectangle", .tool = .rectangle },
+            .{ .id = "tool-fill", .label = "Fill", .tool = .flood_fill },
+            .{ .id = "tool-eyedropper", .label = "Eyedropper", .tool = .eyedropper },
+        };
+        const tools_row_a = try self.container("tools-tool-row-a", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        for (tool_defs[0..5]) |tool_def| {
+            _ = try self.button(tool_def.id, tools_row_a, tool_def.label, .{ .set_tool = tool_def.tool }, view.tool == tool_def.tool, false, .button, true);
+        }
+        const tools_row_b = try self.container("tools-tool-row-b", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        for (tool_defs[5..]) |tool_def| {
+            _ = try self.button(tool_def.id, tools_row_b, tool_def.label, .{ .set_tool = tool_def.tool }, view.tool == tool_def.tool, false, .button, true);
+        }
+
+        _ = try self.text("tools-gizmo-heading", parent, "GIZMO", 11.5, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        const gizmo_row = try self.container("tools-gizmo-row", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("gizmo-move-btn", gizmo_row, "Move", .{ .set_gizmo = .move }, view.gizmo == .move, false, .button, true);
+        _ = try self.button("gizmo-rotate-btn", gizmo_row, "Rotate", .{ .set_gizmo = .rotate }, view.gizmo == .rotate, false, .button, true);
+        _ = try self.button("gizmo-scale-btn", gizmo_row, "Scale", .{ .set_gizmo = .scale }, view.gizmo == .scale, false, .button, true);
+        _ = try self.button("gizmo-off-btn", gizmo_row, "None", .{ .set_gizmo = .none }, view.gizmo == .none, false, .button, true);
+
+        _ = try self.text("tools-camera-heading", parent, "CAMERA", 11.5, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        const camera_row = try self.container("tools-camera-row", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-reset-view", camera_row, "Reset View", .reset_camera, false, false, .button, true);
+        _ = try self.button("btn-add-camera", camera_row, "+ Camera", .add_camera, false, false, .button, true);
+        _ = try self.button("btn-add-camera-2d", camera_row, "+ Camera 2D", .add_camera_2d, false, false, .button, true);
+        const camera_row_b = try self.container("tools-camera-row-b", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-fit-camera", camera_row_b, "Fit", .fit_camera, false, false, .button, true);
+        _ = try self.button("btn-use-camera", camera_row_b, "Use Selected", .use_camera, false, false, .button, true);
+        _ = try self.button("btn-reset-layout", camera_row_b, "Reset Panels", .reset_panels, false, false, .button, true);
+
+        _ = try self.text("tools-profiler-heading", parent, "PROFILER", 11.5, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        _ = try self.text("profiler-stats", parent, if (view.profiler.len > 0) view.profiler else "Profiler idle", 11, palette.muted_text, .{
             .width = .{ .percent = 100 },
             .height = .auto,
         }, null);
@@ -1026,6 +1171,33 @@ pub const Shell = struct {
         }
     }
 
+    const LegacyPaneKind = enum { terrain, sdf, voxel, tilemap };
+
+    fn buildLegacyPane(
+        self: *Shell,
+        parent: Entity,
+        heading_key: []const u8,
+        heading: []const u8,
+        component: LegacyComponentView,
+        kind: LegacyPaneKind,
+    ) !void {
+        if (!component.visible) return;
+        const palette = &ui.theme.default;
+        _ = try self.text(heading_key, parent, heading, 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        for (component.fields) |field| {
+            const action: TextAction = switch (kind) {
+                .terrain => .{ .terrain_field = field.field },
+                .sdf => .{ .sdf_field = field.field },
+                .voxel => .{ .voxel_field = field.field },
+                .tilemap => .{ .tilemap_field = field.field },
+            };
+            try self.fieldRow(field.id, parent, field.label, field.value, action, 104);
+        }
+    }
+
     fn buildInspectorPane(self: *Shell, parent: Entity, view: View) !void {
         const palette = &ui.theme.default;
         const inspector = view.inspector;
@@ -1036,38 +1208,62 @@ pub const Shell = struct {
             }, null);
             return;
         }
-        var node_buffer: [192]u8 = undefined;
-        const node_info = std.fmt.bufPrint(&node_buffer, "Name: {s}\nScript: {s}\nVisible: {s}", .{
-            inspector.name,
-            if (inspector.script.len > 0) inspector.script else "(none)",
-            if (inspector.visible) "yes" else "no",
-        }) catch "";
-        _ = try self.text("inspector-node", parent, node_info, 12, palette.text, .{
+
+        _ = try self.text("inspector-node-heading", parent, "NODE", 12.5, palette.text, .{
             .width = .{ .percent = 100 },
             .height = .auto,
         }, null);
+        try self.fieldRow("inp-name", parent, "Name", inspector.name, .node_name, 78);
+        try self.fieldRow("inp-script", parent, "Script", inspector.script, .node_script, 78);
+        const visible_row = try self.container("inp-visible-row", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 26 },
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 6,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.text("inp-visible-label", visible_row, "Visible", 11, palette.muted_text, .{
+            .width = .{ .px = 78 },
+            .height = .{ .px = 18 },
+        }, null);
+        const visible_toggle = try self.ensureEntity("inp-visible");
+        setParentIfNeeded(&self.world, visible_toggle, visible_row);
+        try self.world.set(visible_toggle, components.Layout{
+            .width = .{ .px = 22 },
+            .height = .{ .px = 20 },
+            .flex_shrink = 0,
+        });
+        try self.world.set(visible_toggle, components.Toggle{ .checked = inspector.visible });
+        try self.button_actions.put(self.allocator, visible_toggle.toBits(), .toggle_visible);
 
         _ = try self.text("inspector-transform-heading", parent, "TRANSFORM", 12.5, palette.text, .{
             .width = .{ .percent = 100 },
             .height = .auto,
         }, null);
         var value_buffer: [32]u8 = undefined;
-        const transform_fields = [_]struct { label: []const u8, value: f32 }{
-            .{ .label = "Pos X", .value = inspector.position[0] },
-            .{ .label = "Pos Y", .value = inspector.position[1] },
-            .{ .label = "Pos Z", .value = inspector.position[2] },
-            .{ .label = "Yaw", .value = inspector.yaw },
-            .{ .label = "Scale X", .value = inspector.scale[0] },
-            .{ .label = "Scale Y", .value = inspector.scale[1] },
-            .{ .label = "Scale Z", .value = inspector.scale[2] },
+        const transform_fields = [_]struct { id: []const u8, label: []const u8, value: f32 }{
+            .{ .id = "inp-x", .label = "Pos X", .value = inspector.position[0] },
+            .{ .id = "inp-y", .label = "Pos Y", .value = inspector.position[1] },
+            .{ .id = "inp-z", .label = "Pos Z", .value = inspector.position[2] },
+            .{ .id = "inp-yaw", .label = "Yaw", .value = inspector.yaw },
+            .{ .id = "inp-sx", .label = "Scale X", .value = inspector.scale[0] },
+            .{ .id = "inp-sy", .label = "Scale Y", .value = inspector.scale[1] },
+            .{ .id = "inp-sz", .label = "Scale Z", .value = inspector.scale[2] },
         };
         for (transform_fields, 0..) |field, field_index| {
             const text_value = std.fmt.bufPrint(&value_buffer, "{d:.3}", .{field.value}) catch "0";
-            var key_buffer: [48]u8 = undefined;
-            const key = std.fmt.bufPrint(&key_buffer, "tf-{d}", .{field_index}) catch continue;
-            try self.fieldRow(key, parent, field.label, text_value, .{ .transform_field = @intCast(field_index) }, 90);
+            try self.fieldRow(field.id, parent, field.label, text_value, .{ .transform_field = @intCast(field_index) }, 78);
         }
-        _ = try self.button("btn-reset-transform", parent, "Reset Transform", .reset_transform, false, false, .button, true);
+        const transform_actions = try self.container("transform-actions", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-apply", transform_actions, "Apply", .apply_transform, false, false, .button, true);
+        _ = try self.button("btn-reset", transform_actions, "Reset Transform", .reset_transform, false, false, .button, true);
 
         _ = try self.text("inspector-components-heading", parent, "COMPONENTS", 12.5, palette.text, .{
             .width = .{ .percent = 100 },
@@ -1104,6 +1300,7 @@ pub const Shell = struct {
                 .align_items = .center,
                 .justify_content = .space_between,
                 .gap = 4,
+                .flex_shrink = 0,
             }, null);
             var title_buffer: [160]u8 = undefined;
             const title = std.fmt.bufPrint(&title_buffer, "{s}  ({s})", .{ component.label, component.name }) catch component.label;
@@ -1120,14 +1317,94 @@ pub const Shell = struct {
                 const remove_key = std.fmt.bufPrint(&remove_key_buffer, "component-remove-{d}", .{component.schema_index}) catch continue;
                 _ = try self.button(remove_key, header, "Remove", .{ .remove_component = component.schema_index }, false, false, .button, true);
             }
+            if (component.reason.len > 0) {
+                var reason_key_buffer: [72]u8 = undefined;
+                const reason_key = std.fmt.bufPrint(&reason_key_buffer, "component-reason-{d}", .{component.schema_index}) catch continue;
+                _ = try self.text(reason_key, card, component.reason, 10.5, palette.muted_text, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                }, null);
+            }
             for (component.fields) |field| {
                 var field_key_buffer: [72]u8 = undefined;
                 const field_key = std.fmt.bufPrint(&field_key_buffer, "cf-{d}-{d}", .{ component.schema_index, field.field_index }) catch continue;
-                try self.fieldRow(field_key, card, field.label, field.value, .{
+                var row_key_buffer: [80]u8 = undefined;
+                const row_key = std.fmt.bufPrint(&row_key_buffer, "{s}-row", .{field_key}) catch continue;
+                const row = try self.container(row_key, card, .{
+                    .width = .{ .percent = 100 },
+                    .height = .{ .px = 28 },
+                    .flex_direction = .row,
+                    .align_items = .center,
+                    .gap = 4,
+                    .flex_shrink = 0,
+                }, null);
+                var label_key_buffer: [80]u8 = undefined;
+                const label_key = std.fmt.bufPrint(&label_key_buffer, "{s}-label", .{field_key}) catch continue;
+                _ = try self.text(label_key, row, field.label, 11, palette.muted_text, .{
+                    .width = .{ .px = 98 },
+                    .height = .{ .px = 18 },
+                    .flex_shrink = 0,
+                }, null);
+                _ = try self.textInputField(field_key, row, field.value, .{
                     .component_field = .{ .schema_index = component.schema_index, .field_index = field.field_index },
-                }, 98);
+                }, .{
+                    .width = .auto,
+                    .height = .{ .px = 22 },
+                    .flex_grow = 1,
+                    .flex_basis = .{ .px = 0 },
+                    .min_width = .{ .px = 40 },
+                });
+                var reset_key_buffer: [80]u8 = undefined;
+                const reset_key = std.fmt.bufPrint(&reset_key_buffer, "cf-reset-{d}-{d}", .{ component.schema_index, field.field_index }) catch continue;
+                _ = try self.button(reset_key, row, "Def", .{
+                    .reset_component_field = .{ .schema_index = component.schema_index, .field_index = field.field_index },
+                }, false, !field.can_reset, .button, true);
             }
         }
+
+        if (inspector.model.has_model) {
+            _ = try self.text("inspector-model-heading", parent, "MODEL INSTANCE", 12.5, palette.text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            var model_name_buffer: [256]u8 = undefined;
+            const model_name = std.fmt.bufPrint(&model_name_buffer, "Definition: {s}", .{inspector.model.name}) catch inspector.model.name;
+            _ = try self.text("model-name", parent, model_name, 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            for (inspector.model.params) |param| {
+                try self.fieldRow(param.input_id, parent, param.name, param.value, .{ .model_param = param.index }, 100);
+            }
+            const model_actions = try self.container("model-actions", parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.button("btn-model-apply", model_actions, "Apply", .apply_model_params, false, false, .button, true);
+            _ = try self.button("btn-model-override-tint", model_actions, "Override Tint", .override_model_tint, false, false, .button, true);
+            _ = try self.button("btn-model-hide", model_actions, "Hide / Show", .toggle_model_removed, false, false, .button, true);
+            _ = try self.button("btn-model-clear-overrides", model_actions, "Clear", .clear_model_overrides, false, false, .button, true);
+            if (inspector.model.info.len > 0) {
+                _ = try self.text("model-info", parent, inspector.model.info, 11, palette.muted_text, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                }, null);
+            }
+            if (inspector.model.overrides.len > 0) {
+                _ = try self.text("model-overrides", parent, inspector.model.overrides, 11, palette.muted_text, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                }, null);
+            }
+        }
+
+        try self.buildLegacyPane(parent, "inspector-terrain-heading", "TERRAIN COMPONENT", inspector.terrain, .terrain);
+        try self.buildLegacyPane(parent, "inspector-sdf-heading", "SDF COMPONENT", inspector.sdf, .sdf);
+        try self.buildLegacyPane(parent, "inspector-voxel-heading", "VOXEL COMPONENT", inspector.voxel, .voxel);
+        try self.buildLegacyPane(parent, "inspector-tilemap-heading", "TILEMAP COMPONENT", inspector.tilemap, .tilemap);
 
         _ = try self.text("inspector-add-heading", parent, "ADD COMPONENT", 12.5, palette.text, .{
             .width = .{ .percent = 100 },
@@ -1203,6 +1480,17 @@ pub const Shell = struct {
             const label = std.fmt.bufPrint(&label_buffer, "{s}{s}", .{ row.path, if (row.dirty) " *" else "" }) catch row.path;
             try self.listRow(key, list.content, index, list.row_height, label, .{ .select_scene = row.index }, row.active, 0, if (row.active) palette.text else palette.muted_text);
         }
+        const scene_actions = try self.container("file-scene-actions", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-new-scene", scene_actions, "+ Scene", .new_scene, false, false, .button, true);
+        _ = try self.button("btn-tool-new-scene-2d", scene_actions, "+ 2D Scene", .new_scene_2d, false, false, .button, true);
+        _ = try self.button("btn-save-all", scene_actions, "Save All", .save_all, false, false, .button, true);
+
         const actions = try self.container("file-actions", parent, .{
             .width = .{ .percent = 100 },
             .height = .auto,
@@ -1210,9 +1498,20 @@ pub const Shell = struct {
             .gap = 4,
             .flex_shrink = 0,
         }, null);
-        _ = try self.button("btn-file-save", actions, "Save", .save, false, false, .button, true);
-        _ = try self.button("btn-file-save-all", actions, "Save All", .save_all, false, false, .button, true);
-        _ = try self.button("btn-file-play-here", actions, "Play Here", .play_here, false, view.playing, .button, true);
+        _ = try self.button("btn-save", actions, "Save", .save, view.dirty, false, .button, true);
+        _ = try self.button("btn-play-here", actions, if (view.playing) "Stop Play" else "Play Here", .play_here, false, view.playing, .button, true);
+
+        const folder_actions = try self.container("folder-actions", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-connect-folder", folder_actions, "Open Folder", .connect_folder, false, false, .button, true);
+        _ = try self.button("btn-import-project", folder_actions, "Import Files", .import_project, false, false, .button, true);
+        _ = try self.button("btn-download-project", folder_actions, "Download ZIP", .download_project, false, false, .button, true);
+
         var info_buffer: [192]u8 = undefined;
         const info = std.fmt.bufPrint(&info_buffer, "Project: {s}\nScene: {s}", .{
             view.project_name,
@@ -1226,6 +1525,26 @@ pub const Shell = struct {
 
     fn buildScriptsPane(self: *Shell, parent: Entity, view: View) !void {
         const palette = &ui.theme.default;
+        _ = try self.text("pane-scripts-create-heading", parent, "CREATE SCRIPT", 12, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        const create_row = try self.container("script-create-row", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 28 },
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.textInputField("inp-new-script-name", create_row, self.new_script_name.slice(), .new_script_name, .{
+            .width = .auto,
+            .height = .{ .px = 22 },
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+        });
+        _ = try self.button("btn-new-script", create_row, "New", .create_script, false, false, .button, true);
+
         _ = try self.text("pane-scripts-heading", parent, "PROJECT SCRIPTS", 12.5, palette.text, .{
             .width = .{ .percent = 100 },
             .height = .auto,
@@ -1268,11 +1587,16 @@ pub const Shell = struct {
             .flex_shrink = 0,
         }, null);
         _ = try self.button("btn-script-reload", actions, "Reload", .reload_script, false, false, .button, true);
+        _ = try self.button("btn-script-ide", actions, "Open in IDE", .open_script_ide, false, false, .button, true);
         _ = try self.button("btn-script-copy-path", actions, "Copy Path", .copy_script_path, false, false, .button, true);
         _ = try self.button("btn-generate-typings", actions, "Typings", .generate_typings, false, false, .button, true);
-        var info_buffer: [256]u8 = undefined;
-        const info = std.fmt.bufPrint(&info_buffer, "Diagnostic: {s}\nSource: {s}", .{
+        var info_buffer: [300]u8 = undefined;
+        const info = std.fmt.bufPrint(&info_buffer, "Script: {s}  ({s})\nPath: {s}\nDiagnostic: {s}\nTyping: {s}\nSource: {s}", .{
+            if (view.selected_script_name.len > 0) view.selected_script_name else "(none)",
+            if (view.selected_script_diagnostic.len > 0) "error" else "ok",
+            view.selected_script_path,
             if (view.selected_script_diagnostic.len > 0) view.selected_script_diagnostic else "OK",
+            view.typing_status,
             view.selected_script_source,
         }) catch "";
         if (view.scripts.len == 0) {
@@ -1303,6 +1627,11 @@ pub const Shell = struct {
             .flex_shrink = 0,
             .visible = !view.mobile,
         }, stylePanel(palette));
+        try self.buildSceneContent(panel, view);
+    }
+
+    fn buildSceneContent(self: *Shell, panel: Entity, view: View) !void {
+        const palette = &ui.theme.default;
         _ = try self.text("scene-heading", panel, "SCENE GRAPH", 13, palette.text, .{
             .width = .{ .percent = 100 },
             .height = .auto,
@@ -1318,14 +1647,22 @@ pub const Shell = struct {
             panel,
             view.nodes.len,
             22,
-            .{
-                .width = .{ .percent = 100 },
-                .height = .auto,
-                .flex_grow = 1,
-                .flex_basis = .{ .px = 0 },
-                .min_height = .{ .px = 80 },
-                .overflow = .hidden,
-            },
+            if (view.mobile)
+                .{
+                    .width = .{ .percent = 100 },
+                    .height = .{ .px = 240 },
+                    .overflow = .hidden,
+                    .flex_shrink = 0,
+                }
+            else
+                .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                    .flex_grow = 1,
+                    .flex_basis = .{ .px = 0 },
+                    .min_height = .{ .px = 80 },
+                    .overflow = .hidden,
+                },
             list_style,
             @max(self.last_viewport.height - 260, 120),
         );
@@ -1385,10 +1722,9 @@ pub const Shell = struct {
             .gap = 4,
             .flex_shrink = 0,
         }, null);
-        _ = try self.button("btn-add-cube", actions_row_a, "+Cube", .add_node, false, false, .button, true);
-        _ = try self.button("btn-add-terrain", actions_row_a, "+Terrain", .add_terrain, false, false, .button, true);
-        _ = try self.button("btn-add-sdf", actions_row_a, "+SDF", .add_sdf, false, false, .button, true);
-        _ = try self.button("btn-add-voxel", actions_row_a, "+Voxel", .add_voxel, false, false, .button, true);
+        _ = try self.button("btn-new-scene-2d", actions_row_a, "New 2D", .new_scene_2d, false, false, .button, true);
+        _ = try self.button("btn-add-cube", actions_row_a, "+ Cube", .add_node, false, false, .button, true);
+        _ = try self.button("btn-add-terrain", actions_row_a, "+ Terrain", .add_terrain, false, false, .button, true);
         const actions_row_b = try self.container("scene-actions-b", actions, .{
             .width = .{ .percent = 100 },
             .height = .{ .px = 28 },
@@ -1396,9 +1732,18 @@ pub const Shell = struct {
             .gap = 4,
             .flex_shrink = 0,
         }, null);
-        _ = try self.button("btn-add-tilemap", actions_row_b, "+Tile", .add_tilemap, false, false, .button, true);
-        _ = try self.button("btn-duplicate-node", actions_row_b, "Duplicate", .duplicate_node, false, false, .button, true);
-        _ = try self.button("btn-delete-node", actions_row_b, "Delete", .remove_node, false, false, .button, true);
+        _ = try self.button("btn-add-sdf", actions_row_b, "+ SDF", .add_sdf, false, false, .button, true);
+        _ = try self.button("btn-add-voxel", actions_row_b, "+ Voxel", .add_voxel, false, false, .button, true);
+        _ = try self.button("btn-add-tilemap", actions_row_b, "+ Tile", .add_tilemap, false, false, .button, true);
+        const actions_row_c = try self.container("scene-actions-c", actions, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 28 },
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-duplicate-node", actions_row_c, "Duplicate", .duplicate_node, false, false, .button, true);
+        _ = try self.button("btn-delete-node", actions_row_c, "Delete", .remove_node, false, false, .button, true);
         if (view.nodes.len == 0) {
             _ = try self.text("scene-empty", panel, "No scene nodes. Use +Cube or +Terrain to start.", 11.5, palette.muted_text, .{
                 .width = .{ .percent = 100 },
@@ -1441,7 +1786,7 @@ pub const Shell = struct {
             .overflow = .hidden,
         }, null);
 
-        try self.buildScenePanel(body, view);
+        if (!view.mobile) try self.buildScenePanel(body, view);
         const scene_split = try self.splitter("split-scene", body, .scene, !view.mobile);
 
         const viewport = try self.container("viewport", body, .{
@@ -1454,15 +1799,17 @@ pub const Shell = struct {
         const side_split = try self.splitter("split-side", body, .side, !view.mobile);
         try self.buildSidePanel(body, view);
 
-        const scene_panel = self.keys.get("scene-panel").?;
         const side_panel = self.keys.get("side-panel").?;
-        const body_order: []const Entity = if (view.mobile)
-            &.{ viewport, scene_panel, scene_split, side_split, side_panel }
-        else if (view.side_dock == .left)
-            &.{ scene_panel, scene_split, side_panel, side_split, viewport }
-        else
-            &.{ scene_panel, scene_split, viewport, side_split, side_panel };
-        reorderChildren(&self.world, body, body_order);
+        if (view.mobile) {
+            reorderChildren(&self.world, body, &.{ viewport, scene_split, side_split, side_panel });
+        } else {
+            const scene_panel = self.keys.get("scene-panel").?;
+            const body_order: []const Entity = if (view.side_dock == .left)
+                &.{ side_panel, side_split, scene_panel, scene_split, viewport }
+            else
+                &.{ scene_panel, scene_split, viewport, side_split, side_panel };
+            reorderChildren(&self.world, body, body_order);
+        }
 
         const mobile_tabs = try self.container("mobile-tabs", root, .{
             .width = .{ .percent = 100 },
@@ -1479,9 +1826,15 @@ pub const Shell = struct {
             .flex_shrink = 0,
             .visible = view.mobile,
         }, stylePanel(palette));
-        for (tab_panels) |tab_panel| {
-            var key_buffer: [48]u8 = undefined;
-            const key = std.fmt.bufPrint(&key_buffer, "mtab-{s}", .{@tagName(tab_panel)}) catch continue;
+        for (mobile_tab_panels) |tab_panel| {
+            const key: []const u8 = switch (tab_panel) {
+                .scene => "m-tab-scene",
+                .tools => "m-tab-tools",
+                .inspector => "m-tab-inspect",
+                .reference => "m-tab-reference",
+                .file => "m-tab-file",
+                .scripts => "m-tab-scripts",
+            };
             _ = try self.button(key, mobile_tabs, panelTabLabel(tab_panel), .{ .select_mobile_panel = tab_panel }, view.mobile_panel == tab_panel, false, .tab, view.mobile);
         }
 
@@ -1565,6 +1918,14 @@ pub const Shell = struct {
                         self.actions.append(self.allocator, action) catch {};
                     }
                 },
+                .change => {
+                    if (self.button_actions.get(event.entity.toBits())) |action| {
+                        switch (action) {
+                            .toggle_visible => self.actions.append(self.allocator, .toggle_visible) catch {},
+                            else => {},
+                        }
+                    }
+                },
                 .drag => {
                     if (self.splitter_panels.get(event.entity.toBits())) |panel| {
                         self.actions.append(self.allocator, .{ .resize_panel = .{ .panel = panel, .delta = event.value } }) catch {};
@@ -1591,6 +1952,45 @@ pub const Shell = struct {
                                 .text = copy,
                                 .text_len = @intCast(length),
                             } }) catch {};
+                        },
+                        .node_name => {
+                            self.actions.append(self.allocator, .{ .rename_node = .{ .bytes = copy, .len = @intCast(length) } }) catch {};
+                        },
+                        .node_script => {
+                            self.actions.append(self.allocator, .{ .set_script = .{ .bytes = copy, .len = @intCast(length) } }) catch {};
+                        },
+                        .model_param => |index| {
+                            self.actions.append(self.allocator, .{ .set_model_param = .{
+                                .index = index,
+                                .text = .{ .bytes = copy, .len = @intCast(length) },
+                            } }) catch {};
+                        },
+                        .terrain_field => |field| {
+                            self.actions.append(self.allocator, .{ .set_terrain_field = .{
+                                .field = field,
+                                .text = .{ .bytes = copy, .len = @intCast(length) },
+                            } }) catch {};
+                        },
+                        .sdf_field => |field| {
+                            self.actions.append(self.allocator, .{ .set_sdf_field = .{
+                                .field = field,
+                                .text = .{ .bytes = copy, .len = @intCast(length) },
+                            } }) catch {};
+                        },
+                        .voxel_field => |field| {
+                            self.actions.append(self.allocator, .{ .set_voxel_field = .{
+                                .field = field,
+                                .text = .{ .bytes = copy, .len = @intCast(length) },
+                            } }) catch {};
+                        },
+                        .tilemap_field => |field| {
+                            self.actions.append(self.allocator, .{ .set_tilemap_field = .{
+                                .field = field,
+                                .text = .{ .bytes = copy, .len = @intCast(length) },
+                            } }) catch {};
+                        },
+                        .new_script_name => {
+                            self.new_script_name = .{ .bytes = copy, .len = @intCast(length) };
                         },
                         .tileset_field => |field| {
                             self.actions.append(self.allocator, .{ .set_tileset_field = .{
@@ -1720,6 +2120,36 @@ pub const Shell = struct {
             self.needs_resync = true;
             return true;
         }
+        // Generic side-panel/scroll-container lookup: walk to the nearest scrolling ancestor
+        // and shift its transient offset so the target bounds are inside the viewport.
+        const entity = self.keys.get(key) orelse return false;
+        const target_bounds = self.world.get(entity, components.Bounds) orelse return false;
+        if (!target_bounds.laid_out or !target_bounds.visible) return false;
+        var current = entity;
+        var guard: usize = 0;
+        while (guard < 64) : (guard += 1) {
+            const parent = self.world.parentOf(current) orelse break;
+            if (!self.world.has(parent, components.Layout)) break;
+            if (self.world.has(parent, components.Scroll)) {
+                const view_bounds = self.world.get(parent, components.Bounds) orelse break;
+                const viewport = view_bounds.content_rect;
+                const offset = self.input.scrollOffset(parent);
+                var next = offset;
+                const margin: f32 = 4;
+                if (target_bounds.rect.y < viewport.y + margin) {
+                    next[1] = @max(offset[1] + target_bounds.rect.y - viewport.y - margin, 0);
+                } else if (target_bounds.rect.bottom() > viewport.bottom() - margin) {
+                    next[1] = @max(offset[1] + target_bounds.rect.bottom() - viewport.bottom() + margin, 0);
+                }
+                if (next[1] != offset[1]) {
+                    self.input.scroll_offsets.put(self.allocator, parent.toBits(), next) catch return false;
+                    self.needs_resync = true;
+                    return true;
+                }
+                return false;
+            }
+            current = parent;
+        }
         return false;
     }
 
@@ -1779,7 +2209,7 @@ test "editor shell 6a builds desktop chrome, actions, and stable keyed nodes" {
     const side_panel = shell.debugRect("side-panel").?;
     try testing.expectApproxEqAbs(@as(f32, 340), side_panel.width, 0.01);
     try testing.expect(shell.debugRect("mobile-tabs") == null);
-    try testing.expect(shell.debugRect("btn-step") != null);
+    try testing.expect(shell.debugRect("btn-play-step") != null);
 
     // Stable keyed node survives a sync and a model change.
     const play_before = shell.keys.get("btn-play").?;
@@ -1898,7 +2328,7 @@ test "editor shell 6b virtualizes scene list and edits inspector component field
     }
 
     // Transform is above Components/Add Component in the inspector.
-    const transform_row = shell.debugRect("tf-0").?;
+    const transform_row = shell.debugRect("inp-x").?;
     const components_heading = shell.debugRect("inspector-components-heading").?;
     try testing.expect(transform_row.y < components_heading.y);
     const add_heading = shell.debugRect("inspector-add-heading").?;
@@ -2008,6 +2438,61 @@ test "editor shell 6c tile authoring previews, layer controls, and reference act
     }
 }
 
+test "editor shell 7 exposes ported node, model, and legacy component controls" {
+    var shell = try Shell.init(testing.allocator);
+    defer shell.deinit();
+    const model_params = [_]ModelParamRow{
+        .{ .index = 0, .name = "width", .input_id = "inp-mw", .value = "1.000" },
+        .{ .index = 1, .name = "extra", .input_id = "inp-mp-1", .value = "2.000" },
+    };
+    const terrain_fields = [_]LegacyFieldRow{
+        .{ .id = "inp-terrain-amplitude", .label = "Amplitude", .value = "7", .field = 0 },
+    };
+    const view = View{
+        .project_name = "Demo",
+        .scene_path = "scenes/world.scene",
+        .status = "Ready",
+        .active_panel = .inspector,
+        .inspector = .{
+            .has_selection = true,
+            .name = "Terrain 1",
+            .visible = true,
+            .model = .{ .has_model = true, .name = "crate", .params = &model_params },
+            .terrain = .{ .visible = true, .fields = &terrain_fields },
+        },
+    };
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    try testing.expect(shell.debugRect("inp-name") != null);
+    try testing.expect(shell.debugRect("inp-x") != null);
+    try testing.expect(shell.debugRect("inp-mw") != null);
+    try testing.expect(shell.debugRect("inp-mp-1") != null);
+    try testing.expect(shell.debugRect("inp-terrain-amplitude") != null);
+    try testing.expect(shell.debugRect("btn-model-override-tint") != null);
+
+    shell.clearActions();
+    const toggle_rect = shell.debugRect("inp-visible").?;
+    const tx = toggle_rect.x + toggle_rect.width * 0.5;
+    const ty = toggle_rect.y + toggle_rect.height * 0.5;
+    try testing.expect(shell.pointerDown(tx, ty, 0));
+    try testing.expect(shell.pointerUp(tx, ty, 0));
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .toggle_visible => {},
+        else => return error.ExpectedToggleVisibleAction,
+    }
+
+    shell.clearActions();
+    const tint_rect = shell.debugRect("btn-model-override-tint").?;
+    const mx = tint_rect.x + tint_rect.width * 0.5;
+    const my = tint_rect.y + tint_rect.height * 0.5;
+    try testing.expect(shell.pointerDown(mx, my, 0));
+    try testing.expect(shell.pointerUp(mx, my, 0));
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .override_model_tint => {},
+        else => return error.ExpectedModelTintAction,
+    }
+}
+
 test "editor shell 6a mobile layout uses viewport-first tabs and drawer" {
     var shell = try Shell.init(testing.allocator);
     defer shell.deinit();
@@ -2025,7 +2510,7 @@ test "editor shell 6a mobile layout uses viewport-first tabs and drawer" {
     try testing.expect(shell.debugRect("scene-panel") == null);
     try testing.expect(shell.debugRect("side-panel") == null);
     try testing.expect(shell.debugRect("mobile-tabs") != null);
-    try testing.expect(shell.debugRect("btn-dock") == null);
+    try testing.expect(shell.debugRect("btn-dock-side") == null);
     const viewport = shell.viewportRect();
     try testing.expect(viewport.width > 400);
     try testing.expect(viewport.height > 550);
@@ -2040,7 +2525,7 @@ test "editor shell 6a mobile layout uses viewport-first tabs and drawer" {
 
     // Mobile tab action uses the mobile panel command.
     shell.clearActions();
-    const tools_rect = shell.debugRect("mtab-tools").?;
+    const tools_rect = shell.debugRect("m-tab-tools").?;
     const tx = tools_rect.x + tools_rect.width * 0.5;
     const ty = tools_rect.y + tools_rect.height * 0.5;
     try testing.expect(shell.pointerDown(tx, ty, 0));

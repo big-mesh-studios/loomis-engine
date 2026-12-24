@@ -2,17 +2,17 @@
 
 `apps/editor` is the Phase 5 editor application shell. It wires the Loomis-owned editor
 backbone (`EditorState`, `ProjectSession`, `PlaySession`, `SceneDocument`, `SceneRuntime`, the
-RHI scene renderer, and the generic `editor.script_runtime`) behind a retained RmlUi 6.3
-facade on both native and browser targets.
+RHI scene renderer, and the generic `editor.script_runtime`) behind the shared plain-data ECS
+UI shell on both native and browser targets.
 
 ## What runs here
 
 - **Shared Zig runtime** (`src/runtime.zig`): owns `ProjectSession` (all declared scenes),
   `EditorState`, an edit preview `PlaySession`, a forked play-mode `PlaySession`, project script
-  definitions, PPM textures, the RHI renderer/assets, and the RmlUi C ABI bridge.
+  definitions, PPM textures, the RHI renderer/assets, and the transient keyed editor UI world.
 - **Real RHI viewport**: the scene renders into the measured `#viewport` pane using
-  `RHI.beginFrameRegion` / `SceneRenderer.renderCameraRegion`. RmlUi composites transparent
-  retained chrome over the same frame.
+  `RHI.beginFrameRegion` / `SceneRenderer.renderCameraRegion`. The shared UI renderer composites
+  transparent editor chrome over the same frame using the same RHI path as game HUDs.
 - **Viewport interaction**:
   - click picking via camera rays against mesh-local AABB bounds;
   - interactive screen-space Move / Rotate / Scale gizmo handles drawn as an RHI overlay over
@@ -77,11 +77,13 @@ facade on both native and browser targets.
   sounds, and scripts into a deterministic `AssetPack` archive. Tools → Profiler reports CPU
   frame average/peak, draw calls, mesh culling, tiles, and terrain/SDF/voxel chunk/triangle/build
   counts each frame.
-- **Retained RmlUi chrome** (`src/editor_ui.cpp`): scene graph, definition list, inspector,
+- **Shared ECS UI shell** (`src/editor_ui.zig`): scene graph, definition list, inspector,
   tools/gizmo/camera controls, reference panel, multi-scene File panel (open scene, new scene,
-  save, save all), Scripts panel, and the viewport-first mobile Menu drawer. Widgets only queue
-  commands; document, selection, history, dirty state, and layout stay Loomis-owned. Text and
-  numeric fields commit on Enter/focus loss so each edit is one semantic history entry.
+  save, save all), Scripts panel, tile authoring, and the viewport-first mobile Menu drawer,
+  built from the same `ui.*` components and renderer as game HUDs. Widgets only queue `Action`
+  values applied through the editor command path; document, selection, history, dirty state,
+  and layout stay Loomis-owned. Text and numeric fields commit on Enter/focus loss so each edit
+  is one semantic history entry.
 - **Scripts, diagnostics, typings, hot reload**:
   - project scripts are loaded from `loomis.project` listings (ordinary files on disk on
     native, fetched from the served project folder on web);
@@ -108,21 +110,24 @@ facade on both native and browser targets.
   reset timing. The viewport mode pill reports EDIT MODE / PLAYING / PAUSED, and continuous
   redraw/scheduling follows the run only while it is running (not while paused).
 - **Native host** (`src/main_native.zig`): SDL3 window + one OpenGL 3.3 context shared by the
-  Loomis RHI wrappers and RmlUi's GL3 renderer. Edits redraw on input/resize; the run
-  schedules continuous frames only while playing and not paused. SDL clipboard and IME
-  text-editing events drive the RmlUi system interface/input handler, and the window's
-  pixel/logical scale is applied as RmlUi's dp ratio.
+  Loomis RHI wrappers and UI renderer. Edits redraw on input/resize; the run schedules
+  continuous frames only while playing and not paused. SDL clipboard hooks and IME text-editing
+  events drive the shared UI input state, and SDL text input is started/stopped with text-field
+  focus using the focused field's physical rectangle.
 - **Browser host** (`web/host.js`, `web/index.html`): a minimal nonvisual JS host owns the single
-  canvas WebGL2 context, supplies engine GL imports, forwards the RmlUi facade ABI to the
-  co-loaded Emscripten UI module, bridges the Emscripten Luau module's typed callbacks, preloads
-  manifest scenes/scripts/textures, and schedules rAF only when work is pending. No DOM UI; a
-  lazily created, invisible textarea is used only as the browser IME/soft-keyboard sink.
+  canvas WebGL2 context, supplies engine GL imports and clipboard hooks, bridges the Emscripten
+  Luau module's typed callbacks, preloads manifest scenes/scripts/textures, and schedules rAF
+  only when work is pending. The engine wasm module owns the editor chrome and input state; no
+  DOM UI is rendered. A lazily created, invisible textarea is positioned over the focused text
+  field as the browser IME/soft-keyboard sink.
 - **DPR/IME/clipboard polish**: the canvas backing store renders at physical `devicePixelRatio`
-  pixels while RmlUi layout uses `dp` units scaled by the same ratio (logical viewport sizes
+  pixels while UI layout uses logical units scaled by the same ratio (logical viewport sizes
   still drive the mobile layout); copy/cut/paste use the browser Clipboard API with a
   synchronous in-host cache for `Ctrl/Cmd+V` and native SDL clipboard support; IME preedit and
-  commit text render through RmlUi on both targets, including browser composition events and
-  soft-keyboard `beforeinput`/`input` routing.
+  commit text render through the shared input controller on both targets, including browser
+  composition events and soft-keyboard `beforeinput`/`input` routing. Android NativeActivity
+  shows/hides the system soft keyboard as shared text inputs focus and blur, forwarding
+  commits/deletions into the same controller.
 - **Folder-backed browser projects**: `Connect Folder` in the File panel uses the browser File
   System Access API (`showDirectoryPicker`) to read a real project folder, reopens the live
   editor on that project, writes Save/Save All/typings changes back through directory handles,
@@ -132,17 +137,18 @@ facade on both native and browser targets.
   reopen it on reload, `Import Files` loads a project folder through a hidden nonvisual directory
   input, and `Download ZIP` exports a standard stored ZIP archive of the current project.
 
-## Zig editor shell switch (Milestone 6)
+## Shared ECS UI shell (Milestone 7)
 
-The shared UI components now have a first Zig-built editor shell behind the opt-in build flag
-`-Dzig-editor-ui=true` (for example `./build.sh web -Dzig-editor-ui=true`). It currently
-builds the 6a–6d shell (top bar, status/profiler strip, panel tabs, resizable panels, desktop
-side docking, mobile drawer/tabs, play controls, virtualized scene/definition/scene/script
-lists, a generated component/field inspector with Transform above Components/Add Component,
-tile/tileset authoring with atlas/mask previews and layer controls, reference overlay
-controls, and shared shell text-input/clipboard/IME/touch routing) from a transient keyed UI
-world and routes widget/splitter/list/inspector/authoring actions through the existing editor
-command path. RmlUi remains the default shell until cutover validation.
+The editor uses the shared plain-data ECS UI components and renderer exclusively: there is no
+external UI toolkit, font library, or C++ editor facade dependency. `src/editor_ui.zig` builds the 6a–6d shell
+(top bar, status/profiler strip, panel tabs, resizable panels, desktop side docking, mobile
+drawer/tabs, play controls, virtualized scene/definition/scene/script lists, a generated
+component/field inspector with Transform above Components/Add Component, tile/tileset
+authoring with atlas/mask previews and layer controls, reference overlay controls, and shared
+shell text-input/clipboard/IME/touch routing) from a transient keyed UI world and routes
+widget/splitter/list/inspector/authoring actions through the existing editor command path.
+The same UI vocabulary powers `apps/editor/project/scenes/ui_demo.scene` and play-mode HUD
+scripts.
 
 ## Build and run
 
@@ -165,8 +171,8 @@ python3 -m http.server 8787 --bind 127.0.0.1 --directory zig-out/editor-web
 
 `./build.sh` forwards extra arguments to `zig build` (for example,
 `./build.sh native -Doptimize=ReleaseFast`). `build.zig` still accepts `-Ddeps-prefix=/path` or
-the individual `-Dsdl3-prefix`, `-Drmlui-prefix`, `-Dluau-prefix`,
-`-Drmlui-wasm-prefix`, and `-Dluau-wasm-lib` options for manual dependency layouts.
+the individual `-Dsdl3-prefix`, `-Dluau-prefix`, and `-Dluau-wasm-lib` options for manual
+dependency layouts.
 
 ## Smoke tests
 
@@ -224,14 +230,14 @@ runs `scripts/hud_demo.luau`: play-mode HUD input is delivered as named script e
 updates authoritative UI components through `loomis.set_field`/`loomis.set_text`, including
 `ui.Text.text` and `ui.TextInput.value` fixed-capacity text fields. Engine-level HUD layout,
 text/image draw-list, widget-state rendering, input interaction, play fork/snapshot/restore,
-and glyph-atlas tests run under `zig build test` without SDL, RmlUi, or libc.
+and glyph-atlas tests run under `zig build test` without SDL, a UI toolkit, or libc.
 
 ## Publishing to GitHub Pages
 
 `.github/workflows/pages.yml` runs on pushes to `main` (and manually via `workflow_dispatch`):
-it provisions Zig 0.17.1 and Emscripten 3.1.74, builds/caches the pinned RmlUi 6.3 and Luau 0.751
-prefixes, runs the headless smoke test, builds `editor-web` with `./build.sh web`, and publishes
-`zig-out/editor-web` to the `gh-pages` branch with
+it provisions Zig 0.17.1 and Emscripten 3.1.74, builds/caches the pinned Luau 0.751 prefixes,
+checks for removed UI-toolkit leftovers, runs the headless smoke test, builds `editor-web` with
+`./build.sh web`, and publishes `zig-out/editor-web` to the `gh-pages` branch with
 `peaceiris/actions-gh-pages`. Enable
 **Settings → Pages → Deploy from a branch → `gh-pages` / `/(root)`** once in the repository
 settings to serve it.
@@ -249,10 +255,10 @@ resizable/dockable panels, virtualized lists, fallback browser persistence, conf
 editor launch, nested/expression-capable `.lmdef` generators, and generic definition parameters
 are all implemented and covered by the headless smoke suite. The browser editor is published to GitHub
 Pages by `.github/workflows/pages.yml` on pushes to main. The NativeActivity Android editor
-target (`platform/android/`, GLES3 RHI + native RmlUi GL3 chrome + Luau) is built by
+target (`platform/android/`, GLES3 RHI + shared ECS UI shell + Luau) is built by
 `.github/workflows/android.yml` with `./bootstrap.sh android` and `./build.sh android`
 (`tools/build_android_deps.sh` / `tools/build_android.sh`); it bundles `apps/editor/project`
-and the Lato font as APK assets and supports touch/DPR input, basic soft-keyboard text
+and the Lato font as APK assets and supports touch/DPR input, shared text-input soft-keyboard
 entry/deletion, panel drag scrolling, and an in-memory clipboard. Open Folder uses the Android
 Storage Access Framework tree picker, copies the selected project into app-private storage as
 `opened_project`, and reopens that copy on the next launch; saves stay in the Android copy and
