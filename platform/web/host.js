@@ -797,6 +797,80 @@
       wasm.loomis_free(pointer, size);
     }, "viidd");
 
+    const getTextFunction = luau.addFunction((_userdata, entity, componentPointer, fieldPointer, outPointer, capacity) => {
+      if (!wasm || !wasm.loomis_script_get_text) return -1;
+      const component = encoder.encode(readLuauCString(componentPointer));
+      const field = encoder.encode(readLuauCString(fieldPointer));
+      const componentInEngine = wasm.loomis_alloc(component.length);
+      const fieldInEngine = wasm.loomis_alloc(field.length);
+      const outputInEngine = wasm.loomis_alloc(Math.max(capacity, 1));
+      if (!componentInEngine || !fieldInEngine || !outputInEngine) return -1;
+      new Uint8Array(memory.buffer, componentInEngine, component.length).set(component);
+      new Uint8Array(memory.buffer, fieldInEngine, field.length).set(field);
+      const length = wasm.loomis_script_get_text(entity, componentInEngine, component.length, fieldInEngine, field.length, outputInEngine, capacity);
+      if (length > 0) luau.HEAPU8.set(new Uint8Array(memory.buffer, outputInEngine, length), outPointer);
+      wasm.loomis_free(componentInEngine, component.length);
+      wasm.loomis_free(fieldInEngine, field.length);
+      wasm.loomis_free(outputInEngine, Math.max(capacity, 1));
+      return length;
+    }, "iiiiiii");
+    const setTextFunction = luau.addFunction((_userdata, entity, componentPointer, fieldPointer, textPointer, length) => {
+      if (!wasm || !wasm.loomis_script_set_text) return 0;
+      const component = encoder.encode(readLuauCString(componentPointer));
+      const field = encoder.encode(readLuauCString(fieldPointer));
+      const text = length > 0 ? new Uint8Array(luau.HEAPU8.buffer, textPointer, length).slice() : new Uint8Array(0);
+      const componentInEngine = wasm.loomis_alloc(component.length);
+      const fieldInEngine = wasm.loomis_alloc(field.length);
+      const textInEngine = wasm.loomis_alloc(Math.max(text.length, 1));
+      if (!componentInEngine || !fieldInEngine || !textInEngine) return 0;
+      new Uint8Array(memory.buffer, componentInEngine, component.length).set(component);
+      new Uint8Array(memory.buffer, fieldInEngine, field.length).set(field);
+      if (text.length > 0) new Uint8Array(memory.buffer, textInEngine, text.length).set(text);
+      const ok = wasm.loomis_script_set_text(entity, componentInEngine, component.length, fieldInEngine, field.length, textInEngine, text.length);
+      wasm.loomis_free(componentInEngine, component.length);
+      wasm.loomis_free(fieldInEngine, field.length);
+      wasm.loomis_free(textInEngine, Math.max(text.length, 1));
+      return ok;
+    }, "iiiiiii");
+    const raycast3dFunction = luau.addFunction((_userdata, ox, oy, oz, dx, dy, dz, maxDistance, layerMask, outValuesPointer, maxValues) => {
+      if (!wasm || !wasm.loomis_script_raycast3d || maxValues < 8) return 0;
+      const outputInEngine = wasm.loomis_alloc(64);
+      if (!outputInEngine) return 0;
+      const entity = wasm.loomis_script_raycast3d(ox, oy, oz, dx, dy, dz, maxDistance, layerMask, outputInEngine, 8);
+      if (entity > 0) {
+        const output = new Float64Array(memory.buffer, outputInEngine, 8);
+        for (let index = 0; index < 8; index += 1) luau.HEAPF64[(outValuesPointer >> 3) + index] = output[index];
+      }
+      wasm.loomis_free(outputInEngine, 64);
+      return entity;
+    }, "idddddddiiii");
+    const overlapSphere3dFunction = luau.addFunction((_userdata, x, y, z, radius, layerMask, outEntitiesPointer, maxCount) => {
+      if (!wasm || !wasm.loomis_script_overlap_sphere3d || maxCount <= 0) return 0;
+      const capacity = Math.min(maxCount, 128);
+      const outputInEngine = wasm.loomis_alloc(capacity * 8);
+      if (!outputInEngine) return 0;
+      const count = wasm.loomis_script_overlap_sphere3d(x, y, z, radius, layerMask, outputInEngine, capacity);
+      const capped = Math.max(0, Math.min(count, capacity));
+      if (capped > 0) {
+        const output = new Float64Array(memory.buffer, outputInEngine, capped);
+        for (let index = 0; index < capped; index += 1) luau.HEAPF64[(outEntitiesPointer >> 3) + index] = output[index];
+      }
+      wasm.loomis_free(outputInEngine, capacity * 8);
+      return capped;
+    }, "iddddiiii");
+    const moveAndSlide3dFunction = luau.addFunction((_userdata, entity, dx, dy, dz, outValuesPointer, maxValues) => {
+      if (!wasm || !wasm.loomis_script_move_and_slide3d || maxValues < 6) return 0;
+      const outputInEngine = wasm.loomis_alloc(48);
+      if (!outputInEngine) return 0;
+      const ok = wasm.loomis_script_move_and_slide3d(entity, dx, dy, dz, outputInEngine, 6);
+      if (ok) {
+        const output = new Float64Array(memory.buffer, outputInEngine, 6);
+        for (let index = 0; index < 6; index += 1) luau.HEAPF64[(outValuesPointer >> 3) + index] = output[index];
+      }
+      wasm.loomis_free(outputInEngine, 48);
+      return ok;
+    }, "iddddiii");
+
     const loadModuleFunction = luau.addFunction((_userdata, namePointer, bufferPointer, capacity) => {
       if (!wasm || !wasm.loomis_script_source) return -1;
       const name = encoder.encode(readLuauCString(namePointer));
@@ -836,8 +910,8 @@
     // find_entity, get/set_position2d, get/set_position3d, play_sound, get_field, set_field,
     // query_count, query_entity, despawn, is_alive, spawn, insert, remove, get_vector,
     // set_vector, get_scale3d, set_scale3d, emit_event, mesh_handle, set_hud, set_hud_panel,
-    // load_module (29 fields).
-    luauHostPointer = luau._malloc(116);
+    // load_module, get_text, set_text, raycast3d, overlap_sphere3d, move_and_slide3d (34 fields).
+    luauHostPointer = luau._malloc(136);
     const words = luauHostPointer >> 2;
     luau.HEAP32[words] = 0;
     luau.HEAP32[words + 1] = logFunction;
@@ -868,6 +942,11 @@
     luau.HEAP32[words + 26] = setHudFunction;
     luau.HEAP32[words + 27] = setHudPanelFunction;
     luau.HEAP32[words + 28] = loadModuleFunction;
+    luau.HEAP32[words + 29] = getTextFunction;
+    luau.HEAP32[words + 30] = setTextFunction;
+    luau.HEAP32[words + 31] = raycast3dFunction;
+    luau.HEAP32[words + 32] = overlapSphere3dFunction;
+    luau.HEAP32[words + 33] = moveAndSlide3dFunction;
   }
 
   function resize() {
@@ -1122,14 +1201,25 @@
     }
 
     try {
-      const response = await fetch(canvas.dataset.wasm || "./loomis_sandbox.wasm");
+      const loadToken = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const wasmUrl = new URL(canvas.dataset.wasm || "./loomis_sandbox.wasm", window.location.href);
+      wasmUrl.searchParams.set("v", loadToken);
+      const response = await fetch(wasmUrl, { cache: "no-store" });
       if (!response.ok) throw new Error(`wasm request failed: ${response.status}`);
-      const packResponse = await fetch(canvas.dataset.pack || "./sandbox.pack");
+      const packUrl = new URL(canvas.dataset.pack || "./sandbox.pack", window.location.href);
+      packUrl.searchParams.set("v", loadToken);
+      const packResponse = await fetch(packUrl, { cache: "no-store" });
       if (!packResponse.ok) throw new Error(`pack request failed: ${packResponse.status}`);
       const packBytes = new Uint8Array(await packResponse.arrayBuffer());
       try {
-        const luauFactory = await import("./luau_web.mjs");
+        const luauFactory = await import(`./luau_web.mjs?v=${loadToken}`);
         luau = await luauFactory.default();
+        if (
+          typeof luau._loomis_luau_bridge_abi_version !== "function" ||
+          luau._loomis_luau_bridge_abi_version() !== 3
+        ) {
+          throw new Error("incompatible luau_web.mjs (stale cache or mismatched build)");
+        }
         installLuauHostCallbacks();
       } catch (error) {
         console.warn("[loomis] Luau wasm module unavailable; using fallback systems", error);

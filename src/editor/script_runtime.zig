@@ -23,6 +23,7 @@ const script_events = @import("../scripting/events.zig");
 const behavior_schema = @import("../behavior_schema.zig");
 const scene_document = @import("../scene_document.zig");
 const data_assets = @import("../data_assets.zig");
+const collision_mod = @import("../collision.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -301,6 +302,8 @@ pub const ScriptRuntime = struct {
     behavior_instances: ArrayList(BehaviorInstance) = .empty,
     behavior_value_arena: std.heap.ArenaAllocator,
     data_store: ?*const data_assets.Store = null,
+    collision_mesh_context: ?*anyopaque = null,
+    collision_mesh_bounds: ?collision_mod.MeshBoundsFn = null,
     record_events: bool = false,
     event_log: ArrayList(ScriptEventLogEntry) = .empty,
     commands: ArrayList(ScriptCommand) = .empty,
@@ -344,6 +347,83 @@ pub const ScriptRuntime = struct {
         for (self.mesh_names.items) |entry| self.allocator.free(entry.name);
         self.mesh_names.deinit(self.allocator);
         self.* = undefined;
+    }
+
+    pub fn setCollisionMeshProvider(self: *ScriptRuntime, context: ?*anyopaque, bounds: ?collision_mod.MeshBoundsFn) void {
+        self.collision_mesh_context = context;
+        self.collision_mesh_bounds = bounds;
+    }
+
+    fn collisionQueryOptions(self: *const ScriptRuntime) collision_mod.QueryOptions {
+        return .{
+            .mesh_bounds = self.collision_mesh_bounds,
+            .mesh_context = self.collision_mesh_context,
+        };
+    }
+
+    fn collisionMoveOptions(self: *const ScriptRuntime, layer_mask: u32) collision_mod.CharacterMoveOptions {
+        return .{
+            .layer_mask = layer_mask,
+            .mesh_bounds = self.collision_mesh_bounds,
+            .mesh_context = self.collision_mesh_context,
+        };
+    }
+
+    pub fn raycast3D(self: *ScriptRuntime, origin: [3]f32, direction: [3]f32, max_distance: f32, layer_mask: u32) ?collision_mod.RayHit {
+        const world = self.world orelse return null;
+        return collision_mod.raycast3D(world, origin, direction, max_distance, layer_mask, self.collisionQueryOptions());
+    }
+
+    pub fn overlapSphere3D(self: *ScriptRuntime, center: [3]f32, radius: f32, layer_mask: u32, out_entities: [*]f64, max_count: c_int) c_int {
+        const world = self.world orelse return 0;
+        if (max_count <= 0) return 0;
+        var entities: [128]Entity = undefined;
+        const count = collision_mod.overlapSphere3D(world, center, radius, layer_mask, self.collisionQueryOptions(), &entities);
+        const limit = @min(@as(usize, @intCast(max_count)), @min(count, entities.len));
+        for (entities[0..limit], 0..) |entity, index| {
+            out_entities[index] = @floatFromInt(entity.toBits());
+        }
+        return @intCast(limit);
+    }
+
+    pub fn moveAndSlide3D(self: *ScriptRuntime, bits: f64, dx: f32, dy: f32, dz: f32, out_values: [*]f64, max_values: c_int) c_int {
+        const world = self.world orelse return 0;
+        if (max_values < 6) return 0;
+        const entity = self.entityForCommand(bits) orelse return 0;
+        if (!world.isAlive(entity)) return 0;
+        const transform = world.get(entity, comp.Transform3D) orelse return 0;
+        var half_extents = [3]f32{ 0.4, 0.9, 0.4 };
+        var layer_mask: u32 = 0xffffffff;
+        const controller = world.get(entity, collision_mod.CharacterController3D);
+        if (controller) |value| {
+            if (value.enabled == 0) return 0;
+            half_extents = value.half_extents;
+            layer_mask = value.collision_mask;
+        }
+        const result = collision_mod.moveCharacter3D(world, entity, half_extents, transform.position, .{ dx, dy, dz }, self.collisionMoveOptions(layer_mask));
+        if (!self.queueCommand(.{ .set_position3d = .{
+            .entity = entity.toBits(),
+            .x = result.position[0],
+            .y = result.position[1],
+            .z = result.position[2],
+        } })) return 0;
+        if (controller != null) {
+            if (world.componentIdByName("collision.Character3D")) |component_id| {
+                _ = self.queueCommand(.{ .set_field = .{
+                    .entity = entity.toBits(),
+                    .component = component_id,
+                    .field = "grounded",
+                    .value = .{ .u64 = if (result.grounded) 1 else 0 },
+                } });
+            }
+        }
+        out_values[0] = result.position[0];
+        out_values[1] = result.position[1];
+        out_values[2] = result.position[2];
+        out_values[3] = if (result.grounded) 1 else 0;
+        out_values[4] = if (result.collided) 1 else 0;
+        out_values[5] = @floatFromInt(result.hits);
+        return 1;
     }
 
     pub fn setDataStore(self: *ScriptRuntime, store: ?*const data_assets.Store) void {
@@ -1825,6 +1905,71 @@ fn cbLoadModule(userdata: ?*anyopaque, name: [*:0]const u8, buffer: ?[*]u8, capa
     return @intCast(source.len);
 }
 
+fn cbRaycast3D(
+    userdata: ?*anyopaque,
+    ox: f64,
+    oy: f64,
+    oz: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    max_distance: f64,
+    layer_mask: c_uint,
+    out_values: [*]f64,
+    max_values: c_int,
+) callconv(.c) f64 {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
+    if (max_values < 8) return 0;
+    const hit = self.raycast3D(
+        .{ @floatCast(ox), @floatCast(oy), @floatCast(oz) },
+        .{ @floatCast(dx), @floatCast(dy), @floatCast(dz) },
+        @floatCast(max_distance),
+        @intCast(layer_mask),
+    ) orelse return 0;
+    out_values[0] = hit.distance;
+    out_values[1] = hit.point[0];
+    out_values[2] = hit.point[1];
+    out_values[3] = hit.point[2];
+    out_values[4] = hit.normal[0];
+    out_values[5] = hit.normal[1];
+    out_values[6] = hit.normal[2];
+    out_values[7] = @floatFromInt(@backingInt(hit.kind));
+    return if (hit.entity) |entity| @floatFromInt(entity.toBits()) else 0;
+}
+
+fn cbOverlapSphere3D(
+    userdata: ?*anyopaque,
+    x: f64,
+    y: f64,
+    z: f64,
+    radius: f64,
+    layer_mask: c_uint,
+    out_entities: [*]f64,
+    max_count: c_int,
+) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
+    return self.overlapSphere3D(
+        .{ @floatCast(x), @floatCast(y), @floatCast(z) },
+        @floatCast(radius),
+        @intCast(layer_mask),
+        out_entities,
+        max_count,
+    );
+}
+
+fn cbMoveAndSlide3D(
+    userdata: ?*anyopaque,
+    entity: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    out_values: [*]f64,
+    max_values: c_int,
+) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
+    return self.moveAndSlide3D(entity, @floatCast(dx), @floatCast(dy), @floatCast(dz), out_values, max_values);
+}
+
 fn scriptHost(self: *ScriptRuntime) luau.Host {
     return .{
         .userdata = self,
@@ -1856,6 +2001,9 @@ fn scriptHost(self: *ScriptRuntime) luau.Host {
         .set_hud = cbSetHud,
         .set_hud_panel = cbSetHudPanel,
         .load_module = cbLoadModule,
+        .raycast3d = cbRaycast3D,
+        .overlap_sphere3d = cbOverlapSphere3D,
+        .move_and_slide3d = cbMoveAndSlide3D,
     };
 }
 

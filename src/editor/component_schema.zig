@@ -11,6 +11,7 @@ const component = @import("../ecs/component.zig");
 const model = @import("../model.zig");
 const scene_document = @import("../scene_document.zig");
 const render = @import("../render/components.zig");
+const collision = @import("../collision.zig");
 const ui_components = @import("../ui/components.zig");
 const ui_layout = @import("../ui/layout.zig");
 
@@ -202,6 +203,50 @@ pub const components = [_]ComponentSpec{
             .{ .name = "edit_z", .label = "Edit Z", .kind = .signed_integer, .default_integer = 0 },
             .{ .name = "edit_solid", .label = "Edit solid", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1 },
             .{ .name = "edit_material", .label = "Edit material", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0 },
+        },
+    },
+    .{
+        .name = "collision.Box3D",
+        .label = "Box Collider 3D",
+        .category = "Collision",
+        .fields = &.{
+            .{ .name = "half_extents", .label = "Half extents", .kind = .vector, .default_vector = &.{ 0.5, 0.5, 0.5 }, .min = 0, .step = 0.05 },
+            .{ .name = "center", .label = "Center", .kind = .vector, .default_vector = &.{ 0, 0, 0 }, .step = 0.05 },
+            .{ .name = "layer_mask", .label = "Layer mask", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .step = 1 },
+            .{ .name = "enabled", .label = "Enabled", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1, .step = 1 },
+        },
+    },
+    .{
+        .name = "collision.Sphere3D",
+        .label = "Sphere Collider 3D",
+        .category = "Collision",
+        .fields = &.{
+            .{ .name = "radius", .label = "Radius", .kind = .number, .default_number = 0.5, .min = 0.001, .step = 0.05 },
+            .{ .name = "center", .label = "Center", .kind = .vector, .default_vector = &.{ 0, 0, 0 }, .step = 0.05 },
+            .{ .name = "layer_mask", .label = "Layer mask", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .step = 1 },
+            .{ .name = "enabled", .label = "Enabled", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1, .step = 1 },
+        },
+    },
+    .{
+        .name = "collision.Box2D",
+        .label = "Box Collider 2D",
+        .category = "Collision",
+        .fields = &.{
+            .{ .name = "half_extents", .label = "Half extents", .kind = .vector, .default_vector = &.{ 0.5, 0.5 }, .min = 0, .step = 0.05 },
+            .{ .name = "center", .label = "Center", .kind = .vector, .default_vector = &.{ 0, 0 }, .step = 0.05 },
+            .{ .name = "layer_mask", .label = "Layer mask", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .step = 1 },
+            .{ .name = "enabled", .label = "Enabled", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1, .step = 1 },
+        },
+    },
+    .{
+        .name = "collision.Character3D",
+        .label = "Character Controller 3D",
+        .category = "Collision",
+        .fields = &.{
+            .{ .name = "half_extents", .label = "Half extents", .kind = .vector, .default_vector = &.{ 0.4, 0.9, 0.4 }, .min = 0.01, .step = 0.05 },
+            .{ .name = "grounded", .label = "Grounded", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 1, .step = 1 },
+            .{ .name = "collision_mask", .label = "Collision mask", .kind = .unsigned_integer, .default_unsigned = 4294967295, .min = 0, .step = 1 },
+            .{ .name = "enabled", .label = "Enabled", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1, .step = 1 },
         },
     },
     .{
@@ -807,6 +852,10 @@ test "component catalogue matches runtime reflection field names and storage" {
         .{ .spec = "render.Terrain3D", .T = render.Terrain3D },
         .{ .spec = "render.Sdf3D", .T = render.Sdf3D },
         .{ .spec = "render.Voxel3D", .T = render.Voxel3D },
+        .{ .spec = "collision.Box3D", .T = collision.BoxCollider3D },
+        .{ .spec = "collision.Sphere3D", .T = collision.SphereCollider3D },
+        .{ .spec = "collision.Box2D", .T = collision.BoxCollider2D },
+        .{ .spec = "collision.Character3D", .T = collision.CharacterController3D },
         .{ .spec = "data.RecordRef", .T = render.DataRecordRef },
         .{ .spec = "ui.Root", .T = ui_components.Root },
         .{ .spec = "ui.Style", .T = ui_components.Style },

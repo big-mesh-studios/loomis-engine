@@ -684,9 +684,18 @@ check, and streamed `.loomis/cooked.lmpack` fetch in the browser host); packed t
 meshes, and scripts take precedence over source files while scenes/models/data remain authored
 sources. `loomis_editor_headless_smoke --cook` and the demo project font manifest exercise the
 pipeline; smoke covers packing, cache reuse, directory/font decoding, pack-overrides-source
-loading, and compatibility. Remaining Phase 7:
-stronger lighting/materials, collision queries, animation, modern native backend, and migration
-rules.
+loading, and compatibility. Fourth Phase 7 slice (2026-12-25): collision queries and a character controller. Added
+`src/collision.zig` with deterministic ray/AABB/sphere overlap queries, conservative
+world-space AABB derivations for transformed colliders, axis-separated character movement
+with wall sliding and grounded checks, and direct queries against terrain heightfields,
+SDF fields, voxel occupancy, and supplied mesh bounds. Added authoring/runtime components
+`collision.Box3D`, `collision.Sphere3D`, `collision.Box2D`, and `collision.Character3D`
+with component-schema metadata and scene-bridge defaults. Added Luau APIs `loomis.raycast3d`,
+`loomis.overlap_sphere3d`, and `loomis.move_and_slide` with native/browser host bindings and
+bridge ABI version 3; smoke covers ECS colliders, character sliding, Lua queries, terrain/SDF/
+voxel ray queries, and component authoring defaults. This remains a query/controller layer,
+not general rigid-body physics. Remaining Phase 7:
+stronger lighting/materials, animation, modern native backend, and migration rules.
 
 **Gate:** projects cook and package reproducibly; a modern native backend and WebGL2 web
 target run the same content; compatibility tests cover released file formats.

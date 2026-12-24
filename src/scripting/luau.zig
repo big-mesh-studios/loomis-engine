@@ -36,6 +36,9 @@ pub const Host = extern struct {
     load_module: ?*const fn (?*anyopaque, [*:0]const u8, ?[*]u8, c_int) callconv(.c) c_int = null,
     get_text: ?*const fn (?*anyopaque, f64, [*:0]const u8, [*:0]const u8, [*]u8, c_int) callconv(.c) c_int = null,
     set_text: ?*const fn (?*anyopaque, f64, [*:0]const u8, [*:0]const u8, [*]const u8, c_int) callconv(.c) c_int = null,
+    raycast3d: ?*const fn (?*anyopaque, f64, f64, f64, f64, f64, f64, f64, c_uint, [*]f64, c_int) callconv(.c) f64 = null,
+    overlap_sphere3d: ?*const fn (?*anyopaque, f64, f64, f64, f64, c_uint, [*]f64, c_int) callconv(.c) c_int = null,
+    move_and_slide3d: ?*const fn (?*anyopaque, f64, f64, f64, f64, [*]f64, c_int) callconv(.c) c_int = null,
 };
 
 pub const BehaviorParamMeta = extern struct {

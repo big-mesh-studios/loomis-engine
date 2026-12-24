@@ -82,7 +82,7 @@ UI shell on both native and browser targets.
   pack when source SHA-256 hashes and import options match, producing the same bytes as a cold
   cook. Optional cooked-pack project loading is available via `loomis_editor_native --pack
   <file>`, `loomis_editor_headless_smoke --pack <file>`, or a browser-served
-  `.loomis/cooked.lmpack`; packed textures, meshes, and scripts take precedence over source
+  pack requested with `?pack=.loomis/cooked.lmpack`; packed textures, meshes, and scripts take precedence over source
   files while scenes, models, and data assets stay authored sources. Tools → Profiler reports
   CPU frame average/peak, draw calls, mesh culling, tiles, and
   terrain/SDF/voxel chunk/triangle/build counts each frame.
@@ -297,6 +297,32 @@ check with the same runner and failure messages:
 
 A scenario run stops any current Play fork and leaves authored scenes, dirty state, and saves
 untouched. Real-time input and arbitrary Luau side effects are not promised to be reproducible.
+
+## Collision queries and character controller
+
+`src/collision.zig` provides deterministic collision queries without a full physics engine:
+
+- `collision.Box3D`, `collision.Sphere3D`, `collision.Box2D`, and
+  `collision.Character3D` authoring/runtime components (with conservative world-space AABBs
+  derived from transforms and optional `render.Scale3D`);
+- ray and overlap queries against colliders, terrain heightfields, SDF fields, voxel
+  occupancy, and mesh bounds directly (never display meshes);
+- axis-separated character movement with wall sliding and grounded checks.
+
+Project scripts can use:
+
+```lua
+local hit = loomis.raycast3d(ox, oy, oz, dx, dy, dz, max_distance, layer_mask)
+-- hit = { entity, distance, point={x,y,z}, normal={x,y,z}, kind="box"|... } or nil
+local nearby = loomis.overlap_sphere3d(x, y, z, radius, layer_mask)
+local moved = loomis.move_and_slide(entity, dx, dy, dz)
+-- moved = { position={x,y,z}, grounded, collided, hits } or nil
+```
+
+`move_and_slide` uses `collision.Character3D.half_extents` and `collision_mask` when present,
+queues the new `Transform3D` position through the normal command path, and updates the
+component's `grounded` field. This is intentionally a query/controller layer rather than a
+general rigid-body physics engine.
 
 ## UI components
 ## UI components

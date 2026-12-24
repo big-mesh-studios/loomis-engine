@@ -918,6 +918,67 @@ export fn loomis_script_set_text(
     ));
 }
 
+export fn loomis_script_raycast3d(
+    ox: f64,
+    oy: f64,
+    oz: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    max_distance: f64,
+    layer_mask: u32,
+    out_values: [*]f64,
+    max_values: c_int,
+) f64 {
+    if (!initialized or max_values < 8) return 0;
+    const hit = runtime.scripts.raycast3D(
+        .{ @floatCast(ox), @floatCast(oy), @floatCast(oz) },
+        .{ @floatCast(dx), @floatCast(dy), @floatCast(dz) },
+        @floatCast(max_distance),
+        layer_mask,
+    ) orelse return 0;
+    out_values[0] = hit.distance;
+    out_values[1] = hit.point[0];
+    out_values[2] = hit.point[1];
+    out_values[3] = hit.point[2];
+    out_values[4] = hit.normal[0];
+    out_values[5] = hit.normal[1];
+    out_values[6] = hit.normal[2];
+    out_values[7] = @floatFromInt(@backingInt(hit.kind));
+    return if (hit.entity) |entity| @floatFromInt(entity.toBits()) else 0;
+}
+
+export fn loomis_script_overlap_sphere3d(
+    x: f64,
+    y: f64,
+    z: f64,
+    radius: f64,
+    layer_mask: u32,
+    out_entities: [*]f64,
+    max_count: c_int,
+) c_int {
+    if (!initialized) return 0;
+    return runtime.scripts.overlapSphere3D(
+        .{ @floatCast(x), @floatCast(y), @floatCast(z) },
+        @floatCast(radius),
+        layer_mask,
+        out_entities,
+        max_count,
+    );
+}
+
+export fn loomis_script_move_and_slide3d(
+    entity: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    out_values: [*]f64,
+    max_values: c_int,
+) c_int {
+    if (!initialized) return 0;
+    return runtime.scripts.moveAndSlide3D(entity, @floatCast(dx), @floatCast(dy), @floatCast(dz), out_values, max_values);
+}
+
 export fn loomis_script_query_count(
     c1_pointer: [*]const u8,
     c1_length: usize,

@@ -310,6 +310,44 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\---@return boolean
         \\function loomis.set_text(entity, component, field, value) end
         \\
+        \\---Raycast the 3D collision world. Returns nil or a hit table with `entity`,
+        \\---`distance`, `point` {x,y,z}, `normal` {x,y,z}, and `kind` ("box", "sphere",
+        \\---"terrain", "sdf", "voxel", or "mesh").
+        \\---@param ox number
+        \\---@param oy number
+        \\---@param oz number
+        \\---@param dx number
+        \\---@param dy number
+        \\---@param dz number
+        \\---@param max_distance? number
+        \\---@param layer_mask? number
+        \\---@return table?
+        \\function loomis.raycast3d(ox, oy, oz, dx, dy, dz, max_distance, layer_mask) end
+        \\
+        \\---Return entity handles overlapping a sphere in the 3D collision world.
+        \\---@param x number
+        \\---@param y number
+        \\---@param z number
+        \\---@param radius number
+        \\---@param layer_mask? number
+        \\---@return LoomisEntity[]
+        \\function loomis.overlap_sphere3d(x, y, z, radius, layer_mask) end
+        \\
+        \\---Move an entity with Transform3D (and optional collision.Character3D) through the
+        \\---collision world with axis-separated wall sliding. Queues the new position and returns
+        \\---nil when the entity is missing/invalid, otherwise `{ position={x,y,z}, grounded,
+        \\---collided, hits }`.
+        \\---@param entity LoomisEntity
+        \\---@param dx number
+        \\---@param dy number
+        \\---@param dz number
+        \\---@return table?
+        \\function loomis.move_and_slide(entity, dx, dy, dz) end
+        \\
+        \\---Collision components: collision.Box3D, collision.Sphere3D, collision.Box2D, and
+        \\---collision.Character3D. Queries also evaluate terrain/SDF/voxel generator data and
+        \\---mesh bounds directly; colliders use conservative world-space AABBs.
+        \\
         \\---Shared ECS UI components usable by game HUDs:
         \\---  ui.Root { enabled }, ui.Layout { width, height, min/max, position, insets, anchor,
         \\---  offset, flex_direction, justify_content, align_items, align_self, flex_grow,

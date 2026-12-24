@@ -138,6 +138,7 @@ optional browser interaction smoke test.
 - `src/scene.zig` — reconciliation of resolved nodes and reflected components into ECS with change-aware writes.
 - `src/history.zig` — undo/redo over semantic parameter, override, and field edits.
 - `src/render/` — math (column-major matrices, quaternions), RHI, mesh data, font atlas, overlay UI, render components, and ECS scene renderer.
+- `src/collision.zig` — deterministic ray/overlap collision queries, terrain/SDF/voxel/mesh-bound queries, collider/character components, and an axis-separated character controller.
 - `src/assets/` — versioned runtime asset packs (textures, meshes, audio, scripts, baked fonts, section directory), OBJ/STL/3MF/glTF mesh import, PNG/PGM/PPM texture import, WAV/OGG audio import, font atlas cooking, and deterministic incremental project cooking with `.loomis/cook/` metadata.
 - `src/audio.zig` — minimal PCM upload/playback API over native SDL3/WebAudio host backends.
 - `src/scripting/` — native Luau bridge and direct typed script context wrapper.

@@ -1225,6 +1225,53 @@
       wasm.loomis_free(pointer, size);
     }, "viidd");
 
+    const raycast3dFunction = luau.addFunction((_userdata, ox, oy, oz, dx, dy, dz, maxDistance, layerMask, outValuesPointer, maxValues) => {
+      if (!wasm || !wasm.loomis_script_raycast3d || maxValues < 8) return 0;
+      const outputInEngine = wasm.loomis_alloc(64);
+      if (!outputInEngine) return 0;
+      const entity = wasm.loomis_script_raycast3d(
+        ox, oy, oz, dx, dy, dz, maxDistance, layerMask, outputInEngine, 8,
+      );
+      if (entity > 0) {
+        const output = new Float64Array(memory.buffer, outputInEngine, 8);
+        for (let index = 0; index < 8; index += 1) {
+          luau.HEAPF64[(outValuesPointer >> 3) + index] = output[index];
+        }
+      }
+      wasm.loomis_free(outputInEngine, 64);
+      return entity;
+    }, "idddddddiiii");
+    const overlapSphere3dFunction = luau.addFunction((_userdata, x, y, z, radius, layerMask, outEntitiesPointer, maxCount) => {
+      if (!wasm || !wasm.loomis_script_overlap_sphere3d || maxCount <= 0) return 0;
+      const capacity = Math.min(maxCount, 128);
+      const outputInEngine = wasm.loomis_alloc(capacity * 8);
+      if (!outputInEngine) return 0;
+      const count = wasm.loomis_script_overlap_sphere3d(x, y, z, radius, layerMask, outputInEngine, capacity);
+      const capped = Math.max(0, Math.min(count, capacity));
+      if (capped > 0) {
+        const output = new Float64Array(memory.buffer, outputInEngine, capped);
+        for (let index = 0; index < capped; index += 1) {
+          luau.HEAPF64[(outEntitiesPointer >> 3) + index] = output[index];
+        }
+      }
+      wasm.loomis_free(outputInEngine, capacity * 8);
+      return capped;
+    }, "iddddiiii");
+    const moveAndSlide3dFunction = luau.addFunction((_userdata, entity, dx, dy, dz, outValuesPointer, maxValues) => {
+      if (!wasm || !wasm.loomis_script_move_and_slide3d || maxValues < 6) return 0;
+      const outputInEngine = wasm.loomis_alloc(48);
+      if (!outputInEngine) return 0;
+      const ok = wasm.loomis_script_move_and_slide3d(entity, dx, dy, dz, outputInEngine, 6);
+      if (ok) {
+        const output = new Float64Array(memory.buffer, outputInEngine, 6);
+        for (let index = 0; index < 6; index += 1) {
+          luau.HEAPF64[(outValuesPointer >> 3) + index] = output[index];
+        }
+      }
+      wasm.loomis_free(outputInEngine, 48);
+      return ok;
+    }, "iddddiii");
+
     const loadModuleFunction = luau.addFunction((_userdata, namePointer, bufferPointer, capacity) => {
       if (!wasm || !wasm.loomis_script_source) return -1;
       const name = encoder.encode(readLuauCString(namePointer));
@@ -1264,8 +1311,8 @@
     // find_entity, get/set_position2d, get/set_position3d, play_sound, get_field, set_field,
     // query_count, query_entity, despawn, is_alive, spawn, insert, remove, get_vector,
     // set_vector, get_scale3d, set_scale3d, emit_event, mesh_handle, set_hud, set_hud_panel,
-    // load_module, get_text, set_text (31 fields).
-    luauHostPointer = luau._malloc(124);
+    // load_module, get_text, set_text, raycast3d, overlap_sphere3d, move_and_slide3d (34 fields).
+    luauHostPointer = luau._malloc(136);
     const words = luauHostPointer >> 2;
     luau.HEAP32[words] = 0;
     luau.HEAP32[words + 1] = logFunction;
@@ -1298,6 +1345,9 @@
     luau.HEAP32[words + 28] = loadModuleFunction;
     luau.HEAP32[words + 29] = getTextFunction;
     luau.HEAP32[words + 30] = setTextFunction;
+    luau.HEAP32[words + 31] = raycast3dFunction;
+    luau.HEAP32[words + 32] = overlapSphere3dFunction;
+    luau.HEAP32[words + 33] = moveAndSlide3dFunction;
   }
 
   function cssSize() {
@@ -3146,10 +3196,13 @@
       }
       projectPrefabEntries = prefabEntries;
       let packBytes = new Uint8Array(0);
-      try {
-        packBytes = await fetchOptionalPack(new URL(".loomis/cooked.lmpack", projectBase));
-      } catch {
-        packBytes = new Uint8Array(0);
+      const requestedPack = new URLSearchParams(window.location.search).get("pack");
+      if (requestedPack) {
+        try {
+          packBytes = await fetchOptionalPack(new URL(requestedPack, projectBase));
+        } catch {
+          packBytes = new Uint8Array(0);
+        }
       }
       const dataEntries = [];
       for (const entry of project.dataSchemas || []) {
@@ -3208,7 +3261,7 @@
       luau = await luauFactory.default();
       if (
         typeof luau._loomis_luau_bridge_abi_version !== "function" ||
-        luau._loomis_luau_bridge_abi_version() !== 2
+        luau._loomis_luau_bridge_abi_version() !== 3
       ) {
         throw new Error(
           "Incompatible luau_web.mjs (stale browser cache or mismatched build). Reload the page without cache.",

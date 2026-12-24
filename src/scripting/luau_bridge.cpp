@@ -21,7 +21,7 @@ extern "C" {
 
 // Increment when the host<->Luau C ABI structs or semantics change. The browser host checks
 // this before parsing behavior declarations so a stale cached luau_web.mjs fails clearly.
-int loomis_luau_bridge_abi_version(void) { return 2; }
+int loomis_luau_bridge_abi_version(void) { return 3; }
 
 typedef struct LoomisScriptHost {
     void* userdata;
@@ -55,6 +55,9 @@ typedef struct LoomisScriptHost {
     int (*load_module)(void* userdata, const char* name, char* buffer, int capacity);
     int (*get_text)(void* userdata, double entity, const char* component, const char* field, char* out, int capacity);
     int (*set_text)(void* userdata, double entity, const char* component, const char* field, const char* text, int length);
+    double (*raycast3d)(void* userdata, double ox, double oy, double oz, double dx, double dy, double dz, double max_distance, unsigned int layer_mask, double* out_values, int max_values);
+    int (*overlap_sphere3d)(void* userdata, double x, double y, double z, double radius, unsigned int layer_mask, double* out_entities, int max_count);
+    int (*move_and_slide3d)(void* userdata, double entity, double dx, double dy, double dz, double* out_values, int max_values);
 } LoomisScriptHost;
 
 typedef struct LoomisBehaviorParamMeta {
@@ -542,6 +545,136 @@ static int script_set_text(lua_State* state) {
         ok = context->host.set_text(context->host.userdata, lua_tonumber(state, 1), component, field, text, static_cast<int>(std::strlen(text)));
     }
     lua_pushboolean(state, ok);
+    return 1;
+}
+
+static void push_loomis_vec3_table(lua_State* state, double x, double y, double z) {
+    lua_createtable(state, 3, 3);
+    lua_pushnumber(state, x);
+    lua_rawseti(state, -2, 1);
+    lua_pushnumber(state, y);
+    lua_rawseti(state, -2, 2);
+    lua_pushnumber(state, z);
+    lua_rawseti(state, -2, 3);
+    lua_pushnumber(state, x);
+    lua_setfield(state, -2, "x");
+    lua_pushnumber(state, y);
+    lua_setfield(state, -2, "y");
+    lua_pushnumber(state, z);
+    lua_setfield(state, -2, "z");
+}
+
+static const char* loomis_hit_kind_name(double code) {
+    switch (static_cast<int>(code)) {
+        case 1: return "box";
+        case 2: return "sphere";
+        case 3: return "terrain";
+        case 4: return "sdf";
+        case 5: return "voxel";
+        case 6: return "mesh";
+        default: return "unknown";
+    }
+}
+
+static int script_raycast3d(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    if (!context || !context->host.raycast3d) {
+        lua_pushnil(state);
+        return 1;
+    }
+    const int argc = lua_gettop(state);
+    const double max_distance = (argc >= 7 && lua_type(state, 7) == LUA_TNUMBER) ? lua_tonumber(state, 7) : 1000.0;
+    const unsigned int layer_mask = (argc >= 8 && lua_type(state, 8) == LUA_TNUMBER)
+        ? static_cast<unsigned int>(lua_tonumber(state, 8))
+        : 0xffffffffu;
+    double values[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    const double entity = context->host.raycast3d(
+        context->host.userdata,
+        lua_tonumber(state, 1),
+        lua_tonumber(state, 2),
+        lua_tonumber(state, 3),
+        lua_tonumber(state, 4),
+        lua_tonumber(state, 5),
+        lua_tonumber(state, 6),
+        max_distance,
+        layer_mask,
+        values,
+        8);
+    if (!(entity > 0.0)) {
+        lua_pushnil(state);
+        return 1;
+    }
+    lua_createtable(state, 0, 5);
+    lua_pushnumber(state, entity);
+    lua_setfield(state, -2, "entity");
+    lua_pushnumber(state, values[0]);
+    lua_setfield(state, -2, "distance");
+    push_loomis_vec3_table(state, values[1], values[2], values[3]);
+    lua_setfield(state, -2, "point");
+    push_loomis_vec3_table(state, values[4], values[5], values[6]);
+    lua_setfield(state, -2, "normal");
+    lua_pushstring(state, loomis_hit_kind_name(values[7]));
+    lua_setfield(state, -2, "kind");
+    return 1;
+}
+
+static int script_overlap_sphere3d(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    if (!context || !context->host.overlap_sphere3d) {
+        lua_createtable(state, 0, 0);
+        return 1;
+    }
+    const int argc = lua_gettop(state);
+    const unsigned int layer_mask = (argc >= 6 && lua_type(state, 6) == LUA_TNUMBER)
+        ? static_cast<unsigned int>(lua_tonumber(state, 6))
+        : 0xffffffffu;
+    double entities[128] = {0};
+    const int count = context->host.overlap_sphere3d(
+        context->host.userdata,
+        lua_tonumber(state, 1),
+        lua_tonumber(state, 2),
+        lua_tonumber(state, 3),
+        lua_tonumber(state, 4),
+        layer_mask,
+        entities,
+        128);
+    const int capped = count < 0 ? 0 : (count > 128 ? 128 : count);
+    lua_createtable(state, capped, 0);
+    for (int index = 0; index < capped; ++index) {
+        lua_pushnumber(state, entities[index]);
+        lua_rawseti(state, -2, index + 1);
+    }
+    return 1;
+}
+
+static int script_move_and_slide3d(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    if (!context || !context->host.move_and_slide3d) {
+        lua_pushnil(state);
+        return 1;
+    }
+    double values[6] = {0, 0, 0, 0, 0, 0};
+    const int ok = context->host.move_and_slide3d(
+        context->host.userdata,
+        lua_tonumber(state, 1),
+        lua_tonumber(state, 2),
+        lua_tonumber(state, 3),
+        lua_tonumber(state, 4),
+        values,
+        6);
+    if (!ok) {
+        lua_pushnil(state);
+        return 1;
+    }
+    lua_createtable(state, 0, 4);
+    push_loomis_vec3_table(state, values[0], values[1], values[2]);
+    lua_setfield(state, -2, "position");
+    lua_pushboolean(state, values[3] != 0.0);
+    lua_setfield(state, -2, "grounded");
+    lua_pushboolean(state, values[4] != 0.0);
+    lua_setfield(state, -2, "collided");
+    lua_pushnumber(state, values[5]);
+    lua_setfield(state, -2, "hits");
     return 1;
 }
 
@@ -1244,6 +1377,9 @@ void* loomis_luau_context_create(
     register_function(state, context, "set_field", script_set_field);
     register_function(state, context, "get_text", script_get_text);
     register_function(state, context, "set_text", script_set_text);
+    register_function(state, context, "raycast3d", script_raycast3d);
+    register_function(state, context, "overlap_sphere3d", script_overlap_sphere3d);
+    register_function(state, context, "move_and_slide", script_move_and_slide3d);
     register_function(state, context, "query", script_query);
     register_function(state, context, "despawn", script_despawn);
     register_function(state, context, "is_alive", script_is_alive);

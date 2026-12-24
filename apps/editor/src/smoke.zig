@@ -2386,6 +2386,120 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         _ = runtime.frame(0);
     }
 
+    // Phase 7: collision components, ray/overlap queries, and the script character controller.
+    {
+        const io = runtime.process_io orelse return error.SmokeMissingIo;
+        const allocator = std.heap.page_allocator;
+        const original_project_dir = try allocator.dupe(u8, runtime.project.project_dir orelse return error.SmokeMissingProjectDir);
+        defer allocator.free(original_project_dir);
+        const temp_project_dir = ".zig-cache/tmp/loomis-editor-smoke-collision";
+        defer std.Io.Dir.cwd().deleteTree(io, temp_project_dir) catch {};
+        const saved_io = runtime.io;
+        defer runtime.setDiskIo(saved_io);
+        try smokeCopyTree(io, allocator, original_project_dir, temp_project_dir);
+        runtime.setDiskIo(io);
+        const cwd = std.Io.Dir.cwd();
+        const manifest_path = try std.fs.path.join(allocator, &.{ temp_project_dir, "loomis.project" });
+        defer allocator.free(manifest_path);
+        const base_manifest = try cwd.readFileAlloc(io, manifest_path, allocator, .limited(1024 * 1024));
+        defer allocator.free(base_manifest);
+        const extended_manifest = try std.fmt.allocPrint(allocator, "{s}\nscript = collision_probe = scripts/collision_probe.luau\n", .{base_manifest});
+        defer allocator.free(extended_manifest);
+        try cwd.writeFile(io, .{ .sub_path = manifest_path, .data = extended_manifest });
+        const probe_script =
+            \\return loomis.behavior {
+            \\  name = "CollisionProbe",
+            \\  update = function(self, _dt)
+            \\    if moved then return end
+            \\    moved = true
+            \\    local hit = loomis.raycast3d(-4, 0, 0, 1, 0, 0, 20, 1)
+            \\    if hit then
+            \\      loomis.log("raycast=" .. tostring(hit.kind) .. " d=" .. string.format("%.2f", hit.distance))
+            \\    else
+            \\      loomis.log("raycast=none")
+            \\    end
+            \\    local around = loomis.overlap_sphere3d(1, 0, 0, 0.75, 1)
+            \\    loomis.log("overlap=" .. tostring(#around))
+            \\    local result = loomis.move_and_slide(self.entity, 5, 0, 0)
+            \\    if result then
+            \\      loomis.log(string.format("slide x=%.2f collided=%s hits=%d posx=%.2f", result.position.x, tostring(result.collided), result.hits, result.position.x))
+            \\    else
+            \\      loomis.log("slide=none")
+            \\    end
+            \\  end,
+            \\}
+        ;
+        const probe_path = try std.fs.path.join(allocator, &.{ temp_project_dir, "scripts/collision_probe.luau" });
+        defer allocator.free(probe_path);
+        try cwd.writeFile(io, .{ .sub_path = probe_path, .data = probe_script });
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: collision temp project opens");
+        _ = runtime.frame(0);
+
+        const root_id = runtime.state.document.nodes.items[0].id;
+        const wall_id = loomis.Id.fromWords(0xC011, 1);
+        const player_id = loomis.Id.fromWords(0xC011, 2);
+        try runtime.state.addNode(runtime.state.document.nodes.items.len, .{
+            .id = wall_id,
+            .parent = root_id,
+            .name = "Collision Wall",
+            .kind = .group,
+            .transform = .{ .position = .{ 2, 0, 0 } },
+        });
+        try runtime.state.addNode(runtime.state.document.nodes.items.len, .{
+            .id = player_id,
+            .parent = root_id,
+            .name = "Collision Player",
+            .kind = .group,
+            .transform = .{ .position = .{ -3, 1, 0 } },
+        });
+        const box_spec = blk_spec: {
+            for (&loomis.editor.component_schema.components) |*spec| {
+                if (std.mem.eql(u8, spec.name, "collision.Box3D")) break :blk_spec spec;
+            }
+            return error.SmokeMissingElement;
+        };
+        const char_spec = blk_spec: {
+            for (&loomis.editor.component_schema.components) |*spec| {
+                if (std.mem.eql(u8, spec.name, "collision.Character3D")) break :blk_spec spec;
+            }
+            return error.SmokeMissingElement;
+        };
+        var box_component = try loomis.editor.component_schema.makeDefaultComponent(allocator, box_spec);
+        defer loomis.editor.component_schema.freeGeneratedComponent(allocator, &box_component);
+        var char_component = try loomis.editor.component_schema.makeDefaultComponent(allocator, char_spec);
+        defer loomis.editor.component_schema.freeGeneratedComponent(allocator, &char_component);
+        try smokeExpect(try runtime.state.addNodeComponent(wall_id, box_component), "smoke: collision wall accepts Box3D component");
+        try smokeExpect(try runtime.state.addNodeComponent(player_id, char_component), "smoke: collision player accepts Character3D component");
+        try smokeExpect(try runtime.state.addNodeBehavior(player_id, "CollisionProbe"), "smoke: collision probe behavior attached");
+        runtime.ui_model_dirty = true;
+        runtime.redraw_requested = true;
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-play");
+        _ = runtime.frame(0.1);
+        var saw_raycast = false;
+        var saw_overlap = false;
+        var saw_slide = false;
+        {
+            var log_index: usize = 0;
+            while (log_index < runtime.scripts.logCount()) : (log_index += 1) {
+                const entry = runtime.scripts.logAt(log_index) orelse continue;
+                if (std.mem.indexOf(u8, entry.message, "raycast=box") != null and std.mem.indexOf(u8, entry.message, "d=5.50") != null) saw_raycast = true;
+                if (std.mem.indexOf(u8, entry.message, "overlap=1") != null) saw_overlap = true;
+                if (std.mem.indexOf(u8, entry.message, "slide x=1.10 collided=true hits=1") != null) saw_slide = true;
+            }
+        }
+        try smokeExpect(saw_raycast, "smoke: Lua raycast3d hits box collider at expected distance");
+        try smokeExpect(saw_overlap, "smoke: Lua overlap_sphere3d finds box collider");
+        try smokeExpect(saw_slide, "smoke: Lua move_and_slide slides the character into the wall");
+        try smokeClickId(runtime, "btn-play");
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-save");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: collision scenario restores original project");
+        _ = runtime.frame(0);
+    }
+
     if (!gpu) return;
 
     // Optional world geometry: terrain only exists once an entity has render.Terrain3D.

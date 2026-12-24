@@ -24,6 +24,7 @@ const scene_document = @import("scene_document.zig");
 const model = @import("model.zig");
 const prefab = @import("prefab.zig");
 const ui_components = @import("ui/components.zig");
+const collision_mod = @import("collision.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -145,6 +146,10 @@ const ComponentIds = struct {
     ui_scroll: ComponentId,
     ui_splitter: ComponentId,
     ui_bounds: ComponentId,
+    collision_box3d: ComponentId,
+    collision_sphere3d: ComponentId,
+    collision_box2d: ComponentId,
+    collision_character3d: ComponentId,
 };
 
 pub const SceneRuntime = struct {
@@ -193,6 +198,10 @@ pub const SceneRuntime = struct {
             .ui_scroll = try world.registerComponent(ui_components.Scroll, "ui.Scroll"),
             .ui_splitter = try world.registerComponent(ui_components.Splitter, "ui.Splitter"),
             .ui_bounds = try world.registerRuntimeComponent(ui_components.Bounds, "ui.Bounds"),
+            .collision_box3d = try world.registerComponent(collision_mod.BoxCollider3D, "collision.Box3D"),
+            .collision_sphere3d = try world.registerComponent(collision_mod.SphereCollider3D, "collision.Sphere3D"),
+            .collision_box2d = try world.registerComponent(collision_mod.BoxCollider2D, "collision.Box2D"),
+            .collision_character3d = try world.registerComponent(collision_mod.CharacterController3D, "collision.Character3D"),
         };
         _ = try world.registerComponent(render.DataRecordRef, "data.RecordRef");
         return .{
@@ -603,6 +612,14 @@ pub const SceneRuntime = struct {
             writeStructBytes(scratch, ui_components.Scroll{});
         } else if (component_id == self.ids.ui_splitter) {
             writeStructBytes(scratch, ui_components.Splitter{});
+        } else if (component_id == self.ids.collision_box3d) {
+            writeStructBytes(scratch, collision_mod.BoxCollider3D{});
+        } else if (component_id == self.ids.collision_sphere3d) {
+            writeStructBytes(scratch, collision_mod.SphereCollider3D{});
+        } else if (component_id == self.ids.collision_box2d) {
+            writeStructBytes(scratch, collision_mod.BoxCollider2D{});
+        } else if (component_id == self.ids.collision_character3d) {
+            writeStructBytes(scratch, collision_mod.CharacterController3D{});
         }
     }
 };

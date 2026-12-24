@@ -11,6 +11,7 @@ const model_definition = loomis.model_definition;
 const model_io = loomis.model_io;
 const scene_document = loomis.scene_document;
 const prefab_mod = loomis.prefab;
+const collision_mod = loomis.collision;
 const data_assets_mod = loomis.data_assets;
 const scenario_mod = project.scenario;
 const tile_assets = loomis.tile_assets;
@@ -3235,6 +3236,7 @@ pub const Runtime = struct {
             shell.input.clipboard_read = runtimeClipboardRead;
         }
 
+        self.scripts.setCollisionMeshProvider(self, scriptMeshBounds);
         if (gpu) {
             try self.renderer.init();
             self.scene_renderer = scene_renderer.SceneRenderer.init(allocator, &self.renderer, &self.assets);
@@ -14562,6 +14564,12 @@ pub const Runtime = struct {
 
     pub fn debugStatus(self: *const Runtime) []const u8 {
         return self.statusSlice();
+    }
+
+    fn scriptMeshBounds(userdata: ?*anyopaque, handle: u32) ?collision_mod.Aabb {
+        const runtime: *Runtime = @ptrCast(@alignCast(userdata orelse return null));
+        const mesh = runtime.assets.getMesh(handle) orelse return null;
+        return .{ .min = mesh.bounds_min, .max = mesh.bounds_max };
     }
 
     pub fn debugCookedPackLoaded(self: *const Runtime) bool {
