@@ -1741,7 +1741,7 @@
     const button = mapButton(event.button);
     if (button >= 0) {
       activePointerButtons.set(event.pointerId, button);
-      wasm.loomis_editor_pointer_down(p.x, p.y, button);
+      wasm.loomis_editor_pointer_down_mod(p.x, p.y, button, mapModifiers(event));
     }
     syncImeInput();
     requestFrame();

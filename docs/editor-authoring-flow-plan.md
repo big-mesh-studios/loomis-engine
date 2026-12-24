@@ -403,6 +403,7 @@ Every phase is expected to keep these green unless it deliberately changes the c
   - [x] Script errors and pausing: errors carry node/script attribution and logs, clicking an error opens the owning script, and Pause on script error freezes the inspectable world
 - [ ] Phase 3: everyday editing speed
   - [x] 3.1: multi-selection with a primary node (selection set + `selection` primary mirror), additive selection (`addToSelection`), toggle selection (`toggleNode`), `setSelection`, selection-driven tree row selected flags
+  - [x] 3.2: multi-selection editing: Shift/Ctrl/Cmd tree and viewport selection, touch-friendly Multi toggle, 2D/3D box selection, shared inspector with honest mixed values, one-undo multi-node component/behavior edits, relative transform field edits, primary/center pivot, multi-node gizmo move/rotate/scale, align and distribute commands, and headless smoke coverage
 - [ ] Phase 4: asset palette and project validation
 - [ ] Phase 5: prefabs and overrides
 - [ ] Phase 6: data assets and project testing tools

@@ -186,6 +186,10 @@ const CommandKind = enum(c_int) {
     play_discard_edits = 82,
     play_toggle_edit = 83,
     play_open_script = 84,
+    toggle_multi_select = 85,
+    toggle_pivot_center = 86,
+    align_selection = 87,
+    distribute_selection = 88,
     _,
 };
 
@@ -360,15 +364,30 @@ const EditorMesh = struct {
     fit: ?f32,
 };
 
+const GizmoDragNode = struct {
+    id: Id,
+    start_transform: model.Transform,
+};
+
 const GizmoDrag = struct {
     mode: editor.state.GizmoMode,
     axis: gizmo.Axis,
     node_id: Id,
     start_local: gizmo.ScreenPoint,
     start_transform: model.Transform,
+    pivot: [3]f32,
+    nodes: []GizmoDragNode = &.{},
     arm: ?gizmo.ArmOnScreen = null,
     ring: ?gizmo.RingOnScreen = null,
     arm_length_world: f32,
+};
+
+const BoxSelectDrag = struct {
+    start_x: f32,
+    start_y: f32,
+    current_x: f32,
+    current_y: f32,
+    additive: bool,
 };
 
 const CameraDrag = struct {
@@ -773,6 +792,8 @@ pub const Runtime = struct {
     last_pointer: [2]f32 = .{ 0, 0 },
     gizmo_drag: ?GizmoDrag = null,
     camera_drag: ?CameraDrag = null,
+    box_select: ?BoxSelectDrag = null,
+    pointer_modifiers: c_int = 0,
     touch_camera_orbit_active: bool = false,
     active_gizmo_axis: ?gizmo.Axis = null,
     camera_eye: [3]f32 = .{ 6, 4.2, 8 },
@@ -1054,8 +1075,13 @@ pub const Runtime = struct {
         self.camera_manual_override = false;
         self.authored_camera_valid = false;
         self.camera_matches_3d = true;
+        if (self.gizmo_drag) |drag| {
+            if (drag.nodes.len != 0) self.allocator.free(drag.nodes);
+        }
         self.gizmo_drag = null;
         self.camera_drag = null;
+        self.box_select = null;
+        self.pointer_modifiers = 0;
         self.panel_drag = null;
         self.active_gizmo_axis = null;
         self.selected_script = 0;
@@ -1776,6 +1802,164 @@ pub const Runtime = struct {
         inspector_view.logs = log_rows.items;
     }
 
+    fn buildMultiInspectorView(self: *Runtime, arena: Allocator, inspector_view: *editor_ui_mod.InspectorView) !void {
+        const primary = self.state.selectedNode() orelse return;
+        inspector_view.has_selection = true;
+        inspector_view.multi_selection = true;
+        inspector_view.selected_count = @intCast(self.state.selectedCount());
+        inspector_view.name = try std.fmt.allocPrint(arena, "Primary: {s} ({d} nodes selected)", .{ primary.name, self.state.selectedCount() });
+        inspector_view.position = primary.transform.position;
+        inspector_view.yaw = primary.transform.rotation_degrees[1];
+        inspector_view.scale = primary.transform.scale;
+        var mixed_transform = [7]bool{ false, false, false, false, false, false, false };
+        for (self.state.selectedIds()) |id| {
+            if (id.eql(primary.id)) continue;
+            const node = self.state.document.findNodeConst(id) orelse continue;
+            if (node.kind == .reference_image) continue;
+            const transform = node.transform;
+            for (0..3) |axis| {
+                if (@abs(transform.position[axis] - primary.transform.position[axis]) > 0.0001) mixed_transform[axis] = true;
+                if (@abs(transform.scale[axis] - primary.transform.scale[axis]) > 0.0001) mixed_transform[4 + axis] = true;
+            }
+            if (@abs(transform.rotation_degrees[1] - primary.transform.rotation_degrees[1]) > 0.0001) mixed_transform[3] = true;
+        }
+        inspector_view.mixed_transform = mixed_transform;
+
+        const selected_ids = self.state.selectedIds();
+        var component_list: std.ArrayList(editor_ui_mod.ComponentRow) = .empty;
+        for (&component_schema.components, 0..) |*spec, schema_index| {
+            var eligible_nodes: std.ArrayList(*const scene_document.SceneNode) = .empty;
+            defer eligible_nodes.deinit(arena);
+            for (selected_ids) |id| {
+                const node = self.state.document.findNodeConst(id) orelse continue;
+                if (component_schema.providedByKind(node.kind, spec.name) or
+                    self.state.document.findNodeComponentConst(id, spec.name) != null)
+                {
+                    try eligible_nodes.append(arena, node);
+                }
+            }
+            if (eligible_nodes.items.len == 0) continue;
+            const field_rows = try arena.alloc(editor_ui_mod.ComponentFieldRow, spec.fields.len);
+            for (spec.fields, 0..) |*field_spec, field_index| {
+                var first_value: ?ecs.Value = null;
+                var all_equal = true;
+                for (eligible_nodes.items) |node| {
+                    const value = self.authoredComponentValue(node.id, spec, field_spec);
+                    if (first_value) |existing| {
+                        if (!component_schema.valueEql(existing, value)) all_equal = false;
+                    } else {
+                        first_value = value;
+                    }
+                }
+                const value = first_value orelse component_schema.defaultValue(field_spec);
+                const formatted = if (all_equal)
+                    component_schema.formatValue(arena, field_spec, value) catch ""
+                else
+                    "Mixed";
+                field_rows[field_index] = .{
+                    .schema_index = @intCast(schema_index),
+                    .field_index = @intCast(field_index),
+                    .label = field_spec.label,
+                    .value = formatted,
+                    .can_reset = true,
+                    .mixed = !all_equal,
+                };
+            }
+            var reason: []const u8 = "";
+            if (eligible_nodes.items.len < selected_ids.len) {
+                reason = try std.fmt.allocPrint(arena, "Present on {d} of {d} selected nodes", .{ eligible_nodes.items.len, selected_ids.len });
+            }
+            try component_list.append(arena, .{
+                .schema_index = @intCast(schema_index),
+                .label = spec.label,
+                .name = spec.name,
+                .removable = false,
+                .fields = field_rows,
+                .reason = reason,
+            });
+        }
+
+        self.rebuildBehaviorEntriesMulti();
+        for (self.behavior_entries.items, 0..) |*entry, entry_index| {
+            if (!entry.attached) continue;
+            const schema_index: u32 = @intCast(component_schema.components.len + entry_index);
+            const declaration = self.declarationForBehaviorEntry(entry);
+            const label: []const u8 = if (declaration) |decl| blk: {
+                const display = decl.displayLabel();
+                break :blk if (display.len != 0) display else if (decl.name.len != 0) decl.name else entry.name;
+            } else entry.name;
+            var eligible_nodes: std.ArrayList(*const scene_document.SceneNode) = .empty;
+            defer eligible_nodes.deinit(arena);
+            for (selected_ids) |id| {
+                const node = self.state.document.findNodeConst(id) orelse continue;
+                if (self.state.document.findBehaviorConst(id, entry.name) != null) try eligible_nodes.append(arena, node);
+            }
+            if (eligible_nodes.items.len == 0) continue;
+            var behavior_fields: std.ArrayList(editor_ui_mod.ComponentFieldRow) = .empty;
+            if (declaration) |decl| {
+                for (decl.params, 0..) |*param, param_index| {
+                    var first_value: ?ecs.Value = null;
+                    var all_equal = true;
+                    for (eligible_nodes.items) |node| {
+                        const attachment = self.state.document.findBehaviorConst(node.id, entry.name) orelse continue;
+                        var value = behavior_schema.resolveValue(param, null);
+                        if (storedBehaviorValue(attachment, param.name)) |stored| {
+                            if (behavior_schema.validateOverride(param, stored)) value = stored;
+                        }
+                        if (first_value) |existing| {
+                            if (!behavior_schema.valueEql(existing, value)) all_equal = false;
+                        } else {
+                            first_value = value;
+                        }
+                    }
+                    const value = first_value orelse behavior_schema.resolveValue(param, null);
+                    const value_text = if (all_equal)
+                        formatBehaviorValue(arena, value) catch ""
+                    else
+                        "Mixed";
+                    try behavior_fields.append(arena, .{
+                        .schema_index = schema_index,
+                        .field_index = @intCast(param_index),
+                        .label = param.displayLabel(),
+                        .value = value_text,
+                        .can_reset = true,
+                        .mixed = !all_equal,
+                    });
+                }
+            } else {
+                var field_index: u32 = 0;
+                for (eligible_nodes.items) |node| {
+                    const attachment = self.state.document.findBehaviorConst(node.id, entry.name) orelse continue;
+                    for (attachment.params) |stored| {
+                        const value_text = formatBehaviorValue(arena, stored.value) catch "";
+                        try behavior_fields.append(arena, .{
+                            .schema_index = schema_index,
+                            .field_index = field_index,
+                            .label = try std.fmt.allocPrint(arena, "{s} (unresolved)", .{stored.name}),
+                            .value = value_text,
+                            .can_reset = true,
+                        });
+                        field_index += 1;
+                    }
+                    break;
+                }
+            }
+            var reason: []const u8 = "";
+            if (eligible_nodes.items.len < selected_ids.len) {
+                reason = try std.fmt.allocPrint(arena, "Present on {d} of {d} selected nodes", .{ eligible_nodes.items.len, selected_ids.len });
+            }
+            try component_list.append(arena, .{
+                .schema_index = schema_index,
+                .label = label,
+                .name = entry.name,
+                .removable = false,
+                .fields = behavior_fields.items,
+                .reason = reason,
+            });
+        }
+        inspector_view.components = component_list.items;
+    }
+
     fn buildEditorShellView(self: *Runtime, arena: Allocator) !editor_ui_mod.View {
         const scene_path = if (self.project.activeEntry()) |entry| entry.path else "";
         const selected_name = if (self.state.selectedNode()) |node| node.name else "";
@@ -1837,6 +2021,8 @@ pub const Runtime = struct {
         var inspector_view = editor_ui_mod.InspectorView{};
         if (self.state.playing) {
             try self.buildPlayInspectorView(arena, &inspector_view);
+        } else if (self.state.selectedCount() > 1) {
+            try self.buildMultiInspectorView(arena, &inspector_view);
         } else if (self.state.selectedNode()) |node| {
             inspector_view.has_selection = true;
             inspector_view.name = node.name;
@@ -2131,6 +2317,8 @@ pub const Runtime = struct {
             .right_panel_width = self.right_panel_width,
             .tool = self.state.tool,
             .gizmo = self.state.gizmo,
+            .multi_select = self.state.multi_select,
+            .pivot_center = self.state.pivot_center,
             .node_count = self.state.document.nodes.items.len,
             .script_count = self.scripts.definitions.items.len,
             .nodes = node_rows,
@@ -2304,6 +2492,10 @@ pub const Runtime = struct {
             .set_script => |value| self.applyShellCommandWithFlag(.set_script, 0, 0, value.slice()),
             .set_tool => |tool| self.applyShellCommand(.set_tool, @backingInt(tool)),
             .set_gizmo => |gizmo_mode| self.applyShellCommand(.set_gizmo, @backingInt(gizmo_mode)),
+            .toggle_multi_select => self.applyShellCommand(.toggle_multi_select, 0),
+            .toggle_pivot_center => self.applyShellCommand(.toggle_pivot_center, 0),
+            .align_selection => |align_action| self.applyShellCommandWithFlag(.align_selection, align_action.axis, align_action.mode, ""),
+            .distribute_selection => |axis| self.applyShellCommand(.distribute_selection, axis),
             .reset_camera => self.applyShellCommand(.reset_camera, 0),
             .add_camera => self.applyShellCommand(.add_camera, 0),
             .add_camera_2d => self.applyShellCommand(.add_camera_2d, 0),
@@ -2509,6 +2701,24 @@ pub const Runtime = struct {
         };
     }
 
+    fn selectionPivot(self: *const Runtime) ?[3]f32 {
+        const primary = self.state.selectedNode() orelse return null;
+        if (primary.kind == .reference_image) return null;
+        if (self.state.selectedCount() <= 1 or !self.state.pivot_center) return primary.transform.position;
+        var sum = [3]f32{ 0, 0, 0 };
+        var count: f32 = 0;
+        for (self.state.selectedIds()) |id| {
+            const node = self.state.document.findNodeConst(id) orelse continue;
+            if (node.kind == .reference_image) continue;
+            sum[0] += node.transform.position[0];
+            sum[1] += node.transform.position[1];
+            sum[2] += node.transform.position[2];
+            count += 1;
+        }
+        if (count <= 0) return primary.transform.position;
+        return .{ sum[0] / count, sum[1] / count, sum[2] / count };
+    }
+
     fn currentGizmoFrame(self: *const Runtime) ?gizmo.Frame {
         if (self.state.playing) return null;
         const node = self.state.selectedNode() orelse return null;
@@ -2519,7 +2729,8 @@ pub const Runtime = struct {
         const width: f32 = @floatFromInt(rect[2]);
         const height: f32 = @floatFromInt(rect[3]);
         const view_projection = scene_renderer.camera3DViewProjection(camera, width / height);
-        return gizmo.computeFrame(node.transform.position, camera.eye, view_projection, .{ .width = width, .height = height });
+        const pivot = self.selectionPivot() orelse node.transform.position;
+        return gizmo.computeFrame(pivot, camera.eye, view_projection, .{ .width = width, .height = height });
     }
 
     fn pickEntityAt(self: *Runtime, world: *ecs.World, camera: comp.Camera3D, local: gizmo.ScreenPoint) ?ecs.Entity {
@@ -2573,31 +2784,191 @@ pub const Runtime = struct {
         return self.pickEntityAt(world, camera.*, local);
     }
 
+    fn projectNodeToScreen(self: *const Runtime, node: *const scene_document.SceneNode) ?[2]f32 {
+        const viewport = self.viewport2D();
+        if (self.camera_matches_2d) {
+            const screen = viewport_2d.worldToScreen(self.editor_camera_2d, viewport, .{ node.transform.position[0], node.transform.position[1] });
+            return .{ screen[0], screen[1] };
+        }
+        const camera = self.currentCamera3D() orelse return null;
+        const view_projection = scene_renderer.camera3DViewProjection(camera, viewport.width / @max(viewport.height, 1.0));
+        const projected = gizmo.projectToScreen(node.transform.position, view_projection, .{
+            .width = viewport.width,
+            .height = viewport.height,
+        }) orelse return null;
+        return .{ viewport.x + projected.x, viewport.y + projected.y };
+    }
+
+    fn pickNode2DAt(self: *const Runtime, screen_x: f32, screen_y: f32) ?Id {
+        var best_id: ?Id = null;
+        var best_distance = @as(f32, 16.0 * @max(self.dp_ratio, 0.5)) * @as(f32, 16.0 * @max(self.dp_ratio, 0.5));
+        for (self.state.document.nodes.items) |node| {
+            if (node.kind == .reference_image) continue;
+            const screen = self.projectNodeToScreen(&node) orelse continue;
+            const dx = screen[0] - screen_x;
+            const dy = screen[1] - screen_y;
+            const distance = dx * dx + dy * dy;
+            if (distance <= best_distance) {
+                best_distance = distance;
+                best_id = node.id;
+            }
+        }
+        return best_id;
+    }
+
+    fn finishBoxSelection(self: *Runtime, drag: BoxSelectDrag, end_x: f32, end_y: f32) void {
+        const min_x = @min(drag.start_x, end_x);
+        const max_x = @max(drag.start_x, end_x);
+        const min_y = @min(drag.start_y, end_y);
+        const max_y = @max(drag.start_y, end_y);
+        if (max_x - min_x < 3.0 and max_y - min_y < 3.0) {
+            if (!drag.additive) {
+                self.state.clearSelection();
+                self.setStatus("Selection cleared");
+            }
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            return;
+        }
+        const margin: f32 = 6.0 * @max(self.dp_ratio, 0.5);
+        var selected: std.ArrayList(Id) = .empty;
+        defer selected.deinit(self.allocator);
+        if (drag.additive) {
+            for (self.state.selectedIds()) |existing| selected.append(self.allocator, existing) catch {};
+        }
+        for (self.state.document.nodes.items) |node| {
+            if (node.kind == .reference_image) continue;
+            const screen = self.projectNodeToScreen(&node) orelse continue;
+            if (screen[0] < min_x - margin or screen[0] > max_x + margin or
+                screen[1] < min_y - margin or screen[1] > max_y + margin) continue;
+            var already = false;
+            for (selected.items) |existing| {
+                if (existing.eql(node.id)) {
+                    already = true;
+                    break;
+                }
+            }
+            if (!already) selected.append(self.allocator, node.id) catch {};
+        }
+        self.state.setSelection(selected.items);
+        self.setSelectionStatus();
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn rotatePointAroundAxis(position: [3]f32, pivot: [3]f32, axis_index: usize, radians: f32) [3]f32 {
+        var p = [3]f32{ position[0] - pivot[0], position[1] - pivot[1], position[2] - pivot[2] };
+        const c = @cos(radians);
+        const s = @sin(radians);
+        switch (axis_index) {
+            0 => {
+                const y = p[1] * c - p[2] * s;
+                const z = p[1] * s + p[2] * c;
+                p[1] = y;
+                p[2] = z;
+            },
+            1 => {
+                const x = p[0] * c + p[2] * s;
+                const z = -p[0] * s + p[2] * c;
+                p[0] = x;
+                p[2] = z;
+            },
+            2 => {
+                const x = p[0] * c - p[1] * s;
+                const y = p[0] * s + p[1] * c;
+                p[0] = x;
+                p[1] = y;
+            },
+            else => {},
+        }
+        return .{ pivot[0] + p[0], pivot[1] + p[1], pivot[2] + p[2] };
+    }
+
+    fn beginGizmoDrag(
+        self: *Runtime,
+        axis: gizmo.Axis,
+        local: gizmo.ScreenPoint,
+        node: *const scene_document.SceneNode,
+        arm: ?gizmo.ArmOnScreen,
+        ring: ?gizmo.RingOnScreen,
+        arm_length_world: f32,
+    ) void {
+        var eligible_count: usize = 0;
+        for (self.state.selectedIds()) |id| {
+            const candidate = self.state.document.findNodeConst(id) orelse continue;
+            if (candidate.kind != .reference_image) eligible_count += 1;
+        }
+        if (eligible_count == 0) return;
+        const drag_nodes = self.allocator.alloc(GizmoDragNode, eligible_count) catch return;
+        var write: usize = 0;
+        for (self.state.selectedIds()) |id| {
+            const candidate = self.state.document.findNodeConst(id) orelse continue;
+            if (candidate.kind == .reference_image) continue;
+            drag_nodes[write] = .{ .id = id, .start_transform = candidate.transform };
+            write += 1;
+        }
+        if (write != eligible_count) {
+            self.allocator.free(drag_nodes);
+            return;
+        }
+        const pivot = self.selectionPivot() orelse node.transform.position;
+        self.gizmo_drag = .{
+            .mode = self.state.gizmo,
+            .axis = axis,
+            .node_id = node.id,
+            .start_local = local,
+            .start_transform = node.transform,
+            .pivot = pivot,
+            .nodes = drag_nodes,
+            .arm = arm,
+            .ring = ring,
+            .arm_length_world = arm_length_world,
+        };
+        self.active_gizmo_axis = axis;
+        self.redraw_requested = true;
+    }
+
     fn applyGizmoDrag(self: *Runtime, x: f32, y: f32) void {
         const drag = &(self.gizmo_drag orelse return);
         const local = self.pointInViewport(x, y) orelse return;
-        const node = self.state.document.findNode(drag.node_id) orelse return;
         const delta = gizmo.ScreenPoint{ .x = local.x - drag.start_local.x, .y = local.y - drag.start_local.y };
-        var next = drag.start_transform;
+        const axis_index = drag.axis.index();
         switch (drag.mode) {
             .move => {
                 const arm = drag.arm orelse return;
                 const amount = gizmo.distanceDragged(delta, arm, drag.arm_length_world);
-                next.position[drag.axis.index()] += amount;
+                for (drag.nodes) |drag_node| {
+                    const node = self.state.document.findNode(drag_node.id) orelse continue;
+                    var next = drag_node.start_transform;
+                    next.position[axis_index] += amount;
+                    node.transform = next;
+                }
             },
             .rotate => {
                 const ring = drag.ring orelse return;
                 const radians = gizmo.radiansDragged(drag.start_local, local, &ring);
-                next.rotation_degrees[drag.axis.index()] += radians * 180.0 / @as(f32, std.math.pi);
+                const degrees = radians * 180.0 / @as(f32, std.math.pi);
+                for (drag.nodes) |drag_node| {
+                    const node = self.state.document.findNode(drag_node.id) orelse continue;
+                    var next = drag_node.start_transform;
+                    next.position = rotatePointAroundAxis(drag_node.start_transform.position, drag.pivot, axis_index, radians);
+                    next.rotation_degrees[axis_index] += degrees;
+                    node.transform = next;
+                }
             },
             .scale => {
                 const arm = drag.arm orelse return;
                 const factor = gizmo.scaleFactorFromDrag(delta, arm);
-                next.scale[drag.axis.index()] = @max(0.01, drag.start_transform.scale[drag.axis.index()] * factor);
+                for (drag.nodes) |drag_node| {
+                    const node = self.state.document.findNode(drag_node.id) orelse continue;
+                    var next = drag_node.start_transform;
+                    next.scale[axis_index] = @max(0.01, drag_node.start_transform.scale[axis_index] * factor);
+                    next.position[axis_index] = drag.pivot[axis_index] + (drag_node.start_transform.position[axis_index] - drag.pivot[axis_index]) * factor;
+                    node.transform = next;
+                }
             },
             .none => return,
         }
-        node.transform = next;
         self.preview_dirty = true;
         self.ui_model_dirty = true;
     }
@@ -2606,21 +2977,49 @@ pub const Runtime = struct {
         const drag = self.gizmo_drag orelse return;
         self.gizmo_drag = null;
         self.active_gizmo_axis = null;
-        const node = self.state.document.findNode(drag.node_id) orelse return;
-        const final = node.transform;
-        if (final.eql(drag.start_transform)) return;
-        // Restore the pre-drag transform directly, then let semantic history record one edit
-        // from grab to release (not one entry per pointer motion).
-        node.transform = drag.start_transform;
-        _ = self.state.selectNode(drag.node_id);
-        if (self.state.setSelectedTransform(final)) |changed| {
+        defer if (drag.nodes.len != 0) self.allocator.free(drag.nodes);
+        var requests: std.ArrayList(editor.history.TransformChangeRequest) = .empty;
+        defer requests.deinit(self.allocator);
+        var moved_count: usize = 0;
+        for (drag.nodes) |drag_node| {
+            const node = self.state.document.findNode(drag_node.id) orelse continue;
+            const final = node.transform;
+            if (final.eql(drag_node.start_transform)) continue;
+            requests.append(self.allocator, .{ .id = drag_node.id, .transform = final }) catch {
+                for (drag.nodes) |restore_node| {
+                    if (self.state.document.findNode(restore_node.id)) |document_node| document_node.transform = restore_node.start_transform;
+                }
+                return;
+            };
+            node.transform = drag_node.start_transform;
+            moved_count += 1;
+        }
+        if (requests.items.len == 0) return;
+        const label = if (moved_count == 1) switch (drag.mode) {
+            .move => "Move node",
+            .rotate => "Rotate node",
+            .scale => "Scale node",
+            .none => "Transform node",
+        } else switch (drag.mode) {
+            .move => "Move nodes",
+            .rotate => "Rotate nodes",
+            .scale => "Scale nodes",
+            .none => "Transform nodes",
+        };
+        if (self.state.applyTransformChanges(label, requests.items)) |changed| {
             if (changed) {
                 self.preview_dirty = true;
                 self.ui_model_dirty = true;
-                self.setStatusFmt("Moved {s}", .{node.name});
+                if (moved_count == 1) {
+                    if (self.state.document.findNodeConst(drag.node_id)) |node| self.setStatusFmt("Moved {s}", .{node.name});
+                } else {
+                    self.setStatusFmt("Transformed {d} nodes", .{moved_count});
+                }
             }
         } else |err| {
-            node.transform = final;
+            for (requests.items) |request| {
+                if (self.state.document.findNode(request.id)) |node| node.transform = request.transform;
+            }
             self.setStatusFmt("transform commit failed: {s}", .{@errorName(err)});
         }
     }
@@ -2928,10 +3327,20 @@ pub const Runtime = struct {
                 self.applyCameraDrag(x, y);
             }
         }
+        if (self.box_select) |*box| {
+            box.current_x = x;
+            box.current_y = y;
+            self.redraw_requested = true;
+        }
     }
 
     pub fn pointerDown(self: *Runtime, x: f32, y: f32, button: c_int) void {
+        self.pointerDownWithModifiers(x, y, button, 0);
+    }
+
+    pub fn pointerDownWithModifiers(self: *Runtime, x: f32, y: f32, button: c_int, modifiers: c_int) void {
         if (!self.initialized) return;
+        self.pointer_modifiers = modifiers;
         self.last_pointer = .{ x, y };
         self.markInput();
         if (self.editor_shell) |*shell| {
@@ -2975,6 +3384,22 @@ pub const Runtime = struct {
                         if (self.handleTilePointerDown(local, x, y)) {
                             return;
                         }
+                        if (self.state.tool == .select) {
+                            if (self.pickNode2DAt(x, y)) |picked| {
+                                self.applyNodeSelection(picked, false);
+                                self.ui_model_dirty = true;
+                                return;
+                            }
+                            const mode = self.currentSelectionMode();
+                            self.box_select = .{
+                                .start_x = x,
+                                .start_y = y,
+                                .current_x = x,
+                                .current_y = y,
+                                .additive = mode.additive or mode.toggle,
+                            };
+                            self.redraw_requested = true;
+                        }
                     }
                     return;
                 }
@@ -2997,18 +3422,7 @@ pub const Runtime = struct {
                                 };
                                 if (can_drag) {
                                     if (self.selectedNode()) |node| {
-                                        self.gizmo_drag = .{
-                                            .mode = self.state.gizmo,
-                                            .axis = hit_axis,
-                                            .node_id = node.id,
-                                            .start_local = local,
-                                            .start_transform = node.transform,
-                                            .arm = arm,
-                                            .ring = ring,
-                                            .arm_length_world = gizmo_frame.arm_length_world,
-                                        };
-                                        self.active_gizmo_axis = hit_axis;
-                                        self.redraw_requested = true;
+                                        self.beginGizmoDrag(hit_axis, local, node, arm, ring, gizmo_frame.arm_length_world);
                                         return;
                                     }
                                 }
@@ -3016,14 +3430,18 @@ pub const Runtime = struct {
                         }
                     }
                     if (self.pickNodeAt(local)) |picked| {
-                        if (self.state.selectNode(picked)) {
-                            self.ui_model_dirty = true;
-                            self.setStatusFmt("Selected {s}", .{self.debugSelectedName()});
-                        }
-                    } else {
-                        self.state.clearSelection();
+                        self.applyNodeSelection(picked, false);
                         self.ui_model_dirty = true;
-                        self.setStatus("Selection cleared");
+                    } else {
+                        const mode = self.currentSelectionMode();
+                        self.box_select = .{
+                            .start_x = x,
+                            .start_y = y,
+                            .current_x = x,
+                            .current_y = y,
+                            .additive = mode.additive or mode.toggle,
+                        };
+                        self.redraw_requested = true;
                     }
                 } else if (button == 1 or button == 2) {
                     self.camera_drag = .{
@@ -3040,6 +3458,7 @@ pub const Runtime = struct {
 
     pub fn pointerUp(self: *Runtime, x: f32, y: f32, button: c_int) void {
         if (!self.initialized) return;
+        defer self.pointer_modifiers = 0;
         self.last_pointer = .{ x, y };
         self.markInput();
         if (self.editor_shell) |*shell| {
@@ -3057,6 +3476,13 @@ pub const Runtime = struct {
                 self.redraw_requested = true;
                 return;
             }
+        }
+        if (button == 0 and self.box_select != null) {
+            const drag = self.box_select.?;
+            self.box_select = null;
+            self.finishBoxSelection(drag, x, y);
+            self.ui_model_dirty = true;
+            return;
         }
         if (button == 0 and self.panel_drag != null) {
             self.panel_drag = null;
@@ -3593,22 +4019,166 @@ pub const Runtime = struct {
         return self.state.selectedNodeMut();
     }
 
+    const SelectionMode = struct { additive: bool, toggle: bool };
+
+    fn currentSelectionMode(self: *const Runtime) SelectionMode {
+        if (self.state.multi_select) return .{ .additive = true, .toggle = true };
+        return .{
+            .additive = (self.pointer_modifiers & loomis.ui.input.modifier_shift) != 0,
+            .toggle = (self.pointer_modifiers & (loomis.ui.input.modifier_ctrl | loomis.ui.input.modifier_gui)) != 0,
+        };
+    }
+
+    fn setSelectionStatus(self: *Runtime) void {
+        const count = self.state.selectedCount();
+        if (count > 1) {
+            self.setStatusFmt("Selected {d} nodes", .{count});
+        } else if (self.state.selectedNode()) |node| {
+            self.setStatusFmt("Selected {s}", .{node.name});
+        } else {
+            self.setStatus("Selection cleared");
+        }
+    }
+
+    fn applyNodeSelection(self: *Runtime, id: Id, force_toggle: bool) void {
+        const mode = self.currentSelectionMode();
+        if (force_toggle or mode.toggle) {
+            self.state.toggleNode(id);
+        } else if (mode.additive) {
+            self.state.addToSelection(id);
+        } else if (!self.state.selectNode(id)) {
+            return;
+        }
+        self.setSelectionStatus();
+    }
+
+    fn selectedTransformNodes(self: *Runtime) []const Id {
+        return self.state.selectedIds();
+    }
+
+    fn alignSelection(self: *Runtime, axis_index: i32, mode: i32) void {
+        if (axis_index < 0 or axis_index >= 3) return;
+        const axis: usize = @intCast(axis_index);
+        var selected_count: usize = 0;
+        var min_value: f32 = std.math.inf(f32);
+        var max_value: f32 = -std.math.inf(f32);
+        var sum: f32 = 0;
+        for (self.state.selectedIds()) |id| {
+            const node = self.state.document.findNodeConst(id) orelse continue;
+            if (node.kind == .reference_image) continue;
+            const value = node.transform.position[axis];
+            if (value < min_value) min_value = value;
+            if (value > max_value) max_value = value;
+            sum += value;
+            selected_count += 1;
+        }
+        if (selected_count < 2) {
+            self.setStatus("Select at least two nodes to align");
+            return;
+        }
+        const target = switch (mode) {
+            0 => min_value,
+            2 => max_value,
+            else => (min_value + max_value) * 0.5,
+        };
+        var requests: std.ArrayList(editor.history.TransformChangeRequest) = .empty;
+        defer requests.deinit(self.allocator);
+        for (self.state.selectedIds()) |id| {
+            const node = self.state.document.findNodeConst(id) orelse continue;
+            if (node.kind == .reference_image) continue;
+            var next = node.transform;
+            next.position[axis] = target;
+            requests.append(self.allocator, .{ .id = id, .transform = next }) catch return;
+        }
+        const axis_name = switch (axis) {
+            0 => "X",
+            1 => "Y",
+            else => "Z",
+        };
+        const mode_name = switch (mode) {
+            0 => "min",
+            2 => "max",
+            else => "center",
+        };
+        const label = std.fmt.allocPrint(self.allocator, "Align {s} {s}", .{ axis_name, mode_name }) catch "Align";
+        defer self.allocator.free(label);
+        if (self.state.applyTransformChanges(label, requests.items)) |changed| {
+            if (changed) {
+                self.preview_dirty = true;
+                self.setStatusFmt("Aligned {d} nodes on {s}", .{ selected_count, axis_name });
+            }
+        } else |err| {
+            self.setStatusFmt("align failed: {s}", .{@errorName(err)});
+        }
+    }
+
+    fn distributeSelection(self: *Runtime, axis_index: i32) void {
+        if (axis_index < 0 or axis_index >= 3) return;
+        const axis: usize = @intCast(axis_index);
+        const Item = struct { id: Id, transform: model.Transform };
+        var items: std.ArrayList(Item) = .empty;
+        defer items.deinit(self.allocator);
+        for (self.state.selectedIds()) |id| {
+            const node = self.state.document.findNodeConst(id) orelse continue;
+            if (node.kind == .reference_image) continue;
+            items.append(self.allocator, .{ .id = id, .transform = node.transform }) catch return;
+        }
+        if (items.items.len < 3) {
+            self.setStatus("Select at least three nodes to distribute");
+            return;
+        }
+        var sort_index: usize = 1;
+        while (sort_index < items.items.len) : (sort_index += 1) {
+            const current = items.items[sort_index];
+            var insert_index = sort_index;
+            while (insert_index > 0 and items.items[insert_index - 1].transform.position[axis] > current.transform.position[axis]) : (insert_index -= 1) {
+                items.items[insert_index] = items.items[insert_index - 1];
+            }
+            items.items[insert_index] = current;
+        }
+        const first = items.items[0].transform.position[axis];
+        const last = items.items[items.items.len - 1].transform.position[axis];
+        const step = (last - first) / @as(f32, @floatFromInt(items.items.len - 1));
+        var requests: std.ArrayList(editor.history.TransformChangeRequest) = .empty;
+        defer requests.deinit(self.allocator);
+        for (items.items, 0..) |item, index| {
+            var next = item.transform;
+            next.position[axis] = first + step * @as(f32, @floatFromInt(index));
+            requests.append(self.allocator, .{ .id = item.id, .transform = next }) catch return;
+        }
+        const axis_name = switch (axis) {
+            0 => "X",
+            1 => "Y",
+            else => "Z",
+        };
+        const label = std.fmt.allocPrint(self.allocator, "Distribute {s}", .{axis_name}) catch "Distribute";
+        defer self.allocator.free(label);
+        if (self.state.applyTransformChanges(label, requests.items)) |changed| {
+            if (changed) {
+                self.preview_dirty = true;
+                self.setStatusFmt("Distributed {d} nodes on {s}", .{ items.items.len, axis_name });
+            }
+        } else |err| {
+            self.setStatusFmt("distribute failed: {s}", .{@errorName(err)});
+        }
+    }
+
     fn applyCommand(self: *Runtime, kind: CommandKind, index: i32, flag: i32, values: [8]f64, text: []const u8) void {
         switch (kind) {
             .select_node => {
                 if (index >= 0 and index < @as(i32, @intCast(self.state.document.nodes.items.len))) {
                     const node = self.state.document.nodes.items[@intCast(index)];
-                    // flag != 0 requests a toggle for an already selected node.
-                    if (flag != 0) {
-                        self.state.toggleNode(node.id);
-                    } else {
-                        _ = self.state.selectNode(node.id);
-                    }
                     if (self.state.playing) {
+                        _ = self.state.selectNode(node.id);
                         self.play_selection = null;
                         if (self.play.sceneRuntime()) |scene_rt| self.play_selection = scene_rt.entityFor(node.id);
+                        self.setStatusFmt("Selected {s}", .{node.name});
+                    } else if (flag != 0) {
+                        self.state.toggleNode(node.id);
+                        self.setSelectionStatus();
+                    } else {
+                        self.applyNodeSelection(node.id, false);
                     }
-                    self.setStatusFmt("Selected {s}", .{node.name});
                 }
             },
             .rename_node => {
@@ -3626,8 +4196,37 @@ pub const Runtime = struct {
                 var next = node.transform;
                 next.position = .{ @floatCast(values[0]), @floatCast(values[1]), @floatCast(values[2]) };
                 next.rotation_degrees[1] = @floatCast(values[3]);
-                next.scale = .{ @floatCast(values[4]), @floatCast(values[5]), @floatCast(values[6]) };
-                if (self.state.setSelectedTransform(next) catch |err| {
+                next.scale = .{ @floatCast(std.math.clamp(values[4], 0.001, 1.0e6)), @floatCast(std.math.clamp(values[5], 0.001, 1.0e6)), @floatCast(std.math.clamp(values[6], 0.001, 1.0e6)) };
+                if (self.state.selectedCount() > 1) {
+                    const primary_old = node.transform;
+                    var requests: std.ArrayList(editor.history.TransformChangeRequest) = .empty;
+                    defer requests.deinit(self.allocator);
+                    const ratio_x = next.scale[0] / @max(primary_old.scale[0], 0.001);
+                    const ratio_y = next.scale[1] / @max(primary_old.scale[1], 0.001);
+                    const ratio_z = next.scale[2] / @max(primary_old.scale[2], 0.001);
+                    const delta_yaw = next.rotation_degrees[1] - primary_old.rotation_degrees[1];
+                    for (self.state.selectedIds()) |id| {
+                        const selected = self.state.document.findNodeConst(id) orelse continue;
+                        if (selected.kind == .reference_image) continue;
+                        var selected_next = selected.transform;
+                        selected_next.position[0] += next.position[0] - primary_old.position[0];
+                        selected_next.position[1] += next.position[1] - primary_old.position[1];
+                        selected_next.position[2] += next.position[2] - primary_old.position[2];
+                        selected_next.rotation_degrees[1] += delta_yaw;
+                        selected_next.scale[0] = @max(0.001, selected_next.scale[0] * ratio_x);
+                        selected_next.scale[1] = @max(0.001, selected_next.scale[1] * ratio_y);
+                        selected_next.scale[2] = @max(0.001, selected_next.scale[2] * ratio_z);
+                        requests.append(self.allocator, .{ .id = id, .transform = selected_next }) catch return;
+                    }
+                    if (self.state.applyTransformChanges("Transform nodes", requests.items)) |changed| {
+                        if (changed) {
+                            self.preview_dirty = true;
+                            self.setStatusFmt("Applied transform to {d} nodes", .{requests.items.len});
+                        }
+                    } else |err| {
+                        self.setStatusFmt("transform failed: {s}", .{@errorName(err)});
+                    }
+                } else if (self.state.setSelectedTransform(next) catch |err| {
                     self.setStatusFmt("transform failed: {s}", .{@errorName(err)});
                     return;
                 }) {
@@ -3666,6 +4265,16 @@ pub const Runtime = struct {
                 self.state.setGizmo(@fromBackingInt(@intCast(gizmo_index)));
                 self.setStatusFmt("Gizmo: {s}", .{@tagName(self.state.gizmo)});
             },
+            .toggle_multi_select => {
+                self.state.setMultiSelect(!self.state.multi_select);
+                self.setStatus(if (self.state.multi_select) "Multi-select mode enabled" else "Multi-select mode disabled");
+            },
+            .toggle_pivot_center => {
+                self.state.setPivotCenter(!self.state.pivot_center);
+                self.setStatus(if (self.state.pivot_center) "Transform pivot: selection center" else "Transform pivot: primary node");
+            },
+            .align_selection => self.alignSelection(index, flag),
+            .distribute_selection => self.distributeSelection(index),
             .set_panel => {
                 const panel_index: usize = @intCast(@max(0, @min(index, 5)));
                 self.state.setPanel(@fromBackingInt(@intCast(panel_index)));
@@ -3706,7 +4315,23 @@ pub const Runtime = struct {
             .remove_node => self.removeSelected(),
             .reset_transform => {
                 const node = self.selectedNode() orelse return;
-                if (self.state.setSelectedTransform(.{}) catch |err| {
+                if (self.state.selectedCount() > 1) {
+                    var requests: std.ArrayList(editor.history.TransformChangeRequest) = .empty;
+                    defer requests.deinit(self.allocator);
+                    for (self.state.selectedIds()) |id| {
+                        const selected = self.state.document.findNodeConst(id) orelse continue;
+                        if (selected.kind == .reference_image) continue;
+                        requests.append(self.allocator, .{ .id = id, .transform = .{} }) catch return;
+                    }
+                    if (self.state.applyTransformChanges("Reset node transforms", requests.items)) |changed| {
+                        if (changed) {
+                            self.preview_dirty = true;
+                            self.setStatusFmt("Reset transforms for {d} nodes", .{requests.items.len});
+                        }
+                    } else |err| {
+                        self.setStatusFmt("reset failed: {s}", .{@errorName(err)});
+                    }
+                } else if (self.state.setSelectedTransform(.{}) catch |err| {
                     self.setStatusFmt("reset failed: {s}", .{@errorName(err)});
                     return;
                 }) {
@@ -4786,7 +5411,7 @@ pub const Runtime = struct {
         return null;
     }
 
-    fn authoredComponentValue(self: *Runtime, authored_id: Id, spec: *const component_schema.ComponentSpec, field_spec: *const component_schema.FieldSpec) ecs.Value {
+    fn authoredComponentValue(self: *const Runtime, authored_id: Id, spec: *const component_schema.ComponentSpec, field_spec: *const component_schema.FieldSpec) ecs.Value {
         if (self.state.document.findNodeConst(authored_id) == null) return component_schema.defaultValue(field_spec);
         if (self.state.document.findNodeComponentConst(authored_id, spec.name)) |component| {
             for (component.fields) |field| {
@@ -5059,9 +5684,151 @@ pub const Runtime = struct {
         self.openSelectedScriptInIde();
     }
 
+    fn setMultiComponentField(self: *Runtime, schema_index: i32, field_index: i32, raw_text: []const u8) void {
+        if (schema_index < 0) return;
+        const requested: usize = @intCast(schema_index);
+        var requests: std.ArrayList(editor.history.FieldChangeRequest) = .empty;
+        defer requests.deinit(self.allocator);
+        var label_buffer: [128]u8 = undefined;
+        if (requested >= component_schema.components.len) {
+            const entry = self.behaviorEntryAt(requested) orelse return;
+            if (!entry.attached) return;
+            const declaration = self.declarationForBehaviorEntry(entry) orelse {
+                self.setStatusFmt("Behavior {s} is unresolved", .{entry.name});
+                return;
+            };
+            if (field_index < 0 or @as(usize, @intCast(field_index)) >= declaration.params.len) return;
+            const param = &declaration.params[@intCast(field_index)];
+            var parsed = behavior_schema.parseValue(self.allocator, param, raw_text) catch |err| {
+                self.setStatusFmt("Invalid {s}.{s}: {s}", .{ entry.name, param.name, @errorName(err) });
+                return;
+            };
+            defer parsed.deinit(self.allocator);
+            const default_value = behavior_schema.resolveValue(param, null);
+            const request_value: ?ecs.Value = if (behavior_schema.valueEql(parsed.value, default_value)) null else parsed.value;
+            for (self.state.selectedIds()) |id| {
+                if (self.state.document.findNodeConst(id) == null) continue;
+                if (self.state.document.findBehaviorConst(id, entry.name) == null) continue;
+                requests.append(self.allocator, .{
+                    .id = id,
+                    .behavior_name = entry.name,
+                    .param_name = param.name,
+                    .value = request_value,
+                }) catch return;
+            }
+            if (requests.items.len == 0) return;
+            const label = std.fmt.bufPrint(&label_buffer, "Edit {s}.{s}", .{ entry.name, param.name }) catch "Edit behavior";
+            if (self.state.applyFieldChanges(label, requests.items)) |changed| {
+                if (changed) {
+                    self.preview_dirty = true;
+                    self.ui_model_dirty = true;
+                    self.setStatusFmt("Updated {s}.{s} on {d} nodes", .{ entry.name, param.name, requests.items.len });
+                }
+            } else |err| {
+                self.setStatusFmt("Set behavior parameter failed: {s}", .{@errorName(err)});
+            }
+            return;
+        }
+        const spec = &component_schema.components[requested];
+        if (field_index < 0 or @as(usize, @intCast(field_index)) >= spec.fields.len) return;
+        const field = &spec.fields[@intCast(field_index)];
+        var parsed = component_schema.parseValue(self.allocator, field, raw_text) catch |err| {
+            self.setStatusFmt("Invalid {s}.{s}: {s}", .{ spec.label, field.label, @errorName(err) });
+            return;
+        };
+        defer parsed.deinit(self.allocator);
+        for (self.state.selectedIds()) |id| {
+            const node = self.state.document.findNodeConst(id) orelse continue;
+            if (!component_schema.providedByKind(node.kind, spec.name) and
+                self.state.document.findNodeComponentConst(id, spec.name) == null) continue;
+            requests.append(self.allocator, .{
+                .id = id,
+                .component_name = spec.name,
+                .field_name = field.name,
+                .value = parsed.value,
+            }) catch return;
+        }
+        if (requests.items.len == 0) return;
+        const label = std.fmt.bufPrint(&label_buffer, "Edit {s}.{s}", .{ spec.name, field.name }) catch "Edit field";
+        if (self.state.applyFieldChanges(label, requests.items)) |changed| {
+            if (changed) {
+                self.preview_dirty = true;
+                self.ui_model_dirty = true;
+                self.setStatusFmt("Updated {s}.{s} on {d} nodes", .{ spec.label, field.label, requests.items.len });
+            }
+        } else |err| {
+            self.setStatusFmt("Set component field failed: {s}", .{@errorName(err)});
+        }
+    }
+
+    fn resetMultiComponentField(self: *Runtime, schema_index: i32, field_index: i32) void {
+        if (schema_index < 0) return;
+        const requested: usize = @intCast(schema_index);
+        var requests: std.ArrayList(editor.history.FieldChangeRequest) = .empty;
+        defer requests.deinit(self.allocator);
+        var label_buffer: [128]u8 = undefined;
+        if (requested >= component_schema.components.len) {
+            const entry = self.behaviorEntryAt(requested) orelse return;
+            if (!entry.attached) return;
+            const declaration = self.declarationForBehaviorEntry(entry) orelse return;
+            if (field_index < 0 or @as(usize, @intCast(field_index)) >= declaration.params.len) return;
+            const param = &declaration.params[@intCast(field_index)];
+            for (self.state.selectedIds()) |id| {
+                if (self.state.document.findBehaviorConst(id, entry.name) == null) continue;
+                requests.append(self.allocator, .{
+                    .id = id,
+                    .behavior_name = entry.name,
+                    .param_name = param.name,
+                    .value = null,
+                }) catch return;
+            }
+            if (requests.items.len == 0) return;
+            const label = std.fmt.bufPrint(&label_buffer, "Reset {s}.{s}", .{ entry.name, param.name }) catch "Reset behavior";
+            if (self.state.applyFieldChanges(label, requests.items)) |changed| {
+                if (changed) {
+                    self.preview_dirty = true;
+                    self.ui_model_dirty = true;
+                    self.setStatusFmt("Reset {s}.{s} on {d} nodes", .{ entry.name, param.name, requests.items.len });
+                }
+            } else |err| {
+                self.setStatusFmt("Reset behavior parameter failed: {s}", .{@errorName(err)});
+            }
+            return;
+        }
+        const spec = &component_schema.components[requested];
+        if (field_index < 0 or @as(usize, @intCast(field_index)) >= spec.fields.len) return;
+        const field = &spec.fields[@intCast(field_index)];
+        for (self.state.selectedIds()) |id| {
+            const node = self.state.document.findNodeConst(id) orelse continue;
+            const provided = component_schema.providedByKind(node.kind, spec.name);
+            if (!provided and self.state.document.findNodeComponentConst(id, spec.name) == null) continue;
+            requests.append(self.allocator, .{
+                .id = id,
+                .component_name = spec.name,
+                .field_name = field.name,
+                .value = if (provided) null else component_schema.defaultValue(field),
+            }) catch return;
+        }
+        if (requests.items.len == 0) return;
+        const label = std.fmt.bufPrint(&label_buffer, "Reset {s}.{s}", .{ spec.name, field.name }) catch "Reset field";
+        if (self.state.applyFieldChanges(label, requests.items)) |changed| {
+            if (changed) {
+                self.preview_dirty = true;
+                self.ui_model_dirty = true;
+                self.setStatusFmt("Reset {s}.{s} on {d} nodes", .{ spec.label, field.label, requests.items.len });
+            }
+        } else |err| {
+            self.setStatusFmt("Reset component field failed: {s}", .{@errorName(err)});
+        }
+    }
+
     fn setSelectedComponentField(self: *Runtime, schema_index: i32, field_index: i32, raw_text: []const u8) void {
         if (self.state.playing) {
             self.setSelectedPlayField(schema_index, field_index, raw_text);
+            return;
+        }
+        if (self.state.selectedCount() > 1) {
+            self.setMultiComponentField(schema_index, field_index, raw_text);
             return;
         }
         const node = self.selectedNode() orelse return;
@@ -5093,6 +5860,10 @@ pub const Runtime = struct {
     fn resetSelectedComponentField(self: *Runtime, schema_index: i32, field_index: i32) void {
         if (self.state.playing) {
             self.resetSelectedPlayField(schema_index, field_index);
+            return;
+        }
+        if (self.state.selectedCount() > 1) {
+            self.resetMultiComponentField(schema_index, field_index);
             return;
         }
         const node = self.selectedNode() orelse return;
@@ -6724,6 +7495,38 @@ pub const Runtime = struct {
         }
     }
 
+    fn rebuildBehaviorEntriesMulti(self: *Runtime) void {
+        self.clearBehaviorEntries();
+        for (self.state.selectedIds()) |id| {
+            const node = self.state.document.findNodeConst(id) orelse continue;
+            for (node.behaviors) |attachment| {
+                var already_listed = false;
+                for (self.behavior_entries.items) |entry| {
+                    if (std.mem.eql(u8, entry.name, attachment.name)) {
+                        already_listed = true;
+                        break;
+                    }
+                }
+                if (already_listed) continue;
+                var declaration_index: ?usize = null;
+                for (self.scripts.definitions.items, 0..) |definition, index| {
+                    if (!definition.valid) continue;
+                    const owned = definition.declaration orelse continue;
+                    if (std.mem.eql(u8, owned.decl.name, attachment.name)) {
+                        declaration_index = index;
+                        break;
+                    }
+                }
+                const name = self.allocator.dupe(u8, attachment.name) catch continue;
+                self.behavior_entries.append(self.allocator, .{
+                    .name = name,
+                    .declaration_index = declaration_index,
+                    .attached = true,
+                }) catch self.allocator.free(name);
+            }
+        }
+    }
+
     fn storedBehaviorValue(attachment: *const scene_document.BehaviorAttachment, name: []const u8) ?ecs.Value {
         for (attachment.params) |param| {
             if (std.mem.eql(u8, param.name, name)) return param.value;
@@ -7319,6 +8122,35 @@ pub const Runtime = struct {
         self.renderer.drawBatch(&vertices, texture.handle, screen, false);
     }
 
+    fn drawBoxSelectionOverlay(self: *Runtime) void {
+        if (self.state.playing) return;
+        const drag = self.box_select orelse return;
+        const x0 = @min(drag.start_x, drag.current_x);
+        const x1 = @max(drag.start_x, drag.current_x);
+        const y0 = @min(drag.start_y, drag.current_y);
+        const y1 = @max(drag.start_y, drag.current_y);
+        if (x1 - x0 < 1.0 and y1 - y0 < 1.0) return;
+        self.overlay_vertices.clearRetainingCapacity();
+        appendOverlayQuad(
+            &self.overlay_vertices,
+            self.allocator,
+            .{ .x = x0, .y = y0 },
+            .{ .x = x1, .y = y0 },
+            .{ .x = x1, .y = y1 },
+            .{ .x = x0, .y = y1 },
+            .{ .r = 0.25, .g = 0.82, .b = 1.0, .a = 0.16 },
+        );
+        const border = types.Color{ .r = 0.35, .g = 0.88, .b = 1.0, .a = 0.9 };
+        const thickness = @max(1.0, self.dp_ratio);
+        appendOverlayLine(&self.overlay_vertices, self.allocator, .{ .x = x0, .y = y0 }, .{ .x = x1, .y = y0 }, thickness, border);
+        appendOverlayLine(&self.overlay_vertices, self.allocator, .{ .x = x1, .y = y0 }, .{ .x = x1, .y = y1 }, thickness, border);
+        appendOverlayLine(&self.overlay_vertices, self.allocator, .{ .x = x1, .y = y1 }, .{ .x = x0, .y = y1 }, thickness, border);
+        appendOverlayLine(&self.overlay_vertices, self.allocator, .{ .x = x0, .y = y1 }, .{ .x = x0, .y = y0 }, thickness, border);
+        self.renderer.beginOverlay(self.width, self.height);
+        const screen = math.ortho(0, @floatFromInt(self.width), @floatFromInt(self.height), 0, -1, 1);
+        self.renderer.drawBatch(self.overlay_vertices.items, self.renderer.solidTexture(), screen, false);
+    }
+
     fn drawGizmoOverlay(self: *Runtime, rx: i32, ry: i32, rw: i32, rh: i32) void {
         _ = rw;
         _ = rh;
@@ -7697,6 +8529,7 @@ pub const Runtime = struct {
             }
             self.drawReferenceOverlay(rx, ry, rw, rh);
             self.drawGizmoOverlay(rx, ry, rw, rh);
+            self.drawBoxSelectionOverlay();
             self.drawTilemapOverlay(rx, ry, rw, rh);
             self.drawUiHud(world);
         } else {
@@ -7957,8 +8790,93 @@ pub const Runtime = struct {
         return "";
     }
 
+    pub fn debugSelectedCount(self: *const Runtime) i32 {
+        return @intCast(self.state.selectedCount());
+    }
+
+    pub fn debugNodeSelected(self: *const Runtime, index: i32) bool {
+        if (index < 0 or index >= self.state.document.nodes.items.len) return false;
+        return self.state.isNodeSelected(self.state.document.nodes.items[@intCast(index)].id);
+    }
+
+    pub fn debugNodeName(self: *const Runtime, index: i32) []const u8 {
+        if (index < 0 or index >= self.state.document.nodes.items.len) return "";
+        return self.state.document.nodes.items[@intCast(index)].name;
+    }
+
+    pub fn debugNodePosition(self: *const Runtime, index: i32) [3]f32 {
+        if (index < 0 or index >= self.state.document.nodes.items.len) return .{ 0, 0, 0 };
+        return self.state.document.nodes.items[@intCast(index)].transform.position;
+    }
+
+    pub fn debugNodeFieldNumber(self: *const Runtime, index: i32, component_name: []const u8, field_name: []const u8) f64 {
+        if (index < 0 or index >= self.state.document.nodes.items.len) return std.math.nan(f64);
+        const node = self.state.document.nodes.items[@intCast(index)];
+        const component = self.state.document.findNodeComponentConst(node.id, component_name) orelse return std.math.nan(f64);
+        for (component.fields) |field| {
+            if (!std.mem.eql(u8, field.name, field_name)) continue;
+            return switch (field.value) {
+                .f32 => |number| number,
+                .f64 => |number| number,
+                .i64 => |number| @floatFromInt(number),
+                .u64 => |number| @floatFromInt(number),
+                else => std.math.nan(f64),
+            };
+        }
+        return std.math.nan(f64);
+    }
+
+    pub fn debugComponentSchemaIndex(self: *const Runtime, component_name: []const u8) i32 {
+        _ = self;
+        for (&component_schema.components, 0..) |*spec, index| {
+            if (std.mem.eql(u8, spec.name, component_name)) return @intCast(index);
+        }
+        return -1;
+    }
+
+    pub fn debugInspectorMixedTransform(self: *const Runtime, field_index: i32) bool {
+        if (field_index < 0 or field_index >= 7) return false;
+        const shell = self.editor_shell orelse return false;
+        return shell.last_view.inspector.mixed_transform[@intCast(field_index)];
+    }
+
+    pub fn debugInspectorFieldMixed(self: *const Runtime, schema_index: i32, field_index: i32) bool {
+        if (schema_index < 0 or field_index < 0) return false;
+        const requested: usize = @intCast(schema_index);
+        if (requested >= component_schema.components.len) return false;
+        const spec = &component_schema.components[requested];
+        const field = &spec.fields[@intCast(field_index)];
+        var first: ?ecs.Value = null;
+        var mixed = false;
+        for (self.state.selectedIds()) |id| {
+            const node = self.state.document.findNodeConst(id) orelse continue;
+            if (!component_schema.providedByKind(node.kind, spec.name) and
+                self.state.document.findNodeComponentConst(id, spec.name) == null) continue;
+            const value = self.authoredComponentValue(id, spec, field);
+            if (first) |existing| {
+                if (!component_schema.valueEql(existing, value)) mixed = true;
+            } else {
+                first = value;
+            }
+        }
+        return mixed;
+    }
+
+    pub fn debugNodeScreenPoint(self: *const Runtime, index: i32) ?[2]f32 {
+        if (index < 0 or index >= self.state.document.nodes.items.len) return null;
+        return self.projectNodeToScreen(&self.state.document.nodes.items[@intCast(index)]);
+    }
+
     pub fn debugGizmo(self: *const Runtime) i32 {
         return @backingInt(self.state.gizmo);
+    }
+
+    pub fn debugPivotCenter(self: *const Runtime) bool {
+        return self.state.pivot_center;
+    }
+
+    pub fn debugMultiSelect(self: *const Runtime) bool {
+        return self.state.multi_select;
     }
 
     pub fn debugPlaying(self: *const Runtime) bool {

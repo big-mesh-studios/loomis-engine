@@ -126,6 +126,17 @@ const OwnedValue = struct {
 };
 
 /// Deep-owned copy of one reflected component for whole-component add/remove commands.
+const TransformChange = struct {
+    id: Id,
+    before: model.Transform,
+    after: model.Transform,
+};
+
+pub const TransformChangeRequest = struct {
+    id: Id,
+    transform: model.Transform,
+};
+
 const FieldChangeKind = enum { component_field, behavior_param };
 
 const FieldChange = struct {
@@ -393,6 +404,7 @@ const Edit = union(enum) {
     set_visible: struct { id: Id, before: bool, after: bool },
     set_parent: struct { id: Id, before: ?Id, after: ?Id },
     set_transform: struct { id: Id, before: model.Transform, after: model.Transform },
+    transform_changes: []TransformChange,
     set_script: struct { id: Id, before: ?[]u8, after: ?[]u8 },
     set_field: struct {
         id: Id,
@@ -437,6 +449,9 @@ const Edit = union(enum) {
                 allocator.free(edit.after);
             },
             .set_visible, .set_parent, .set_transform => {},
+            .transform_changes => |*changes| {
+                if (changes.*.len != 0) allocator.free(changes.*);
+            },
             .set_script => |*edit| {
                 freeOptionalString(allocator, edit.before);
                 freeOptionalString(allocator, edit.after);
@@ -690,6 +705,54 @@ pub const SceneHistory = struct {
         try document.setNodeTransform(id, transform);
         self.append("Transform node", .{ .set_transform = .{ .id = id, .before = before, .after = transform } }) catch |err| {
             document.setNodeTransform(id, before) catch {};
+            return err;
+        };
+        return true;
+    }
+
+    /// Apply several node transform changes as one undoable history entry.
+    pub fn setTransformsBatch(
+        self: *SceneHistory,
+        document: *SceneDocument,
+        label: []const u8,
+        requests: []const TransformChangeRequest,
+    ) HistoryError!bool {
+        if (requests.len == 0) return false;
+        var applied: ArrayList(TransformChange) = .empty;
+        errdefer {
+            var index = applied.items.len;
+            while (index > 0) {
+                index -= 1;
+                document.setNodeTransform(applied.items[index].id, applied.items[index].before) catch {};
+            }
+            applied.deinit(self.allocator);
+        }
+        for (requests) |request| {
+            const node = document.findNode(request.id) orelse return error.NodeNotFound;
+            if (node.transform.eql(request.transform)) continue;
+            const before = node.transform;
+            try applied.append(self.allocator, .{ .id = request.id, .before = before, .after = request.transform });
+            document.setNodeTransform(request.id, request.transform) catch |err| {
+                _ = applied.pop();
+                return err;
+            };
+        }
+        if (applied.items.len == 0) {
+            applied.deinit(self.allocator);
+            return false;
+        }
+        const changes = self.allocator.alloc(TransformChange, applied.items.len) catch return error.OutOfMemory;
+        @memcpy(changes, applied.items);
+        applied.items.len = 0;
+        applied.deinit(self.allocator);
+        applied = .empty;
+        self.append(label, .{ .transform_changes = changes }) catch |err| {
+            var index = changes.len;
+            while (index > 0) {
+                index -= 1;
+                document.setNodeTransform(changes[index].id, changes[index].before) catch {};
+            }
+            self.allocator.free(changes);
             return err;
         };
         return true;
@@ -1323,6 +1386,13 @@ pub const SceneHistory = struct {
             .set_visible => |entry| try document.setNodeVisible(entry.id, entry.before),
             .set_parent => |entry| try document.setNodeParent(entry.id, entry.before),
             .set_transform => |entry| try document.setNodeTransform(entry.id, entry.before),
+            .transform_changes => |*changes| {
+                var index = changes.*.len;
+                while (index > 0) {
+                    index -= 1;
+                    try document.setNodeTransform(changes.*[index].id, changes.*[index].before);
+                }
+            },
             .set_script => |entry| try document.setNodeScript(entry.id, if (entry.before) |value| value else null),
             .set_field => |entry| {
                 if (entry.before) |value| {
@@ -1396,6 +1466,9 @@ pub const SceneHistory = struct {
             .set_visible => |entry| try document.setNodeVisible(entry.id, entry.after),
             .set_parent => |entry| try document.setNodeParent(entry.id, entry.after),
             .set_transform => |entry| try document.setNodeTransform(entry.id, entry.after),
+            .transform_changes => |*changes| {
+                for (changes.*) |change| try document.setNodeTransform(change.id, change.after);
+            },
             .set_script => |entry| try document.setNodeScript(entry.id, if (entry.after) |value| value else null),
             .set_field => |entry| {
                 if (entry.after) |value| {
@@ -1648,6 +1721,32 @@ test "scene history applies sparse tilemap patches through callback context and 
     try testing.expectError(error.TilemapPatchMismatch, history.undoContext(&document, wrong_kind_context));
     map.layers.items[auto_layer].kind = .auto_tile;
     try testing.expect(history.canRedo() == false);
+}
+
+test "scene history applies batched transforms as one undoable edit" {
+    var doc = scene_document.SceneDocument.init(testing.allocator);
+    defer doc.deinit();
+    const first = Id.fromWords(8, 1);
+    const second = Id.fromWords(8, 2);
+    try doc.addNode(.{ .id = first, .name = "A", .kind = .mesh, .transform = .{ .position = .{ 1, 0, 0 } } });
+    try doc.addNode(.{ .id = second, .name = "B", .kind = .mesh, .transform = .{ .position = .{ 2, 0, 0 } } });
+    var history = SceneHistory.init(testing.allocator);
+    defer history.deinit();
+    const requests = [_]TransformChangeRequest{
+        .{ .id = first, .transform = .{ .position = .{ 5, 1, 0 } } },
+        .{ .id = second, .transform = .{ .position = .{ 6, 1, 0 } } },
+    };
+    try testing.expect(try history.setTransformsBatch(&doc, "Move nodes", &requests));
+    try testing.expectApproxEqAbs(@as(f32, 5), doc.findNodeConst(first).?.transform.position[0], 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 6), doc.findNodeConst(second).?.transform.position[0], 0.001);
+    try history.undo(&doc);
+    try testing.expectApproxEqAbs(@as(f32, 1), doc.findNodeConst(first).?.transform.position[0], 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 2), doc.findNodeConst(second).?.transform.position[0], 0.001);
+    try testing.expect(!history.canUndo());
+    try history.redo(&doc);
+    try testing.expectApproxEqAbs(@as(f32, 5), doc.findNodeConst(first).?.transform.position[0], 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 6), doc.findNodeConst(second).?.transform.position[0], 0.001);
+    try testing.expect(!try history.setTransformsBatch(&doc, "No-op", &requests));
 }
 
 test "scene history applies batched component and behavior changes as one undoable edit" {

@@ -451,6 +451,10 @@ export fn loomis_editor_pointer_down(x: f32, y: f32, button: i32) void {
     if (initialized) runtime.pointerDown(x, y, button);
 }
 
+export fn loomis_editor_pointer_down_mod(x: f32, y: f32, button: i32, modifiers: i32) void {
+    if (initialized) runtime.pointerDownWithModifiers(x, y, button, modifiers);
+}
+
 export fn loomis_editor_pointer_up(x: f32, y: f32, button: i32) void {
     if (initialized) runtime.pointerUp(x, y, button);
 }

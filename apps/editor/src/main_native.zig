@@ -164,7 +164,7 @@ fn dispatchEvent(
             const button = mapButton(event.button.button);
             if (button >= 0) {
                 const point = scaledPointer(window, runtime, event.button.x, event.button.y, pixel_width.*, pixel_height.*);
-                runtime.pointerDown(point.x, point.y, button);
+                runtime.pointerDownWithModifiers(point.x, point.y, button, mapModifiers(sdl.SDL_GetModState()));
             }
         },
         sdl.SDL_EVENT_MOUSE_BUTTON_UP => {

@@ -13,8 +13,12 @@ fn smokeExpect(ok: bool, message: []const u8) !void {
 }
 
 fn smokeClick(runtime: *runtime_mod.Runtime, x: f32, y: f32) void {
+    smokeClickWithModifiers(runtime, x, y, 0);
+}
+
+fn smokeClickWithModifiers(runtime: *runtime_mod.Runtime, x: f32, y: f32, modifiers: c_int) void {
     runtime.pointerMove(x, y);
-    runtime.pointerDown(x, y, 0);
+    runtime.pointerDownWithModifiers(x, y, 0, modifiers);
     runtime.pointerUp(x, y, 0);
     _ = runtime.frame(0);
     runtime.pointerMove(x + 0.5, y + 0.5);
@@ -68,6 +72,10 @@ fn smokeCopyTree(io: std.Io, allocator: std.mem.Allocator, source: []const u8, d
 }
 
 fn smokeClickId(runtime: *runtime_mod.Runtime, id: []const u8) !void {
+    try smokeClickIdWithModifiers(runtime, id, 0);
+}
+
+fn smokeClickIdWithModifiers(runtime: *runtime_mod.Runtime, id: []const u8, modifiers: c_int) !void {
     var rect = runtime.debugUiRect(id) orelse {
         std.debug.print("FAIL  smoke: missing UI element {s}\n", .{id});
         return error.SmokeMissingElement;
@@ -85,7 +93,21 @@ fn smokeClickId(runtime: *runtime_mod.Runtime, id: []const u8) !void {
     }
     const cx: f32 = @as(f32, @floatFromInt(rect[0])) + @as(f32, @floatFromInt(rect[2])) * 0.5;
     const cy: f32 = @as(f32, @floatFromInt(rect[1])) + @as(f32, @floatFromInt(rect[3])) * 0.5;
-    smokeClick(runtime, cx, cy);
+    smokeClickWithModifiers(runtime, cx, cy, modifiers);
+}
+
+fn smokeDragScreen(runtime: *runtime_mod.Runtime, from_x: f32, from_y: f32, to_x: f32, to_y: f32) void {
+    runtime.pointerMove(from_x, from_y);
+    _ = runtime.frame(0);
+    runtime.pointerDown(from_x, from_y, 0);
+    _ = runtime.frame(0);
+    runtime.pointerMove((from_x + to_x) * 0.5, (from_y + to_y) * 0.5);
+    _ = runtime.frame(0);
+    runtime.pointerMove(to_x, to_y);
+    _ = runtime.frame(0);
+    runtime.pointerUp(to_x, to_y, 0);
+    _ = runtime.frame(0);
+    _ = runtime.frame(0);
 }
 
 fn smokeDragGizmo(runtime: *runtime_mod.Runtime, axis: i32, drag_pixels: f32, ring: bool) !void {
@@ -925,6 +947,173 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         try smokeClickId(runtime, "btn-save");
         _ = runtime.frame(0);
         try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: play debug scenario restores original project");
+        _ = runtime.frame(0);
+    }
+
+    // Multi-selection editing slice: modifier/touch selection, shared/mixed inspector,
+    // multi-node field and transform edits, pivot, align/distribute, and box selection.
+    {
+        const io = runtime.process_io orelse return error.SmokeMissingIo;
+        const allocator = std.heap.page_allocator;
+        const original_project_dir = try allocator.dupe(u8, runtime.project.project_dir orelse return error.SmokeMissingProjectDir);
+        defer allocator.free(original_project_dir);
+        const temp_project_dir = ".zig-cache/tmp/loomis-editor-smoke-multi";
+        defer std.Io.Dir.cwd().deleteTree(io, temp_project_dir) catch {};
+        const saved_io = runtime.io;
+        defer runtime.setDiskIo(saved_io);
+        try smokeCopyTree(io, allocator, original_project_dir, temp_project_dir);
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: multi-select temp project copy opens");
+        _ = runtime.frame(0);
+        runtime.setDiskIo(io);
+
+        try smokeClickId(runtime, "node-row-3");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Crate") and runtime.debugSelectedCount() == 1, "smoke: single node selected before multi-select");
+        try smokeClickIdWithModifiers(runtime, "node-row-4", loomis.ui.input.modifier_shift);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugSelectedCount() == 2 and runtime.debugNodeSelected(3) and runtime.debugNodeSelected(4), "smoke: shift-click tree row adds to selection");
+        try smokeExpect(runtime.debugUiRect("multi-inspector-heading") != null, "smoke: multi-selection inspector shown");
+        try smokeExpect(runtime.debugInspectorMixedTransform(0), "smoke: multi inspector reports mixed transform values");
+        try smokeClickIdWithModifiers(runtime, "node-row-4", loomis.ui.input.modifier_ctrl);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugSelectedCount() == 1 and std.mem.eql(u8, runtime.debugSelectedName(), "Crate"), "smoke: ctrl-click tree row toggles selection off");
+
+        try smokeClickId(runtime, "btn-multi-select");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugMultiSelect(), "smoke: touch Multi mode enabled");
+        try smokeClickId(runtime, "node-row-4");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugSelectedCount() == 2, "smoke: Multi mode click toggles another tree row on");
+        try smokeClickId(runtime, "btn-multi-select");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugMultiSelect(), "smoke: touch Multi mode disabled");
+
+        try smokeClickId(runtime, "tab-inspector");
+        _ = runtime.frame(0);
+        const mesh_schema = runtime.debugComponentSchemaIndex("render.MeshInstance3D");
+        try smokeExpect(mesh_schema >= 0, "smoke: MeshInstance3D schema available for multi edit");
+        try smokeExpect(runtime.debugInspectorFieldMixed(mesh_schema, 1), "smoke: multi inspector marks differing shared fields mixed");
+        const old_crate_mask = runtime.debugNodeFieldNumber(3, "render.MeshInstance3D", "layer_mask");
+        const old_jelly_mask = runtime.debugNodeFieldNumber(4, "render.MeshInstance3D", "layer_mask");
+        var mesh_field_buffer: [48]u8 = undefined;
+        const mesh_field_id = try std.fmt.bufPrint(&mesh_field_buffer, "cf-{d}-2", .{mesh_schema});
+        try smokeClickId(runtime, mesh_field_id);
+        smokeSelectAllAndType(runtime, "4");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeFieldNumber(3, "render.MeshInstance3D", "layer_mask") == 4 and runtime.debugNodeFieldNumber(4, "render.MeshInstance3D", "layer_mask") == 4, "smoke: multi field edit applies to all eligible nodes");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeFieldNumber(3, "render.MeshInstance3D", "layer_mask") == old_crate_mask and runtime.debugNodeFieldNumber(4, "render.MeshInstance3D", "layer_mask") == old_jelly_mask, "smoke: multi field edit undo restores all nodes in one step");
+        try smokeClickId(runtime, "btn-redo");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugNodeFieldNumber(3, "render.MeshInstance3D", "layer_mask") == 4 and runtime.debugNodeFieldNumber(4, "render.MeshInstance3D", "layer_mask") == 4, "smoke: multi field edit redo reapplies all nodes");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+
+        const crate_before_field = runtime.debugNodePosition(3);
+        const jelly_before_field = runtime.debugNodePosition(4);
+        try smokeClickId(runtime, "inp-x");
+        smokeSelectAllAndType(runtime, "3.0");
+        _ = runtime.frame(0);
+        const crate_after_field = runtime.debugNodePosition(3);
+        const jelly_after_field = runtime.debugNodePosition(4);
+        try smokeExpect(@abs(crate_after_field[0] - 3.0) < 0.001, "smoke: multi transform field sets primary value");
+        try smokeExpect(@abs((jelly_after_field[0] - jelly_before_field[0]) - (3.0 - crate_before_field[0])) < 0.01, "smoke: multi transform field applies delta to all selected nodes");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        const crate_restored_field = runtime.debugNodePosition(3);
+        const jelly_restored_field = runtime.debugNodePosition(4);
+        try smokeExpect(@abs(crate_restored_field[0] - crate_before_field[0]) < 0.001 and @abs(jelly_restored_field[0] - jelly_before_field[0]) < 0.001, "smoke: multi transform field undo restores all nodes in one step");
+
+        const crate_before_gizmo = runtime.debugNodePosition(3);
+        const jelly_before_gizmo = runtime.debugNodePosition(4);
+        smokeDragGizmo(runtime, 0, 40.0, false) catch |err| return err;
+        _ = runtime.frame(0);
+        const crate_after_gizmo = runtime.debugNodePosition(3);
+        const jelly_after_gizmo = runtime.debugNodePosition(4);
+        const crate_delta = crate_after_gizmo[0] - crate_before_gizmo[0];
+        try smokeExpect(@abs(crate_delta) > 0.01, "smoke: multi-selection gizmo move changes primary node");
+        try smokeExpect(@abs((jelly_after_gizmo[0] - jelly_before_gizmo[0]) - crate_delta) < 0.01, "smoke: multi-selection gizmo move shifts all selected nodes");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        const crate_restored_gizmo = runtime.debugNodePosition(3);
+        try smokeExpect(@abs(crate_restored_gizmo[0] - crate_before_gizmo[0]) < 0.001, "smoke: multi-selection gizmo move is one undo step");
+
+        const arm_before_pivot = runtime.debugGizmoArm(0) orelse return error.SmokeMissingGizmo;
+        try smokeClickId(runtime, "btn-pivot-center");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPivotCenter(), "smoke: transform pivot toggled to selection center");
+        const arm_after_pivot = runtime.debugGizmoArm(0) orelse return error.SmokeMissingGizmo;
+        try smokeExpect(@abs(arm_after_pivot[0] - arm_before_pivot[0]) + @abs(arm_after_pivot[1] - arm_before_pivot[1]) > 1.0, "smoke: selection-center pivot moves gizmo origin");
+        try smokeClickId(runtime, "btn-pivot-center");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugPivotCenter(), "smoke: transform pivot toggled back to primary");
+
+        try smokeClickId(runtime, "node-row-3");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-multi-select");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "node-row-4");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "node-row-7");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-multi-select");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugSelectedCount() == 3 and runtime.debugNodeSelected(3) and runtime.debugNodeSelected(4) and runtime.debugNodeSelected(7), "smoke: three nodes selected for align and distribute");
+
+        const align_before_3 = runtime.debugNodePosition(3);
+        const align_before_4 = runtime.debugNodePosition(4);
+        const align_before_7 = runtime.debugNodePosition(7);
+        try smokeClickId(runtime, "align-x-center");
+        _ = runtime.frame(0);
+        const align_after_3 = runtime.debugNodePosition(3);
+        const align_after_4 = runtime.debugNodePosition(4);
+        const align_after_7 = runtime.debugNodePosition(7);
+        try smokeExpect(@abs(align_after_3[0] - align_after_4[0]) < 0.001 and @abs(align_after_4[0] - align_after_7[0]) < 0.001, "smoke: align center X aligns selected nodes");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        const align_restored_3 = runtime.debugNodePosition(3);
+        const align_restored_4 = runtime.debugNodePosition(4);
+        const align_restored_7 = runtime.debugNodePosition(7);
+        try smokeExpect(@abs(align_restored_3[0] - align_before_3[0]) < 0.001 and @abs(align_restored_4[0] - align_before_4[0]) < 0.001 and @abs(align_restored_7[0] - align_before_7[0]) < 0.001, "smoke: align undo restores all selected nodes in one step");
+
+        try smokeClickId(runtime, "dist-x");
+        _ = runtime.frame(0);
+        const dist_positions = [_]f32{
+            runtime.debugNodePosition(3)[0],
+            runtime.debugNodePosition(4)[0],
+            runtime.debugNodePosition(7)[0],
+        };
+        var sorted_dist = dist_positions;
+        var sort_i: usize = 1;
+        while (sort_i < sorted_dist.len) : (sort_i += 1) {
+            const value_to_sort = sorted_dist[sort_i];
+            var insert_at = sort_i;
+            while (insert_at > 0 and sorted_dist[insert_at - 1] > value_to_sort) : (insert_at -= 1) {
+                sorted_dist[insert_at] = sorted_dist[insert_at - 1];
+            }
+            sorted_dist[insert_at] = value_to_sort;
+        }
+        try smokeExpect(@abs((sorted_dist[1] - sorted_dist[0]) - (sorted_dist[2] - sorted_dist[1])) < 0.01, "smoke: distribute X spaces selected nodes evenly");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(@abs(runtime.debugNodePosition(3)[0] - align_before_3[0]) < 0.001 and @abs(runtime.debugNodePosition(4)[0] - align_before_4[0]) < 0.001 and @abs(runtime.debugNodePosition(7)[0] - align_before_7[0]) < 0.001, "smoke: distribute undo restores all selected nodes");
+
+        const box_viewport = runtime.debugUiRect("viewport") orelse return error.SmokeMissingElement;
+        const box_point_3 = runtime.debugNodeScreenPoint(3) orelse return error.SmokeMissingElement;
+        const box_point_4 = runtime.debugNodeScreenPoint(4) orelse return error.SmokeMissingElement;
+        const box_start_x = @as(f32, @floatFromInt(box_viewport[0])) + 8.0;
+        const box_start_y = @as(f32, @floatFromInt(box_viewport[1])) + 8.0;
+        const box_end_x = @min(@as(f32, @floatFromInt(box_viewport[0] + box_viewport[2])) - 8.0, @max(box_point_3[0], box_point_4[0]) + 16.0);
+        const box_end_y = @min(@as(f32, @floatFromInt(box_viewport[1] + box_viewport[3])) - 8.0, @max(box_point_3[1], box_point_4[1]) + 16.0);
+        smokeDragScreen(runtime, box_start_x, box_start_y, box_end_x, box_end_y);
+        try smokeExpect(runtime.debugNodeSelected(3) and runtime.debugNodeSelected(4), "smoke: viewport box selection selects nodes inside rectangle");
+        try smokeExpect(runtime.debugUiRect("multi-inspector-heading") != null, "smoke: box selection opens multi inspector");
+
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-save");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: multi-select scenario restores original project");
         _ = runtime.frame(0);
     }
 

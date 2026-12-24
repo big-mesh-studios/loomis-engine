@@ -71,6 +71,8 @@ pub const EditorState = struct {
     coarse_pointer: bool = false,
     gizmo: GizmoMode = .move,
     tool: Tool = .select,
+    multi_select: bool = false,
+    pivot_center: bool = false,
     playing: bool = false,
     /// Unsaved authored-document changes. UI-only state (panel, gizmo, drawer) never sets it.
     dirty: bool = false,
@@ -109,6 +111,8 @@ pub const EditorState = struct {
         self.mobile_panel = .scene;
         self.gizmo = .move;
         self.tool = .select;
+        self.multi_select = false;
+        self.pivot_center = false;
     }
 
     pub fn isDirty(self: *const EditorState) bool {
@@ -181,6 +185,14 @@ pub const EditorState = struct {
 
     pub fn setTool(self: *EditorState, tool: Tool) void {
         self.tool = tool;
+    }
+
+    pub fn setMultiSelect(self: *EditorState, enabled: bool) void {
+        self.multi_select = enabled;
+    }
+
+    pub fn setPivotCenter(self: *EditorState, enabled: bool) void {
+        self.pivot_center = enabled;
     }
 
     pub fn setPlaying(self: *EditorState, playing: bool) void {
@@ -448,6 +460,13 @@ pub const EditorState = struct {
     /// Apply a set of play-inspection corrections as one undoable authored-document edit.
     pub fn applyFieldChanges(self: *EditorState, label: []const u8, changes: []const history_mod.FieldChangeRequest) HistoryError!bool {
         const changed = try self.history.setFieldsBatch(&self.document, label, changes);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    /// Apply a set of node transforms as one undoable authored-document edit.
+    pub fn applyTransformChanges(self: *EditorState, label: []const u8, changes: []const history_mod.TransformChangeRequest) HistoryError!bool {
+        const changed = try self.history.setTransformsBatch(&self.document, label, changes);
         if (changed) self.dirty = true;
         return changed;
     }

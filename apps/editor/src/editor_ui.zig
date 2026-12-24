@@ -61,6 +61,7 @@ pub const ComponentFieldRow = struct {
     label: []const u8,
     value: []const u8,
     can_reset: bool = false,
+    mixed: bool = false,
 };
 
 pub const ComponentRow = struct {
@@ -152,6 +153,9 @@ pub const PlayLogRow = struct {
 pub const InspectorView = struct {
     has_selection: bool = false,
     is_play: bool = false,
+    multi_selection: bool = false,
+    selected_count: u32 = 0,
+    mixed_transform: [7]bool = @splat(false),
     runtime_only: bool = false,
     runtime_detail: []const u8 = "",
     hierarchy: []const u8 = "",
@@ -185,6 +189,8 @@ pub const View = struct {
     paused: bool = false,
     play_speed: f32 = 1,
     pause_on_script_error: bool = false,
+    multi_select: bool = false,
+    pivot_center: bool = false,
     dirty: bool = false,
     can_undo: bool = false,
     can_redo: bool = false,
@@ -270,6 +276,10 @@ pub const Action = union(enum) {
     set_script: FixedText,
     set_tool: Tool,
     set_gizmo: GizmoMode,
+    toggle_multi_select,
+    toggle_pivot_center,
+    align_selection: struct { axis: u8, mode: u8 },
+    distribute_selection: u8,
     reset_camera,
     add_camera,
     add_camera_2d,
@@ -940,6 +950,7 @@ pub const Shell = struct {
         _ = try self.button("gizmo-rotate-btn", gizmo_row, "Rotate", .{ .set_gizmo = .rotate }, view.gizmo == .rotate, false, .button, true);
         _ = try self.button("gizmo-scale-btn", gizmo_row, "Scale", .{ .set_gizmo = .scale }, view.gizmo == .scale, false, .button, true);
         _ = try self.button("gizmo-off-btn", gizmo_row, "None", .{ .set_gizmo = .none }, view.gizmo == .none, false, .button, true);
+        _ = try self.button("btn-pivot-center", gizmo_row, if (view.pivot_center) "Pivot Ctr" else "Pivot Pri", .toggle_pivot_center, view.pivot_center, false, .button, true);
 
         _ = try self.text("tools-camera-heading", parent, "CAMERA", 11.5, palette.muted_text, .{
             .width = .{ .percent = 100 },
@@ -1494,11 +1505,199 @@ pub const Shell = struct {
         }
     }
 
+    fn buildMultiInspectorPane(self: *Shell, parent: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        const inspector = view.inspector;
+        var heading_buffer: [96]u8 = undefined;
+        const heading = std.fmt.bufPrint(&heading_buffer, "MULTI-SELECTION ({d})", .{inspector.selected_count}) catch "MULTI-SELECTION";
+        _ = try self.text("multi-inspector-heading", parent, heading, 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        if (inspector.name.len > 0) {
+            _ = try self.text("multi-inspector-summary", parent, inspector.name, 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        }
+
+        _ = try self.text("inspector-transform-heading", parent, "TRANSFORM", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        var value_buffer: [32]u8 = undefined;
+        const transform_fields = [_]struct { id: []const u8, label: []const u8, value: f32, mixed: bool }{
+            .{ .id = "inp-x", .label = "Pos X", .value = inspector.position[0], .mixed = inspector.mixed_transform[0] },
+            .{ .id = "inp-y", .label = "Pos Y", .value = inspector.position[1], .mixed = inspector.mixed_transform[1] },
+            .{ .id = "inp-z", .label = "Pos Z", .value = inspector.position[2], .mixed = inspector.mixed_transform[2] },
+            .{ .id = "inp-yaw", .label = "Yaw", .value = inspector.yaw, .mixed = inspector.mixed_transform[3] },
+            .{ .id = "inp-sx", .label = "Scale X", .value = inspector.scale[0], .mixed = inspector.mixed_transform[4] },
+            .{ .id = "inp-sy", .label = "Scale Y", .value = inspector.scale[1], .mixed = inspector.mixed_transform[5] },
+            .{ .id = "inp-sz", .label = "Scale Z", .value = inspector.scale[2], .mixed = inspector.mixed_transform[6] },
+        };
+        for (transform_fields, 0..) |field, field_index| {
+            var label_buffer: [48]u8 = undefined;
+            const label = if (field.mixed)
+                std.fmt.bufPrint(&label_buffer, "{s} *", .{field.label}) catch field.label
+            else
+                field.label;
+            const text_value = if (field.mixed)
+                "Mixed"
+            else
+                std.fmt.bufPrint(&value_buffer, "{d:.3}", .{field.value}) catch "0";
+            try self.fieldRow(field.id, parent, label, text_value, .{ .transform_field = @intCast(field_index) }, 78);
+        }
+        const transform_actions = try self.container("transform-actions", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-apply", transform_actions, "Apply", .apply_transform, false, false, .button, true);
+        _ = try self.button("btn-reset", transform_actions, "Reset Transform", .reset_transform, false, false, .button, true);
+        _ = try self.button("btn-pivot-center", transform_actions, if (view.pivot_center) "Pivot Ctr" else "Pivot Pri", .toggle_pivot_center, view.pivot_center, false, .button, true);
+
+        _ = try self.text("multi-align-heading", parent, "ALIGN & DISTRIBUTE", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        const axis_defs = [_]struct { key: []const u8, label: []const u8, axis: u8 }{
+            .{ .key = "x", .label = "X", .axis = 0 },
+            .{ .key = "y", .label = "Y", .axis = 1 },
+            .{ .key = "z", .label = "Z", .axis = 2 },
+        };
+        for (axis_defs) |axis_def| {
+            var row_key_buffer: [48]u8 = undefined;
+            const row_key = std.fmt.bufPrint(&row_key_buffer, "align-{s}-row", .{axis_def.key}) catch continue;
+            const row = try self.container(row_key, parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .align_items = .center,
+                .gap = 3,
+                .flex_shrink = 0,
+            }, null);
+            var label_key_buffer: [48]u8 = undefined;
+            const label_key = std.fmt.bufPrint(&label_key_buffer, "align-{s}-label", .{axis_def.key}) catch continue;
+            _ = try self.text(label_key, row, axis_def.label, 11, palette.muted_text, .{
+                .width = .{ .px = 16 },
+                .height = .{ .px = 18 },
+            }, null);
+            var min_key_buffer: [48]u8 = undefined;
+            const min_key = std.fmt.bufPrint(&min_key_buffer, "align-{s}-min", .{axis_def.key}) catch continue;
+            _ = try self.button(min_key, row, "Min", .{ .align_selection = .{ .axis = axis_def.axis, .mode = 0 } }, false, inspector.selected_count < 2, .button, true);
+            var center_key_buffer: [48]u8 = undefined;
+            const center_key = std.fmt.bufPrint(&center_key_buffer, "align-{s}-center", .{axis_def.key}) catch continue;
+            _ = try self.button(center_key, row, "Ctr", .{ .align_selection = .{ .axis = axis_def.axis, .mode = 1 } }, false, inspector.selected_count < 2, .button, true);
+            var max_key_buffer: [48]u8 = undefined;
+            const max_key = std.fmt.bufPrint(&max_key_buffer, "align-{s}-max", .{axis_def.key}) catch continue;
+            _ = try self.button(max_key, row, "Max", .{ .align_selection = .{ .axis = axis_def.axis, .mode = 2 } }, false, inspector.selected_count < 2, .button, true);
+            var dist_key_buffer: [48]u8 = undefined;
+            const dist_key = std.fmt.bufPrint(&dist_key_buffer, "dist-{s}", .{axis_def.key}) catch continue;
+            _ = try self.button(dist_key, row, "Dist", .{ .distribute_selection = axis_def.axis }, false, inspector.selected_count < 3, .button, true);
+        }
+
+        _ = try self.text("inspector-components-heading", parent, "SHARED COMPONENTS", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        if (inspector.components.len == 0) {
+            _ = try self.text("multi-components-empty", parent, "The selected nodes have no shared reflected components.", 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        }
+        const card_style = components.Style{
+            .background = palette.input_background,
+            .border = palette.input_border,
+            .border_width = 1,
+            .corner_radius = palette.radius_small,
+        };
+        for (inspector.components) |component| {
+            var card_key_buffer: [64]u8 = undefined;
+            const card_key = std.fmt.bufPrint(&card_key_buffer, "component-card-{d}", .{component.schema_index}) catch continue;
+            const card = try self.container(card_key, parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .column,
+                .padding = .{
+                    .left = .{ .px = 6 },
+                    .right = .{ .px = 6 },
+                    .top = .{ .px = 4 },
+                    .bottom = .{ .px = 4 },
+                },
+                .gap = 4,
+                .flex_shrink = 0,
+            }, card_style);
+            var title_buffer: [160]u8 = undefined;
+            const title = std.fmt.bufPrint(&title_buffer, "{s}  ({s})", .{ component.label, component.name }) catch component.label;
+            var title_key_buffer: [72]u8 = undefined;
+            const title_key = std.fmt.bufPrint(&title_key_buffer, "component-title-{d}", .{component.schema_index}) catch continue;
+            _ = try self.text(title_key, card, title, 11.5, palette.text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            if (component.reason.len > 0) {
+                var reason_key_buffer: [72]u8 = undefined;
+                const reason_key = std.fmt.bufPrint(&reason_key_buffer, "component-reason-{d}", .{component.schema_index}) catch continue;
+                _ = try self.text(reason_key, card, component.reason, 10.5, palette.muted_text, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                }, null);
+            }
+            for (component.fields) |field| {
+                var field_key_buffer: [72]u8 = undefined;
+                const field_key = std.fmt.bufPrint(&field_key_buffer, "cf-{d}-{d}", .{ component.schema_index, field.field_index }) catch continue;
+                var row_key_buffer: [80]u8 = undefined;
+                const row_key = std.fmt.bufPrint(&row_key_buffer, "{s}-row", .{field_key}) catch continue;
+                const row = try self.container(row_key, card, .{
+                    .width = .{ .percent = 100 },
+                    .height = .{ .px = 28 },
+                    .flex_direction = .row,
+                    .align_items = .center,
+                    .gap = 4,
+                    .flex_shrink = 0,
+                }, null);
+                var label_buffer: [96]u8 = undefined;
+                const field_label = if (field.mixed)
+                    std.fmt.bufPrint(&label_buffer, "{s} *", .{field.label}) catch field.label
+                else
+                    field.label;
+                var label_key_buffer: [80]u8 = undefined;
+                const label_key = std.fmt.bufPrint(&label_key_buffer, "{s}-label", .{field_key}) catch continue;
+                _ = try self.text(label_key, row, field_label, 11, palette.muted_text, .{
+                    .width = .{ .px = 98 },
+                    .height = .{ .px = 18 },
+                    .flex_shrink = 0,
+                }, null);
+                _ = try self.textInputField(field_key, row, field.value, .{
+                    .component_field = .{ .schema_index = component.schema_index, .field_index = field.field_index },
+                }, .{
+                    .width = .auto,
+                    .height = .{ .px = 22 },
+                    .flex_grow = 1,
+                    .flex_basis = .{ .px = 0 },
+                    .min_width = .{ .px = 40 },
+                });
+                var reset_key_buffer: [80]u8 = undefined;
+                const reset_key = std.fmt.bufPrint(&reset_key_buffer, "cf-reset-{d}-{d}", .{ component.schema_index, field.field_index }) catch continue;
+                _ = try self.button(reset_key, row, "Def", .{
+                    .reset_component_field = .{ .schema_index = component.schema_index, .field_index = field.field_index },
+                }, false, false, .button, true);
+            }
+        }
+    }
+
     fn buildInspectorPane(self: *Shell, parent: Entity, view: View) !void {
         const palette = &ui.theme.default;
         const inspector = view.inspector;
         if (inspector.is_play) {
             try self.buildPlayInspectorPane(parent, view);
+            return;
+        }
+        if (inspector.multi_selection) {
+            try self.buildMultiInspectorPane(parent, view);
             return;
         }
         if (!inspector.has_selection) {
@@ -1932,10 +2131,21 @@ pub const Shell = struct {
 
     fn buildSceneContent(self: *Shell, panel: Entity, view: View) !void {
         const palette = &ui.theme.default;
-        _ = try self.text("scene-heading", panel, "SCENE GRAPH", 13, palette.text, .{
+        const heading_row = try self.container("scene-heading-row", panel, .{
             .width = .{ .percent = 100 },
             .height = .auto,
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 4,
+            .flex_shrink = 0,
         }, null);
+        _ = try self.text("scene-heading", heading_row, "SCENE GRAPH", 13, palette.text, .{
+            .width = .auto,
+            .height = .auto,
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+        }, null);
+        _ = try self.button("btn-multi-select", heading_row, "Multi", .toggle_multi_select, view.multi_select, false, .button, true);
         const list_style = components.Style{
             .background = palette.input_background,
             .border = palette.input_border,
