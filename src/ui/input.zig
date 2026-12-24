@@ -1,0 +1,1227 @@
+//! Platform-neutral UI input controller and widget state machine.
+//!
+//! Coordinates are logical UI pixels relative to the layout viewport. The controller owns
+//! transient hover/active/focus/capture state, pointer drags (range, scroll, splitter, text
+//! selection), text edit buffers with caret/selection/clipboard/IME preedit, and scroll
+//! offsets. Widget actions never mutate authoritative ECS components directly; they enqueue
+//! `UiEvent` values for the host/script/editor action path at a defined boundary. Scroll
+//! offsets are exposed through a resolver so layout can apply them without storing derived
+//! state in components or snapshots.
+
+const std = @import("std");
+const layout = @import("layout.zig");
+const components = @import("components.zig");
+const text_mod = @import("text.zig");
+const ui_world = @import("world.zig");
+const ecs_world = @import("../ecs/world.zig");
+const Entity = @import("../ecs/entity.zig").Entity;
+
+const Allocator = std.mem.Allocator;
+const ArrayList = std.ArrayList;
+const World = ecs_world.World;
+
+pub const key_backspace: c_int = 1;
+pub const key_tab: c_int = 2;
+pub const key_enter: c_int = 3;
+pub const key_escape: c_int = 4;
+pub const key_left: c_int = 5;
+pub const key_right: c_int = 6;
+pub const key_up: c_int = 7;
+pub const key_down: c_int = 8;
+pub const key_home: c_int = 9;
+pub const key_end: c_int = 10;
+pub const key_delete: c_int = 11;
+pub const key_letter_base: c_int = 32;
+
+pub const modifier_ctrl: c_int = 1;
+pub const modifier_shift: c_int = 2;
+pub const modifier_alt: c_int = 4;
+pub const modifier_gui: c_int = 8;
+
+pub const clipboard_capacity: usize = 1024;
+const preedit_capacity: usize = 64;
+
+pub const Action = enum {
+    click,
+    change,
+    commit,
+    cancel,
+    focus,
+    blur,
+    drag_start,
+    drag,
+    drag_end,
+    scroll,
+};
+
+pub const UiEvent = struct {
+    entity: Entity,
+    action: Action,
+    value: f32 = 0,
+    value_y: f32 = 0,
+    checked: bool = false,
+    text: [components.text_capacity]u8 = @splat(0),
+    text_len: u16 = 0,
+
+    pub fn textSlice(self: *const UiEvent) []const u8 {
+        return self.text[0..self.text_len];
+    }
+};
+
+pub const EditState = struct {
+    entity: Entity,
+    buffer: [components.text_capacity]u8 = @splat(0),
+    len: usize = 0,
+    caret: usize = 0,
+    anchor: ?usize = null,
+    preedit: [preedit_capacity]u8 = @splat(0),
+    preedit_len: usize = 0,
+    composing: bool = false,
+    dirty: bool = false,
+
+    pub fn bufferSlice(self: *const EditState) []const u8 {
+        return self.buffer[0..self.len];
+    }
+
+    pub fn preeditSlice(self: *const EditState) []const u8 {
+        return self.preedit[0..self.preedit_len];
+    }
+
+    pub fn selection(self: *const EditState) struct { start: usize, end: usize } {
+        if (self.anchor) |anchor| {
+            return .{ .start = @min(anchor, self.caret), .end = @max(anchor, self.caret) };
+        }
+        return .{ .start = self.caret, .end = self.caret };
+    }
+};
+
+pub const DragKind = enum {
+    press,
+    range,
+    text_select,
+    scroll,
+    splitter,
+};
+
+const DragState = struct {
+    kind: DragKind,
+    entity: Entity,
+    last_value: f32 = 0,
+    start_offset: [2]f32 = .{ 0, 0 },
+    last_pointer: [2]f32 = .{ 0, 0 },
+};
+
+pub const InputState = struct {
+    allocator: Allocator,
+    events: ArrayList(UiEvent) = .empty,
+    hover: ?Entity = null,
+    active: ?Entity = null,
+    focus: ?Entity = null,
+    capture: ?Entity = null,
+    edit: ?EditState = null,
+    drag: ?DragState = null,
+    pointer_x: f32 = 0,
+    pointer_y: f32 = 0,
+    pointer_down: bool = false,
+    scroll_offsets: std.AutoHashMapUnmanaged(u64, [2]f32) = .empty,
+    clipboard: [clipboard_capacity]u8 = @splat(0),
+    clipboard_len: usize = 0,
+    fonts: ?*const text_mod.FontProvider = null,
+
+    pub fn init(allocator: Allocator) InputState {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *InputState) void {
+        self.events.deinit(self.allocator);
+        self.scroll_offsets.deinit(self.allocator);
+        self.* = undefined;
+    }
+
+    pub fn clearEvents(self: *InputState) void {
+        self.events.clearRetainingCapacity();
+    }
+
+    pub fn reset(self: *InputState) void {
+        self.events.clearRetainingCapacity();
+        self.scroll_offsets.clearRetainingCapacity();
+        self.hover = null;
+        self.active = null;
+        self.focus = null;
+        self.capture = null;
+        self.edit = null;
+        self.drag = null;
+        self.pointer_down = false;
+        self.clipboard_len = 0;
+    }
+
+    pub fn setClipboard(self: *InputState, text: []const u8) void {
+        const length = @min(text.len, self.clipboard.len - 1);
+        @memset(&self.clipboard, 0);
+        @memcpy(self.clipboard[0..length], text[0..length]);
+        self.clipboard_len = length;
+    }
+
+    pub fn clipboardSlice(self: *const InputState) []const u8 {
+        return self.clipboard[0..self.clipboard_len];
+    }
+
+    pub fn isFocused(self: *const InputState, entity: Entity) bool {
+        return self.focus != null and self.focus.?.eql(entity);
+    }
+
+    pub fn isHovered(self: *const InputState, entity: Entity) bool {
+        return self.hover != null and self.hover.?.eql(entity);
+    }
+
+    pub fn isActive(self: *const InputState, entity: Entity) bool {
+        return self.active != null and self.active.?.eql(entity);
+    }
+
+    pub fn isCaptured(self: *const InputState, entity: Entity) bool {
+        return self.capture != null and self.capture.?.eql(entity);
+    }
+
+    pub fn editState(self: *const InputState, entity: Entity) ?*const EditState {
+        const edit = if (self.edit) |*e| e else return null;
+        if (!edit.entity.eql(entity)) return null;
+        return edit;
+    }
+
+    pub fn scrollOffset(self: *const InputState, entity: Entity) [2]f32 {
+        return self.scroll_offsets.get(entity.toBits()) orelse .{ 0, 0 };
+    }
+
+    pub fn scrollResolver(self: *const InputState) ui_world.ScrollResolver {
+        return .{ .context = @ptrCast(self), .resolve = resolveScroll };
+    }
+
+    fn resolveScroll(context: ?*const anyopaque, entity: Entity) [2]f32 {
+        const state: *const InputState = @ptrCast(@alignCast(context orelse return .{ 0, 0 }));
+        return state.scrollOffset(entity);
+    }
+
+    fn pushEvent(self: *InputState, event: UiEvent) !void {
+        try self.events.append(self.allocator, event);
+    }
+
+    fn pushTextEvent(self: *InputState, entity: Entity, action: Action, text: []const u8) !void {
+        var event = UiEvent{ .entity = entity, .action = action };
+        setEventText(&event, text);
+        try self.pushEvent(event);
+    }
+
+    fn pushValueEvent(self: *InputState, entity: Entity, action: Action, value: f32, value_y: f32) !void {
+        try self.pushEvent(.{
+            .entity = entity,
+            .action = action,
+            .value = value,
+            .value_y = value_y,
+        });
+    }
+
+    fn setEventText(event: *UiEvent, text: []const u8) void {
+        const length = @min(text.len, event.text.len - 1);
+        @memset(&event.text, 0);
+        @memcpy(event.text[0..length], text[0..length]);
+        event.text_len = @intCast(length);
+    }
+
+    fn isWidget(world: *const World, entity: Entity) bool {
+        return world.has(entity, components.Button) or
+            world.has(entity, components.Toggle) or
+            world.has(entity, components.Range) or
+            world.has(entity, components.TextInput) or
+            world.has(entity, components.Scroll) or
+            world.has(entity, components.Splitter);
+    }
+
+    fn isScrollable(world: *const World, entity: Entity) bool {
+        return world.has(entity, components.Scroll);
+    }
+
+    fn isDisabled(world: *const World, entity: Entity) bool {
+        if (world.get(entity, components.Button)) |button| return button.disabled;
+        if (world.get(entity, components.Toggle)) |toggle| return toggle.disabled;
+        if (world.get(entity, components.Range)) |range| return range.disabled;
+        if (world.get(entity, components.TextInput)) |input| return input.disabled;
+        if (world.get(entity, components.Splitter)) |splitter| return splitter.disabled;
+        return false;
+    }
+
+    fn isFocusable(world: *const World, entity: Entity) bool {
+        if (isDisabled(world, entity)) return false;
+        return world.has(entity, components.Button) or
+            world.has(entity, components.Toggle) or
+            world.has(entity, components.Range) or
+            world.has(entity, components.TextInput);
+    }
+
+    fn collectNodes(world: *const World, allocator: Allocator, out: *ArrayList(Entity)) !void {
+        var roots: ArrayList(Entity) = .empty;
+        defer roots.deinit(allocator);
+        var query = try world.query(.{ components.Root, components.Layout }, .{});
+        while (query.next()) |item| {
+            if (!item.values[0].enabled) continue;
+            if (world.parentOf(item.entity)) |parent| {
+                if (world.has(parent, components.Layout)) continue;
+            }
+            try roots.append(allocator, item.entity);
+        }
+        std.mem.sort(Entity, roots.items, {}, struct {
+            fn lessThan(_: void, a: Entity, b: Entity) bool {
+                return a.index < b.index;
+            }
+        }.lessThan);
+        for (roots.items) |root| try appendSubtree(world, allocator, root, out);
+    }
+
+    fn appendSubtree(world: *const World, allocator: Allocator, entity: Entity, out: *ArrayList(Entity)) !void {
+        if (!world.has(entity, components.Layout)) return;
+        try out.append(allocator, entity);
+        for (world.childrenOf(entity)) |child| {
+            if (!world.has(child, components.Layout)) continue;
+            try appendSubtree(world, allocator, child, out);
+        }
+    }
+
+    fn pointInside(entity_bounds: *const components.Bounds, x: f32, y: f32) bool {
+        if (!entity_bounds.laid_out or !entity_bounds.visible) return false;
+        return entity_bounds.rect.contains(x, y) and entity_bounds.clip.contains(x, y);
+    }
+
+    fn deepestEntityAt(self: *const InputState, world: *const World, x: f32, y: f32) ?Entity {
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var nodes: ArrayList(Entity) = .empty;
+        collectNodes(world, arena, &nodes) catch return null;
+        var index = nodes.items.len;
+        while (index > 0) {
+            index -= 1;
+            const entity = nodes.items[index];
+            const bounds = world.get(entity, components.Bounds) orelse continue;
+            if (pointInside(bounds, x, y)) return entity;
+        }
+        return null;
+    }
+
+    fn resolveAncestor(
+        self: *const InputState,
+        world: *const World,
+        start: Entity,
+        comptime filter: fn (*const World, Entity) bool,
+    ) ?Entity {
+        _ = self;
+        var current: ?Entity = start;
+        while (current) |entity| {
+            if (filter(world, entity)) return entity;
+            const parent = world.parentOf(entity) orelse break;
+            if (!world.has(parent, components.Layout)) break;
+            current = parent;
+        }
+        return null;
+    }
+
+    fn hitWidget(self: *const InputState, world: *const World, x: f32, y: f32) ?Entity {
+        const deepest = self.deepestEntityAt(world, x, y) orelse return null;
+        return self.resolveAncestor(world, deepest, isWidget);
+    }
+
+    fn hitScrollable(self: *const InputState, world: *const World, x: f32, y: f32) ?Entity {
+        const deepest = self.deepestEntityAt(world, x, y) orelse return null;
+        return self.resolveAncestor(world, deepest, isScrollable);
+    }
+
+    fn focusableList(self: *const InputState, world: *const World, allocator: Allocator, out: *ArrayList(Entity)) !void {
+        _ = self;
+        var nodes: ArrayList(Entity) = .empty;
+        defer nodes.deinit(allocator);
+        try collectNodes(world, allocator, &nodes);
+        for (nodes.items) |entity| {
+            if (isFocusable(world, entity)) try out.append(allocator, entity);
+        }
+    }
+
+    /// Move keyboard focus, committing/blurring the previous text input first.
+    pub fn setFocus(self: *InputState, world: *const World, target: ?Entity) void {
+        if (target) |next| {
+            if (self.focus) |current| {
+                if (current.eql(next)) return;
+            }
+        } else if (self.focus == null) return;
+
+        if (self.focus) |old| {
+            if (self.edit) |edit| {
+                if (edit.entity.eql(old) and self.edit.?.dirty) {
+                    self.pushTextEvent(old, .commit, edit.bufferSlice()) catch {};
+                }
+            }
+            self.edit = null;
+            self.pushEvent(.{ .entity = old, .action = .blur }) catch {};
+        }
+        self.focus = target;
+        if (target) |next| {
+            self.pushEvent(.{ .entity = next, .action = .focus }) catch {};
+            if (world.get(next, components.TextInput)) |input| {
+                if (!input.disabled) {
+                    var edit = EditState{ .entity = next };
+                    const text = input.valueSlice();
+                    const length = @min(text.len, edit.buffer.len - 1);
+                    @memcpy(edit.buffer[0..length], text[0..length]);
+                    edit.len = length;
+                    edit.caret = length;
+                    self.edit = edit;
+                } else {
+                    self.focus = null;
+                }
+            }
+        }
+    }
+
+    pub fn blur(self: *InputState, world: *const World) void {
+        self.setFocus(world, null);
+    }
+
+    pub fn focusNext(self: *InputState, world: *const World, reverse: bool) bool {
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var focusable: ArrayList(Entity) = .empty;
+        self.focusableList(world, arena, &focusable) catch return false;
+        if (focusable.items.len == 0) {
+            self.setFocus(world, null);
+            return false;
+        }
+        var next_index: usize = if (reverse) focusable.items.len - 1 else 0;
+        if (self.focus) |current| {
+            for (focusable.items, 0..) |candidate, index| {
+                if (!candidate.eql(current)) continue;
+                next_index = if (reverse)
+                    (index + focusable.items.len - 1) % focusable.items.len
+                else
+                    (index + 1) % focusable.items.len;
+                break;
+            }
+        }
+        self.setFocus(world, focusable.items[next_index]);
+        return true;
+    }
+
+    pub fn pointerMove(self: *InputState, world: *const World, x: f32, y: f32) bool {
+        self.pointer_x = x;
+        self.pointer_y = y;
+        if (self.drag) |*drag| {
+            switch (drag.kind) {
+                .press, .text_select => {
+                    if (self.edit) |*edit| {
+                        if (drag.kind == .text_select and edit.entity.eql(drag.entity)) {
+                            edit.caret = self.caretAtX(world, drag.entity, x);
+                        }
+                    }
+                },
+                .range => {
+                    if (self.rangeValueAt(world, drag.entity, x)) |value| {
+                        if (value != drag.last_value) {
+                            drag.last_value = value;
+                            self.pushValueEvent(drag.entity, .change, value, 0) catch {};
+                        }
+                    }
+                },
+                .scroll => {
+                    const dx = x - drag.last_pointer[0];
+                    const dy = y - drag.last_pointer[1];
+                    drag.last_pointer = .{ x, y };
+                    if (self.scrollBy(world, drag.entity, -dx, -dy)) |offset| {
+                        self.pushValueEvent(drag.entity, .scroll, offset[0], offset[1]) catch {};
+                    }
+                },
+                .splitter => {
+                    const dx = x - drag.last_pointer[0];
+                    const dy = y - drag.last_pointer[1];
+                    drag.last_pointer = .{ x, y };
+                    const delta: f32 = if (world.get(drag.entity, components.Splitter)) |splitter|
+                        switch (splitter.axis) {
+                            .horizontal => dx,
+                            .vertical => dy,
+                        }
+                    else
+                        dx;
+                    if (delta != 0) self.pushValueEvent(drag.entity, .drag, delta, 0) catch {};
+                },
+            }
+            return true;
+        }
+        self.hover = self.hitWidget(world, x, y);
+        return self.hover != null;
+    }
+
+    fn rangeValueAt(self: *const InputState, world: *const World, entity: Entity, x: f32) ?f32 {
+        _ = self;
+        const bounds = world.get(entity, components.Bounds) orelse return null;
+        const range = world.get(entity, components.Range) orelse return null;
+        const rect = bounds.content_rect;
+        if (rect.width <= 0) return null;
+        const t = std.math.clamp((x - rect.x) / rect.width, 0, 1);
+        return range.clampValue(range.min + t * (range.max - range.min));
+    }
+
+    fn textStyleAt(self: *const InputState, world: *const World, entity: Entity) struct { font: u32, pixel_size: f32 } {
+        _ = self;
+        for (world.childrenOf(entity)) |child| {
+            if (world.get(child, components.Text)) |label| {
+                return .{ .font = label.font, .pixel_size = label.pixel_size };
+            }
+        }
+        return .{ .font = 0, .pixel_size = 14 };
+    }
+
+    fn textAdvance(self: *const InputState, font: u32, pixel_size: f32, codepoint: u21) f32 {
+        if (self.fonts) |fonts| return fonts.glyphAdvance(font, pixel_size, codepoint);
+        if (codepoint == ' ') return pixel_size * 0.33;
+        return pixel_size * 0.6;
+    }
+
+    fn caretAtX(self: *const InputState, world: *const World, entity: Entity, x: f32) usize {
+        const edit = if (self.edit) |*e| e else return 0;
+        if (!edit.entity.eql(entity)) return 0;
+        const bounds = world.get(entity, components.Bounds) orelse return edit.len;
+        const content = bounds.content_rect;
+        const local_x = @max(x - content.x, 0);
+        const style = self.textStyleAt(world, entity);
+        var cursor: f32 = 0;
+        var index: usize = 0;
+        while (index < edit.len) {
+            const decoded = text_mod.decodeNext(edit.buffer[0..edit.len], index);
+            const advance = self.textAdvance(style.font, style.pixel_size, decoded.codepoint);
+            if (local_x < cursor + advance * 0.5) return index;
+            cursor += advance;
+            index += decoded.length;
+        }
+        return edit.len;
+    }
+
+    pub fn pointerDown(self: *InputState, world: *const World, x: f32, y: f32, button: c_int) bool {
+        self.pointer_x = x;
+        self.pointer_y = y;
+        if (button != 0) return false;
+        self.pointer_down = true;
+        const target = self.hitWidget(world, x, y) orelse {
+            self.setFocus(world, null);
+            return false;
+        };
+        self.hover = target;
+        if (isDisabled(world, target)) return true;
+
+        if (isFocusable(world, target)) {
+            self.setFocus(world, target);
+        } else if (!world.has(target, components.TextInput)) {
+            self.setFocus(world, null);
+        }
+
+        if (world.has(target, components.Button) or world.has(target, components.Toggle) or world.has(target, components.TextInput)) {
+            self.active = target;
+            self.capture = target;
+            self.drag = .{ .kind = if (world.has(target, components.TextInput)) .text_select else .press, .entity = target, .last_pointer = .{ x, y } };
+            if (world.get(target, components.TextInput) != null) {
+                if (self.edit) |*edit| {
+                    if (edit.entity.eql(target)) {
+                        edit.caret = self.caretAtX(world, target, x);
+                        // A plain click places a caret; dragging extends a fresh selection
+                        // from that click position instead of from the previous caret.
+                        edit.anchor = edit.caret;
+                    }
+                }
+            }
+        } else if (world.get(target, components.Range)) |range| {
+            self.active = target;
+            self.capture = target;
+            const value = self.rangeValueAt(world, target, x) orelse range.value;
+            self.drag = .{ .kind = .range, .entity = target, .last_value = value, .last_pointer = .{ x, y } };
+            self.pushValueEvent(target, .change, value, 0) catch {};
+        } else if (world.has(target, components.Scroll)) {
+            self.active = target;
+            self.capture = target;
+            self.drag = .{
+                .kind = .scroll,
+                .entity = target,
+                .start_offset = self.scrollOffset(target),
+                .last_pointer = .{ x, y },
+            };
+        } else if (world.has(target, components.Splitter)) {
+            self.active = target;
+            self.capture = target;
+            self.drag = .{ .kind = .splitter, .entity = target, .last_pointer = .{ x, y } };
+            self.pushValueEvent(target, .drag_start, 0, 0) catch {};
+        }
+        return true;
+    }
+
+    pub fn pointerUp(self: *InputState, world: *const World, x: f32, y: f32, button: c_int) bool {
+        self.pointer_x = x;
+        self.pointer_y = y;
+        if (button != 0) return false;
+        self.pointer_down = false;
+        const drag = self.drag orelse {
+            self.hover = self.hitWidget(world, x, y);
+            return self.hover != null;
+        };
+        self.active = null;
+        self.capture = null;
+        self.drag = null;
+        self.hover = self.hitWidget(world, x, y);
+
+        switch (drag.kind) {
+            .press => {
+                const bounds = world.get(drag.entity, components.Bounds) orelse return true;
+                if (!pointInside(bounds, x, y)) return true;
+                if (world.get(drag.entity, components.Button)) |button_comp| {
+                    self.pushEvent(.{
+                        .entity = drag.entity,
+                        .action = .click,
+                        .checked = if (button_comp.toggle or button_comp.kind == .tab) !button_comp.selected else button_comp.selected,
+                    }) catch {};
+                } else if (world.get(drag.entity, components.Toggle)) |toggle| {
+                    self.pushEvent(.{
+                        .entity = drag.entity,
+                        .action = .change,
+                        .checked = !toggle.checked,
+                    }) catch {};
+                }
+            },
+            .text_select, .range, .scroll, .splitter => {
+                if (drag.kind == .splitter) {
+                    self.pushValueEvent(drag.entity, .drag_end, 0, 0) catch {};
+                }
+            },
+        }
+        return true;
+    }
+
+    pub fn pointerLeave(self: *InputState, world: *const World) void {
+        _ = world;
+        self.hover = null;
+    }
+
+    fn descendantBounds(world: *const World, entity: Entity, rect: *layout.Rect, any: *bool) void {
+        for (world.childrenOf(entity)) |child| {
+            if (!world.has(child, components.Layout)) continue;
+            if (world.get(child, components.Bounds)) |bounds| {
+                if (bounds.laid_out and bounds.visible) {
+                    if (!any.*) {
+                        rect.* = bounds.rect;
+                        any.* = true;
+                    } else {
+                        const x0 = @min(rect.x, bounds.rect.x);
+                        const y0 = @min(rect.y, bounds.rect.y);
+                        const x1 = @max(rect.right(), bounds.rect.right());
+                        const y1 = @max(rect.bottom(), bounds.rect.bottom());
+                        rect.* = .{ .x = x0, .y = y0, .width = x1 - x0, .height = y1 - y0 };
+                    }
+                }
+            }
+            descendantBounds(world, child, rect, any);
+        }
+    }
+
+    fn scrollExtents(self: *const InputState, world: *const World, entity: Entity) [2]f32 {
+        const bounds = world.get(entity, components.Bounds) orelse return .{ 0, 0 };
+        const scroll = world.get(entity, components.Scroll) orelse return .{ 0, 0 };
+        var content_bounds: layout.Rect = .{};
+        var any = false;
+        descendantBounds(world, entity, &content_bounds, &any);
+        if (!any) return .{ 0, 0 };
+        // Descendant rects are already shifted by the current transient offset; undo that
+        // shift so extents stay stable while scrolling.
+        const current = self.scrollOffset(entity);
+        content_bounds.x += current[0];
+        content_bounds.y += current[1];
+        const viewport = bounds.content_rect;
+        var max_x: f32 = if (scroll.horizontal) @max(content_bounds.right() - viewport.x - viewport.width, 0) else 0;
+        var max_y: f32 = if (scroll.vertical) @max(content_bounds.bottom() - viewport.y - viewport.height, 0) else 0;
+        if (!scroll.horizontal) max_x = 0;
+        if (!scroll.vertical) max_y = 0;
+        return .{ max_x, max_y };
+    }
+
+    fn setScrollOffset(self: *InputState, world: *const World, entity: Entity, offset: [2]f32) ?[2]f32 {
+        const extents = self.scrollExtents(world, entity);
+        const clamped = [2]f32{
+            std.math.clamp(offset[0], 0, extents[0]),
+            std.math.clamp(offset[1], 0, extents[1]),
+        };
+        const previous = self.scrollOffset(entity);
+        if (previous[0] == clamped[0] and previous[1] == clamped[1]) return null;
+        self.scroll_offsets.put(self.allocator, entity.toBits(), clamped) catch return null;
+        return clamped;
+    }
+
+    fn scrollBy(self: *InputState, world: *const World, entity: Entity, dx: f32, dy: f32) ?[2]f32 {
+        const current = self.scrollOffset(entity);
+        return self.setScrollOffset(world, entity, .{ current[0] + dx, current[1] + dy });
+    }
+
+    pub fn wheel(self: *InputState, world: *const World, x: f32, y: f32, dx: f32, dy: f32) bool {
+        self.pointer_x = x;
+        self.pointer_y = y;
+        const target = self.hitScrollable(world, x, y) orelse return false;
+        const offset = self.scrollBy(world, target, dx, dy) orelse return true;
+        self.pushValueEvent(target, .scroll, offset[0], offset[1]) catch {};
+        return true;
+    }
+
+    fn clearSelection(edit: *EditState) void {
+        edit.anchor = null;
+    }
+
+    fn deleteSelection(edit: *EditState) bool {
+        const sel = edit.selection();
+        if (sel.start == sel.end) return false;
+        const tail = edit.len - sel.end;
+        std.mem.copyForwards(u8, edit.buffer[sel.start .. sel.start + tail], edit.buffer[sel.end..edit.len]);
+        edit.len -= sel.end - sel.start;
+        @memset(edit.buffer[edit.len..], 0);
+        edit.caret = sel.start;
+        edit.anchor = null;
+        edit.dirty = true;
+        return true;
+    }
+
+    fn insertText(self: *InputState, world: *const World, text: []const u8) bool {
+        const edit = if (self.edit) |*e| e else return false;
+        const input = world.get(edit.entity, components.TextInput) orelse return false;
+        if (input.disabled or input.read_only) return false;
+        var numeric_filter: [components.text_capacity]u8 = undefined;
+        const filtered = if (input.kind == .numeric) blk: {
+            var length: usize = 0;
+            for (text) |byte| {
+                if (length >= numeric_filter.len) break;
+                if ((byte >= '0' and byte <= '9') or byte == '.' or byte == '-' or byte == '+') {
+                    numeric_filter[length] = byte;
+                    length += 1;
+                }
+            }
+            break :blk numeric_filter[0..length];
+        } else text;
+        if (filtered.len == 0) return true;
+        _ = deleteSelection(edit);
+        const available = edit.buffer.len - 1 - edit.len;
+        var copy_length = @min(filtered.len, available);
+        // Avoid leaving a partial UTF-8 codepoint at the capacity boundary.
+        while (copy_length > 0 and copy_length < filtered.len and (filtered[copy_length] & 0xC0) == 0x80) {
+            copy_length -= 1;
+        }
+        if (copy_length == 0) return true;
+        std.mem.copyBackwards(u8, edit.buffer[edit.caret + copy_length .. edit.len + copy_length], edit.buffer[edit.caret..edit.len]);
+        @memcpy(edit.buffer[edit.caret .. edit.caret + copy_length], filtered[0..copy_length]);
+        edit.caret += copy_length;
+        edit.len += copy_length;
+        edit.anchor = null;
+        edit.dirty = true;
+        return true;
+    }
+
+    fn prevBoundary(buffer: []const u8, index: usize) usize {
+        if (index == 0) return 0;
+        var result = index - 1;
+        while (result > 0 and (buffer[result] & 0xC0) == 0x80) result -= 1;
+        return result;
+    }
+
+    fn nextBoundary(buffer: []const u8, index: usize) usize {
+        if (index >= buffer.len) return buffer.len;
+        var result = index + 1;
+        while (result < buffer.len and (buffer[result] & 0xC0) == 0x80) result += 1;
+        return result;
+    }
+
+    fn moveCaret(edit: *EditState, direction: i32, extend_selection: bool) void {
+        const sel = edit.selection();
+        if (!extend_selection and sel.start != sel.end) {
+            edit.caret = if (direction < 0) sel.start else sel.end;
+            edit.anchor = null;
+            return;
+        }
+        if (extend_selection and edit.anchor == null) edit.anchor = edit.caret;
+        const buffer = edit.buffer[0..edit.len];
+        edit.caret = if (direction < 0)
+            prevBoundary(buffer, edit.caret)
+        else
+            nextBoundary(buffer, edit.caret);
+        if (!extend_selection) edit.anchor = null;
+    }
+
+    fn copySelection(self: *InputState) void {
+        const edit = if (self.edit) |*e| e else return;
+        const sel = edit.selection();
+        if (sel.start == sel.end) return;
+        self.setClipboard(edit.buffer[sel.start..sel.end]);
+    }
+
+    fn cutSelection(self: *InputState) void {
+        const edit = if (self.edit) |*e| e else return;
+        const sel = edit.selection();
+        if (sel.start == sel.end) return;
+        self.setClipboard(edit.buffer[sel.start..sel.end]);
+        _ = deleteSelection(edit);
+    }
+
+    fn paste(self: *InputState, world: *const World) void {
+        if (self.clipboard_len == 0) return;
+        const text = self.clipboard[0..self.clipboard_len];
+        _ = self.insertText(world, text);
+    }
+
+    fn handleTextKey(self: *InputState, world: *const World, key: c_int, modifiers: c_int) bool {
+        const edit = if (self.edit) |*e| e else return false;
+        const ctrl = (modifiers & modifier_ctrl) != 0;
+        const shift = (modifiers & modifier_shift) != 0;
+        if (ctrl) {
+            if (key >= key_letter_base and key < key_letter_base + 26) {
+                const letter: u8 = @intCast('A' + (key - key_letter_base));
+                switch (letter) {
+                    'A' => {
+                        edit.anchor = 0;
+                        edit.caret = edit.len;
+                    },
+                    'C' => self.copySelection(),
+                    'X' => self.cutSelection(),
+                    'V' => self.paste(world),
+                    else => return true,
+                }
+                return true;
+            }
+        }
+        switch (key) {
+            key_backspace => {
+                if (deleteSelection(edit)) return true;
+                if (edit.caret > 0) {
+                    const buffer = edit.buffer[0..edit.len];
+                    const start = prevBoundary(buffer, edit.caret);
+                    const tail = edit.len - edit.caret;
+                    std.mem.copyForwards(u8, edit.buffer[start .. start + tail], edit.buffer[edit.caret..edit.len]);
+                    edit.len -= edit.caret - start;
+                    edit.caret = start;
+                    @memset(edit.buffer[edit.len..], 0);
+                    edit.dirty = true;
+                }
+                return true;
+            },
+            key_delete => {
+                if (deleteSelection(edit)) return true;
+                if (edit.caret < edit.len) {
+                    const buffer = edit.buffer[0..edit.len];
+                    const end = nextBoundary(buffer, edit.caret);
+                    const tail = edit.len - end;
+                    std.mem.copyForwards(u8, edit.buffer[edit.caret .. edit.caret + tail], edit.buffer[end..edit.len]);
+                    edit.len -= end - edit.caret;
+                    @memset(edit.buffer[edit.len..], 0);
+                    edit.dirty = true;
+                }
+                return true;
+            },
+            key_left => {
+                moveCaret(edit, -1, shift);
+                return true;
+            },
+            key_right => {
+                moveCaret(edit, 1, shift);
+                return true;
+            },
+            key_home => {
+                if (shift and edit.anchor == null) edit.anchor = edit.caret;
+                edit.caret = 0;
+                if (!shift) edit.anchor = null;
+                return true;
+            },
+            key_end => {
+                if (shift and edit.anchor == null) edit.anchor = edit.caret;
+                edit.caret = edit.len;
+                if (!shift) edit.anchor = null;
+                return true;
+            },
+            key_enter => {
+                self.pushTextEvent(edit.entity, .commit, edit.bufferSlice()) catch {};
+                edit.dirty = false;
+                edit.composing = false;
+                edit.preedit_len = 0;
+                return true;
+            },
+            key_escape => {
+                const entity = edit.entity;
+                if (world.get(entity, components.TextInput)) |input| {
+                    const value = input.valueSlice();
+                    @memset(&edit.buffer, 0);
+                    @memcpy(edit.buffer[0..value.len], value);
+                    edit.len = value.len;
+                    edit.caret = value.len;
+                    edit.anchor = null;
+                }
+                edit.dirty = false;
+                edit.composing = false;
+                edit.preedit_len = 0;
+                self.pushEvent(.{ .entity = entity, .action = .cancel }) catch {};
+                return true;
+            },
+            else => return false,
+        }
+    }
+
+    pub fn keyDown(self: *InputState, world: *const World, key: c_int, modifiers: c_int) bool {
+        if (key == key_tab) {
+            const reverse = (modifiers & modifier_shift) != 0;
+            return self.focusNext(world, reverse);
+        }
+        if (self.edit != null) {
+            if (self.handleTextKey(world, key, modifiers)) return true;
+        }
+        const focused = self.focus orelse return false;
+        if (world.get(focused, components.Button)) |button| {
+            if (key == key_enter and !button.disabled) {
+                self.pushEvent(.{
+                    .entity = focused,
+                    .action = .click,
+                    .checked = if (button.toggle or button.kind == .tab) !button.selected else button.selected,
+                }) catch {};
+                return true;
+            }
+        }
+        if (world.get(focused, components.Toggle)) |toggle| {
+            if (key == key_enter and !toggle.disabled) {
+                self.pushEvent(.{ .entity = focused, .action = .change, .checked = !toggle.checked }) catch {};
+                return true;
+            }
+        }
+        if (world.get(focused, components.Range)) |range| {
+            if (range.disabled) return false;
+            const span = @abs(range.max - range.min);
+            const step = if (range.step > 0) range.step else @max(span / 10.0, 0.0001);
+            var next: ?f32 = null;
+            switch (key) {
+                key_left, key_down => next = range.clampValue(range.value - step),
+                key_right, key_up => next = range.clampValue(range.value + step),
+                key_home => next = range.clampValue(@min(range.min, range.max)),
+                key_end => next = range.clampValue(@max(range.min, range.max)),
+                else => {},
+            }
+            if (next) |value| {
+                if (value != range.value) self.pushValueEvent(focused, .change, value, 0) catch {};
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn keyUp(self: *InputState, world: *const World, key: c_int, modifiers: c_int) bool {
+        _ = self;
+        _ = world;
+        _ = key;
+        _ = modifiers;
+        return false;
+    }
+
+    pub fn textInputUtf8(self: *InputState, world: *const World, text: []const u8) bool {
+        return self.insertText(world, text);
+    }
+
+    pub fn textInputCodepoint(self: *InputState, world: *const World, codepoint: u21) bool {
+        var buffer: [4]u8 = undefined;
+        const length = std.unicode.utf8Encode(codepoint, &buffer) catch return false;
+        return self.textInputUtf8(world, buffer[0..length]);
+    }
+
+    pub fn imeBegin(self: *InputState) void {
+        if (self.edit) |*edit| {
+            edit.composing = true;
+            edit.preedit_len = 0;
+        }
+    }
+
+    pub fn imeUpdate(self: *InputState, text: []const u8) void {
+        const edit = if (self.edit) |*e| e else return;
+        const length = @min(text.len, edit.preedit.len);
+        @memset(&edit.preedit, 0);
+        @memcpy(edit.preedit[0..length], text[0..length]);
+        edit.preedit_len = length;
+        edit.composing = true;
+    }
+
+    pub fn imeCommit(self: *InputState, world: *const World, text: []const u8) void {
+        if (self.edit == null) return;
+        self.edit.?.composing = false;
+        self.edit.?.preedit_len = 0;
+        _ = self.insertText(world, text);
+    }
+
+    pub fn imeCancel(self: *InputState) void {
+        const edit = if (self.edit) |*e| e else return;
+        edit.composing = false;
+        edit.preedit_len = 0;
+        @memset(&edit.preedit, 0);
+    }
+};
+
+const testing = std.testing;
+
+fn registerUiComponents(world: *World) !void {
+    _ = try world.registerComponent(components.Root, "ui.Root");
+    _ = try world.registerComponent(components.Layout, "ui.Layout");
+    _ = try world.registerComponent(components.Style, "ui.Style");
+    _ = try world.registerComponent(components.Text, "ui.Text");
+    _ = try world.registerComponent(components.Image, "ui.Image");
+    _ = try world.registerComponent(components.Button, "ui.Button");
+    _ = try world.registerComponent(components.Toggle, "ui.Toggle");
+    _ = try world.registerComponent(components.Range, "ui.Range");
+    _ = try world.registerComponent(components.TextInput, "ui.TextInput");
+    _ = try world.registerComponent(components.Scroll, "ui.Scroll");
+    _ = try world.registerComponent(components.Splitter, "ui.Splitter");
+    _ = try world.registerRuntimeComponent(components.Bounds, "ui.Bounds");
+}
+
+fn layoutWorld(world: *World, input: *const InputState, width: f32, height: f32) !void {
+    _ = try ui_world.updateWithProviders(testing.allocator, world, .{ .width = width, .height = height }, .{
+        .scroll = input.scrollResolver(),
+    });
+}
+
+test "ui input: buttons and toggles track hover/active/focus and emit click/change events" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const button = try world.spawn();
+    const toggle = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(button, components.Layout{ .position = .absolute, .left = .{ .px = 10 }, .top = .{ .px = 10 }, .width = .{ .px = 80 }, .height = .{ .px = 30 } });
+    try world.set(button, components.Button{});
+    try world.set(toggle, components.Layout{ .position = .absolute, .left = .{ .px = 10 }, .top = .{ .px = 50 }, .width = .{ .px = 30 }, .height = .{ .px = 30 } });
+    try world.set(toggle, components.Toggle{});
+    try world.setParent(button, root);
+    try world.setParent(toggle, root);
+
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    try layoutWorld(&world, &input, 200, 100);
+    try testing.expect(input.pointerMove(&world, 20, 20));
+    try testing.expect(input.isHovered(button));
+    try testing.expect(input.pointerDown(&world, 20, 20, 0));
+    try testing.expect(input.isActive(button) and input.isFocused(button) and input.isCaptured(button));
+    try testing.expect(input.pointerUp(&world, 20, 20, 0));
+    try testing.expect(!input.isActive(button) and !input.isCaptured(button));
+    try testing.expectEqual(@as(usize, 2), input.events.items.len);
+    try testing.expectEqual(Action.focus, input.events.items[0].action);
+    try testing.expectEqual(Action.click, input.events.items[1].action);
+    try testing.expect(input.events.items[1].entity.eql(button));
+
+    input.clearEvents();
+    try testing.expect(input.pointerDown(&world, 20, 60, 0));
+    try testing.expect(input.pointerUp(&world, 20, 60, 0));
+    try testing.expectEqual(@as(usize, 3), input.events.items.len);
+    try testing.expectEqual(Action.blur, input.events.items[0].action);
+    try testing.expectEqual(Action.focus, input.events.items[1].action);
+    try testing.expectEqual(Action.change, input.events.items[2].action);
+    try testing.expect(input.events.items[2].checked);
+    try testing.expect(input.pointerDown(&world, 20, 60, 0));
+    try testing.expect(input.pointerUp(&world, 20, 60, 0));
+    try testing.expect(input.events.items[input.events.items.len - 1].action == .change);
+    try testing.expect(input.events.items[input.events.items.len - 1].checked);
+
+    // Disabled buttons ignore activation and are skipped by focus traversal.
+    try world.set(toggle, components.Toggle{ .disabled = true });
+    input.clearEvents();
+    try testing.expect(input.pointerDown(&world, 20, 60, 0));
+    try testing.expect(input.pointerUp(&world, 20, 60, 0));
+    try testing.expectEqual(@as(usize, 0), input.events.items.len);
+    try testing.expect(input.focusNext(&world, false));
+    try testing.expect(input.isFocused(button));
+}
+
+test "ui input: range pointer and keyboard change and snap to step" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const slider = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(slider, components.Layout{ .position = .absolute, .left = .{ .px = 0 }, .top = .{ .px = 0 }, .width = .{ .px = 100 }, .height = .{ .px = 20 } });
+    try world.set(slider, components.Range{ .value = 0, .min = 0, .max = 10, .step = 1 });
+    try world.setParent(slider, root);
+
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    try layoutWorld(&world, &input, 200, 100);
+    input.clearEvents();
+    try testing.expect(input.pointerDown(&world, 54, 10, 0));
+    try testing.expectEqual(Action.change, input.events.items[1].action);
+    try testing.expectEqual(@as(f32, 5), input.events.items[1].value);
+    // A host/script applies the proposed value; simulate that boundary.
+    try world.set(slider, components.Range{ .value = 5, .min = 0, .max = 10, .step = 1 });
+    try testing.expect(input.pointerMove(&world, 97, 10));
+    try testing.expectEqual(@as(f32, 10), input.events.items[input.events.items.len - 1].value);
+    try world.set(slider, components.Range{ .value = 10, .min = 0, .max = 10, .step = 1 });
+    try testing.expect(input.pointerUp(&world, 97, 10, 0));
+
+    input.clearEvents();
+    _ = input.keyDown(&world, key_left, 0);
+    const event = input.events.items[input.events.items.len - 1];
+    try testing.expectEqual(Action.change, event.action);
+    try testing.expectEqual(@as(f32, 9), event.value);
+    _ = input.keyDown(&world, key_home, 0);
+    try testing.expectEqual(@as(f32, 0), input.events.items[input.events.items.len - 1].value);
+}
+
+test "ui input: focus traversal and text editing commit, clipboard, selection, and IME" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const field = try world.spawn();
+    const field2 = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(field, components.Layout{ .position = .absolute, .left = .{ .px = 10 }, .top = .{ .px = 10 }, .width = .{ .px = 120 }, .height = .{ .px = 24 } });
+    var text_input = components.TextInput{};
+    text_input.setValue("abc");
+    try world.set(field, text_input);
+    try world.set(field2, components.Layout{ .position = .absolute, .left = .{ .px = 10 }, .top = .{ .px = 50 }, .width = .{ .px = 120 }, .height = .{ .px = 24 } });
+    try world.set(field2, components.TextInput{});
+    try world.setParent(field, root);
+    try world.setParent(field2, root);
+
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    try layoutWorld(&world, &input, 200, 100);
+    input.clearEvents();
+    try testing.expect(input.pointerDown(&world, 20, 20, 0));
+    try testing.expect(input.pointerUp(&world, 20, 20, 0));
+    try testing.expect(input.isFocused(field));
+    try testing.expect(input.editState(field) != null);
+    _ = input.keyDown(&world, key_end, 0);
+    // Editing is local and doesn't mutate the component until commit.
+    _ = input.textInputUtf8(&world, "de");
+    try testing.expectEqualStrings("abcde", input.editState(field).?.bufferSlice());
+    try testing.expectEqualStrings("abc", world.get(field, components.TextInput).?.valueSlice());
+
+    // Select all and paste over.
+    _ = input.keyDown(&world, key_letter_base + 0, modifier_ctrl);
+    _ = input.keyDown(&world, key_letter_base + 2, modifier_ctrl); // copy
+    try testing.expectEqualStrings("abcde", input.clipboardSlice());
+    _ = input.keyDown(&world, key_letter_base + 21, modifier_ctrl); // paste replaces selection
+    try testing.expectEqualStrings("abcde", input.editState(field).?.bufferSlice());
+    _ = input.keyDown(&world, key_backspace, 0);
+    try testing.expectEqualStrings("abcd", input.editState(field).?.bufferSlice());
+    _ = input.keyDown(&world, key_home, 0);
+    _ = input.keyDown(&world, key_delete, 0);
+    try testing.expectEqualStrings("bcd", input.editState(field).?.bufferSlice());
+    _ = input.keyDown(&world, key_end, 0);
+
+    // IME preedit stays transient; commit inserts UTF-8.
+    input.imeBegin();
+    input.imeUpdate("nih");
+    try testing.expectEqualStrings("nih", input.editState(field).?.preeditSlice());
+    input.imeCancel();
+    try testing.expectEqual(@as(usize, 0), input.editState(field).?.preedit_len);
+    input.imeBegin();
+    input.imeUpdate("ni");
+    input.imeCommit(&world, "\u{4F60}");
+    try testing.expectEqualStrings("bcd\u{4F60}", input.editState(field).?.bufferSlice());
+
+    // Enter emits commit; blur emits commit for dirty text then blur.
+    input.clearEvents();
+    _ = input.keyDown(&world, key_enter, 0);
+    try testing.expectEqual(Action.commit, input.events.items[0].action);
+    try testing.expectEqualStrings("bcd\u{4F60}", input.events.items[0].textSlice());
+    _ = input.textInputUtf8(&world, "!");
+    input.clearEvents();
+    _ = input.keyDown(&world, key_tab, 0);
+    try testing.expectEqual(Action.commit, input.events.items[0].action);
+    try testing.expectEqual(Action.blur, input.events.items[1].action);
+    try testing.expectEqual(Action.focus, input.events.items[2].action);
+    try testing.expect(input.isFocused(field2));
+
+    // Numeric input filters non-numeric characters.
+    try world.set(field2, components.TextInput{ .kind = .numeric });
+    input.setFocus(&world, field2);
+    _ = input.textInputUtf8(&world, "12ab.5");
+    try testing.expectEqualStrings("12.5", input.editState(field2).?.bufferSlice());
+    input.setFocus(&world, null);
+}
+
+test "ui input: scroll offsets clamp to content extents, apply during layout, and emit events" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const scroll = try world.spawn();
+    const content = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(scroll, components.Layout{
+        .position = .absolute,
+        .left = .{ .px = 10 },
+        .top = .{ .px = 10 },
+        .width = .{ .px = 100 },
+        .height = .{ .px = 80 },
+        .overflow = .hidden,
+    });
+    try world.set(scroll, components.Scroll{ .vertical = true });
+    try world.set(content, components.Layout{ .width = .{ .px = 100 }, .height = .{ .px = 300 } });
+    try world.setParent(scroll, root);
+    try world.setParent(content, scroll);
+
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    try layoutWorld(&world, &input, 200, 100);
+    try testing.expectEqual(@as(f32, 10), world.get(content, components.Bounds).?.rect.y);
+    input.clearEvents();
+    try testing.expect(input.wheel(&world, 40, 40, 0, 40));
+    try testing.expectEqual(@as(f32, 40), input.scrollOffset(scroll)[1]);
+    try testing.expectEqual(Action.scroll, input.events.items[0].action);
+    try testing.expectEqual(@as(f32, 40), input.events.items[0].value_y);
+    try layoutWorld(&world, &input, 200, 100);
+    try testing.expectEqual(@as(f32, -30), world.get(content, components.Bounds).?.rect.y);
+    // Clamp to content height minus viewport height.
+    try testing.expect(input.wheel(&world, 40, 40, 0, 10000));
+    try testing.expectEqual(@as(f32, 220), input.scrollOffset(scroll)[1]);
+    try testing.expect(input.wheel(&world, 40, 40, 0, -100));
+    try testing.expectEqual(@as(f32, 120), input.scrollOffset(scroll)[1]);
+
+    // Touch/pointer drag scrolls the content and keeps capture until pointer up.
+    input.clearEvents();
+    try testing.expect(input.pointerDown(&world, 40, 60, 0));
+    try testing.expect(input.isCaptured(scroll));
+    try testing.expect(input.pointerMove(&world, 40, 20));
+    try testing.expectEqual(@as(f32, 160), input.scrollOffset(scroll)[1]);
+    try testing.expect(input.pointerUp(&world, 40, 20, 0));
+    try testing.expect(!input.isCaptured(scroll));
+}
+
+test "ui input: splitter drag emits ordered drag_start/drag/drag_end deltas" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const splitter = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(splitter, components.Layout{ .position = .absolute, .left = .{ .px = 100 }, .top = .{ .px = 0 }, .width = .{ .px = 8 }, .height = .{ .px = 100 } });
+    try world.set(splitter, components.Splitter{ .axis = .horizontal });
+    try world.setParent(splitter, root);
+
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    try layoutWorld(&world, &input, 300, 100);
+    input.clearEvents();
+    try testing.expect(input.pointerDown(&world, 104, 50, 0));
+    try testing.expectEqual(Action.drag_start, input.events.items[0].action);
+    try testing.expect(input.pointerMove(&world, 114, 50));
+    try testing.expect(input.pointerMove(&world, 119, 50));
+    try testing.expect(input.pointerUp(&world, 119, 50, 0));
+    try testing.expectEqual(@as(usize, 4), input.events.items.len);
+    try testing.expectEqual(Action.drag, input.events.items[1].action);
+    try testing.expectEqual(@as(f32, 10), input.events.items[1].value);
+    try testing.expectEqual(@as(f32, 5), input.events.items[2].value);
+    try testing.expectEqual(Action.drag_end, input.events.items[3].action);
+}

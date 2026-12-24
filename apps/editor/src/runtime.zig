@@ -874,6 +874,7 @@ pub const Runtime = struct {
     ui_fonts: loomis.ui.text.FontProvider = undefined,
     ui_textures: loomis.ui.texture.TextureProvider = undefined,
     ui_previews: ?loomis.ui.texture.PreviewCache = null,
+    ui_input: loomis.ui.input.InputState = undefined,
     assets: scene_renderer.RenderAssets,
     scene_renderer: scene_renderer.SceneRenderer = undefined,
     gpu: bool = true,
@@ -1143,6 +1144,7 @@ pub const Runtime = struct {
         self.textures.clearRetainingCapacity();
         if (self.ui_previews) |*previews| previews.deinit();
         self.ui_previews = null;
+        self.ui_input.reset();
         self.ui_textures.clearRetainingCapacity();
         for (self.tilesets.items) |*tileset| tileset.deinit(self.allocator);
         self.tilesets.clearRetainingCapacity();
@@ -1268,6 +1270,8 @@ pub const Runtime = struct {
         self.ui_fonts = try loomis.ui.text.FontProvider.init(allocator, font_data);
         self.ui_textures = loomis.ui.texture.TextureProvider.init(allocator);
         self.ui_previews = loomis.ui.texture.PreviewCache.init(allocator, &self.ui_textures) catch null;
+        self.ui_input = loomis.ui.input.InputState.init(allocator);
+        self.ui_input.fonts = &self.ui_fonts;
 
         if (gpu) {
             try self.renderer.init();
@@ -1403,6 +1407,7 @@ pub const Runtime = struct {
             self.assets.deinit();
             if (self.ui_previews) |*previews| previews.deinit();
             self.ui_previews = null;
+            self.ui_input.deinit();
             self.ui_textures.deinit();
             self.ui_fonts.deinit();
             self.initialized = false;
@@ -1911,6 +1916,14 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.activeUiWorld()) |world| {
+            const point = self.uiPointerCoords(x, y);
+            _ = self.ui_input.pointerMove(world, point[0], point[1]);
+            if (self.ui_input.capture != null) {
+                self.redraw_requested = true;
+                return;
+            }
+        }
         self.hover_tile = null;
         if (self.camera_matches_2d and self.pointInViewport(x, y) != null) {
             if (self.active_tilemap_name) |tilemap_name| {
@@ -1956,6 +1969,13 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.activeUiWorld()) |world| {
+            const point = self.uiPointerCoords(x, y);
+            if (self.ui_input.pointerDown(world, point[0], point[1], button)) {
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (button == 0 and !self.state.playing) {
             if (self.splitterUnderPointer(x, y)) |splitter| {
                 self.panel_drag = .{
@@ -2052,6 +2072,13 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.activeUiWorld()) |world| {
+            const point = self.uiPointerCoords(x, y);
+            if (self.ui_input.pointerUp(world, point[0], point[1], button)) {
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (button == 0 and self.panel_drag != null) {
             self.panel_drag = null;
             self.setStatusFmt("Panel widths: {d} / {d}", .{ @as(i32, @intFromFloat(@round(self.left_panel_width))), @as(i32, @intFromFloat(@round(self.right_panel_width))) });
@@ -2077,6 +2104,7 @@ pub const Runtime = struct {
     pub fn pointerLeave(self: *Runtime) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.activeUiWorld()) |world| self.ui_input.pointerLeave(world);
         loomis_ui_pointer_leave();
     }
 
@@ -2087,8 +2115,16 @@ pub const Runtime = struct {
 
     pub fn updateUiTouchScroll(self: *Runtime, delta_y: f32) void {
         if (!self.initialized) return;
-        loomis_ui_touch_scroll_by(delta_y);
         self.markInput();
+        if (self.activeUiWorld()) |world| {
+            const point = self.uiPointerCoords(self.last_pointer[0], self.last_pointer[1]);
+            const scale = @max(self.dp_ratio, 0.001);
+            if (self.ui_input.wheel(world, point[0], point[1], 0, delta_y / scale)) {
+                self.redraw_requested = true;
+                return;
+            }
+        }
+        loomis_ui_touch_scroll_by(delta_y);
     }
 
     pub fn endUiTouchScroll(self: *Runtime) void {
@@ -2099,6 +2135,14 @@ pub const Runtime = struct {
     pub fn wheel(self: *Runtime, dx: f32, dy: f32) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.activeUiWorld()) |world| {
+            const point = self.uiPointerCoords(self.last_pointer[0], self.last_pointer[1]);
+            const scale = @max(self.dp_ratio, 0.001);
+            if (self.ui_input.wheel(world, point[0], point[1], dx / scale, dy / scale)) {
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (!self.state.playing and self.viewportInteractive() and self.pointInViewport(self.last_pointer[0], self.last_pointer[1]) != null) {
             if (self.camera_matches_2d) {
                 const factor = @exp(-std.math.clamp(dy * 0.0035, -2.0, 2.0));
@@ -2226,6 +2270,14 @@ pub const Runtime = struct {
     pub fn keyDown(self: *Runtime, key: c_int, modifiers: c_int) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.ui_input.focus != null or self.ui_input.edit != null) {
+            if (self.activeUiWorld()) |world| {
+                if (self.ui_input.keyDown(world, key, modifiers)) {
+                    self.redraw_requested = true;
+                    return;
+                }
+            }
+        }
         scriptKey(key, true, self);
         loomis_ui_key_down(key, modifiers);
     }
@@ -2233,6 +2285,14 @@ pub const Runtime = struct {
     pub fn keyUp(self: *Runtime, key: c_int, modifiers: c_int) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.ui_input.focus != null or self.ui_input.edit != null) {
+            if (self.activeUiWorld()) |world| {
+                if (self.ui_input.keyUp(world, key, modifiers)) {
+                    self.redraw_requested = true;
+                    return;
+                }
+            }
+        }
         scriptKey(key, false, self);
         loomis_ui_key_up(key, modifiers);
     }
@@ -2240,6 +2300,14 @@ pub const Runtime = struct {
     pub fn textInputCodepoint(self: *Runtime, codepoint: u32) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.ui_input.edit != null) {
+            if (self.activeUiWorld()) |world| {
+                if (self.ui_input.textInputCodepoint(world, @intCast(codepoint & 0x1FFFFF))) {
+                    self.redraw_requested = true;
+                    return;
+                }
+            }
+        }
         loomis_ui_text_input_codepoint(codepoint);
     }
 
@@ -2255,12 +2323,22 @@ pub const Runtime = struct {
     pub fn imeBegin(self: *Runtime) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.ui_input.edit != null) {
+            self.ui_input.imeBegin();
+            self.redraw_requested = true;
+            return;
+        }
         loomis_ui_ime_begin();
     }
 
     pub fn imeUpdateUtf8(self: *Runtime, text: []const u8) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.ui_input.edit != null) {
+            self.ui_input.imeUpdate(text);
+            self.redraw_requested = true;
+            return;
+        }
         const input = inputBytes(text);
         loomis_ui_ime_update(input.pointer, input.length);
     }
@@ -2268,6 +2346,13 @@ pub const Runtime = struct {
     pub fn imeCommitUtf8(self: *Runtime, text: []const u8) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.ui_input.edit != null) {
+            if (self.activeUiWorld()) |world| {
+                self.ui_input.imeCommit(world, text);
+                self.redraw_requested = true;
+                return;
+            }
+        }
         const input = inputBytes(text);
         loomis_ui_ime_commit(input.pointer, input.length);
     }
@@ -2275,17 +2360,37 @@ pub const Runtime = struct {
     pub fn imeCancel(self: *Runtime) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.ui_input.edit != null) {
+            self.ui_input.imeCancel();
+            self.redraw_requested = true;
+            return;
+        }
         loomis_ui_ime_cancel();
     }
 
     pub fn textEditingUtf8(self: *Runtime, text: []const u8, cursor_start: i32, cursor_length: i32) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.ui_input.edit != null) {
+            if (text.len > 0) self.ui_input.imeUpdate(text) else self.ui_input.imeCancel();
+            self.redraw_requested = true;
+            return;
+        }
         const input = inputBytes(text);
         loomis_ui_text_editing_utf8(input.pointer, input.length, cursor_start, cursor_length);
     }
 
     pub fn textInputUtf8(self: *Runtime, text: []const u8) void {
+        if (!self.initialized) return;
+        if (self.ui_input.edit != null) {
+            if (self.activeUiWorld()) |world| {
+                if (self.ui_input.textInputUtf8(world, text)) {
+                    self.markInput();
+                    self.redraw_requested = true;
+                    return;
+                }
+            }
+        }
         var index: usize = 0;
         while (index < text.len) {
             const first = text[index];
@@ -6678,7 +6783,22 @@ pub const Runtime = struct {
         _ = loomis.ui.world.updateWithProviders(self.allocator, world, logical, .{
             .fonts = &self.ui_fonts,
             .textures = &self.ui_textures,
+            .scroll = self.ui_input.scrollResolver(),
         }) catch return;
+    }
+
+    fn activeUiWorld(self: *Runtime) ?*ecs.World {
+        if (self.play.world()) |play_world| return play_world;
+        if (self.preview.world()) |preview_world| return preview_world;
+        return null;
+    }
+
+    fn uiPointerCoords(self: *const Runtime, x: f32, y: f32) [2]f32 {
+        const scale = @max(self.dp_ratio, 0.001);
+        return .{
+            (x - @as(f32, @floatFromInt(self.viewport_rect[0]))) / scale,
+            (y - @as(f32, @floatFromInt(self.viewport_rect[1]))) / scale,
+        };
     }
 
     fn drawUiHud(self: *Runtime, world: *const ecs.World) void {

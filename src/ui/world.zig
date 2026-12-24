@@ -30,13 +30,18 @@ const Builder = struct {
     entities: *ArrayList(Entity),
     entity_nodes: *std.AutoHashMapUnmanaged(u64, layout.NodeIndex),
     roots: *ArrayList(layout.NodeIndex),
+    scroll: ?ScrollResolver = null,
 
     fn addNode(self: *Builder, entity: Entity, is_root: bool) !?layout.NodeIndex {
         if (self.entity_nodes.get(entity.toBits())) |existing| return existing;
         const node_layout = self.world.get(entity, components.Layout) orelse return null;
         const index: layout.NodeIndex = @intCast(self.nodes.items.len);
         try self.entity_nodes.put(self.arena, entity.toBits(), index);
-        try self.nodes.append(self.arena, .{ .layout = node_layout.* });
+        const scroll = if (self.scroll) |resolver|
+            if (resolver.resolve) |callback| callback(resolver.context, entity) else .{ 0, 0 }
+        else
+            .{ 0, 0 };
+        try self.nodes.append(self.arena, .{ .layout = node_layout.*, .scroll = scroll });
         try self.entities.append(self.arena, entity);
         if (is_root) try self.roots.append(self.arena, index);
 
@@ -63,9 +68,15 @@ fn boundsEqual(a: components.Bounds, b: components.Bounds) bool {
         a.clip.width == b.clip.width and a.clip.height == b.clip.height;
 }
 
+pub const ScrollResolver = struct {
+    context: ?*const anyopaque = null,
+    resolve: ?*const fn (?*const anyopaque, Entity) [2]f32 = null,
+};
+
 pub const Providers = struct {
     fonts: ?*text_mod.FontProvider = null,
     textures: ?*const texture_mod.TextureProvider = null,
+    scroll: ?ScrollResolver = null,
 };
 
 const MeasureContext = struct {
@@ -164,6 +175,7 @@ pub fn updateWithProviders(
         .entities = &entities,
         .entity_nodes = &entity_nodes,
         .roots = &roots,
+        .scroll = providers.scroll,
     };
     for (root_candidates.items) |root_entity| {
         _ = try builder.addNode(root_entity, true);

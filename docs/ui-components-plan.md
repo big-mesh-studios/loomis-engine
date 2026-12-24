@@ -492,3 +492,15 @@ dependency.
   hook, scene-runtime/authoring-schema integration, and snapshot tests. Updated `ui_demo.scene`
   with text/image children and panel border/radius. HUD/draw-list coverage now runs in
   `zig build test`; native/web editor smoke is updated behind the same components.
+- 2026-12-24: Finished the authoring schema for the shared UI vocabulary: `ui.Layout` now
+  exposes all 25 layout fields (lengths with auto/px/%/vw/vh parsing, edge shorthand,
+  named enums, vectors, visibility); `ui.Bounds` was removed from the authoring picker as
+  derived runtime-only state. Added schema entries for widget components.
+- 2026-12-24: Milestone 4 engine slice: `ui.Button`/tab, `ui.Toggle`, `ui.Range`,
+  `ui.TextInput`, `ui.Scroll`, and `ui.Splitter` components plus `src/ui/input.zig` with
+  logical-pointer hit testing/clip/z order, pointer capture, hover/active/focus/capture state,
+  focus traversal, click/change/commit/cancel/drag/scroll events, UTF-8 text editing with
+  caret/selection/clipboard/IME preedit/commit/cancel, scroll offsets applied through the
+  layout scroll resolver, touch/pointer scroll drag, and splitter drag deltas. Runtime hosts
+  forward existing pointer/key/text/IME events into the HUD input controller before editor
+  fallback; web, Android engine, and headless engine tests pass.

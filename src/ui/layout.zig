@@ -103,6 +103,9 @@ pub const Layout = struct {
 
 pub const Node = struct {
     layout: Layout = .{},
+    /// Transient scroll offset supplied by the UI host; shifts child placement without
+    /// changing this node's own border box or clip rectangle.
+    scroll: [2]f32 = .{ 0, 0 },
     children: []const NodeIndex = &.{},
 };
 
@@ -708,15 +711,20 @@ fn arrangeNode(
                 Rect{ .x = cross_pos, .y = child_main, .width = cross_size, .height = item.size_main };
 
             applyRelativeOffset(engine, &engine.node(item.index).layout, &child_rect, content_size);
+            child_rect.x -= engine.node(index).scroll[0];
+            child_rect.y -= engine.node(index).scroll[1];
             try arrangeNode(engine, item.index, child_rect, child_clip, content_size);
         }
     }
 
+    const scroll = engine.node(index).scroll;
     for (engine.node(index).children) |child_index| {
         const child = engine.node(child_index);
         if (!child.layout.visible or child.layout.position != .absolute) continue;
         const cb_size = Size{ .width = rect.width, .height = rect.height };
-        const child_rect = absoluteRect(engine, child_index, rect, cb_size);
+        var child_rect = absoluteRect(engine, child_index, rect, cb_size);
+        child_rect.x -= scroll[0];
+        child_rect.y -= scroll[1];
         try arrangeNode(engine, child_index, child_rect, child_clip, cb_size);
     }
 }

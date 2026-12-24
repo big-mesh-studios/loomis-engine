@@ -137,6 +137,12 @@ const ComponentIds = struct {
     ui_style: ComponentId,
     ui_text: ComponentId,
     ui_image: ComponentId,
+    ui_button: ComponentId,
+    ui_toggle: ComponentId,
+    ui_range: ComponentId,
+    ui_text_input: ComponentId,
+    ui_scroll: ComponentId,
+    ui_splitter: ComponentId,
     ui_bounds: ComponentId,
 };
 
@@ -178,6 +184,12 @@ pub const SceneRuntime = struct {
             .ui_style = try world.registerComponent(ui_components.Style, "ui.Style"),
             .ui_text = try world.registerComponent(ui_components.Text, "ui.Text"),
             .ui_image = try world.registerComponent(ui_components.Image, "ui.Image"),
+            .ui_button = try world.registerComponent(ui_components.Button, "ui.Button"),
+            .ui_toggle = try world.registerComponent(ui_components.Toggle, "ui.Toggle"),
+            .ui_range = try world.registerComponent(ui_components.Range, "ui.Range"),
+            .ui_text_input = try world.registerComponent(ui_components.TextInput, "ui.TextInput"),
+            .ui_scroll = try world.registerComponent(ui_components.Scroll, "ui.Scroll"),
+            .ui_splitter = try world.registerComponent(ui_components.Splitter, "ui.Splitter"),
             .ui_bounds = try world.registerRuntimeComponent(ui_components.Bounds, "ui.Bounds"),
         };
         return .{
@@ -569,6 +581,18 @@ pub const SceneRuntime = struct {
             writeStructBytes(scratch, ui_components.Text{});
         } else if (component_id == self.ids.ui_image) {
             writeStructBytes(scratch, ui_components.Image{});
+        } else if (component_id == self.ids.ui_button) {
+            writeStructBytes(scratch, ui_components.Button{});
+        } else if (component_id == self.ids.ui_toggle) {
+            writeStructBytes(scratch, ui_components.Toggle{});
+        } else if (component_id == self.ids.ui_range) {
+            writeStructBytes(scratch, ui_components.Range{});
+        } else if (component_id == self.ids.ui_text_input) {
+            writeStructBytes(scratch, ui_components.TextInput{});
+        } else if (component_id == self.ids.ui_scroll) {
+            writeStructBytes(scratch, ui_components.Scroll{});
+        } else if (component_id == self.ids.ui_splitter) {
+            writeStructBytes(scratch, ui_components.Splitter{});
         }
     }
 };

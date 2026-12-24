@@ -175,21 +175,31 @@ configurable external-editor launch, soft-keyboard editing, and tilemap authorin
 ## UI components
 
 The editor authoring catalogue (`src/editor/component_schema.zig`) includes the shared UI
-components: `ui.Root`, `ui.Layout`, `ui.Style`, `ui.Text`, `ui.Image`, and `ui.Bounds`
-(under the `UI` category). To add one to an entity, select a node in the scene graph/inspector,
-open the authoring components list, and click the matching available entry (for example
-`UI Bounds`). The component is added to the node's authored components; use the node's
-parent/child relationships (as with any other component) to compose UI trees.
+components: `ui.Root`, `ui.Layout`, `ui.Style`, `ui.Text`, `ui.Image`, `ui.Button`,
+`ui.Toggle`, `ui.Range`, `ui.TextInput`, `ui.Scroll`, and `ui.Splitter` (under the `UI`
+category). To add one to an entity, select a node in the scene graph/inspector, open the
+authoring components list, and click the matching available entry. The component is added to
+the node's authored components; use the node's parent/child relationships (as with any other
+component) to compose UI trees. `ui.Bounds` is derived runtime state and is intentionally not
+in the authoring picker.
 
-`ui.Style` exposes background RGBA, border RGBA, border width, and corner radius. `ui.Text`
-exposes fixed-capacity UTF-8 text, font asset ID, pixel size, line height, color, alignment,
-wrapping, and clip/ellipsis overflow. `ui.Image` exposes a stable texture asset ID, tint,
-source UV rectangle, and stretch/contain/cover fit. The engine UI pipeline measures text and
-images during layout, rasterises TrueType glyphs through the self-contained
-`src/ui/text.zig` font provider, resolves project textures and generated tile/mask previews
-through `src/ui/texture.zig`, and renders shapes, images, and glyphs through the shared RHI
-with DPR scaling and scissor clipping. `ui.Layout` and `ui.Bounds` remain runtime-shaped in
-the catalogue until the generated inspector UI covers their field sets.
+`ui.Layout` exposes all layout fields in the generated inspector: lengths (`auto`, `px`, `%`,
+`vw`, `vh`), edge shorthand (`top, right, bottom, left` or one repeated value), flex
+direction/justify/align enums, flex grow/shrink/basis, gap, insets, anchor/offset, overflow,
+and visibility. `ui.Style` exposes background RGBA, border RGBA, border width, and corner
+radius. `ui.Text` exposes fixed-capacity UTF-8 text, font asset ID, pixel size, line height,
+color, alignment, wrapping, and clip/ellipsis overflow. `ui.Image` exposes a stable texture
+asset ID, tint, source UV rectangle, and stretch/contain/cover fit. Widget components expose
+button/tab state, toggle checked/disabled, range value/min/max/step, text input
+value/placeholder/kind/read-only state, scroll axes, and splitter drag axis.
+
+The engine UI pipeline measures text and images during layout, rasterises TrueType glyphs
+through the self-contained `src/ui/text.zig` font provider, resolves project textures and
+generated tile/mask previews through `src/ui/texture.zig`, and renders shapes, images, and
+glyphs through the shared RHI with DPR scaling and scissor clipping. `src/ui/input.zig`
+provides the platform-neutral widget state machine: pointer/key hit testing, focus traversal,
+text editing with caret/selection/clipboard/IME, scroll offsets applied through layout, and
+splitter drag events.
 
 `apps/editor/project/scenes/ui_demo.scene` contains a rounded, bordered HUD panel with a text
 label and fitted image child. Engine-level HUD layout, text/image draw-list, snapshot rebuild,

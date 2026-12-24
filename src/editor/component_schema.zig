@@ -12,6 +12,7 @@ const model = @import("../model.zig");
 const scene_document = @import("../scene_document.zig");
 const render = @import("../render/components.zig");
 const ui_components = @import("../ui/components.zig");
+const ui_layout = @import("../ui/layout.zig");
 
 const Allocator = std.mem.Allocator;
 const NodeKind = scene_document.NodeKind;
@@ -24,6 +25,9 @@ pub const FieldKind = enum {
     vector,
     color,
     text,
+    enum_value,
+    length,
+    edges,
 };
 
 pub const FieldSpec = struct {
@@ -36,6 +40,10 @@ pub const FieldSpec = struct {
     default_unsigned: u64 = 0,
     default_boolean: bool = false,
     default_vector: []const f32 = &.{},
+    default_length: ui_layout.Length = .auto,
+    default_edges: ui_layout.Edges = .{},
+    /// Optional display/parse names for enum fields.
+    enum_names: []const []const u8 = &.{},
     /// Fixed inline string capacity for `text` fields (matches the reflected byte array).
     fixed_size: usize = 0,
     min: ?f64 = null,
@@ -44,6 +52,11 @@ pub const FieldSpec = struct {
 };
 
 const zero_text_storage: [256]u8 = @splat(0);
+const enum_byte_storage: [256][1]u8 = blk: {
+    var values: [256][1]u8 = undefined;
+    for (&values, 0..) |*slot, index| slot[0] = @intCast(index);
+    break :blk values;
+};
 
 pub const ComponentSpec = struct {
     name: []const u8,
@@ -234,16 +247,98 @@ pub const components = [_]ComponentSpec{
         },
     },
     .{
+        .name = "ui.Button",
+        .label = "UI Button",
+        .category = "UI",
+        .fields = &.{
+            .{ .name = "kind", .label = "Kind (button, tab)", .kind = .enum_value, .default_unsigned = 0, .enum_names = &.{ "button", "tab" } },
+            .{ .name = "disabled", .label = "Disabled", .kind = .boolean, .default_boolean = false },
+            .{ .name = "selected", .label = "Selected", .kind = .boolean, .default_boolean = false },
+            .{ .name = "toggle", .label = "Toggle", .kind = .boolean, .default_boolean = false },
+        },
+    },
+    .{
+        .name = "ui.Toggle",
+        .label = "UI Toggle",
+        .category = "UI",
+        .fields = &.{
+            .{ .name = "checked", .label = "Checked", .kind = .boolean, .default_boolean = false },
+            .{ .name = "disabled", .label = "Disabled", .kind = .boolean, .default_boolean = false },
+        },
+    },
+    .{
+        .name = "ui.Range",
+        .label = "UI Range",
+        .category = "UI",
+        .fields = &.{
+            .{ .name = "value", .label = "Value", .kind = .number, .default_number = 0, .step = 0.01 },
+            .{ .name = "min", .label = "Minimum", .kind = .number, .default_number = 0, .step = 0.01 },
+            .{ .name = "max", .label = "Maximum", .kind = .number, .default_number = 1, .step = 0.01 },
+            .{ .name = "step", .label = "Step (0 continuous)", .kind = .number, .default_number = 0, .min = 0, .step = 0.01 },
+            .{ .name = "disabled", .label = "Disabled", .kind = .boolean, .default_boolean = false },
+        },
+    },
+    .{
+        .name = "ui.TextInput",
+        .label = "UI Text Input",
+        .category = "UI",
+        .fields = &.{
+            .{ .name = "value", .label = "Value", .kind = .text, .fixed_size = 128 },
+            .{ .name = "placeholder", .label = "Placeholder", .kind = .text, .fixed_size = 64 },
+            .{ .name = "kind", .label = "Kind (text, numeric)", .kind = .enum_value, .default_unsigned = 0, .enum_names = &.{ "text", "numeric" } },
+            .{ .name = "disabled", .label = "Disabled", .kind = .boolean, .default_boolean = false },
+            .{ .name = "read_only", .label = "Read only", .kind = .boolean, .default_boolean = false },
+        },
+    },
+    .{
+        .name = "ui.Scroll",
+        .label = "UI Scroll",
+        .category = "UI",
+        .fields = &.{
+            .{ .name = "horizontal", .label = "Horizontal scrolling", .kind = .boolean, .default_boolean = false },
+            .{ .name = "vertical", .label = "Vertical scrolling", .kind = .boolean, .default_boolean = true },
+        },
+    },
+    .{
+        .name = "ui.Splitter",
+        .label = "UI Splitter",
+        .category = "UI",
+        .fields = &.{
+            .{ .name = "axis", .label = "Drag axis (horizontal, vertical)", .kind = .enum_value, .default_unsigned = 0, .enum_names = &.{ "horizontal", "vertical" } },
+            .{ .name = "disabled", .label = "Disabled", .kind = .boolean, .default_boolean = false },
+        },
+    },
+    .{
         .name = "ui.Layout",
         .label = "UI Layout",
         .category = "UI",
-        .fields = &.{},
-    },
-    .{
-        .name = "ui.Bounds",
-        .label = "UI Bounds",
-        .category = "UI",
-        .fields = &.{},
+        .fields = &.{
+            .{ .name = "position", .label = "Position (relative, absolute)", .kind = .enum_value, .default_unsigned = 0, .enum_names = &.{ "relative", "absolute" } },
+            .{ .name = "width", .label = "Width (auto, px, %, vw, vh)", .kind = .length, .default_length = .auto },
+            .{ .name = "height", .label = "Height (auto, px, %, vw, vh)", .kind = .length, .default_length = .auto },
+            .{ .name = "min_width", .label = "Min width", .kind = .length, .default_length = .auto },
+            .{ .name = "max_width", .label = "Max width", .kind = .length, .default_length = .auto },
+            .{ .name = "min_height", .label = "Min height", .kind = .length, .default_length = .auto },
+            .{ .name = "max_height", .label = "Max height", .kind = .length, .default_length = .auto },
+            .{ .name = "flex_direction", .label = "Flex direction (row, column)", .kind = .enum_value, .default_unsigned = 0, .enum_names = &.{ "row", "column" } },
+            .{ .name = "justify_content", .label = "Justify (flex_start, flex_end, center, space_between, space_around, space_evenly)", .kind = .enum_value, .default_unsigned = 0, .enum_names = &.{ "flex_start", "flex_end", "center", "space_between", "space_around", "space_evenly" } },
+            .{ .name = "align_items", .label = "Align items (stretch, flex_start, flex_end, center)", .kind = .enum_value, .default_unsigned = 0, .enum_names = &.{ "stretch", "flex_start", "flex_end", "center" } },
+            .{ .name = "align_self", .label = "Align self (auto, stretch, flex_start, flex_end, center)", .kind = .enum_value, .default_unsigned = 0, .enum_names = &.{ "auto", "stretch", "flex_start", "flex_end", "center" } },
+            .{ .name = "flex_grow", .label = "Flex grow", .kind = .number, .default_number = 0, .min = 0, .step = 0.1 },
+            .{ .name = "flex_shrink", .label = "Flex shrink", .kind = .number, .default_number = 1, .min = 0, .step = 0.1 },
+            .{ .name = "flex_basis", .label = "Flex basis", .kind = .length, .default_length = .auto },
+            .{ .name = "padding", .label = "Padding (top, right, bottom, left)", .kind = .edges, .default_edges = .{} },
+            .{ .name = "margin", .label = "Margin (top, right, bottom, left)", .kind = .edges, .default_edges = .{} },
+            .{ .name = "gap", .label = "Gap (px)", .kind = .number, .default_number = 0, .min = 0, .step = 1 },
+            .{ .name = "left", .label = "Left inset / offset", .kind = .length, .default_length = .auto },
+            .{ .name = "right", .label = "Right inset / offset", .kind = .length, .default_length = .auto },
+            .{ .name = "top", .label = "Top inset / offset", .kind = .length, .default_length = .auto },
+            .{ .name = "bottom", .label = "Bottom inset / offset", .kind = .length, .default_length = .auto },
+            .{ .name = "anchor", .label = "Anchor x, y (0..1)", .kind = .vector, .default_vector = &.{ 0, 0 }, .min = 0, .max = 1, .step = 0.01 },
+            .{ .name = "offset", .label = "Anchor offset x, y (px)", .kind = .vector, .default_vector = &.{ 0, 0 }, .step = 1 },
+            .{ .name = "overflow", .label = "Overflow (visible, hidden)", .kind = .enum_value, .default_unsigned = 0, .enum_names = &.{ "visible", "hidden" } },
+            .{ .name = "visible", .label = "Visible", .kind = .boolean, .default_boolean = true },
+        },
     },
 };
 
@@ -269,6 +364,99 @@ pub fn providedByKind(kind: NodeKind, component_name: []const u8) bool {
     };
 }
 
+fn lengthFinite(length: ui_layout.Length) bool {
+    return switch (length) {
+        .auto => true,
+        .px => |value| std.math.isFinite(value),
+        .percent => |value| std.math.isFinite(value),
+        .vw => |value| std.math.isFinite(value),
+        .vh => |value| std.math.isFinite(value),
+    };
+}
+
+fn decodeLength(bytes: []const u8) ?ui_layout.Length {
+    if (bytes.len != @sizeOf(ui_layout.Length)) return null;
+    var value: ui_layout.Length = undefined;
+    @memcpy(std.mem.asBytes(&value), bytes);
+    if (!lengthFinite(value)) return null;
+    return value;
+}
+
+fn encodeLength(allocator: Allocator, value: ui_layout.Length) ![]u8 {
+    var zeroed: ui_layout.Length = undefined;
+    @memset(std.mem.asBytes(&zeroed), 0);
+    zeroed = value;
+    const bytes = try allocator.alloc(u8, @sizeOf(ui_layout.Length));
+    @memcpy(bytes, std.mem.asBytes(&zeroed));
+    return bytes;
+}
+
+fn encodeEdges(allocator: Allocator, value: ui_layout.Edges) ![]u8 {
+    var zeroed: ui_layout.Edges = undefined;
+    @memset(std.mem.asBytes(&zeroed), 0);
+    zeroed = value;
+    const bytes = try allocator.alloc(u8, @sizeOf(ui_layout.Edges));
+    @memcpy(bytes, std.mem.asBytes(&zeroed));
+    return bytes;
+}
+
+fn decodeEdges(bytes: []const u8) ?ui_layout.Edges {
+    if (bytes.len != @sizeOf(ui_layout.Edges)) return null;
+    var value: ui_layout.Edges = undefined;
+    @memcpy(std.mem.asBytes(&value), bytes);
+    if (!lengthFinite(value.left) or !lengthFinite(value.right) or
+        !lengthFinite(value.top) or !lengthFinite(value.bottom)) return null;
+    return value;
+}
+
+fn endsWithIgnoreCase(text: []const u8, suffix: []const u8) bool {
+    if (text.len < suffix.len) return false;
+    return std.ascii.eqlIgnoreCase(text[text.len - suffix.len ..], suffix);
+}
+
+fn parseLengthToken(token: []const u8) !ui_layout.Length {
+    const trimmed = std.mem.trim(u8, token, " \t\r\n");
+    if (trimmed.len == 0) return error.InvalidLength;
+    if (std.ascii.eqlIgnoreCase(trimmed, "auto")) return .auto;
+    var number_text = trimmed;
+    var result: ui_layout.Length = undefined;
+    if (endsWithIgnoreCase(trimmed, "vw")) {
+        number_text = trimmed[0 .. trimmed.len - 2];
+        result = .{ .vw = 0 };
+    } else if (endsWithIgnoreCase(trimmed, "vh")) {
+        number_text = trimmed[0 .. trimmed.len - 2];
+        result = .{ .vh = 0 };
+    } else if (endsWithIgnoreCase(trimmed, "px")) {
+        number_text = trimmed[0 .. trimmed.len - 2];
+        result = .{ .px = 0 };
+    } else if (trimmed[trimmed.len - 1] == '%') {
+        number_text = trimmed[0 .. trimmed.len - 1];
+        result = .{ .percent = 0 };
+    } else {
+        result = .{ .px = 0 };
+    }
+    const parsed = std.fmt.parseFloat(f32, std.mem.trim(u8, number_text, " \t\r\n")) catch return error.InvalidNumber;
+    if (!std.math.isFinite(parsed)) return error.InvalidNumber;
+    switch (result) {
+        .auto => unreachable,
+        .px => |*value| value.* = parsed,
+        .percent => |*value| value.* = parsed,
+        .vw => |*value| value.* = parsed,
+        .vh => |*value| value.* = parsed,
+    }
+    return result;
+}
+
+fn appendFormattedLength(output: *std.ArrayList(u8), allocator: Allocator, length: ui_layout.Length) !void {
+    switch (length) {
+        .auto => try output.appendSlice(allocator, "auto"),
+        .px => |value| try output.print(allocator, "{d}px", .{value}),
+        .percent => |value| try output.print(allocator, "{d}%", .{value}),
+        .vw => |value| try output.print(allocator, "{d}vw", .{value}),
+        .vh => |value| try output.print(allocator, "{d}vh", .{value}),
+    }
+}
+
 pub fn defaultValue(field: *const FieldSpec) component.Value {
     return switch (field.kind) {
         .number => .{ .f32 = @floatCast(field.default_number) },
@@ -277,6 +465,9 @@ pub fn defaultValue(field: *const FieldSpec) component.Value {
         .boolean => .{ .boolean = field.default_boolean },
         .vector, .color => .{ .bytes = std.mem.sliceAsBytes(field.default_vector) },
         .text => .{ .bytes = zero_text_storage[0..field.fixed_size] },
+        .enum_value => .{ .bytes = &enum_byte_storage[@min(field.default_unsigned, 255)] },
+        .length => .{ .bytes = std.mem.asBytes(&field.default_length) },
+        .edges => .{ .bytes = std.mem.asBytes(&field.default_edges) },
     };
 }
 
@@ -324,6 +515,19 @@ pub fn validateValue(field: *const FieldSpec, value: component.Value) bool {
             if (value != .bytes) return false;
             return value.bytes.len == field.fixed_size;
         },
+        .enum_value => {
+            if (value != .bytes or value.bytes.len != 1) return false;
+            if (field.enum_names.len > 0) return value.bytes[0] < field.enum_names.len;
+            return true;
+        },
+        .length => {
+            if (value != .bytes) return false;
+            return decodeLength(value.bytes) != null;
+        },
+        .edges => {
+            if (value != .bytes) return false;
+            return decodeEdges(value.bytes) != null;
+        },
     }
 }
 
@@ -365,6 +569,35 @@ pub fn formatValue(allocator: Allocator, field: *const FieldSpec, value: compone
         .text => {
             if (value != .bytes or value.bytes.len != field.fixed_size) return error.FieldTypeMismatch;
             return allocator.dupe(u8, std.mem.sliceTo(value.bytes, 0));
+        },
+        .enum_value => {
+            if (value != .bytes or value.bytes.len != 1) return error.FieldTypeMismatch;
+            if (field.enum_names.len > 0 and value.bytes[0] < field.enum_names.len) {
+                return allocator.dupe(u8, field.enum_names[value.bytes[0]]);
+            }
+            return std.fmt.allocPrint(allocator, "{d}", .{value.bytes[0]});
+        },
+        .length => {
+            if (value != .bytes) return error.FieldTypeMismatch;
+            const length = decodeLength(value.bytes) orelse return error.FieldTypeMismatch;
+            var output: std.ArrayList(u8) = .empty;
+            errdefer output.deinit(allocator);
+            try appendFormattedLength(&output, allocator, length);
+            return output.toOwnedSlice(allocator);
+        },
+        .edges => {
+            if (value != .bytes) return error.FieldTypeMismatch;
+            const edges = decodeEdges(value.bytes) orelse return error.FieldTypeMismatch;
+            var output: std.ArrayList(u8) = .empty;
+            errdefer output.deinit(allocator);
+            try appendFormattedLength(&output, allocator, edges.top);
+            try output.appendSlice(allocator, ", ");
+            try appendFormattedLength(&output, allocator, edges.right);
+            try output.appendSlice(allocator, ", ");
+            try appendFormattedLength(&output, allocator, edges.bottom);
+            try output.appendSlice(allocator, ", ");
+            try appendFormattedLength(&output, allocator, edges.left);
+            return output.toOwnedSlice(allocator);
         },
     }
 }
@@ -444,6 +677,66 @@ pub fn parseValue(allocator: Allocator, field: *const FieldSpec, text: []const u
             if (!validateValue(field, value)) return error.InvalidValue;
             return .{ .value = value, .owned_bytes = bytes };
         },
+        .enum_value => {
+            var parsed = std.fmt.parseInt(u64, trimmed, 10) catch |err| blk: {
+                for (field.enum_names, 0..) |name, index| {
+                    if (std.ascii.eqlIgnoreCase(name, trimmed)) break :blk @as(u64, @intCast(index));
+                }
+                return err;
+            };
+            if (field.enum_names.len > 0 and parsed >= field.enum_names.len) parsed = 0;
+            if (parsed > 255) return error.OutOfRange;
+            const bytes = try allocator.alloc(u8, 1);
+            bytes[0] = @intCast(parsed);
+            const value: component.Value = .{ .bytes = bytes };
+            if (!validateValue(field, value)) {
+                allocator.free(bytes);
+                return error.OutOfRange;
+            }
+            return .{ .value = value, .owned_bytes = bytes };
+        },
+        .length => {
+            const length = try parseLengthToken(trimmed);
+            const bytes = try encodeLength(allocator, length);
+            const value: component.Value = .{ .bytes = bytes };
+            if (!validateValue(field, value)) {
+                allocator.free(bytes);
+                return error.OutOfRange;
+            }
+            return .{ .value = value, .owned_bytes = bytes };
+        },
+        .edges => {
+            var tokens = std.mem.tokenizeAny(u8, trimmed, ", \t\r\n");
+            var values: [4]ui_layout.Length = undefined;
+            var count: usize = 0;
+            while (tokens.next()) |token| {
+                if (count >= values.len) {
+                    _ = tokens.next();
+                    return error.InvalidEdges;
+                }
+                values[count] = try parseLengthToken(token);
+                count += 1;
+            }
+            if (count != 1 and count != 4) return error.InvalidEdges;
+            if (count == 1) {
+                values[1] = values[0];
+                values[2] = values[0];
+                values[3] = values[0];
+            }
+            const edges = ui_layout.Edges{
+                .top = values[0],
+                .right = values[1],
+                .bottom = values[2],
+                .left = values[3],
+            };
+            const bytes = try encodeEdges(allocator, edges);
+            const value: component.Value = .{ .bytes = bytes };
+            if (!validateValue(field, value)) {
+                allocator.free(bytes);
+                return error.OutOfRange;
+            }
+            return .{ .value = value, .owned_bytes = bytes };
+        },
     }
 }
 
@@ -506,6 +799,13 @@ test "component catalogue matches runtime reflection field names and storage" {
         .{ .spec = "ui.Style", .T = ui_components.Style },
         .{ .spec = "ui.Text", .T = ui_components.Text },
         .{ .spec = "ui.Image", .T = ui_components.Image },
+        .{ .spec = "ui.Button", .T = ui_components.Button },
+        .{ .spec = "ui.Toggle", .T = ui_components.Toggle },
+        .{ .spec = "ui.Range", .T = ui_components.Range },
+        .{ .spec = "ui.TextInput", .T = ui_components.TextInput },
+        .{ .spec = "ui.Scroll", .T = ui_components.Scroll },
+        .{ .spec = "ui.Splitter", .T = ui_components.Splitter },
+        .{ .spec = "ui.Layout", .T = ui_components.Layout },
     };
     inline for (checks) |check| {
         const index = componentIndex(check.spec) orelse return error.UnknownComponent;
@@ -521,16 +821,27 @@ test "component catalogue matches runtime reflection field names and storage" {
                 .signed_integer => .i64,
                 .unsigned_integer => .u64,
                 .boolean => .boolean,
-                .vector, .color, .text => .bytes,
+                .vector, .color, .text, .enum_value, .length, .edges => .bytes,
             };
-            try testing.expectEqual(expected, meta.kind);
+            if (field.kind == .enum_value) {
+                try testing.expect(meta.kind == .bytes or meta.kind == .u64);
+            } else {
+                try testing.expectEqual(expected, meta.kind);
+            }
             if (field.kind == .vector or field.kind == .color) {
                 try testing.expectEqual(field.default_vector.len * @sizeOf(f32), meta.size);
             }
             if (field.kind == .text) {
                 try testing.expectEqual(field.fixed_size, meta.size);
-                try testing.expectEqual(ui_components.text_capacity, field.fixed_size);
+                if (std.mem.eql(u8, field.name, "placeholder")) {
+                    try testing.expectEqual(ui_components.placeholder_capacity, field.fixed_size);
+                } else {
+                    try testing.expectEqual(ui_components.text_capacity, field.fixed_size);
+                }
             }
+            if (field.kind == .enum_value) try testing.expectEqual(@as(usize, 1), meta.size);
+            if (field.kind == .length) try testing.expectEqual(@sizeOf(ui_layout.Length), meta.size);
+            if (field.kind == .edges) try testing.expectEqual(@sizeOf(ui_layout.Edges), meta.size);
         }
     }
 }
@@ -565,14 +876,19 @@ test "component schema formats, parses, validates, and round-trips defaults" {
 }
 
 test "ui components are registered in the authoring catalogue" {
-    const ui_names = [_][]const u8{ "ui.Root", "ui.Style", "ui.Text", "ui.Image", "ui.Layout", "ui.Bounds" };
+    const ui_names = [_][]const u8{
+        "ui.Root",   "ui.Style",    "ui.Text",   "ui.Image",
+        "ui.Button", "ui.Toggle",   "ui.Range",  "ui.TextInput",
+        "ui.Scroll", "ui.Splitter", "ui.Layout",
+    };
     for (ui_names) |name| {
         if (componentIndex(name) == null) {
             std.debug.print("missing catalogue entry for {s}\n", .{name});
             return error.UnknownComponent;
         }
     }
-    // ui.Root/Style/Text/Image carry editable fields; ui.Layout and ui.Bounds are runtime-shaped.
+    // ui.Bounds is derived runtime-only state and must not be authorable in the picker.
+    try testing.expect(componentIndex("ui.Bounds") == null);
     const root_index = componentIndex("ui.Root").?;
     try testing.expectEqual(@as(usize, 1), components[root_index].fields.len);
     const style_index = componentIndex("ui.Style").?;
@@ -581,10 +897,14 @@ test "ui components are registered in the authoring catalogue" {
     try testing.expectEqual(@as(usize, 8), components[text_index].fields.len);
     const image_index = componentIndex("ui.Image").?;
     try testing.expectEqual(@as(usize, 4), components[image_index].fields.len);
+    try testing.expectEqual(@as(usize, 4), components[componentIndex("ui.Button").?].fields.len);
+    try testing.expectEqual(@as(usize, 2), components[componentIndex("ui.Toggle").?].fields.len);
+    try testing.expectEqual(@as(usize, 5), components[componentIndex("ui.Range").?].fields.len);
+    try testing.expectEqual(@as(usize, 5), components[componentIndex("ui.TextInput").?].fields.len);
+    try testing.expectEqual(@as(usize, 2), components[componentIndex("ui.Scroll").?].fields.len);
+    try testing.expectEqual(@as(usize, 2), components[componentIndex("ui.Splitter").?].fields.len);
     const layout_index = componentIndex("ui.Layout").?;
-    try testing.expectEqual(@as(usize, 0), components[layout_index].fields.len);
-    const bounds_index = componentIndex("ui.Bounds").?;
-    try testing.expectEqual(@as(usize, 0), components[bounds_index].fields.len);
+    try testing.expectEqual(@as(usize, 25), components[layout_index].fields.len);
 
     // Text field parsing round-trips with fixed-capacity padding and rejects overflow.
     const text_field = &components[text_index].fields[0];
@@ -597,6 +917,43 @@ test "ui components are registered in the authoring catalogue" {
     try testing.expectEqualStrings("HUD Label", formatted);
     var too_long: [ui_components.text_capacity + 8]u8 = @splat('x');
     try testing.expectError(error.TextTooLong, parseValue(testing.allocator, text_field, &too_long));
+
+    // Layout lengths, edges, and named enums round-trip through inspector text.
+    const layout_fields = components[layout_index].fields;
+    const width_field = &layout_fields[1];
+    const default_width_text = try formatValue(testing.allocator, width_field, defaultValue(width_field));
+    defer testing.allocator.free(default_width_text);
+    try testing.expectEqualStrings("auto", default_width_text);
+    var parsed_width = try parseValue(testing.allocator, width_field, "50%");
+    defer parsed_width.deinit(testing.allocator);
+    const width_text = try formatValue(testing.allocator, width_field, parsed_width.value);
+    defer testing.allocator.free(width_text);
+    try testing.expectEqualStrings("50%", width_text);
+    var parsed_vw = try parseValue(testing.allocator, width_field, "12.5vw");
+    defer parsed_vw.deinit(testing.allocator);
+    try testing.expect(validateValue(width_field, parsed_vw.value));
+    try testing.expectError(error.InvalidNumber, parseValue(testing.allocator, width_field, "12qq"));
+
+    const padding_field = &layout_fields[14];
+    var parsed_padding = try parseValue(testing.allocator, padding_field, "4px, 8px, 4px, 8px");
+    defer parsed_padding.deinit(testing.allocator);
+    const padding_text = try formatValue(testing.allocator, padding_field, parsed_padding.value);
+    defer testing.allocator.free(padding_text);
+    try testing.expectEqualStrings("4px, 8px, 4px, 8px", padding_text);
+    var parsed_padding_short = try parseValue(testing.allocator, padding_field, "6");
+    defer parsed_padding_short.deinit(testing.allocator);
+    const short_text = try formatValue(testing.allocator, padding_field, parsed_padding_short.value);
+    defer testing.allocator.free(short_text);
+    try testing.expectEqualStrings("6px, 6px, 6px, 6px", short_text);
+    try testing.expectError(error.InvalidEdges, parseValue(testing.allocator, padding_field, "1px, 2px"));
+
+    const direction_field = &layout_fields[7];
+    var parsed_direction = try parseValue(testing.allocator, direction_field, "column");
+    defer parsed_direction.deinit(testing.allocator);
+    const direction_text = try formatValue(testing.allocator, direction_field, parsed_direction.value);
+    defer testing.allocator.free(direction_text);
+    try testing.expectEqualStrings("column", direction_text);
+    try testing.expectEqual(@as(u8, 1), parsed_direction.value.bytes[0]);
 
     // Default component creation works for every UI entry.
     for (&components) |*spec| {

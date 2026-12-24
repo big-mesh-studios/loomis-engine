@@ -10,6 +10,7 @@ const layout = @import("layout.zig");
 const types = @import("../render/types.zig");
 
 pub const text_capacity: usize = 128;
+pub const placeholder_capacity: usize = 64;
 
 /// Marker component for the root of a screen-space UI tree. The payload exists because ECS
 /// component registration rejects zero-sized types; `enabled` lets a root be ignored without
@@ -82,6 +83,105 @@ pub const Image = struct {
     fit: ImageFit = .stretch,
 };
 
+pub const ButtonKind = enum {
+    button,
+    tab,
+};
+
+/// Clickable button/tab marker. Content (label/icon) is composed through child entities.
+/// Hover/active/focus state is transient input state, not an authored field.
+pub const Button = struct {
+    kind: ButtonKind = .button,
+    disabled: bool = false,
+    selected: bool = false,
+    toggle: bool = false,
+};
+
+pub const Toggle = struct {
+    checked: bool = false,
+    disabled: bool = false,
+};
+
+pub const Range = struct {
+    value: f32 = 0,
+    min: f32 = 0,
+    max: f32 = 1,
+    /// Zero uses continuous input; otherwise values snap to this increment.
+    step: f32 = 0,
+    disabled: bool = false,
+
+    pub fn clampValue(self: Range, raw: f32) f32 {
+        const lo = @min(self.min, self.max);
+        const hi = @max(self.min, self.max);
+        var value = std.math.clamp(raw, lo, hi);
+        if (self.step > 0) {
+            value = lo + @round((value - lo) / self.step) * self.step;
+            value = std.math.clamp(value, lo, hi);
+        }
+        return value;
+    }
+
+    pub fn normalized(self: Range) f32 {
+        const span = self.max - self.min;
+        if (@abs(span) <= 0.0001) return 0;
+        return std.math.clamp((self.value - self.min) / span, 0, 1);
+    }
+};
+
+pub const TextInputKind = enum {
+    text,
+    numeric,
+};
+
+/// Bounded UTF-8 text input. `value` is authoritative; uncommitted edit buffers, caret,
+/// selection, and IME composition stay transient in the UI input controller until commit.
+pub const TextInput = struct {
+    value: [text_capacity]u8 = @splat(0),
+    placeholder: [placeholder_capacity]u8 = @splat(0),
+    kind: TextInputKind = .text,
+    disabled: bool = false,
+    read_only: bool = false,
+
+    pub fn setValue(self: *TextInput, text: []const u8) void {
+        self.value = @splat(0);
+        const length = @min(text.len, self.value.len - 1);
+        @memcpy(self.value[0..length], text[0..length]);
+    }
+
+    pub fn valueSlice(self: *const TextInput) []const u8 {
+        return std.mem.sliceTo(&self.value, 0);
+    }
+
+    pub fn setPlaceholder(self: *TextInput, text: []const u8) void {
+        self.placeholder = @splat(0);
+        const length = @min(text.len, self.placeholder.len - 1);
+        @memcpy(self.placeholder[0..length], text[0..length]);
+    }
+
+    pub fn placeholderSlice(self: *const TextInput) []const u8 {
+        return std.mem.sliceTo(&self.placeholder, 0);
+    }
+};
+
+/// Overflow scrolling configuration. Scroll offsets are transient presentation state owned
+/// by the UI input controller; a game needing persistent scroll state stores its own data.
+pub const Scroll = struct {
+    horizontal: bool = false,
+    vertical: bool = true,
+};
+
+pub const SplitAxis = enum {
+    horizontal,
+    vertical,
+};
+
+/// Draggable splitter marker. Pointer drags emit delta events along `axis`; layout/sizing is
+/// owned by the host (editor panel widths or a game's own state).
+pub const Splitter = struct {
+    axis: SplitAxis = .horizontal,
+    disabled: bool = false,
+};
+
 /// Derived layout output. Runtime-only: snapshots omit this component and restore/fork
 /// rebuilds it deterministically from `ui.Root`/`ui.Layout` and the hierarchy.
 pub const Bounds = struct {
@@ -101,6 +201,12 @@ test "ui text is fixed-capacity plain data with bounded UTF-8 writes" {
     try testing.expect(comptime ecs.isPlainData(Text));
     try testing.expect(comptime ecs.isPlainData(Image));
     try testing.expect(comptime ecs.isPlainData(Style));
+    try testing.expect(comptime ecs.isPlainData(Button));
+    try testing.expect(comptime ecs.isPlainData(Toggle));
+    try testing.expect(comptime ecs.isPlainData(Range));
+    try testing.expect(comptime ecs.isPlainData(TextInput));
+    try testing.expect(comptime ecs.isPlainData(Scroll));
+    try testing.expect(comptime ecs.isPlainData(Splitter));
     var label: Text = .{};
     label.set("Hello HUD");
     try testing.expectEqualStrings("Hello HUD", label.asSlice());
