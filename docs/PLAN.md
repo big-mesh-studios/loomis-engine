@@ -5,9 +5,11 @@ promise of dates. Update it when a gate is met or a decision below is superseded
 
 ## Confirmed assumptions
 
-- **WebGL2 works everywhere; modern native backends are accelerators.** The first renderer
-  targets the common subset available through WebGL2 and desktop OpenGL/GLES. Vulkan, Metal,
-  and D3D12 class backends come before a production 1.0 release.
+- **WebGL2 works everywhere; modern native backends are optional accelerators.** The required
+  baseline is the common subset available through WebGL2 and desktop OpenGL 3.3 / GLES 3.0,
+  which keeps older hardware supported. Vulkan, Metal, and D3D12 class backends are deferred
+  and may be added later only as optional accelerators; they are not a 1.0 requirement and
+  must not replace the GL baseline or raise minimum hardware requirements.
 - **No DOM UI permits a nonvisual browser host.** A small JavaScript shim supplies the canvas,
   WebGL2 context, events, files, clipboard, storage, workers, and audio. It does not draw
   widgets. A hidden input may be used where browser IME requires one.
@@ -143,9 +145,10 @@ easier to test and is the only option available on the web without extra require
 
 ## Rendering, 2D, and 3D
 
-The first native backend exposes the WebGL2-compatible subset through desktop
-OpenGL/GLES. Core features avoid compute, storage buffers, and bindless resources. Those
-become capabilities of advanced backends later.
+The required native backend exposes the WebGL2-compatible subset through desktop OpenGL 3.3
+and GLES 3.0. Core features avoid compute, storage buffers, and bindless resources. Advanced
+backends may expose those as optional capabilities later, but the GL path remains supported for
+older hardware.
 
 A small RHI owns command buffers, resources, pipeline state, targets, and frame submission.
 Above it:
@@ -625,10 +628,12 @@ while procedural parameters change, and meet measured frame/load budgets on both
 
 ### Phase 7 — Production pipeline and platform hardening
 
-Full asset import and incremental cooking, glTF/textures/fonts/audio, streaming packs, the
-modern native GPU backend, stronger lighting/materials, collision and character queries,
-basic animation, profiling tools, and migration/versioning rules. Mesh auto-slicing can be
-added here once mesh rendering workloads justify it.
+Full asset import and incremental cooking, glTF/textures/fonts/audio, streaming packs,
+stronger lighting/materials, collision and character queries, basic animation, profiling
+tools, and migration/versioning rules. Native backend work hardens the required OpenGL 3.3 /
+GLES 3.0 path for older hardware; a modern native GPU backend (Vulkan/Metal/D3D12) is optional
+and deferred rather than part of this phase's gate. Mesh auto-slicing can be added here once
+mesh rendering workloads justify it.
 
 Phase 7 progress (2026-12-19): asset import foundation and profiling tooling first slice.
 Added `src/assets/gltf.zig` glTF 2.0/GLB importer: embedded base64 or GLB binary buffers,
@@ -642,7 +647,8 @@ primitive modes are rejected with explicit errors. The editor mesh pipeline now 
 Tools panel fed by the runtime profiler and displayed through the shared ECS UI shell: CPU frame
 time average/peak, draw calls, drawn/culled meshes, tile count, and terrain/SDF/voxel
 chunk/triangle/build counters, exposed in smoke checks. Remaining Phase 7 work: stronger
-lighting/materials, collision queries, animation, modern native backend, and migration rules.
+lighting/materials, collision queries, animation, migration rules, and optional native backend
+hardening.
 Android platform target (2026-12-19): added the first arm64 Android
 NativeActivity host (`platform/android/`) using EGL/GLES3 direct GL wrappers and a minimal
 ECS demo scene rendered through the shared RHI/SceneRenderer, an `android-engine` Zig build step
@@ -701,10 +707,15 @@ material overrides, driven by new authorable `render.Light3D` and `render.Materi
 components (with a legacy fallback directional light for existing scenes). Materials apply to
 mesh instances plus terrain/SDF/voxel chunks, and smoke covers component authoring and
 scene-save round trips. Also hid the demo scene's editor-only reference overlay by default.
-Remaining Phase 7: animation, modern native backend, and migration rules.
+Backend decision (2026-12-25): Loomis targets older hardware, so desktop OpenGL 3.3, GLES 3.0,
+and WebGL2 remain the required renderer baseline. A modern native backend is optional and
+deferred; if added later it is an accelerator that does not replace GL or raise minimum
+hardware requirements. Remaining Phase 7: animation and migration/versioning rules, plus
+compatibility hardening of the required GL/GLES/WebGL2 path.
 
-**Gate:** projects cook and package reproducibly; a modern native backend and WebGL2 web
-target run the same content; compatibility tests cover released file formats.
+**Gate:** projects cook and package reproducibly; the shared OpenGL 3.3 / GLES 3.0 native
+backend and WebGL2 web target run the same content; compatibility tests cover released file
+formats. A modern native backend is not required for the gate.
 
 ### Phase 8 — 1.0
 
