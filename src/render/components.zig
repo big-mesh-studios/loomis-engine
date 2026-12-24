@@ -129,6 +129,38 @@ pub const MeshInstance3D = struct {
     layer_mask: u32 = 2,
 };
 
+/// Optional material override for any 3D renderable (mesh, terrain, SDF, or voxel entity).
+/// Tint multiplies the renderable's existing tint. Lower roughness adds sharper highlights;
+/// metallic tints specular toward the base colour and removes diffuse; emissive adds unlit
+/// colour; unlit bypasses scene lights entirely.
+pub const Material3D = struct {
+    tint: Color = .{},
+    roughness: f32 = 0.85,
+    metallic: f32 = 0.0,
+    emissive: Color = .{ .r = 0, .g = 0, .b = 0, .a = 1 },
+    unlit: u32 = 0,
+};
+
+pub const LightKind = enum {
+    directional,
+    point,
+    spot,
+};
+
+/// Authored 3D light. Directional and spot lights use the entity's Transform3D rotation with
+/// local -Y as the light ray direction; point/spot lights use the transform position. When a
+/// scene has no enabled Light3D components, the renderer keeps its single fallback
+/// directional light so existing scenes look unchanged.
+pub const Light3D = struct {
+    kind: LightKind = .directional,
+    color: Color = .{},
+    intensity: f32 = 1.0,
+    range: f32 = 12.0,
+    inner_angle_degrees: f32 = 25.0,
+    outer_angle_degrees: f32 = 45.0,
+    enabled: u32 = 1,
+};
+
 /// Optional chunked heightfield terrain component. Geometry only exists when an entity carries
 /// this component; `TerrainRenderer` queries it and streams LOD chunks around the active
 /// camera. Changing these fields invalidates and rebuilds resident chunks through the same

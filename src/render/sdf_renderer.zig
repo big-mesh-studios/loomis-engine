@@ -15,6 +15,7 @@ const components = @import("components.zig");
 const sdf = @import("../world/sdf.zig");
 const edits_mod = @import("../edits.zig");
 const scene_runtime = @import("../scene_runtime.zig");
+const shading = @import("shading.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -173,6 +174,7 @@ pub const SdfRenderer = struct {
         camera: components.Camera3D,
         view_projection: math.Mat4,
         frustum_planes: *const [6][4]f32,
+        lighting: types.Lighting,
     ) void {
         self.stats = .{};
         if (self.world == null or self.world.? != world) {
@@ -295,8 +297,7 @@ pub const SdfRenderer = struct {
 
             if (!visible) continue;
             const model = transform.modelMatrixWithShear(safe_scale, if (world.get(entity, components.Shear3D)) |shear| shear.* else components.Shear3D{});
-            const lighting: types.Lighting = .{};
-            const material: types.Material = .{ .tint = types.white, .texture = .{} };
+            const material = shading.resolveMaterial(world, entity, .{ .tint = types.white, .texture = .{} });
             var chunk_iterator = instance.gpu_chunks.valueIterator();
             while (chunk_iterator.next()) |chunk| {
                 const center_local = [3]f32{

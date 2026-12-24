@@ -38,17 +38,55 @@ pub const TextureHandle = struct {
     id: u32 = 0,
 };
 
-/// Per-instance material inputs for the first lit mesh shader.
+/// Per-draw material inputs for the lit 3D shader. Tint and texture multiply the vertex
+/// colour; roughness/metallic control the specular response; emissive adds self-lit colour.
 pub const Material = struct {
     tint: Color = .{},
     texture: TextureHandle = .{},
+    roughness: f32 = 1.0,
+    metallic: f32 = 0.0,
+    emissive: Color = .{ .r = 0, .g = 0, .b = 0, .a = 1 },
+    unlit: bool = false,
 };
 
-/// One directional light shared by lit 3D draws in this slice. `direction` points from the
-/// surface toward the light in world space.
-pub const Lighting = struct {
+pub const max_lights: u32 = 8;
+
+/// A runtime light consumed by the 3D shader. Directional lights use `direction` pointing
+/// from the surface toward the light; point lights use `position`; spot lights use `position`
+/// and `direction` pointing outward from the light with `inner_cos`/`outer_cos` cone limits.
+pub const Light = struct {
+    kind: u32 = 0,
+    color: [3]f32 = .{ 1, 1, 1 },
+    intensity: f32 = 1.0,
+    position: [3]f32 = .{ 0, 0, 0 },
     direction: [3]f32 = .{ 0.45, 0.8, 0.35 },
+    range: f32 = 12.0,
+    inner_cos: f32 = 0.9,
+    outer_cos: f32 = 0.7,
+};
+
+/// Legacy fallback light used when a scene has no `render.Light3D` components. It preserves
+/// the original single directional light response.
+pub const default_light: Light = .{
+    .kind = 0,
+    .color = .{ 1, 1, 1 },
+    .intensity = 0.78,
+    .direction = .{ 0.45, 0.8, 0.35 },
+};
+
+const default_lights: [max_lights]Light = blk: {
+    var result: [max_lights]Light = undefined;
+    for (&result) |*entry| entry.* = .{};
+    result[0] = default_light;
+    break :blk result;
+};
+
+/// A fixed-size lighting packet shared by all lit 3D draws in a frame. The renderer uploads
+/// up to `max_lights` authored lights plus the ambient term and camera position for specular.
+pub const Lighting = struct {
+    lights: [max_lights]Light = default_lights,
+    light_count: u32 = 1,
     ambient: f32 = 0.28,
-    diffuse: f32 = 0.78,
     enabled: bool = true,
+    view_position: [3]f32 = .{ 0, 0, 0 },
 };

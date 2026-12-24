@@ -13,6 +13,7 @@ const rhi = @import("rhi.zig");
 const types = @import("types.zig");
 const components = @import("components.zig");
 const mesh_data = @import("mesh.zig");
+const shading = @import("shading.zig");
 const terrain_renderer = @import("terrain_renderer.zig");
 const sdf_renderer = @import("sdf_renderer.zig");
 const voxel_renderer = @import("voxel_renderer.zig");
@@ -545,7 +546,7 @@ pub const SceneRenderer = struct {
     fn render3D(self: *SceneRenderer, world: *const World, camera: components.Camera3D, aspect: f32) !void {
         const view_projection = camera3DViewProjection(camera, aspect);
         const frustum = Frustum.fromViewProjection(view_projection);
-        const lighting: types.Lighting = .{};
+        const lighting = try shading.buildLighting(world, camera.eye);
         var meshes = try world.query(.{ components.Transform3D, components.MeshInstance3D }, .{});
         while (meshes.next()) |item| {
             const transform = item.values[0];
@@ -561,10 +562,10 @@ pub const SceneRenderer = struct {
                 self.stats.meshes_culled += 1;
                 continue;
             }
-            const material: types.Material = .{
+            const material = shading.resolveMaterial(world, item.entity, .{
                 .tint = instance.tint,
                 .texture = instance.texture,
-            };
+            });
             self.renderer.drawMesh(
                 render_mesh.gpu,
                 material,
@@ -576,7 +577,7 @@ pub const SceneRenderer = struct {
             self.stats.draw_calls += 1;
         }
 
-        self.terrain.render(world, camera, view_projection, &frustum.planes);
+        self.terrain.render(world, camera, view_projection, &frustum.planes, lighting);
         self.stats.terrain_chunks_resident = self.terrain.stats.chunks_resident;
         self.stats.terrain_chunks_drawn = self.terrain.stats.chunks_drawn;
         self.stats.terrain_triangles = self.terrain.stats.triangles_drawn;
@@ -584,7 +585,7 @@ pub const SceneRenderer = struct {
         self.stats.terrain_resident_lods = self.terrain.stats.lod_resident;
         self.stats.draw_calls += self.terrain.stats.chunks_drawn;
 
-        self.sdf.render(world, camera, view_projection, &frustum.planes);
+        self.sdf.render(world, camera, view_projection, &frustum.planes, lighting);
         self.stats.sdf_chunks_resident = self.sdf.stats.chunks_resident;
         self.stats.sdf_chunks_drawn = self.sdf.stats.chunks_drawn;
         self.stats.sdf_triangles = self.sdf.stats.triangles_drawn;
@@ -592,7 +593,7 @@ pub const SceneRenderer = struct {
         self.stats.sdf_resident_lods = self.sdf.stats.lod_resident;
         self.stats.draw_calls += self.sdf.stats.chunks_drawn;
 
-        self.voxel.render(world, camera, view_projection, &frustum.planes);
+        self.voxel.render(world, camera, view_projection, &frustum.planes, lighting);
         self.stats.voxel_chunks_resident = self.voxel.stats.chunks_resident;
         self.stats.voxel_chunks_drawn = self.voxel.stats.chunks_drawn;
         self.stats.voxel_triangles = self.voxel.stats.triangles_drawn;

@@ -348,6 +348,12 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\---collision.Character3D. Queries also evaluate terrain/SDF/voxel generator data and
         \\---mesh bounds directly; colliders use conservative world-space AABBs.
         \\
+        \\---Lighting and materials: render.Light3D { kind (directional|point|spot), color,
+        \\---intensity, range, inner_angle_degrees, outer_angle_degrees, enabled } and
+        \\---render.Material3D { tint, roughness, metallic, emissive, unlit }. Up to eight
+        \\---enabled lights shade 3D meshes and world geometry; scenes without a light keep the
+        \\---default directional light.
+        \\
         \\---Shared ECS UI components usable by game HUDs:
         \\---  ui.Root { enabled }, ui.Layout { width, height, min/max, position, insets, anchor,
         \\---  offset, flex_direction, justify_content, align_items, align_self, flex_grow,

@@ -149,6 +149,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     _ = runtime.frame(0);
     _ = runtime.frame(0);
     try smokeExpect(runtime.debugNodeCount() == 8, "smoke: eight authored nodes loaded");
+    try smokeExpect(runtime.state.document.reference != null and !runtime.state.document.reference.?.visible, "smoke: demo reference image starts hidden");
     try smokeExpect(runtime.debugUiRect("definition-row-0") != null, "smoke: definition tree lists built-in model definition");
     try smokeExpect(runtime.debugUiRect("definition-row-1") != null, "smoke: definition tree lists project model definition");
     try smokeExpect(runtime.debugSelectedIndex() == -1, "smoke: no initial selection");
@@ -2438,6 +2439,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         const root_id = runtime.state.document.nodes.items[0].id;
         const wall_id = loomis.Id.fromWords(0xC011, 1);
         const player_id = loomis.Id.fromWords(0xC011, 2);
+        const light_id = loomis.Id.fromWords(0xC011, 3);
         try runtime.state.addNode(runtime.state.document.nodes.items.len, .{
             .id = wall_id,
             .parent = root_id,
@@ -2452,6 +2454,13 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
             .kind = .group,
             .transform = .{ .position = .{ -3, 1, 0 } },
         });
+        try runtime.state.addNode(runtime.state.document.nodes.items.len, .{
+            .id = light_id,
+            .parent = root_id,
+            .name = "Collision Light",
+            .kind = .group,
+            .transform = .{ .position = .{ 0, 4, 0 } },
+        });
         const box_spec = blk_spec: {
             for (&loomis.editor.component_schema.components) |*spec| {
                 if (std.mem.eql(u8, spec.name, "collision.Box3D")) break :blk_spec spec;
@@ -2464,12 +2473,30 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
             }
             return error.SmokeMissingElement;
         };
+        const material_spec = blk_spec: {
+            for (&loomis.editor.component_schema.components) |*spec| {
+                if (std.mem.eql(u8, spec.name, "render.Material3D")) break :blk_spec spec;
+            }
+            return error.SmokeMissingElement;
+        };
+        const light_spec = blk_spec: {
+            for (&loomis.editor.component_schema.components) |*spec| {
+                if (std.mem.eql(u8, spec.name, "render.Light3D")) break :blk_spec spec;
+            }
+            return error.SmokeMissingElement;
+        };
         var box_component = try loomis.editor.component_schema.makeDefaultComponent(allocator, box_spec);
         defer loomis.editor.component_schema.freeGeneratedComponent(allocator, &box_component);
         var char_component = try loomis.editor.component_schema.makeDefaultComponent(allocator, char_spec);
         defer loomis.editor.component_schema.freeGeneratedComponent(allocator, &char_component);
+        var material_component = try loomis.editor.component_schema.makeDefaultComponent(allocator, material_spec);
+        defer loomis.editor.component_schema.freeGeneratedComponent(allocator, &material_component);
+        var light_component = try loomis.editor.component_schema.makeDefaultComponent(allocator, light_spec);
+        defer loomis.editor.component_schema.freeGeneratedComponent(allocator, &light_component);
         try smokeExpect(try runtime.state.addNodeComponent(wall_id, box_component), "smoke: collision wall accepts Box3D component");
         try smokeExpect(try runtime.state.addNodeComponent(player_id, char_component), "smoke: collision player accepts Character3D component");
+        try smokeExpect(try runtime.state.addNodeComponent(player_id, material_component), "smoke: render.Material3D component added to authored scene");
+        try smokeExpect(try runtime.state.addNodeComponent(light_id, light_component), "smoke: render.Light3D component added to authored scene");
         try smokeExpect(try runtime.state.addNodeBehavior(player_id, "CollisionProbe"), "smoke: collision probe behavior attached");
         runtime.ui_model_dirty = true;
         runtime.redraw_requested = true;
@@ -2496,6 +2523,9 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         try smokeClickId(runtime, "tab-file");
         try smokeClickId(runtime, "btn-save");
         _ = runtime.frame(0);
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: collision temp project reopens after lighting/material save");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.state.document.findNodeComponentConst(player_id, "render.Material3D") != null and runtime.state.document.findNodeComponentConst(light_id, "render.Light3D") != null, "smoke: material and light components round-trip through scene save");
         try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: collision scenario restores original project");
         _ = runtime.frame(0);
     }

@@ -25,6 +25,8 @@ UI shell on both native and browser targets.
     `Use Selected` makes a selected camera node the active viewport camera.
 - **Reference tracing**: the scene's editor-only reference annotation renders the real project
   PPM/PGM texture as an RHI viewport overlay with visibility/opacity, and never enters play mode.
+  The demo scene ships with the reference overlay hidden so first-time Play/Edit exploration is
+  unobstructed; toggle it from the Ref tab.
 - **Project asset pipeline**: manifest `mesh` entries (`.obj`, `.stl`, `.3mf`, with `scale`/`fit`
   import options) upload into `RenderAssets` and register script mesh names; manifest `texture`
   entries load P6 PPM/P5 PGM images; manifest `model` entries load project-defined `.lmdef`
@@ -297,6 +299,22 @@ check with the same runner and failure messages:
 
 A scenario run stops any current Play fork and leaves authored scenes, dirty state, and saves
 untouched. Real-time input and arbitrary Luau side effects are not promised to be reproducible.
+
+## Lighting and materials
+
+The 3D shader supports up to eight authored lights plus ambient light, roughness/metallic
+specular shading, emissive surfaces, and an unlit override. Existing scenes without a
+`render.Light3D` component keep the legacy single directional light automatically.
+
+- `render.Light3D` component: `kind` (`directional`, `point`, or `spot`), `color`, `intensity`,
+  `range`, spot inner/outer cone angles, and `enabled`. Directional/spot lights use the entity's
+  `Transform3D` rotation (local -Y is the light ray); point and spot lights use its position.
+- `render.Material3D` component: multiplies the renderable's `tint`, sets `roughness` and
+  `metallic`, adds `emissive` colour, and optionally marks the surface `unlit`. It applies to
+  mesh instances, terrain, SDF, and voxel entities; `render.MeshInstance3D.tint` and texture
+  remain the base material inputs.
+- Both components are authorable from the generic Add Component inspector and round-trip through
+  scene saves.
 
 ## Collision queries and character controller
 

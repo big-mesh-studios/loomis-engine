@@ -1,8 +1,8 @@
-//! First engine RHI: coloured/textured triangles with optional directional lighting.
+//! First engine RHI: coloured/textured triangles with optional multiple-light shading.
 //!
 //! 2D sprites/tile maps submit CPU-built vertex batches. 3D meshes are indexed GPU meshes drawn
-//! with a model matrix and lighting. Both paths use the same vertex layout and shader program,
-//! staying inside the GL 3.3 / WebGL2 common subset.
+//! with a model matrix, authored lights, and material parameters. Both paths use the same
+//! vertex layout and shader program, staying inside the GL 3.3 / WebGL2 common subset.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -37,10 +37,12 @@ const vertex_body =
     \\out vec2 v_uv;
     \\out vec4 v_color;
     \\out vec3 v_world_normal;
+    \\out vec3 v_world_position;
     \\void main() {
     \\    vec4 world_position = u_model * vec4(a_position, 1.0);
     \\    gl_Position = u_view_projection * world_position;
     \\    v_world_normal = mat3(u_model[0].xyz, u_model[1].xyz, u_model[2].xyz) * a_normal;
+    \\    v_world_position = world_position.xyz;
     \\    v_uv = a_uv;
     \\    v_color = a_color;
     \\}
@@ -50,22 +52,62 @@ const fragment_body =
     \\in vec2 v_uv;
     \\in vec4 v_color;
     \\in vec3 v_world_normal;
+    \\in vec3 v_world_position;
     \\uniform sampler2D u_atlas;
     \\uniform vec4 u_tint;
-    \\uniform vec3 u_light_direction;
+    \\uniform vec3 u_camera_position;
     \\uniform float u_ambient;
-    \\uniform float u_diffuse;
-    \\uniform int u_lighting;
+    \\uniform float u_roughness;
+    \\uniform float u_metallic;
+    \\uniform vec3 u_emissive;
+    \\uniform int u_unlit;
+    \\uniform int u_light_count;
+    \\uniform int u_light_kind[8];
+    \\uniform vec3 u_light_position[8];
+    \\uniform vec3 u_light_direction[8];
+    \\uniform vec3 u_light_color[8];
+    \\uniform vec4 u_light_params[8];
     \\out vec4 frag_color;
     \\void main() {
     \\    vec4 base = texture(u_atlas, v_uv) * v_color * u_tint;
-    \\    vec3 lit_color = base.rgb;
-    \\    if (u_lighting != 0) {
+    \\    vec3 result = base.rgb;
+    \\    if (u_unlit == 0) {
     \\        vec3 normal = normalize(v_world_normal);
-    \\        float direct = max(dot(normal, normalize(u_light_direction)), 0.0);
-    \\        lit_color *= u_ambient + u_diffuse * direct;
+    \\        vec3 view_direction = normalize(u_camera_position - v_world_position);
+    \\        vec3 diffuse_color = base.rgb * (1.0 - u_metallic);
+    \\        vec3 specular_color = mix(vec3(0.04), base.rgb, u_metallic);
+    \\        float roughness = clamp(u_roughness, 0.0, 1.0);
+    \\        float shininess = mix(128.0, 4.0, roughness);
+    \\        float specular_strength = 1.0 - roughness;
+    \\        vec3 lit = base.rgb * u_ambient;
+    \\        for (int index = 0; index < 8; ++index) {
+    \\            if (index >= u_light_count) break;
+    \\            vec3 light_direction;
+    \\            float attenuation = 1.0;
+    \\            int kind = u_light_kind[index];
+    \\            if (kind == 0) {
+    \\                light_direction = normalize(u_light_direction[index]);
+    \\            } else {
+    \\                vec3 to_light = u_light_position[index] - v_world_position;
+    \\                float distance = length(to_light);
+    \\                light_direction = to_light / max(distance, 0.0001);
+    \\                float range = max(u_light_params[index].x, 0.001);
+    \\                float falloff = clamp(1.0 - pow(distance / range, 4.0), 0.0, 1.0);
+    \\                attenuation = (falloff * falloff) / (1.0 + 0.1 * distance + 0.01 * distance * distance);
+    \\                if (kind == 2) {
+    \\                    float cone = dot(-light_direction, normalize(u_light_direction[index]));
+    \\                    attenuation *= smoothstep(u_light_params[index].z, u_light_params[index].y, cone);
+    \\                }
+    \\            }
+    \\            float diffuse_amount = max(dot(normal, light_direction), 0.0);
+    \\            vec3 halfway = normalize(light_direction + view_direction);
+    \\            float specular_amount = pow(max(dot(normal, halfway), 0.0), shininess) * specular_strength;
+    \\            vec3 radiance = u_light_color[index] * attenuation;
+    \\            lit += (diffuse_color * diffuse_amount + specular_color * specular_amount * diffuse_amount) * radiance;
+    \\        }
+    \\        result = clamp(lit + u_emissive, 0.0, 1.0);
     \\    }
-    \\    frag_color = vec4(lit_color, base.a);
+    \\    frag_color = vec4(result, base.a);
     \\}
 ;
 
@@ -148,10 +190,18 @@ pub const Renderer = struct {
     model_uniform: i32 = -1,
     atlas_uniform: i32 = -1,
     tint_uniform: i32 = -1,
-    light_direction_uniform: i32 = -1,
+    camera_position_uniform: i32 = -1,
     ambient_uniform: i32 = -1,
-    diffuse_uniform: i32 = -1,
-    lighting_uniform: i32 = -1,
+    roughness_uniform: i32 = -1,
+    metallic_uniform: i32 = -1,
+    emissive_uniform: i32 = -1,
+    unlit_uniform: i32 = -1,
+    light_count_uniform: i32 = -1,
+    light_kind_uniforms: [types.max_lights]i32 = @splat(-1),
+    light_position_uniforms: [types.max_lights]i32 = @splat(-1),
+    light_direction_uniforms: [types.max_lights]i32 = @splat(-1),
+    light_color_uniforms: [types.max_lights]i32 = @splat(-1),
+    light_params_uniforms: [types.max_lights]i32 = @splat(-1),
     depth_enabled: bool = false,
     frame_width: i32 = 1,
     frame_height: i32 = 1,
@@ -190,10 +240,21 @@ pub const Renderer = struct {
         self.model_uniform = gl.getUniform(self.program, "u_model");
         self.atlas_uniform = gl.getUniform(self.program, "u_atlas");
         self.tint_uniform = gl.getUniform(self.program, "u_tint");
-        self.light_direction_uniform = gl.getUniform(self.program, "u_light_direction");
+        self.camera_position_uniform = gl.getUniform(self.program, "u_camera_position");
         self.ambient_uniform = gl.getUniform(self.program, "u_ambient");
-        self.diffuse_uniform = gl.getUniform(self.program, "u_diffuse");
-        self.lighting_uniform = gl.getUniform(self.program, "u_lighting");
+        self.roughness_uniform = gl.getUniform(self.program, "u_roughness");
+        self.metallic_uniform = gl.getUniform(self.program, "u_metallic");
+        self.emissive_uniform = gl.getUniform(self.program, "u_emissive");
+        self.unlit_uniform = gl.getUniform(self.program, "u_unlit");
+        self.light_count_uniform = gl.getUniform(self.program, "u_light_count");
+        var uniform_name_buffer: [64]u8 = undefined;
+        for (0..types.max_lights) |index| {
+            self.light_kind_uniforms[index] = gl.getUniform(self.program, indexedUniformName(&uniform_name_buffer, "u_light_kind", index));
+            self.light_position_uniforms[index] = gl.getUniform(self.program, indexedUniformName(&uniform_name_buffer, "u_light_position", index));
+            self.light_direction_uniforms[index] = gl.getUniform(self.program, indexedUniformName(&uniform_name_buffer, "u_light_direction", index));
+            self.light_color_uniforms[index] = gl.getUniform(self.program, indexedUniformName(&uniform_name_buffer, "u_light_color", index));
+            self.light_params_uniforms[index] = gl.getUniform(self.program, indexedUniformName(&uniform_name_buffer, "u_light_params", index));
+        }
 
         self.vertex_array = gl.createVertexArray();
         self.vertex_buffer = gl.createBuffer();
@@ -351,7 +412,8 @@ pub const Renderer = struct {
         gl.uniformMat4(self.model_uniform, &math.identity);
         self.bindTextures(texture);
         gl.uniform4f(self.tint_uniform, 1, 1, 1, 1);
-        gl.uniform1i(self.lighting_uniform, 0);
+        gl.uniform1i(self.unlit_uniform, 1);
+        gl.uniform1i(self.light_count_uniform, 0);
 
         gl.bindVertexArray(self.vertex_array);
         gl.bindArrayBuffer(self.vertex_buffer);
@@ -377,10 +439,26 @@ pub const Renderer = struct {
         gl.uniformMat4(self.model_uniform, &model);
         self.bindTextures(material.texture);
         gl.uniform4f(self.tint_uniform, material.tint.r, material.tint.g, material.tint.b, material.tint.a);
-        gl.uniform3f(self.light_direction_uniform, lighting.direction[0], lighting.direction[1], lighting.direction[2]);
+        gl.uniform3f(self.camera_position_uniform, lighting.view_position[0], lighting.view_position[1], lighting.view_position[2]);
         gl.uniform1f(self.ambient_uniform, lighting.ambient);
-        gl.uniform1f(self.diffuse_uniform, lighting.diffuse);
-        gl.uniform1i(self.lighting_uniform, if (lighting.enabled) 1 else 0);
+        gl.uniform1f(self.roughness_uniform, material.roughness);
+        gl.uniform1f(self.metallic_uniform, material.metallic);
+        gl.uniform3f(self.emissive_uniform, material.emissive.r, material.emissive.g, material.emissive.b);
+        gl.uniform1i(self.unlit_uniform, if (material.unlit) 1 else 0);
+        const light_count: usize = if (lighting.enabled) @min(@as(usize, lighting.light_count), types.max_lights) else 0;
+        gl.uniform1i(self.light_count_uniform, @intCast(light_count));
+        for (lighting.lights[0..light_count], 0..) |light, index| {
+            gl.uniform1i(self.light_kind_uniforms[index], @intCast(light.kind));
+            gl.uniform3f(self.light_position_uniforms[index], light.position[0], light.position[1], light.position[2]);
+            gl.uniform3f(self.light_direction_uniforms[index], light.direction[0], light.direction[1], light.direction[2]);
+            gl.uniform3f(
+                self.light_color_uniforms[index],
+                light.color[0] * light.intensity,
+                light.color[1] * light.intensity,
+                light.color[2] * light.intensity,
+            );
+            gl.uniform4f(self.light_params_uniforms[index], light.range, light.inner_cos, light.outer_cos, 0);
+        }
 
         gl.bindVertexArray(mesh.vertex_array);
         gl.drawElementsTriangles(@intCast(mesh.index_count));
@@ -440,6 +518,10 @@ pub const Renderer = struct {
     }
 };
 
+fn indexedUniformName(buffer: []u8, base: []const u8, index: usize) []const u8 {
+    return std.fmt.bufPrint(buffer, "{s}[{d}]", .{ base, index }) catch base;
+}
+
 fn configureVertexAttributes() void {
     const stride: i32 = @intCast(@sizeOf(Vertex));
     gl.enableAttribute(0);
@@ -477,7 +559,9 @@ test "engine vertex layout is tightly packed for the shader attribute offsets" {
     try std.testing.expectEqual(@as(usize, 24), @offsetOf(Vertex, "uv"));
     try std.testing.expectEqual(@as(usize, 32), @offsetOf(Vertex, "color"));
     try std.testing.expect(std.mem.indexOf(u8, vertex_source, "u_view_projection") != null);
-    try std.testing.expect(std.mem.indexOf(u8, fragment_source, "u_lighting") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fragment_source, "u_light_count") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fragment_source, "u_roughness") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fragment_source, "u_light_kind[8]") != null);
     try std.testing.expect(std.mem.indexOf(u8, shape_fragment_source, "v_border_width") != null);
 }
 

@@ -130,6 +130,8 @@ const ComponentIds = struct {
     terrain: ComponentId,
     sdf: ComponentId,
     voxel: ComponentId,
+    material3d: ComponentId,
+    light3d: ComponentId,
     identity: ComponentId,
     material: ComponentId,
     visibility: ComponentId,
@@ -182,6 +184,8 @@ pub const SceneRuntime = struct {
             .terrain = try world.registerComponent(render.Terrain3D, "render.Terrain3D"),
             .sdf = try world.registerComponent(render.Sdf3D, "render.Sdf3D"),
             .voxel = try world.registerComponent(render.Voxel3D, "render.Voxel3D"),
+            .material3d = try world.registerComponent(render.Material3D, "render.Material3D"),
+            .light3d = try world.registerComponent(render.Light3D, "render.Light3D"),
             .identity = try world.registerComponent(scene.NodeIdentity, "loomis.scene.NodeIdentity"),
             .material = try world.registerComponent(scene.MaterialName, "loomis.scene.MaterialName"),
             .visibility = try world.registerComponent(Visibility, "loomis.scene.Visibility"),
@@ -590,6 +594,10 @@ pub const SceneRuntime = struct {
             writeStructBytes(scratch, render.Sdf3D{});
         } else if (component_id == self.ids.voxel) {
             writeStructBytes(scratch, render.Voxel3D{});
+        } else if (component_id == self.ids.material3d) {
+            writeStructBytes(scratch, render.Material3D{});
+        } else if (component_id == self.ids.light3d) {
+            writeStructBytes(scratch, render.Light3D{});
         } else if (component_id == self.ids.ui_root) {
             writeStructBytes(scratch, ui_components.Root{});
         } else if (component_id == self.ids.ui_layout) {

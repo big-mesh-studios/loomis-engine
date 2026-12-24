@@ -694,8 +694,14 @@ with component-schema metadata and scene-bridge defaults. Added Luau APIs `loomi
 `loomis.overlap_sphere3d`, and `loomis.move_and_slide` with native/browser host bindings and
 bridge ABI version 3; smoke covers ECS colliders, character sliding, Lua queries, terrain/SDF/
 voxel ray queries, and component authoring defaults. This remains a query/controller layer,
-not general rigid-body physics. Remaining Phase 7:
-stronger lighting/materials, animation, modern native backend, and migration rules.
+not general rigid-body physics. Fifth Phase 7 slice (2026-12-25): stronger lighting and materials.
+Extended the 3D shader/RHI with up to eight lights (directional, point, and spot), ambient
+lighting, Blinn-Phong-style roughness/metallic specular response, emissive colour, and unlit
+material overrides, driven by new authorable `render.Light3D` and `render.Material3D`
+components (with a legacy fallback directional light for existing scenes). Materials apply to
+mesh instances plus terrain/SDF/voxel chunks, and smoke covers component authoring and
+scene-save round trips. Also hid the demo scene's editor-only reference overlay by default.
+Remaining Phase 7: animation, modern native backend, and migration rules.
 
 **Gate:** projects cook and package reproducibly; a modern native backend and WebGL2 web
 target run the same content; compatibility tests cover released file formats.
