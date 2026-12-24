@@ -336,6 +336,7 @@ pub const Shell = struct {
     last_view: View = .{},
     last_viewport: layout.Size = .{ .width = 1100, .height = 700 },
     new_script_name: FixedText = makeFixedText("new_script"),
+    last_side_panel: ?Panel = null,
 
     pub fn init(allocator: Allocator) !Shell {
         var world = World.init(allocator);
@@ -401,7 +402,11 @@ pub const Shell = struct {
             }
         }
         if (same) return;
-        for (current) |child| world.clearParent(child) catch {};
+        // `current` aliases the world's child slice, so clear one child at a time instead of
+        // iterating a slice that swap-removal mutates beneath us.
+        while (world.childrenOf(parent).len > 0) {
+            world.clearParent(world.childrenOf(parent)[0]) catch break;
+        }
         for (desired) |child| world.setParent(child, parent) catch {};
     }
 
@@ -1760,6 +1765,20 @@ pub const Shell = struct {
 
     pub fn sync(self: *Shell, view: View) !void {
         self.last_view = view;
+        const effective_panel: Panel = if (view.mobile)
+            view.mobile_panel
+        else if (view.active_panel == .scene)
+            .inspector
+        else
+            view.active_panel;
+        if (self.last_side_panel) |previous_panel| {
+            if (previous_panel != effective_panel) {
+                if (self.keys.get("side-panel-scroll")) |scroll| {
+                    self.input.scroll_offsets.put(self.allocator, scroll.toBits(), .{ 0, 0 }) catch {};
+                }
+            }
+        }
+        self.last_side_panel = effective_panel;
         self.seen.clearRetainingCapacity();
         self.button_actions.clearRetainingCapacity();
         self.splitter_panels.clearRetainingCapacity();
@@ -2099,6 +2118,9 @@ pub const Shell = struct {
     }
 
     pub fn scrollKeyIntoView(self: *Shell, key: []const u8) bool {
+        if (self.scrollEntityIntoView(key)) return true;
+        // Virtualized rows outside the current window have no entity yet; shift the list's
+        // transient scroll offset so the next sync instantiates the row around the target.
         const lists = [_]struct { prefix: []const u8, list_key: []const u8, row_height: f32 }{
             .{ .prefix = "node-row-", .list_key = "scene-list", .row_height = 22 },
             .{ .prefix = "definition-row-", .list_key = "definition-list", .row_height = 22 },
@@ -2120,37 +2142,40 @@ pub const Shell = struct {
             self.needs_resync = true;
             return true;
         }
-        // Generic side-panel/scroll-container lookup: walk to the nearest scrolling ancestor
-        // and shift its transient offset so the target bounds are inside the viewport.
+        return false;
+    }
+
+    fn scrollEntityIntoView(self: *Shell, key: []const u8) bool {
         const entity = self.keys.get(key) orelse return false;
         const target_bounds = self.world.get(entity, components.Bounds) orelse return false;
         if (!target_bounds.laid_out or !target_bounds.visible) return false;
+        var changed = false;
         var current = entity;
         var guard: usize = 0;
         while (guard < 64) : (guard += 1) {
             const parent = self.world.parentOf(current) orelse break;
             if (!self.world.has(parent, components.Layout)) break;
             if (self.world.has(parent, components.Scroll)) {
-                const view_bounds = self.world.get(parent, components.Bounds) orelse break;
-                const viewport = view_bounds.content_rect;
-                const offset = self.input.scrollOffset(parent);
-                var next = offset;
-                const margin: f32 = 4;
-                if (target_bounds.rect.y < viewport.y + margin) {
-                    next[1] = @max(offset[1] + target_bounds.rect.y - viewport.y - margin, 0);
-                } else if (target_bounds.rect.bottom() > viewport.bottom() - margin) {
-                    next[1] = @max(offset[1] + target_bounds.rect.bottom() - viewport.bottom() + margin, 0);
+                if (self.world.get(parent, components.Bounds)) |view_bounds| {
+                    const viewport = view_bounds.content_rect;
+                    const offset = self.input.scrollOffset(parent);
+                    var next = offset;
+                    const margin: f32 = 4;
+                    if (target_bounds.rect.y < viewport.y + margin) {
+                        next[1] = @max(offset[1] + target_bounds.rect.y - viewport.y - margin, 0);
+                    } else if (target_bounds.rect.bottom() > viewport.bottom() - margin) {
+                        next[1] = @max(offset[1] + target_bounds.rect.bottom() - viewport.bottom() + margin, 0);
+                    }
+                    if (next[1] != offset[1]) {
+                        self.input.scroll_offsets.put(self.allocator, parent.toBits(), next) catch break;
+                        changed = true;
+                    }
                 }
-                if (next[1] != offset[1]) {
-                    self.input.scroll_offsets.put(self.allocator, parent.toBits(), next) catch return false;
-                    self.needs_resync = true;
-                    return true;
-                }
-                return false;
             }
             current = parent;
         }
-        return false;
+        if (changed) self.needs_resync = true;
+        return changed;
     }
 
     pub fn clearActions(self: *Shell) void {
@@ -2490,6 +2515,40 @@ test "editor shell 7 exposes ported node, model, and legacy component controls" 
     switch (shell.actions.items[shell.actions.items.len - 1]) {
         .override_model_tint => {},
         else => return error.ExpectedModelTintAction,
+    }
+}
+
+test "editor shell 7 resets panel scroll on tab change and selects scenes" {
+    var shell = try Shell.init(testing.allocator);
+    defer shell.deinit();
+    const scenes = [_]SceneFileRow{
+        .{ .index = 0, .path = "scenes/main.scene", .active = true, .dirty = false },
+        .{ .index = 1, .path = "scenes/level2.scene", .active = false, .dirty = false },
+    };
+    var view = View{
+        .project_name = "Demo",
+        .scene_path = "scenes/main.scene",
+        .status = "Ready",
+        .active_panel = .inspector,
+        .inspector = .{ .has_selection = true, .name = "Node", .visible = true },
+        .scene_files = &scenes,
+    };
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    const scroll_key = shell.keys.get("side-panel-scroll").?;
+    shell.input.scroll_offsets.put(testing.allocator, scroll_key.toBits(), .{ 0, 320 }) catch return error.OutOfMemory;
+    view.active_panel = .file;
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    try testing.expectEqual(@as(f32, 0), shell.input.scrollOffset(scroll_key)[1]);
+    const row_rect = shell.debugRect("scene-row-1").?;
+    try testing.expect(row_rect.y >= 0);
+    shell.clearActions();
+    try testing.expect(shell.pointerDown(row_rect.x + row_rect.width * 0.5, row_rect.y + row_rect.height * 0.5, 0));
+    try testing.expect(shell.pointerUp(row_rect.x + row_rect.width * 0.5, row_rect.y + row_rect.height * 0.5, 0));
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .select_scene => |index| try testing.expectEqual(@as(u32, 1), index),
+        else => return error.ExpectedSelectSceneAction,
     }
 }
 

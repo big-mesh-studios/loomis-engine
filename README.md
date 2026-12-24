@@ -73,7 +73,7 @@ Android arm64 debug APK:
 
 Pushes to `main` also publish that debug APK as a public GitHub Release asset:
 
-<https://github.com/clinuxrulz/loomis-engine/releases/download/android-latest/loomis-editor-android-debug.apk>
+<https://github.com/big-mesh-studios/loomis-engine/releases/download/android-latest/loomis-editor-android-debug.apk>
 
 The release is public and does not require a GitHub account to download.
 

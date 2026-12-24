@@ -41,6 +41,11 @@ fn smokeClickId(runtime: *runtime_mod.Runtime, id: []const u8) !void {
         std.debug.print("FAIL  smoke: missing UI element {s}\n", .{id});
         return error.SmokeMissingElement;
     };
+    // Always scroll the target into its scrolling ancestor when needed; layout-dependent
+    // clipping can leave an element inside the window bounds but outside its panel viewport.
+    runtime.scrollUiElementIntoView(id);
+    _ = runtime.frame(0);
+    if (runtime.debugUiRect(id)) |scrolled| rect = scrolled;
     if (!smokeRectOnScreen(rect)) {
         runtime.scrollUiElementIntoView(id);
         _ = runtime.frame(0);
