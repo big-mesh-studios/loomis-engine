@@ -445,6 +445,13 @@ pub const EditorState = struct {
         return self.setNodeField(id, component_name, field_name, value);
     }
 
+    /// Apply a set of play-inspection corrections as one undoable authored-document edit.
+    pub fn applyFieldChanges(self: *EditorState, label: []const u8, changes: []const history_mod.FieldChangeRequest) HistoryError!bool {
+        const changed = try self.history.setFieldsBatch(&self.document, label, changes);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
     pub fn setModelParams(
         self: *EditorState,
         instance_id: Id,

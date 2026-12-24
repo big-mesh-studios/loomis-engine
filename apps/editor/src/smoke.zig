@@ -745,6 +745,189 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         _ = runtime.frame(0);
     }
 
+    // Play debugging loop: live inspector, live edits, single-step, hot reload, Apply to Scene,
+    // script error attribution, pause-on-error, and stop-without-apply isolation.
+    {
+        const io = runtime.process_io orelse return error.SmokeMissingIo;
+        const allocator = std.heap.page_allocator;
+        const original_project_dir = try allocator.dupe(u8, runtime.project.project_dir orelse return error.SmokeMissingProjectDir);
+        defer allocator.free(original_project_dir);
+        const temp_project_dir = ".zig-cache/tmp/loomis-editor-smoke-play";
+        defer std.Io.Dir.cwd().deleteTree(io, temp_project_dir) catch {};
+        const saved_io = runtime.io;
+        defer runtime.setDiskIo(saved_io);
+        try smokeCopyTree(io, allocator, original_project_dir, temp_project_dir);
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: play debug temp project copy opens");
+        _ = runtime.frame(0);
+        runtime.setDiskIo(io);
+
+        try smokeClickId(runtime, "tab-inspector");
+        try smokeClickId(runtime, "node-row-7");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Coin"), "smoke: Coin selected for play debugging");
+        var play_pickup_entry: i32 = -1;
+        {
+            var i: i32 = 0;
+            while (i < runtime.debugBehaviorEntryCount()) : (i += 1) {
+                if (std.mem.eql(u8, runtime.debugBehaviorEntryName(i), "Pickup")) {
+                    play_pickup_entry = i;
+                    break;
+                }
+            }
+        }
+        try smokeExpect(play_pickup_entry >= 0, "smoke: Pickup behavior available for play debugging");
+        const play_pickup_schema = runtime.debugBehaviorSchemaIndex(play_pickup_entry);
+        var play_play_pickup_choice_buf: [48]u8 = undefined;
+        const play_pickup_choice = try std.fmt.bufPrint(&play_play_pickup_choice_buf, "component-choice-{d}", .{play_pickup_schema});
+        try smokeClickId(runtime, play_pickup_choice);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugBehaviorEntryAttached(play_pickup_entry), "smoke: Pickup attached to Coin for play debugging");
+        var play_pickup_amount_buf: [48]u8 = undefined;
+        const play_pickup_amount_id = try std.fmt.bufPrint(&play_pickup_amount_buf, "cf-{d}-0", .{play_pickup_schema});
+        const original_pickup_source = try allocator.dupe(u8, runtime.scripts.scriptSource("pickup") orelse return error.SmokeMissingElement);
+        defer allocator.free(original_pickup_source);
+
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-play-here");
+        _ = runtime.frame(0.1);
+        _ = runtime.frame(0.1);
+        try smokeExpect(runtime.debugPlaying(), "smoke: Play Here starts for play debugging");
+        try smokeExpect(std.mem.eql(u8, runtime.debugPlaySelectedName(), "Coin") and !runtime.debugPlaySelectedRuntimeOnly(), "smoke: Play Here maps authored selection to runtime entity");
+        try smokeClickId(runtime, "tab-inspector");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugUiRect("play-inspector-heading") != null and runtime.debugUiRect(play_pickup_amount_id) != null, "smoke: play inspector shows live entity fields");
+        try smokeExpect(@abs(runtime.debugPlayEntityY("Coin") - 1.5) < 0.3, "smoke: behavior runs in play fork with default parameters");
+        const play_viewport = runtime.debugUiRect("viewport") orelse return error.SmokeMissingElement;
+        const play_pick_x: f32 = @as(f32, @floatFromInt(play_viewport[0])) + @as(f32, @floatFromInt(play_viewport[2])) * 0.5;
+        const play_pick_y: f32 = @as(f32, @floatFromInt(play_viewport[1])) + @as(f32, @floatFromInt(play_viewport[3])) * 0.44;
+        smokeClick(runtime, play_pick_x, play_pick_y);
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugPlaySelectedName(), "Crate"), "smoke: viewport click selects a runtime entity while playing");
+        try smokeClickId(runtime, "node-row-7");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugPlaySelectedName(), "Coin"), "smoke: scene tree selection maps to play entity");
+
+        try smokeClickId(runtime, "btn-play-pause");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPlayPaused(), "smoke: play paused for live inspection");
+        try smokeClickId(runtime, play_pickup_amount_id);
+        smokeSelectAllAndType(runtime, "4");
+        _ = runtime.frame(0);
+        try smokeExpect(@abs(runtime.debugPlayBehaviorParamNumber("Coin", "Pickup", "amount") - 4.0) < 1e-6, "smoke: live play edit updates running behavior binding");
+        try smokeExpect(runtime.debugPlayPendingEdits() == 1 and runtime.debugUiRect("play-edit-0") != null, "smoke: live edit recorded as apply candidate");
+
+        try smokeClickId(runtime, "btn-play-step");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPlayPaused() and @abs(runtime.debugPlayEntityY("Coin") - 4.5) < 0.3, "smoke: single step advances scripts using live values");
+
+        const hot_pickup_source =
+            \\local base_y = nil
+            \\return loomis.behavior {
+            \\  name = "Pickup",
+            \\  params = {
+            \\    amount = { type = "number", default = 1, min = 0, step = 1, label = "Amount" },
+            \\    sound = { type = "sound", default = "blip", label = "Sound" },
+            \\  },
+            \\  on_start = function(self)
+            \\    local _, y = loomis.get_position3d(self.entity)
+            \\    base_y = y or 0
+            \\  end,
+            \\  update = function(self, _dt)
+            \\    if base_y == nil then
+            \\      local _, y = loomis.get_position3d(self.entity)
+            \\      base_y = y or 0
+            \\    end
+            \\    local x, _, z = loomis.get_position3d(self.entity)
+            \\    if x == nil then return end
+            \\    loomis.set_position3d(self.entity, x, base_y + tonumber(self.params.amount) * 2, z)
+            \\  end,
+            \\}
+        ;
+        try smokeExpect(runtime.reloadScriptSource("pickup", hot_pickup_source), "smoke: hot reload while paused succeeds");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-play-step");
+        _ = runtime.frame(0);
+        try smokeExpect(@abs(runtime.debugPlayEntityY("Coin") - 12.5) < 0.3, "smoke: hot reloaded behavior applies on next step without restart");
+        try smokeExpect(std.mem.eql(u8, runtime.debugPlaySelectedName(), "Coin") and runtime.debugPlayPendingEdits() == 1, "smoke: hot reload preserves play selection and live edits");
+        try smokeExpect(runtime.reloadScriptSource("pickup", original_pickup_source), "smoke: original Pickup script restored after hot reload test");
+
+        try smokeClickId(runtime, "play-edit-0");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-apply-play-edits");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPlayPendingEdits() == 1 and @abs(runtime.debugAuthoredBehaviorParamNumber("Coin", "Pickup", "amount") - 1.0) < 1e-6, "smoke: unselected play edits are not applied");
+        try smokeClickId(runtime, "play-edit-0");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-apply-play-edits");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPlayPendingEdits() == 0 and runtime.debugDirty(), "smoke: Apply to Scene clears play edits and dirties the scene");
+        try smokeExpect(@abs(runtime.debugAuthoredBehaviorParamNumber("Coin", "Pickup", "amount") - 4.0) < 1e-6, "smoke: Apply to Scene copies the chosen live value");
+
+        try smokeClickId(runtime, play_pickup_amount_id);
+        smokeSelectAllAndType(runtime, "6");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPlayPendingEdits() == 1, "smoke: second live edit recorded");
+        try smokeClickId(runtime, "btn-play");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugPlaying() and runtime.debugPlayPendingEdits() == 0, "smoke: stopping play discards the fork and pending live edits");
+        try smokeExpect(@abs(runtime.debugAuthoredBehaviorParamNumber("Coin", "Pickup", "amount") - 4.0) < 1e-6, "smoke: stop without apply leaves authored scene unchanged");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(@abs(runtime.debugAuthoredBehaviorParamNumber("Coin", "Pickup", "amount") - 1.0) < 1e-6, "smoke: Apply to Scene is one undoable authored edit");
+
+        try smokeClickId(runtime, "btn-play");
+        _ = runtime.frame(0.1);
+        _ = runtime.frame(0.1);
+        try smokeExpect(runtime.debugPlaying(), "smoke: play restarts for script error test");
+        try smokeClickId(runtime, "play-pause-on-error");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPauseOnScriptError(), "smoke: Pause on script error enabled");
+        const broken_pickup_source =
+            \\return loomis.behavior {
+            \\  name = "Pickup",
+            \\  params = {
+            \\    amount = { type = "number", default = 1, min = 0, step = 1, label = "Amount" },
+            \\    sound = { type = "sound", default = "blip", label = "Sound" },
+            \\  },
+            \\  update = function(self, _dt)
+            \\    error("smoke boom")
+            \\  end,
+            \\}
+        ;
+        try smokeExpect(runtime.reloadScriptSource("pickup", broken_pickup_source), "smoke: script with runtime error reloads");
+        _ = runtime.frame(0.1);
+        try smokeExpect(runtime.debugPlaying() and runtime.debugPlayPaused(), "smoke: Pause on script error pauses the world");
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Paused on script error") and std.mem.indexOf(u8, runtime.debugStatus(), "Coin") != null and std.mem.indexOf(u8, runtime.debugStatus(), "pickup") != null, "smoke: script error identifies node and script");
+        var error_log_index: i32 = -1;
+        {
+            var i: i32 = 0;
+            while (i < runtime.debugPlayLogCount()) : (i += 1) {
+                if (runtime.debugPlayLogIsError(i)) error_log_index = i;
+            }
+        }
+        try smokeExpect(error_log_index >= 0, "smoke: script error recorded in node log");
+        try smokeExpect(std.mem.eql(u8, runtime.debugPlayLogScript(error_log_index), "pickup") and std.mem.eql(u8, runtime.debugPlayLogNodeName(error_log_index), "Coin") and std.mem.indexOf(u8, runtime.debugPlayLogMessage(error_log_index), "smoke boom") != null, "smoke: error log carries script, node, and message");
+        try smokeExpect(!std.math.isNan(runtime.debugPlayEntityY("Coin")) and std.mem.eql(u8, runtime.debugPlaySelectedName(), "Coin"), "smoke: paused-on-error world remains inspectable");
+
+        runtime.setExternalEditor("/bin/true {path}");
+        var error_log_buf: [48]u8 = undefined;
+        const error_log_id = try std.fmt.bufPrint(&error_log_buf, "play-log-{d}", .{error_log_index});
+        try smokeClickId(runtime, error_log_id);
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Opened scripts/pickup.luau with /bin/true"), "smoke: clicking error log opens owning script in IDE");
+
+        try smokeExpect(runtime.reloadScriptSource("pickup", original_pickup_source), "smoke: original Pickup restored after error test");
+        try smokeClickId(runtime, "btn-play");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugPlaying(), "smoke: error play session stopped after inspection");
+
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-save");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: play debug scenario restores original project");
+        _ = runtime.frame(0);
+    }
+
     if (!gpu) return;
 
     // Optional world geometry: terrain only exists once an entity has render.Terrain3D.

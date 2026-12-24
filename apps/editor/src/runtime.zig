@@ -181,6 +181,11 @@ const CommandKind = enum(c_int) {
     play_step = 77,
     play_slow = 78,
     play_restart = 79,
+    toggle_pause_on_error = 80,
+    play_apply_edits = 81,
+    play_discard_edits = 82,
+    play_toggle_edit = 83,
+    play_open_script = 84,
     _,
 };
 
@@ -672,6 +677,28 @@ const BehaviorUiEntry = struct {
     attached: bool = false,
 };
 
+const PlayEditKind = enum { component_field, behavior_param };
+
+const PlayEdit = struct {
+    authored_id: Id,
+    kind: PlayEditKind,
+    component_name: []const u8 = &.{},
+    field_name: []const u8 = &.{},
+    behavior_name: []const u8 = &.{},
+    param_name: []const u8 = &.{},
+    value: ecs.Value,
+    selected: bool = true,
+
+    fn deinit(self: *PlayEdit, allocator: Allocator) void {
+        if (self.component_name.len != 0) allocator.free(self.component_name);
+        if (self.field_name.len != 0) allocator.free(self.field_name);
+        if (self.behavior_name.len != 0) allocator.free(self.behavior_name);
+        if (self.param_name.len != 0) allocator.free(self.param_name);
+        if (self.value == .bytes) allocator.free(self.value.bytes);
+        self.* = undefined;
+    }
+};
+
 pub const Runtime = struct {
     allocator: Allocator,
     io: ?std.Io = null,
@@ -720,6 +747,9 @@ pub const Runtime = struct {
     preview_camera: ?ecs.Entity = null,
     play_camera: ?ecs.Entity = null,
     play_here_camera_id: ?Id = null,
+    play_selection: ?ecs.Entity = null,
+    play_edits: std.ArrayList(PlayEdit) = .empty,
+    pause_on_script_error: bool = false,
     folder_pick_requested: bool = false,
     width: i32 = 1100,
     height: i32 = 700,
@@ -962,6 +992,8 @@ pub const Runtime = struct {
 
     fn clearProjectData(self: *Runtime) void {
         self.clearBehaviorEntries();
+        self.clearPlayEdits();
+        self.play_selection = null;
         self.scripts.stop();
         self.scripts.deinit();
         self.scripts = script_runtime_mod.ScriptRuntime.init(self.allocator);
@@ -1243,6 +1275,7 @@ pub const Runtime = struct {
             self.clearProjectData();
             self.scripts.deinit();
             self.behavior_entries.deinit(self.allocator);
+            self.play_edits.deinit(self.allocator);
             self.play.deinit();
             self.preview.deinit();
             self.overlay_vertices.deinit(self.allocator);
@@ -1564,6 +1597,185 @@ pub const Runtime = struct {
         };
     }
 
+    fn formatPlayEditValue(arena: Allocator, edit: *const PlayEdit) []const u8 {
+        if (edit.kind == .component_field) {
+            for (&component_schema.components) |*spec| {
+                if (!std.mem.eql(u8, spec.name, edit.component_name)) continue;
+                for (spec.fields) |*field_spec| {
+                    if (!std.mem.eql(u8, field_spec.name, edit.field_name)) continue;
+                    return component_schema.formatValue(arena, field_spec, edit.value) catch "";
+                }
+            }
+        }
+        return formatBehaviorValue(arena, edit.value) catch "";
+    }
+
+    fn buildPlayInspectorView(self: *Runtime, arena: Allocator, inspector_view: *editor_ui_mod.InspectorView) !void {
+        inspector_view.is_play = true;
+        const world = self.play.world() orelse return;
+        const entity = self.playSelectionAlive() orelse return;
+        inspector_view.has_selection = true;
+        inspector_view.name = self.playEntityLabel(world, entity);
+        const authored_id = self.playEntityAuthoredId(world, entity);
+        inspector_view.runtime_only = authored_id == null;
+        inspector_view.runtime_detail = try std.fmt.allocPrint(arena, "Runtime entity {d}{s}", .{
+            entity.toBits(),
+            if (inspector_view.runtime_only) " - generated or spawned during play" else " - linked to authored node",
+        });
+
+        var hierarchy_parts: std.ArrayList([]const u8) = .empty;
+        var current: ?ecs.Entity = entity;
+        var guard: usize = 0;
+        while (current) |ancestor| : (guard += 1) {
+            if (guard >= 64) break;
+            try hierarchy_parts.append(arena, self.playEntityLabel(world, ancestor));
+            current = world.parentOf(ancestor);
+        }
+        var hierarchy_text: std.ArrayList(u8) = .empty;
+        var hierarchy_index = hierarchy_parts.items.len;
+        while (hierarchy_index > 0) {
+            hierarchy_index -= 1;
+            if (hierarchy_text.items.len != 0) try hierarchy_text.appendSlice(arena, " > ");
+            try hierarchy_text.appendSlice(arena, hierarchy_parts.items[hierarchy_index]);
+        }
+        inspector_view.hierarchy = hierarchy_text.items;
+
+        if (self.scripts.scriptForEntity(entity)) |script_index| {
+            if (self.scripts.definitionAt(script_index)) |definition| {
+                inspector_view.script_name = definition.name;
+                inspector_view.script_path = definition.path;
+                inspector_view.script_diagnostic = definition.diagnostic;
+            }
+        }
+
+        var component_list: std.ArrayList(editor_ui_mod.ComponentRow) = .empty;
+        for (&component_schema.components, 0..) |*spec, schema_index| {
+            const comp_id = world.componentIdByName(spec.name) orelse continue;
+            if (!world.hasId(entity, comp_id)) continue;
+            const field_rows = try arena.alloc(editor_ui_mod.ComponentFieldRow, spec.fields.len);
+            for (spec.fields, 0..) |*field_spec, field_index| {
+                const value = (world.getField(entity, comp_id, field_spec.name) catch null) orelse component_schema.defaultValue(field_spec);
+                const formatted = component_schema.formatValue(arena, field_spec, value) catch "";
+                field_rows[field_index] = .{
+                    .schema_index = @intCast(schema_index),
+                    .field_index = @intCast(field_index),
+                    .label = field_spec.label,
+                    .value = formatted,
+                    .can_reset = true,
+                };
+            }
+            try component_list.append(arena, .{
+                .schema_index = @intCast(schema_index),
+                .label = spec.label,
+                .name = spec.name,
+                .removable = false,
+                .fields = field_rows,
+            });
+        }
+
+        var behavior_ordinal: usize = 0;
+        while (self.scripts.behaviorBindingAt(entity, behavior_ordinal)) |binding| : (behavior_ordinal += 1) {
+            const schema_index: u32 = @intCast(component_schema.components.len + behavior_ordinal);
+            const declaration = self.scripts.behaviorDeclaration(binding.name);
+            const label: []const u8 = if (declaration) |decl| blk: {
+                const display = decl.displayLabel();
+                break :blk if (display.len != 0) display else if (decl.name.len != 0) decl.name else binding.name;
+            } else binding.name;
+            var reason: []const u8 = "";
+            if (self.scripts.behaviorOwnerIndex(binding.name)) |owner| {
+                if (self.scripts.definitionAt(owner)) |definition| {
+                    if (definition.diagnostic.len != 0) reason = try std.fmt.allocPrint(arena, "Script diagnostic: {s}", .{definition.diagnostic});
+                }
+            }
+            var behavior_fields: std.ArrayList(editor_ui_mod.ComponentFieldRow) = .empty;
+            if (declaration) |decl| {
+                for (decl.params, 0..) |*param, param_index| {
+                    var value: ecs.Value = behavior_schema.resolveValue(param, null);
+                    for (binding.params) |stored| {
+                        if (std.mem.eql(u8, stored.name, param.name)) {
+                            value = stored.value;
+                            break;
+                        }
+                    }
+                    const value_text = formatBehaviorValue(arena, value) catch "";
+                    try behavior_fields.append(arena, .{
+                        .schema_index = schema_index,
+                        .field_index = @intCast(param_index),
+                        .label = param.displayLabel(),
+                        .value = value_text,
+                        .can_reset = true,
+                    });
+                }
+                var orphan_index: u32 = @intCast(decl.params.len);
+                for (binding.params) |stored| {
+                    if (decl.findParam(stored.name) != null) continue;
+                    const value_text = formatBehaviorValue(arena, stored.value) catch "";
+                    try behavior_fields.append(arena, .{
+                        .schema_index = schema_index,
+                        .field_index = orphan_index,
+                        .label = try std.fmt.allocPrint(arena, "{s} (removed)", .{stored.name}),
+                        .value = value_text,
+                        .can_reset = true,
+                    });
+                    orphan_index += 1;
+                }
+            } else {
+                var field_index: u32 = 0;
+                for (binding.params) |stored| {
+                    const value_text = formatBehaviorValue(arena, stored.value) catch "";
+                    try behavior_fields.append(arena, .{
+                        .schema_index = schema_index,
+                        .field_index = field_index,
+                        .label = stored.name,
+                        .value = value_text,
+                        .can_reset = true,
+                    });
+                    field_index += 1;
+                }
+            }
+            try component_list.append(arena, .{
+                .schema_index = schema_index,
+                .label = label,
+                .name = binding.name,
+                .removable = false,
+                .fields = behavior_fields.items,
+                .reason = reason,
+            });
+        }
+        inspector_view.components = component_list.items;
+
+        if (self.play_edits.items.len != 0) {
+            const edit_rows = try arena.alloc(editor_ui_mod.PlayEditRow, self.play_edits.items.len);
+            for (self.play_edits.items, 0..) |*edit, edit_index| {
+                const node_name: []const u8 = if (self.state.document.findNodeConst(edit.authored_id)) |node| node.name else "Unknown node";
+                const field_label = switch (edit.kind) {
+                    .component_field => try std.fmt.allocPrint(arena, "{s}.{s}", .{ edit.component_name, edit.field_name }),
+                    .behavior_param => try std.fmt.allocPrint(arena, "{s}.{s}", .{ edit.behavior_name, edit.param_name }),
+                };
+                edit_rows[edit_index] = .{
+                    .index = @intCast(edit_index),
+                    .label = try std.fmt.allocPrint(arena, "{s} :: {s}", .{ node_name, field_label }),
+                    .value = formatPlayEditValue(arena, edit),
+                    .selected = edit.selected,
+                };
+            }
+            inspector_view.play_edits = edit_rows;
+        }
+
+        var log_rows: std.ArrayList(editor_ui_mod.PlayLogRow) = .empty;
+        for (0..self.scripts.logCount()) |log_index| {
+            const entry = self.scripts.logAt(log_index) orelse continue;
+            if (entry.entity_bits != entity.toBits()) continue;
+            try log_rows.append(arena, .{
+                .index = @intCast(log_index),
+                .script = entry.script_name,
+                .message = entry.message,
+                .is_error = entry.kind == .error_event,
+            });
+        }
+        inspector_view.logs = log_rows.items;
+    }
+
     fn buildEditorShellView(self: *Runtime, arena: Allocator) !editor_ui_mod.View {
         const scene_path = if (self.project.activeEntry()) |entry| entry.path else "";
         const selected_name = if (self.state.selectedNode()) |node| node.name else "";
@@ -1623,7 +1835,9 @@ pub const Runtime = struct {
         }
 
         var inspector_view = editor_ui_mod.InspectorView{};
-        if (self.state.selectedNode()) |node| {
+        if (self.state.playing) {
+            try self.buildPlayInspectorView(arena, &inspector_view);
+        } else if (self.state.selectedNode()) |node| {
             inspector_view.has_selection = true;
             inspector_view.name = node.name;
             inspector_view.script = if (node.script) |script| script else "";
@@ -1904,6 +2118,7 @@ pub const Runtime = struct {
             .playing = self.state.playing,
             .paused = self.state.playing and self.play.isPaused(),
             .play_speed = self.play.timeScale(),
+            .pause_on_script_error = self.pause_on_script_error,
             .dirty = self.state.isDirty(),
             .can_undo = self.state.canUndo(),
             .can_redo = self.state.canRedo(),
@@ -2034,6 +2249,11 @@ pub const Runtime = struct {
             .step_play => self.applyShellCommand(.play_step, 0),
             .cycle_speed => self.applyShellCommand(.play_slow, 0),
             .restart_play => self.applyShellCommand(.play_restart, 0),
+            .toggle_pause_on_error => self.applyShellCommand(.toggle_pause_on_error, 0),
+            .apply_play_edits => self.applyShellCommand(.play_apply_edits, 0),
+            .discard_play_edits => self.applyShellCommand(.play_discard_edits, 0),
+            .toggle_play_edit => |edit_index| self.applyShellCommand(.play_toggle_edit, @intCast(@min(edit_index, @as(u32, std.math.maxInt(i32))))),
+            .open_play_script => self.applyShellCommand(.play_open_script, 0),
             .select_panel => |panel| self.applyShellCommand(.set_panel, @backingInt(panel)),
             .select_mobile_panel => |panel| self.applyShellCommand(.set_mobile_panel, @backingInt(panel)),
             .toggle_drawer => self.applyShellCommand(.toggle_drawer, 0),
@@ -2302,9 +2522,7 @@ pub const Runtime = struct {
         return gizmo.computeFrame(node.transform.position, camera.eye, view_projection, .{ .width = width, .height = height });
     }
 
-    fn pickNodeAt(self: *Runtime, local: gizmo.ScreenPoint) ?Id {
-        const world = self.preview.world() orelse return null;
-        const camera = self.currentCamera3D() orelse return null;
+    fn pickEntityAt(self: *Runtime, world: *ecs.World, camera: comp.Camera3D, local: gizmo.ScreenPoint) ?ecs.Entity {
         const rect = self.viewport_rect;
         if (rect[2] <= 1 or rect[3] <= 1) return null;
         const width: f32 = @floatFromInt(rect[2]);
@@ -2337,9 +2555,22 @@ pub const Runtime = struct {
                 }
             }
         }
-        const entity = best_entity orelse return null;
+        return best_entity;
+    }
+
+    fn pickNodeAt(self: *Runtime, local: gizmo.ScreenPoint) ?Id {
+        const world = self.preview.world() orelse return null;
+        const camera = self.currentCamera3D() orelse return null;
+        const entity = self.pickEntityAt(world, camera, local) orelse return null;
         const identity = world.get(entity, scene_mod.NodeIdentity) orelse return null;
         return identity.id;
+    }
+
+    fn pickPlayEntityAt(self: *Runtime, local: gizmo.ScreenPoint) ?ecs.Entity {
+        const world = self.play.world() orelse return null;
+        const camera_entity = self.playCameraEntity() orelse return null;
+        const camera = world.get(camera_entity, comp.Camera3D) orelse return null;
+        return self.pickEntityAt(world, camera.*, local);
     }
 
     fn applyGizmoDrag(self: *Runtime, x: f32, y: f32) void {
@@ -2718,6 +2949,19 @@ pub const Runtime = struct {
                 self.redraw_requested = true;
                 return;
             }
+        }
+        if (self.state.playing and self.viewportInteractive() and button == 0) {
+            if (self.pointInViewport(x, y)) |local| {
+                if (self.pickPlayEntityAt(local)) |entity| {
+                    self.selectPlayEntity(entity);
+                } else if (self.play_selection != null) {
+                    self.clearPlaySelection();
+                    self.state.clearSelection();
+                    self.ui_model_dirty = true;
+                    self.setStatus("Play selection cleared");
+                }
+            }
+            return;
         }
         if (!self.state.playing and self.viewportInteractive()) {
             if (self.pointInViewport(x, y)) |local| {
@@ -3266,8 +3510,9 @@ pub const Runtime = struct {
             const sim_dt = clamped_dt * self.play.timeScale();
             if (self.play.world()) |play_world| self.dispatchUiEvents(play_world);
             self.play.advance(sim_dt);
-            self.scripts.frame(sim_dt);
+            _ = self.runPlayScripts(sim_dt);
         }
+        self.reconcilePlaySelection();
         if (self.preview_dirty) {
             _ = self.preview.sync(&self.state.document) catch |err| {
                 self.setStatusFmt("preview sync failed: {s}", .{@errorName(err)});
@@ -3358,6 +3603,10 @@ pub const Runtime = struct {
                         self.state.toggleNode(node.id);
                     } else {
                         _ = self.state.selectNode(node.id);
+                    }
+                    if (self.state.playing) {
+                        self.play_selection = null;
+                        if (self.play.sceneRuntime()) |scene_rt| self.play_selection = scene_rt.entityFor(node.id);
                     }
                     self.setStatusFmt("Selected {s}", .{node.name});
                 }
@@ -3527,6 +3776,11 @@ pub const Runtime = struct {
             .play_step => self.stepPlay(),
             .play_slow => self.cycleTimeScale(),
             .play_restart => self.restartPlay(),
+            .toggle_pause_on_error => self.togglePauseOnScriptError(),
+            .play_apply_edits => self.applyPlayEditsToScene(),
+            .play_discard_edits => self.discardPlayEdits(),
+            .play_toggle_edit => self.togglePlayEdit(index),
+            .play_open_script => self.openPlayScriptInIde(),
             .add_terrain => self.addTerrainNode(),
             .set_terrain_field => self.setSelectedTerrainField(index, text),
             .add_sdf => self.addSdfNode(),
@@ -3600,9 +3854,176 @@ pub const Runtime = struct {
         }
     }
 
+    fn clearPlayEdits(self: *Runtime) void {
+        for (self.play_edits.items) |*edit| edit.deinit(self.allocator);
+        self.play_edits.clearRetainingCapacity();
+    }
+
+    fn removePlayEditAt(self: *Runtime, index: usize) void {
+        if (index >= self.play_edits.items.len) return;
+        var removed = self.play_edits.orderedRemove(index);
+        removed.deinit(self.allocator);
+    }
+
+    fn findPlayEditIndex(
+        self: *const Runtime,
+        authored_id: Id,
+        kind: PlayEditKind,
+        component_name: []const u8,
+        field_name: []const u8,
+        behavior_name: []const u8,
+        param_name: []const u8,
+    ) ?usize {
+        for (self.play_edits.items, 0..) |edit, index| {
+            if (edit.kind != kind or !edit.authored_id.eql(authored_id)) continue;
+            switch (kind) {
+                .component_field => {
+                    if (std.mem.eql(u8, edit.component_name, component_name) and std.mem.eql(u8, edit.field_name, field_name)) return index;
+                },
+                .behavior_param => {
+                    if (std.mem.eql(u8, edit.behavior_name, behavior_name) and std.mem.eql(u8, edit.param_name, param_name)) return index;
+                },
+            }
+        }
+        return null;
+    }
+
+    fn dupePlayValue(self: *Runtime, value: ecs.Value) ?ecs.Value {
+        return switch (value) {
+            .bytes => |bytes| .{ .bytes = self.allocator.dupe(u8, bytes) catch return null },
+            else => value,
+        };
+    }
+
+    fn recordPlayEdit(
+        self: *Runtime,
+        authored_id: Id,
+        kind: PlayEditKind,
+        component_name: []const u8,
+        field_name: []const u8,
+        behavior_name: []const u8,
+        param_name: []const u8,
+        value: ecs.Value,
+    ) void {
+        if (self.findPlayEditIndex(authored_id, kind, component_name, field_name, behavior_name, param_name)) |index| {
+            const edit = &self.play_edits.items[index];
+            const owned = self.dupePlayValue(value) orelse return;
+            if (edit.value == .bytes) self.allocator.free(edit.value.bytes);
+            edit.value = owned;
+            edit.selected = true;
+            return;
+        }
+        const c_name: []const u8 = if (component_name.len != 0) self.allocator.dupe(u8, component_name) catch return else &.{};
+        const f_name: []const u8 = if (field_name.len != 0) self.allocator.dupe(u8, field_name) catch return else &.{};
+        const b_name: []const u8 = if (behavior_name.len != 0) self.allocator.dupe(u8, behavior_name) catch return else &.{};
+        const p_name: []const u8 = if (param_name.len != 0) self.allocator.dupe(u8, param_name) catch return else &.{};
+        const owned = self.dupePlayValue(value) orelse return;
+        self.play_edits.append(self.allocator, .{
+            .authored_id = authored_id,
+            .kind = kind,
+            .component_name = c_name,
+            .field_name = f_name,
+            .behavior_name = b_name,
+            .param_name = p_name,
+            .value = owned,
+            .selected = true,
+        }) catch {
+            if (c_name.len != 0) self.allocator.free(c_name);
+            if (f_name.len != 0) self.allocator.free(f_name);
+            if (b_name.len != 0) self.allocator.free(b_name);
+            if (p_name.len != 0) self.allocator.free(p_name);
+            if (owned == .bytes) self.allocator.free(owned.bytes);
+            return;
+        };
+    }
+
+    fn removePlayEdit(
+        self: *Runtime,
+        authored_id: Id,
+        kind: PlayEditKind,
+        component_name: []const u8,
+        field_name: []const u8,
+        behavior_name: []const u8,
+        param_name: []const u8,
+    ) void {
+        if (self.findPlayEditIndex(authored_id, kind, component_name, field_name, behavior_name, param_name)) |index| {
+            self.removePlayEditAt(index);
+        }
+    }
+
+    fn playEntityLabel(self: *const Runtime, world: *const ecs.World, entity: ecs.Entity) []const u8 {
+        if (world.get(entity, scene_runtime.SceneName)) |name| {
+            const slice = name.asSlice();
+            if (slice.len != 0) return slice;
+        }
+        if (world.get(entity, scene_mod.NodeIdentity)) |identity| {
+            if (self.state.document.findNodeConst(identity.id)) |node| return node.name;
+        }
+        return "Runtime Entity";
+    }
+
+    fn playEntityAuthoredId(self: *const Runtime, world: *const ecs.World, entity: ecs.Entity) ?Id {
+        const identity = world.get(entity, scene_mod.NodeIdentity) orelse return null;
+        if (self.state.document.findNodeConst(identity.id) == null) return null;
+        return identity.id;
+    }
+
+    fn playSelectionAlive(self: *Runtime) ?ecs.Entity {
+        const entity = self.play_selection orelse return null;
+        const world = self.play.world() orelse return null;
+        if (!world.isAlive(entity)) {
+            self.play_selection = null;
+            return null;
+        }
+        return entity;
+    }
+
+    fn selectPlayEntity(self: *Runtime, entity: ecs.Entity) void {
+        const world = self.play.world() orelse return;
+        if (!world.isAlive(entity)) {
+            self.play_selection = null;
+            return;
+        }
+        self.play_selection = entity;
+        if (self.playEntityAuthoredId(world, entity)) |id| {
+            _ = self.state.selectNode(id);
+        } else {
+            self.state.clearSelection();
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        if (self.playEntityAuthoredId(world, entity) == null) {
+            self.setStatusFmt("Selected runtime-only entity {s}", .{self.playEntityLabel(world, entity)});
+        } else {
+            self.setStatusFmt("Selected runtime entity {s}", .{self.playEntityLabel(world, entity)});
+        }
+    }
+
+    fn clearPlaySelection(self: *Runtime) void {
+        self.play_selection = null;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn reconcilePlaySelection(self: *Runtime) void {
+        if (!self.state.playing) {
+            self.play_selection = null;
+            return;
+        }
+        if (self.play_selection) |entity| {
+            const world = self.play.world() orelse {
+                self.play_selection = null;
+                return;
+            };
+            if (!world.isAlive(entity)) self.play_selection = null;
+        }
+    }
+
     fn stopPlay(self: *Runtime) void {
         self.scripts.stop();
         self.play.stop();
+        self.play_selection = null;
+        self.clearPlayEdits();
         self.ui_input.clearEvents();
         self.state.setPlaying(false);
         self.preview_dirty = true;
@@ -3630,6 +4051,11 @@ pub const Runtime = struct {
         self.applyAuthoredTilemapsToSession(&self.play);
         self.ui_input.clearEvents();
         self.play_camera = null;
+        self.clearPlayEdits();
+        self.play_selection = null;
+        if (self.state.selection) |selected_id| {
+            if (self.play.sceneRuntime()) |scene_rt| self.play_selection = scene_rt.entityFor(selected_id);
+        }
         self.state.setPlaying(true);
         self.ui_model_dirty = true;
         return true;
@@ -3661,6 +4087,16 @@ pub const Runtime = struct {
             }
         }
         if (!self.startPlayFork()) return;
+        if (self.play_selection == null) {
+            if (self.playCameraEntity()) |camera_entity| {
+                if (self.play.world()) |world| {
+                    if (world.isAlive(camera_entity)) {
+                        self.play_selection = camera_entity;
+                        if (self.playEntityAuthoredId(world, camera_entity)) |id| _ = self.state.selectNode(id);
+                    }
+                }
+            }
+        }
         if (self.play_here_camera_id != null) {
             const name = self.state.document.findNodeConst(self.play_here_camera_id.?).?.name;
             self.setStatusFmt("Play Here: camera {s} as play camera", .{name});
@@ -3686,9 +4122,55 @@ pub const Runtime = struct {
     fn stepPlay(self: *Runtime) void {
         if (!self.state.playing or !self.play.isPlaying()) return;
         self.play.stepOnce();
+        const sim_dt = project.session.PlaySession.fixed_step * self.play.timeScale();
+        const paused_for_error = self.runPlayScripts(sim_dt);
         self.scripts.clearInput();
-        self.setStatus("Stepped: one simulation step applied; paused");
+        self.reconcilePlaySelection();
+        if (!paused_for_error) self.setStatus("Stepped: one simulation step applied; paused");
         self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn runPlayScripts(self: *Runtime, dt: f32) bool {
+        const errors_before = self.scripts.errorCount();
+        self.scripts.frame(dt);
+        if (self.pause_on_script_error and self.scripts.errorCount() > errors_before) {
+            self.pauseForScriptError();
+            return true;
+        }
+        return false;
+    }
+
+    fn pauseForScriptError(self: *Runtime) void {
+        if (!self.state.playing) return;
+        self.play.pause();
+        const entry = self.scripts.lastErrorEntry();
+        var node_label: []const u8 = "runtime";
+        var script_label: []const u8 = "";
+        var message: []const u8 = "script error";
+        if (entry) |error_entry| {
+            script_label = error_entry.script_name;
+            message = error_entry.message;
+            if (error_entry.entity_bits != 0) {
+                if (self.play.world()) |world| {
+                    const entity = ecs.Entity.fromBits(error_entry.entity_bits);
+                    if (world.isAlive(entity)) {
+                        node_label = self.playEntityLabel(world, entity);
+                        self.selectPlayEntity(entity);
+                    }
+                }
+            }
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Paused on script error in {s} ({s}): {s}", .{ node_label, script_label, message });
+    }
+
+    fn togglePauseOnScriptError(self: *Runtime) void {
+        self.pause_on_script_error = !self.pause_on_script_error;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatus(if (self.pause_on_script_error) "Pause on script error enabled" else "Pause on script error disabled");
     }
 
     fn cycleTimeScale(self: *Runtime) void {
@@ -4297,7 +4779,291 @@ pub const Runtime = struct {
         }
     }
 
+    fn findSchemaSpecByName(name: []const u8) ?*const component_schema.ComponentSpec {
+        for (&component_schema.components) |*spec| {
+            if (std.mem.eql(u8, spec.name, name)) return spec;
+        }
+        return null;
+    }
+
+    fn authoredComponentValue(self: *Runtime, authored_id: Id, spec: *const component_schema.ComponentSpec, field_spec: *const component_schema.FieldSpec) ecs.Value {
+        if (self.state.document.findNodeConst(authored_id) == null) return component_schema.defaultValue(field_spec);
+        if (self.state.document.findNodeComponentConst(authored_id, spec.name)) |component| {
+            for (component.fields) |field| {
+                if (std.mem.eql(u8, field.name, field_spec.name)) return field.value;
+            }
+        }
+        return component_schema.defaultValue(field_spec);
+    }
+
+    fn playComponentCompatible(self: *Runtime, authored_id: Id, spec: *const component_schema.ComponentSpec) bool {
+        const node = self.state.document.findNodeConst(authored_id) orelse return false;
+        if (component_schema.providedByKind(node.kind, spec.name)) return true;
+        return self.state.document.findNodeComponentConst(authored_id, spec.name) != null;
+    }
+
+    fn authoredBehaviorParamValue(
+        self: *Runtime,
+        authored_id: Id,
+        behavior_name: []const u8,
+        declaration: *const behavior_schema.Declaration,
+        param_index: usize,
+    ) ?ecs.Value {
+        const node = self.state.document.findNodeConst(authored_id) orelse return null;
+        _ = node;
+        const attachment = self.state.document.findBehaviorConst(authored_id, behavior_name) orelse return null;
+        const param = if (param_index < declaration.params.len) &declaration.params[param_index] else null;
+        if (param) |decl_param| {
+            if (storedBehaviorValue(attachment, decl_param.name)) |stored| {
+                if (behavior_schema.validateOverride(decl_param, stored)) return stored;
+                return behavior_schema.resolveValue(decl_param, null);
+            }
+            return behavior_schema.resolveValue(decl_param, null);
+        }
+        return null;
+    }
+
+    fn setSelectedPlayField(self: *Runtime, schema_index: i32, field_index: i32, raw_text: []const u8) void {
+        const world = self.play.world() orelse return;
+        const entity = self.playSelectionAlive() orelse {
+            self.setStatus("Select a runtime entity before editing play fields");
+            return;
+        };
+        if (schema_index < 0) return;
+        const requested: usize = @intCast(schema_index);
+        if (requested >= component_schema.components.len) {
+            self.setSelectedPlayBehaviorField(world, entity, requested, field_index, raw_text);
+            return;
+        }
+        const spec = &component_schema.components[requested];
+        if (field_index < 0 or @as(usize, @intCast(field_index)) >= spec.fields.len) return;
+        const field = &spec.fields[@intCast(field_index)];
+        const comp_id = world.componentIdByName(spec.name) orelse {
+            self.setStatusFmt("Runtime entity has no {s} component", .{spec.name});
+            return;
+        };
+        if (!world.hasId(entity, comp_id)) {
+            self.setStatusFmt("Runtime entity has no {s} component", .{spec.name});
+            return;
+        }
+        var parsed = component_schema.parseValue(self.allocator, field, raw_text) catch |err| {
+            self.setStatusFmt("Invalid play {s}.{s}: {s}", .{ spec.label, field.label, @errorName(err) });
+            return;
+        };
+        defer parsed.deinit(self.allocator);
+        world.setField(entity, comp_id, field.name, parsed.value) catch |err| {
+            self.setStatusFmt("Play field update failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (self.playEntityAuthoredId(world, entity)) |authored_id| {
+            if (self.playComponentCompatible(authored_id, spec)) {
+                const authored_value = self.authoredComponentValue(authored_id, spec, field);
+                if (component_schema.valueEql(parsed.value, authored_value)) {
+                    self.removePlayEdit(authored_id, .component_field, spec.name, field.name, "", "");
+                } else {
+                    self.recordPlayEdit(authored_id, .component_field, spec.name, field.name, "", "", parsed.value);
+                }
+            }
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Play updated {s}.{s}", .{ spec.label, field.label });
+    }
+
+    fn setSelectedPlayBehaviorField(
+        self: *Runtime,
+        world: *ecs.World,
+        entity: ecs.Entity,
+        schema_index: usize,
+        field_index: i32,
+        raw_text: []const u8,
+    ) void {
+        if (field_index < 0) return;
+        const behavior_ordinal = schema_index - component_schema.components.len;
+        const binding = self.scripts.behaviorBindingAt(entity, behavior_ordinal) orelse return;
+        const behavior_name = self.allocator.dupe(u8, binding.name) catch return;
+        defer self.allocator.free(behavior_name);
+        const declaration = self.scripts.behaviorDeclaration(behavior_name) orelse {
+            self.setStatusFmt("Behavior {s} is unresolved", .{behavior_name});
+            return;
+        };
+        const param_index: usize = @intCast(field_index);
+        if (param_index >= declaration.params.len) {
+            self.setStatusFmt("Stored {s} value is not live-editable", .{behavior_name});
+            return;
+        }
+        const param = &declaration.params[param_index];
+        var parsed = behavior_schema.parseValue(self.allocator, param, raw_text) catch |err| {
+            self.setStatusFmt("Invalid play {s}.{s}: {s}", .{ behavior_name, param.name, @errorName(err) });
+            return;
+        };
+        defer parsed.deinit(self.allocator);
+        if (!self.scripts.setBehaviorParamOverride(entity, behavior_name, param.name, parsed.value)) {
+            self.setStatusFmt("Behavior {s} is not bound on this runtime entity", .{behavior_name});
+            return;
+        }
+        if (self.playEntityAuthoredId(world, entity)) |authored_id| {
+            if (self.authoredBehaviorParamValue(authored_id, behavior_name, declaration, param_index)) |authored_value| {
+                if (behavior_schema.valueEql(parsed.value, authored_value)) {
+                    self.removePlayEdit(authored_id, .behavior_param, "", "", behavior_name, param.name);
+                } else {
+                    self.recordPlayEdit(authored_id, .behavior_param, "", "", behavior_name, param.name, parsed.value);
+                }
+            }
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Play updated {s}.{s}", .{ behavior_name, param.name });
+    }
+
+    fn resetSelectedPlayField(self: *Runtime, schema_index: i32, field_index: i32) void {
+        const world = self.play.world() orelse return;
+        const entity = self.playSelectionAlive() orelse return;
+        if (schema_index < 0) return;
+        const requested: usize = @intCast(schema_index);
+        if (requested >= component_schema.components.len) {
+            const behavior_ordinal = requested - component_schema.components.len;
+            const binding = self.scripts.behaviorBindingAt(entity, behavior_ordinal) orelse return;
+            const behavior_name = self.allocator.dupe(u8, binding.name) catch return;
+            defer self.allocator.free(behavior_name);
+            const declaration = self.scripts.behaviorDeclaration(behavior_name) orelse return;
+            if (field_index < 0 or @as(usize, @intCast(field_index)) >= declaration.params.len) return;
+            const param_index: usize = @intCast(field_index);
+            const param = &declaration.params[param_index];
+            const value: ecs.Value = if (self.playEntityAuthoredId(world, entity)) |authored_id|
+                self.authoredBehaviorParamValue(authored_id, behavior_name, declaration, param_index) orelse behavior_schema.resolveValue(param, null)
+            else
+                behavior_schema.resolveValue(param, null);
+            if (!self.scripts.setBehaviorParamOverride(entity, behavior_name, param.name, value)) return;
+            if (self.playEntityAuthoredId(world, entity)) |authored_id| {
+                self.removePlayEdit(authored_id, .behavior_param, "", "", behavior_name, param.name);
+            }
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            self.setStatusFmt("Reset live {s}.{s}", .{ behavior_name, param.name });
+            return;
+        }
+        const spec = &component_schema.components[requested];
+        if (field_index < 0 or @as(usize, @intCast(field_index)) >= spec.fields.len) return;
+        const field = &spec.fields[@intCast(field_index)];
+        const comp_id = world.componentIdByName(spec.name) orelse return;
+        if (!world.hasId(entity, comp_id)) return;
+        const value: ecs.Value = if (self.playEntityAuthoredId(world, entity)) |authored_id|
+            if (self.playComponentCompatible(authored_id, spec))
+                self.authoredComponentValue(authored_id, spec, field)
+            else
+                component_schema.defaultValue(field)
+        else
+            component_schema.defaultValue(field);
+        world.setField(entity, comp_id, field.name, value) catch return;
+        if (self.playEntityAuthoredId(world, entity)) |authored_id| {
+            self.removePlayEdit(authored_id, .component_field, spec.name, field.name, "", "");
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Reset live {s}.{s}", .{ spec.label, field.label });
+    }
+
+    fn discardPlayEdits(self: *Runtime) void {
+        if (self.play_edits.items.len == 0) return;
+        const count = self.play_edits.items.len;
+        self.clearPlayEdits();
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Discarded {d} play change(s)", .{count});
+    }
+
+    fn togglePlayEdit(self: *Runtime, index: i32) void {
+        if (index < 0 or @as(usize, @intCast(index)) >= self.play_edits.items.len) return;
+        const edit = &self.play_edits.items[@intCast(index)];
+        edit.selected = !edit.selected;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatus(if (edit.selected) "Marked play change for Apply to Scene" else "Unmarked play change for Apply to Scene");
+    }
+
+    fn applyPlayEditsToScene(self: *Runtime) void {
+        if (self.play_edits.items.len == 0) {
+            self.setStatus("No live play edits to apply");
+            return;
+        }
+        var requests: std.ArrayList(editor.history.FieldChangeRequest) = .empty;
+        defer requests.deinit(self.allocator);
+        var applied_indices: std.ArrayList(usize) = .empty;
+        defer applied_indices.deinit(self.allocator);
+        for (self.play_edits.items, 0..) |*edit, edit_index| {
+            if (!edit.selected) continue;
+            if (self.state.document.findNodeConst(edit.authored_id) == null) continue;
+            switch (edit.kind) {
+                .component_field => {
+                    const spec = findSchemaSpecByName(edit.component_name) orelse continue;
+                    if (!self.playComponentCompatible(edit.authored_id, spec)) continue;
+                    requests.append(self.allocator, .{
+                        .id = edit.authored_id,
+                        .component_name = edit.component_name,
+                        .field_name = edit.field_name,
+                        .value = edit.value,
+                    }) catch return;
+                    applied_indices.append(self.allocator, edit_index) catch return;
+                },
+                .behavior_param => {
+                    const declaration = self.scripts.behaviorDeclaration(edit.behavior_name) orelse continue;
+                    const param = declaration.findParam(edit.param_name) orelse continue;
+                    if (self.state.document.findBehaviorConst(edit.authored_id, edit.behavior_name) == null) continue;
+                    const default_value = behavior_schema.resolveValue(param, null);
+                    requests.append(self.allocator, .{
+                        .id = edit.authored_id,
+                        .behavior_name = edit.behavior_name,
+                        .param_name = edit.param_name,
+                        .value = if (behavior_schema.valueEql(edit.value, default_value)) null else edit.value,
+                    }) catch return;
+                    applied_indices.append(self.allocator, edit_index) catch return;
+                },
+            }
+        }
+        if (requests.items.len == 0) {
+            self.setStatus("No compatible authored fields selected to apply");
+            return;
+        }
+        const changed = self.state.applyFieldChanges("Apply play changes to scene", requests.items) catch |err| {
+            self.setStatusFmt("Apply to scene failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (!changed) {
+            self.setStatus("Play changes already match the authored scene");
+            return;
+        }
+        var remove_index = applied_indices.items.len;
+        while (remove_index > 0) {
+            remove_index -= 1;
+            self.removePlayEditAt(applied_indices.items[remove_index]);
+        }
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Applied {d} play change(s) to scene", .{requests.items.len});
+    }
+
+    fn openPlayScriptInIde(self: *Runtime) void {
+        const entity = self.playSelectionAlive() orelse {
+            self.setStatus("Select a runtime entity with a script first");
+            return;
+        };
+        const script_index = self.scripts.scriptForEntity(entity) orelse {
+            self.setStatus("Selected runtime entity has no attached script");
+            return;
+        };
+        self.selected_script = script_index;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.openSelectedScriptInIde();
+    }
+
     fn setSelectedComponentField(self: *Runtime, schema_index: i32, field_index: i32, raw_text: []const u8) void {
+        if (self.state.playing) {
+            self.setSelectedPlayField(schema_index, field_index, raw_text);
+            return;
+        }
         const node = self.selectedNode() orelse return;
         if (schema_index < 0) return;
         const requested: usize = @intCast(schema_index);
@@ -4325,6 +5091,10 @@ pub const Runtime = struct {
     }
 
     fn resetSelectedComponentField(self: *Runtime, schema_index: i32, field_index: i32) void {
+        if (self.state.playing) {
+            self.resetSelectedPlayField(schema_index, field_index);
+            return;
+        }
         const node = self.selectedNode() orelse return;
         if (schema_index < 0) return;
         const requested: usize = @intCast(schema_index);
@@ -7733,6 +8503,109 @@ pub const Runtime = struct {
         while (query.next()) |item| {
             if (std.mem.eql(u8, item.values[0].asSlice(), name)) {
                 return item.values[1].position[1];
+            }
+        }
+        return std.math.nan(f64);
+    }
+
+    pub fn debugPlaySelectedName(self: *Runtime) []const u8 {
+        const entity = self.playSelectionAlive() orelse return "";
+        const world = self.play.world() orelse return "";
+        return self.playEntityLabel(world, entity);
+    }
+
+    pub fn debugPlaySelectedRuntimeOnly(self: *Runtime) bool {
+        const entity = self.playSelectionAlive() orelse return false;
+        const world = self.play.world() orelse return false;
+        return self.playEntityAuthoredId(world, entity) == null;
+    }
+
+    pub fn debugPlayPendingEdits(self: *const Runtime) i32 {
+        return @intCast(self.play_edits.items.len);
+    }
+
+    pub fn debugPauseOnScriptError(self: *const Runtime) bool {
+        return self.pause_on_script_error;
+    }
+
+    pub fn debugPlayLogCount(self: *const Runtime) i32 {
+        return @intCast(self.scripts.logCount());
+    }
+
+    pub fn debugPlayLogScript(self: *const Runtime, index: i32) []const u8 {
+        if (index < 0) return "";
+        const entry = self.scripts.logAt(@intCast(index)) orelse return "";
+        return entry.script_name;
+    }
+
+    pub fn debugPlayLogMessage(self: *const Runtime, index: i32) []const u8 {
+        if (index < 0) return "";
+        const entry = self.scripts.logAt(@intCast(index)) orelse return "";
+        return entry.message;
+    }
+
+    pub fn debugPlayLogIsError(self: *const Runtime, index: i32) bool {
+        if (index < 0) return false;
+        const entry = self.scripts.logAt(@intCast(index)) orelse return false;
+        return entry.kind == .error_event;
+    }
+
+    pub fn debugPlayLogNodeName(self: *Runtime, index: i32) []const u8 {
+        if (index < 0) return "";
+        const entry = self.scripts.logAt(@intCast(index)) orelse return "";
+        if (entry.entity_bits == 0) return "";
+        const world = self.play.world() orelse return "";
+        const entity = ecs.Entity.fromBits(entry.entity_bits);
+        if (!world.isAlive(entity)) return "";
+        return self.playEntityLabel(world, entity);
+    }
+
+    pub fn debugAuthoredBehaviorParamNumber(self: *Runtime, node_name: []const u8, behavior_name: []const u8, param_name: []const u8) f64 {
+        for (self.state.document.nodes.items) |node| {
+            if (!std.mem.eql(u8, node.name, node_name)) continue;
+            const attachment = self.state.document.findBehaviorConst(node.id, behavior_name) orelse return std.math.nan(f64);
+            const declaration = self.scripts.behaviorDeclaration(behavior_name) orelse return std.math.nan(f64);
+            const param = declaration.findParam(param_name) orelse return std.math.nan(f64);
+            const value = storedBehaviorValue(attachment, param_name) orelse behavior_schema.resolveValue(param, null);
+            return switch (value) {
+                .f32 => |number| number,
+                .f64 => |number| number,
+                .i64 => |number| @floatFromInt(number),
+                .u64 => |number| @floatFromInt(number),
+                else => std.math.nan(f64),
+            };
+        }
+        return std.math.nan(f64);
+    }
+
+    pub fn debugPlayBehaviorParamNumber(self: *Runtime, entity_name: []const u8, behavior_name: []const u8, param_name: []const u8) f64 {
+        const world = self.play.world() orelse return std.math.nan(f64);
+        const declaration = self.scripts.behaviorDeclaration(behavior_name) orelse return std.math.nan(f64);
+        const param = declaration.findParam(param_name) orelse return std.math.nan(f64);
+        var query = world.query(.{scene_runtime.SceneName}, .{}) catch return std.math.nan(f64);
+        while (query.next()) |item| {
+            if (!std.mem.eql(u8, item.values[0].asSlice(), entity_name)) continue;
+            var ordinal: usize = 0;
+            while (self.scripts.behaviorBindingAt(item.entity, ordinal)) |binding| : (ordinal += 1) {
+                if (!std.mem.eql(u8, binding.name, behavior_name)) continue;
+                for (binding.params) |stored| {
+                    if (!std.mem.eql(u8, stored.name, param_name)) continue;
+                    return switch (stored.value) {
+                        .f32 => |number| number,
+                        .f64 => |number| number,
+                        .i64 => |number| @floatFromInt(number),
+                        .u64 => |number| @floatFromInt(number),
+                        else => std.math.nan(f64),
+                    };
+                }
+                const value = behavior_schema.resolveValue(param, null);
+                return switch (value) {
+                    .f32 => |number| number,
+                    .f64 => |number| number,
+                    .i64 => |number| @floatFromInt(number),
+                    .u64 => |number| @floatFromInt(number),
+                    else => std.math.nan(f64),
+                };
             }
         }
         return std.math.nan(f64);

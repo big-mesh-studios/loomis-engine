@@ -398,6 +398,9 @@ Every phase is expected to keep these green unless it deliberately changes the c
   - [x] 1b: script-declared behaviors and parameter overrides
 - [x] Phase 2: Play debugging loop
   - [x] Starting and controlling a run: Play Here (selected camera as play camera, authored camera untouched), pause/resume, single-step, slow motion, restart, PLAYING/PAUSED viewport state, and input gating while paused
+  - [x] Inspecting a live entity: play viewport and tree selection resolve authored nodes to runtime entities, runtime-only entities are labelled, and the play inspector shows live components, behavior parameters, hierarchy, script diagnostics, and node-filtered logs
+  - [x] Applying corrections: live play edits update the running world, selected edits apply to the authored scene as one undoable edit, and stopping Play discards the fork and pending edits
+  - [x] Script errors and pausing: errors carry node/script attribution and logs, clicking an error opens the owning script, and Pause on script error freezes the inspectable world
 - [ ] Phase 3: everyday editing speed
   - [x] 3.1: multi-selection with a primary node (selection set + `selection` primary mirror), additive selection (`addToSelection`), toggle selection (`toggleNode`), `setSelection`, selection-driven tree row selected flags
 - [ ] Phase 4: asset palette and project validation

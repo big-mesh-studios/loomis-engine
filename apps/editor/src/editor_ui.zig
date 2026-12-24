@@ -135,8 +135,31 @@ pub const LegacyComponentView = struct {
     fields: []const LegacyFieldRow = &.{},
 };
 
+pub const PlayEditRow = struct {
+    index: u32,
+    label: []const u8,
+    value: []const u8,
+    selected: bool,
+};
+
+pub const PlayLogRow = struct {
+    index: u32,
+    script: []const u8,
+    message: []const u8,
+    is_error: bool,
+};
+
 pub const InspectorView = struct {
     has_selection: bool = false,
+    is_play: bool = false,
+    runtime_only: bool = false,
+    runtime_detail: []const u8 = "",
+    hierarchy: []const u8 = "",
+    script_name: []const u8 = "",
+    script_path: []const u8 = "",
+    script_diagnostic: []const u8 = "",
+    play_edits: []const PlayEditRow = &.{},
+    logs: []const PlayLogRow = &.{},
     name: []const u8 = "",
     script: []const u8 = "",
     visible: bool = true,
@@ -161,6 +184,7 @@ pub const View = struct {
     playing: bool = false,
     paused: bool = false,
     play_speed: f32 = 1,
+    pause_on_script_error: bool = false,
     dirty: bool = false,
     can_undo: bool = false,
     can_redo: bool = false,
@@ -211,6 +235,11 @@ pub const Action = union(enum) {
     step_play,
     cycle_speed,
     restart_play,
+    toggle_pause_on_error,
+    apply_play_edits,
+    discard_play_edits,
+    toggle_play_edit: u32,
+    open_play_script,
     select_panel: Panel,
     select_mobile_panel: Panel,
     toggle_drawer,
@@ -1260,9 +1289,218 @@ pub const Shell = struct {
         }
     }
 
+    fn buildPlayInspectorPane(self: *Shell, parent: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        const inspector = view.inspector;
+        _ = try self.text("play-inspector-heading", parent, "PLAY INSPECTOR", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        _ = try self.button(
+            "play-pause-on-error",
+            parent,
+            if (view.pause_on_script_error) "Pause on script error: On" else "Pause on script error: Off",
+            .toggle_pause_on_error,
+            view.pause_on_script_error,
+            false,
+            .button,
+            true,
+        );
+        if (!inspector.has_selection) {
+            _ = try self.text("play-inspector-empty", parent, "Click a runtime entity in the viewport or select an authored node to inspect live play state.", 12, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            return;
+        }
+
+        var name_buffer: [192]u8 = undefined;
+        const name_text = if (inspector.runtime_only)
+            std.fmt.bufPrint(&name_buffer, "{s} (runtime-only)", .{inspector.name}) catch inspector.name
+        else
+            inspector.name;
+        _ = try self.text("play-inspector-name", parent, name_text, 14, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        if (inspector.runtime_detail.len > 0) {
+            _ = try self.text("play-inspector-detail", parent, inspector.runtime_detail, 11, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        }
+        if (inspector.hierarchy.len > 0) {
+            _ = try self.text("play-inspector-hierarchy", parent, inspector.hierarchy, 11, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        }
+        if (inspector.script_name.len > 0) {
+            var script_buffer: [256]u8 = undefined;
+            const script_line = std.fmt.bufPrint(&script_buffer, "Script: {s} ({s})", .{ inspector.script_name, inspector.script_path }) catch inspector.script_name;
+            _ = try self.text("play-inspector-script", parent, script_line, 11.5, palette.text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            _ = try self.button("btn-play-script-ide", parent, "Open Script in IDE", .open_play_script, false, false, .button, true);
+        }
+        if (inspector.script_diagnostic.len > 0) {
+            var diagnostic_buffer: [384]u8 = undefined;
+            const diagnostic = std.fmt.bufPrint(&diagnostic_buffer, "Diagnostic: {s}", .{inspector.script_diagnostic}) catch inspector.script_diagnostic;
+            _ = try self.text("play-inspector-diagnostic", parent, diagnostic, 11, types.Color{ .r = 0.96, .g = 0.48, .b = 0.48, .a = 1 }, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        }
+
+        _ = try self.text("play-components-heading", parent, "LIVE COMPONENTS", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        if (inspector.components.len == 0) {
+            _ = try self.text("play-components-empty", parent, "This runtime entity has no reflected components.", 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        }
+        const card_style = components.Style{
+            .background = palette.input_background,
+            .border = palette.input_border,
+            .border_width = 1,
+            .corner_radius = palette.radius_small,
+        };
+        for (inspector.components) |component| {
+            var card_key_buffer: [64]u8 = undefined;
+            const card_key = std.fmt.bufPrint(&card_key_buffer, "component-card-{d}", .{component.schema_index}) catch continue;
+            const card = try self.container(card_key, parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .column,
+                .padding = .{
+                    .left = .{ .px = 6 },
+                    .right = .{ .px = 6 },
+                    .top = .{ .px = 4 },
+                    .bottom = .{ .px = 4 },
+                },
+                .gap = 4,
+                .flex_shrink = 0,
+            }, card_style);
+            var title_buffer: [160]u8 = undefined;
+            const title = std.fmt.bufPrint(&title_buffer, "{s}  ({s})", .{ component.label, component.name }) catch component.label;
+            var title_key_buffer: [72]u8 = undefined;
+            const title_key = std.fmt.bufPrint(&title_key_buffer, "component-title-{d}", .{component.schema_index}) catch continue;
+            _ = try self.text(title_key, card, title, 11.5, palette.text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            if (component.reason.len > 0) {
+                var reason_key_buffer: [72]u8 = undefined;
+                const reason_key = std.fmt.bufPrint(&reason_key_buffer, "component-reason-{d}", .{component.schema_index}) catch continue;
+                _ = try self.text(reason_key, card, component.reason, 10.5, palette.muted_text, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                }, null);
+            }
+            for (component.fields) |field| {
+                var field_key_buffer: [72]u8 = undefined;
+                const field_key = std.fmt.bufPrint(&field_key_buffer, "cf-{d}-{d}", .{ component.schema_index, field.field_index }) catch continue;
+                var row_key_buffer: [80]u8 = undefined;
+                const row_key = std.fmt.bufPrint(&row_key_buffer, "{s}-row", .{field_key}) catch continue;
+                const row = try self.container(row_key, card, .{
+                    .width = .{ .percent = 100 },
+                    .height = .{ .px = 28 },
+                    .flex_direction = .row,
+                    .align_items = .center,
+                    .gap = 4,
+                    .flex_shrink = 0,
+                }, null);
+                var label_key_buffer: [80]u8 = undefined;
+                const label_key = std.fmt.bufPrint(&label_key_buffer, "{s}-label", .{field_key}) catch continue;
+                _ = try self.text(label_key, row, field.label, 11, palette.muted_text, .{
+                    .width = .{ .px = 98 },
+                    .height = .{ .px = 18 },
+                    .flex_shrink = 0,
+                }, null);
+                _ = try self.textInputField(field_key, row, field.value, .{
+                    .component_field = .{ .schema_index = component.schema_index, .field_index = field.field_index },
+                }, .{
+                    .width = .auto,
+                    .height = .{ .px = 22 },
+                    .flex_grow = 1,
+                    .flex_basis = .{ .px = 0 },
+                    .min_width = .{ .px = 40 },
+                });
+                var reset_key_buffer: [80]u8 = undefined;
+                const reset_key = std.fmt.bufPrint(&reset_key_buffer, "cf-reset-{d}-{d}", .{ component.schema_index, field.field_index }) catch continue;
+                _ = try self.button(reset_key, row, "Def", .{
+                    .reset_component_field = .{ .schema_index = component.schema_index, .field_index = field.field_index },
+                }, false, false, .button, true);
+            }
+        }
+
+        _ = try self.text("play-apply-heading", parent, "APPLY TO SCENE", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        if (inspector.play_edits.len == 0) {
+            _ = try self.text("play-no-edits", parent, "No live edits to apply.", 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        } else {
+            for (inspector.play_edits) |edit| {
+                var edit_key_buffer: [64]u8 = undefined;
+                const edit_key = std.fmt.bufPrint(&edit_key_buffer, "play-edit-{d}", .{edit.index}) catch continue;
+                var edit_label_buffer: [320]u8 = undefined;
+                const edit_label = std.fmt.bufPrint(&edit_label_buffer, "[{s}] {s} = {s}", .{
+                    if (edit.selected) "x" else " ",
+                    edit.label,
+                    edit.value,
+                }) catch edit.label;
+                _ = try self.button(edit_key, parent, edit_label, .{ .toggle_play_edit = edit.index }, edit.selected, false, .button, true);
+            }
+        }
+        const apply_actions = try self.container("play-edit-actions", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-apply-play-edits", apply_actions, "Apply to Scene", .apply_play_edits, false, inspector.play_edits.len == 0, .button, true);
+        _ = try self.button("btn-discard-play-edits", apply_actions, "Discard", .discard_play_edits, false, inspector.play_edits.len == 0, .button, true);
+
+        _ = try self.text("play-logs-heading", parent, "NODE SCRIPT LOGS", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        if (inspector.logs.len == 0) {
+            _ = try self.text("play-logs-empty", parent, "No script logs for this entity.", 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        } else {
+            for (inspector.logs) |log_row| {
+                var log_key_buffer: [64]u8 = undefined;
+                const log_key = std.fmt.bufPrint(&log_key_buffer, "play-log-{d}", .{log_row.index}) catch continue;
+                var log_label_buffer: [384]u8 = undefined;
+                const log_label = std.fmt.bufPrint(&log_label_buffer, "{s}{s}: {s}", .{
+                    if (log_row.is_error) "[error] " else "[log] ",
+                    log_row.script,
+                    log_row.message,
+                }) catch log_row.message;
+                _ = try self.button(log_key, parent, log_label, .open_play_script, log_row.is_error, false, .button, true);
+            }
+        }
+    }
+
     fn buildInspectorPane(self: *Shell, parent: Entity, view: View) !void {
         const palette = &ui.theme.default;
         const inspector = view.inspector;
+        if (inspector.is_play) {
+            try self.buildPlayInspectorPane(parent, view);
+            return;
+        }
         if (!inspector.has_selection) {
             _ = try self.text("inspector-empty", parent, "Select a node in the scene tree or viewport to inspect it.", 12, palette.muted_text, .{
                 .width = .{ .percent = 100 },

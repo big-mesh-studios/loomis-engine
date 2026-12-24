@@ -126,6 +126,40 @@ const OwnedValue = struct {
 };
 
 /// Deep-owned copy of one reflected component for whole-component add/remove commands.
+const FieldChangeKind = enum { component_field, behavior_param };
+
+const FieldChange = struct {
+    id: Id,
+    kind: FieldChangeKind,
+    component_name: []u8 = &.{},
+    field_name: []u8 = &.{},
+    behavior_name: []u8 = &.{},
+    param_name: []u8 = &.{},
+    before: ?OwnedValue = null,
+    after: ?OwnedValue = null,
+
+    fn deinit(self: *FieldChange, allocator: Allocator) void {
+        if (self.component_name.len != 0) allocator.free(self.component_name);
+        if (self.field_name.len != 0) allocator.free(self.field_name);
+        if (self.behavior_name.len != 0) allocator.free(self.behavior_name);
+        if (self.param_name.len != 0) allocator.free(self.param_name);
+        if (self.before) |*value| value.deinit(allocator);
+        if (self.after) |*value| value.deinit(allocator);
+        self.* = undefined;
+    }
+};
+
+/// One requested change in a batched authored edit. `value == null` clears an authored
+/// component field or behavior parameter override.
+pub const FieldChangeRequest = struct {
+    id: Id,
+    component_name: ?[]const u8 = null,
+    field_name: ?[]const u8 = null,
+    behavior_name: ?[]const u8 = null,
+    param_name: ?[]const u8 = null,
+    value: ?Value = null,
+};
+
 const OwnedComponent = struct {
     component: model.GeneratedComponent,
 
@@ -388,6 +422,7 @@ const Edit = union(enum) {
         before: ?OwnedValue,
         after: ?OwnedValue,
     },
+    field_changes: []FieldChange,
     set_reference: struct { before: ?OwnedReference, after: ?OwnedReference },
     set_model: struct { before: []u8, after: []u8 },
     add_node: struct { index: usize, node: OwnedNode },
@@ -428,6 +463,10 @@ const Edit = union(enum) {
                 if (edit.before) |*value| value.deinit(allocator);
                 if (edit.after) |*value| value.deinit(allocator);
             },
+            .field_changes => |*changes| {
+                for (changes.*) |*change| change.deinit(allocator);
+                if (changes.*.len != 0) allocator.free(changes.*);
+            },
             .set_reference => |*edit| {
                 if (edit.before) |*ref| ref.deinit(allocator);
                 if (edit.after) |*ref| ref.deinit(allocator);
@@ -464,6 +503,56 @@ const Entry = struct {
         self.* = undefined;
     }
 };
+
+fn findStoredBehaviorParam(
+    document: *const SceneDocument,
+    id: Id,
+    behavior_name: []const u8,
+    param_name: []const u8,
+) ?Value {
+    const node = document.findNodeConst(id) orelse return null;
+    for (node.behaviors) |behavior| {
+        if (!std.mem.eql(u8, behavior.name, behavior_name)) continue;
+        for (behavior.params) |param| {
+            if (std.mem.eql(u8, param.name, param_name)) return param.value;
+        }
+        return null;
+    }
+    return null;
+}
+
+fn applyFieldChange(document: *SceneDocument, change: *const FieldChange, forward: bool) HistoryError!void {
+    const maybe_value = if (forward) change.after else change.before;
+    switch (change.kind) {
+        .component_field => {
+            if (maybe_value) |value| {
+                try document.setNodeField(change.id, change.component_name, change.field_name, value.view());
+            } else {
+                _ = try document.clearNodeField(change.id, change.component_name, change.field_name);
+            }
+        },
+        .behavior_param => {
+            if (maybe_value) |value| {
+                _ = try document.setNodeBehaviorParam(change.id, change.behavior_name, change.param_name, value.view());
+            } else {
+                _ = try document.clearNodeBehaviorParam(change.id, change.behavior_name, change.param_name);
+            }
+        },
+    }
+}
+
+fn rollbackFieldChanges(document: *SceneDocument, changes: []const FieldChange) void {
+    var index = changes.len;
+    while (index > 0) {
+        index -= 1;
+        applyFieldChange(document, &changes[index], false) catch {};
+    }
+}
+
+fn freeFieldChanges(allocator: Allocator, changes: []FieldChange) void {
+    for (changes) |*change| change.deinit(allocator);
+    if (changes.len != 0) allocator.free(changes);
+}
 
 pub const SceneHistory = struct {
     allocator: Allocator,
@@ -914,6 +1003,105 @@ pub const SceneHistory = struct {
         return true;
     }
 
+    /// Apply several independent component-field and behavior-parameter changes as one undoable
+    /// document edit. Requests that match current authored values are skipped.
+    pub fn setFieldsBatch(
+        self: *SceneHistory,
+        document: *SceneDocument,
+        label: []const u8,
+        requests: []const FieldChangeRequest,
+    ) HistoryError!bool {
+        if (requests.len == 0) return false;
+        var applied: ArrayList(FieldChange) = .empty;
+        errdefer {
+            rollbackFieldChanges(document, applied.items);
+            freeFieldChanges(self.allocator, applied.items);
+            applied.deinit(self.allocator);
+        }
+        for (requests) |request| {
+            const node = document.findNode(request.id) orelse return error.NodeNotFound;
+            if (request.component_name != null or request.field_name != null) {
+                const component_name = request.component_name orelse return error.InvalidComponent;
+                const field_name = request.field_name orelse return error.InvalidComponent;
+                const existing = findField(document, node, component_name, field_name);
+                if (existing == null and request.value == null) continue;
+                if (existing != null and request.value != null and valueEql(existing.?, request.value.?)) continue;
+                var before: ?OwnedValue = if (existing) |value| try OwnedValue.init(self.allocator, value) else null;
+                errdefer if (before) |*value| value.deinit(self.allocator);
+                var after: ?OwnedValue = if (request.value) |value| try OwnedValue.init(self.allocator, value) else null;
+                errdefer if (after) |*value| value.deinit(self.allocator);
+                var component_copy = try self.allocator.dupe(u8, component_name);
+                errdefer if (component_copy.len != 0) self.allocator.free(component_copy);
+                var field_copy = try self.allocator.dupe(u8, field_name);
+                errdefer if (field_copy.len != 0) self.allocator.free(field_copy);
+                try applied.append(self.allocator, .{
+                    .id = request.id,
+                    .kind = .component_field,
+                    .component_name = component_copy,
+                    .field_name = field_copy,
+                    .before = before,
+                    .after = after,
+                });
+                component_copy = &.{};
+                field_copy = &.{};
+                before = null;
+                after = null;
+                applyFieldChange(document, &applied.items[applied.items.len - 1], true) catch |err| {
+                    var removed = applied.pop().?;
+                    removed.deinit(self.allocator);
+                    return err;
+                };
+            } else if (request.behavior_name != null or request.param_name != null) {
+                const behavior_name = request.behavior_name orelse return error.InvalidBehavior;
+                const param_name = request.param_name orelse return error.InvalidBehavior;
+                const existing = findStoredBehaviorParam(document, request.id, behavior_name, param_name);
+                if (existing == null and request.value == null) continue;
+                if (existing != null and request.value != null and valueEql(existing.?, request.value.?)) continue;
+                var before: ?OwnedValue = if (existing) |value| try OwnedValue.init(self.allocator, value) else null;
+                errdefer if (before) |*value| value.deinit(self.allocator);
+                var after: ?OwnedValue = if (request.value) |value| try OwnedValue.init(self.allocator, value) else null;
+                errdefer if (after) |*value| value.deinit(self.allocator);
+                var behavior_copy = try self.allocator.dupe(u8, behavior_name);
+                errdefer if (behavior_copy.len != 0) self.allocator.free(behavior_copy);
+                var param_copy = try self.allocator.dupe(u8, param_name);
+                errdefer if (param_copy.len != 0) self.allocator.free(param_copy);
+                try applied.append(self.allocator, .{
+                    .id = request.id,
+                    .kind = .behavior_param,
+                    .behavior_name = behavior_copy,
+                    .param_name = param_copy,
+                    .before = before,
+                    .after = after,
+                });
+                behavior_copy = &.{};
+                param_copy = &.{};
+                before = null;
+                after = null;
+                applyFieldChange(document, &applied.items[applied.items.len - 1], true) catch |err| {
+                    var removed = applied.pop().?;
+                    removed.deinit(self.allocator);
+                    return err;
+                };
+            }
+        }
+        if (applied.items.len == 0) {
+            applied.deinit(self.allocator);
+            applied = .empty;
+            return false;
+        }
+        const changes = self.allocator.alloc(FieldChange, applied.items.len) catch return error.OutOfMemory;
+        @memcpy(changes, applied.items);
+        applied.items.len = 0;
+        applied.deinit(self.allocator);
+        applied = .empty;
+        self.append(label, .{ .field_changes = changes }) catch |err| {
+            rollbackFieldChanges(document, changes);
+            freeFieldChanges(self.allocator, changes);
+            return err;
+        };
+        return true;
+    }
+
     pub fn setReference(self: *SceneHistory, document: *SceneDocument, reference: ?ReferenceImage) HistoryError!bool {
         if (referenceEql(document.reference, reference)) return false;
         var before: ?OwnedReference = if (document.reference) |image| try OwnedReference.init(self.allocator, image) else null;
@@ -1164,6 +1352,13 @@ pub const SceneHistory = struct {
                     _ = try document.clearNodeBehaviorParam(entry.id, entry.behavior_name, entry.param_name);
                 }
             },
+            .field_changes => |*changes| {
+                var index = changes.*.len;
+                while (index > 0) {
+                    index -= 1;
+                    try applyFieldChange(document, &changes.*[index], false);
+                }
+            },
             .set_reference => |entry| try document.setReference(if (entry.before) |value| value.view() else null),
             .set_model => |entry| try self.restoreModel(document, entry.before),
             .add_node => |entry| {
@@ -1229,6 +1424,9 @@ pub const SceneHistory = struct {
                 } else {
                     _ = try document.clearNodeBehaviorParam(entry.id, entry.behavior_name, entry.param_name);
                 }
+            },
+            .field_changes => |*changes| {
+                for (changes.*) |*change| try applyFieldChange(document, change, true);
             },
             .set_reference => |entry| try document.setReference(if (entry.after) |value| value.view() else null),
             .set_model => |entry| try self.restoreModel(document, entry.after),
@@ -1450,6 +1648,52 @@ test "scene history applies sparse tilemap patches through callback context and 
     try testing.expectError(error.TilemapPatchMismatch, history.undoContext(&document, wrong_kind_context));
     map.layers.items[auto_layer].kind = .auto_tile;
     try testing.expect(history.canRedo() == false);
+}
+
+test "scene history applies batched component and behavior changes as one undoable edit" {
+    var doc = scene_document.SceneDocument.init(testing.allocator);
+    defer doc.deinit();
+    const node_id = Id.fromWords(7, 1);
+    var fields = [_]model.FieldValue{
+        .{ .name = "layer_mask", .value = .{ .u64 = 2 } },
+    };
+    var components = [_]model.GeneratedComponent{
+        .{ .name = "render.MeshInstance3D", .fields = &fields },
+    };
+    try doc.addNode(.{
+        .id = node_id,
+        .name = "Coin",
+        .kind = .mesh,
+        .components = &components,
+    });
+    var history = SceneHistory.init(testing.allocator);
+    defer history.deinit();
+    try testing.expect(try history.addNodeBehavior(&doc, node_id, "Pickup"));
+
+    const changes = [_]FieldChangeRequest{
+        .{ .id = node_id, .component_name = "render.MeshInstance3D", .field_name = "layer_mask", .value = .{ .u64 = 7 } },
+        .{ .id = node_id, .behavior_name = "Pickup", .param_name = "amount", .value = .{ .f64 = 4 } },
+    };
+    try testing.expect(try history.setFieldsBatch(&doc, "Apply play changes to scene", &changes));
+    const node = doc.findNodeConst(node_id).?;
+    try testing.expectEqual(@as(u64, 7), findField(&doc, node, "render.MeshInstance3D", "layer_mask").?.u64);
+    try testing.expectEqual(@as(f64, 4), findStoredBehaviorParam(&doc, node_id, "Pickup", "amount").?.f64);
+    try history.undo(&doc);
+    const undone_node = doc.findNodeConst(node_id).?;
+    try testing.expectEqual(@as(u64, 2), findField(&doc, undone_node, "render.MeshInstance3D", "layer_mask").?.u64);
+    try testing.expect(findStoredBehaviorParam(&doc, node_id, "Pickup", "amount") == null);
+    try history.redo(&doc);
+    const redone_node = doc.findNodeConst(node_id).?;
+    try testing.expectEqual(@as(u64, 7), findField(&doc, redone_node, "render.MeshInstance3D", "layer_mask").?.u64);
+    try testing.expectEqual(@as(f64, 4), findStoredBehaviorParam(&doc, node_id, "Pickup", "amount").?.f64);
+
+    const clear_override = [_]FieldChangeRequest{
+        .{ .id = node_id, .behavior_name = "Pickup", .param_name = "amount", .value = null },
+    };
+    try testing.expect(try history.setFieldsBatch(&doc, "Clear play override", &clear_override));
+    try testing.expect(findStoredBehaviorParam(&doc, node_id, "Pickup", "amount") == null);
+    try history.undo(&doc);
+    try testing.expectEqual(@as(f64, 4), findStoredBehaviorParam(&doc, node_id, "Pickup", "amount").?.f64);
 }
 
 test "scene history supports behavior edits and node duplication" {

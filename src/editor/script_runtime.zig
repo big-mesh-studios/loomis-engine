@@ -71,6 +71,26 @@ pub const OwnedBehaviorParam = struct {
     value: ecs.Value,
 };
 
+pub const LogEntryKind = enum {
+    log,
+    error_event,
+};
+
+/// One play-mode script log or runtime error with enough attribution for the editor's
+/// node-filtered debug inspector.
+pub const LogEntry = struct {
+    script_name: []u8,
+    entity_bits: u64 = 0,
+    kind: LogEntryKind = .log,
+    message: []u8,
+
+    fn deinit(self: *LogEntry, allocator: Allocator) void {
+        allocator.free(self.script_name);
+        allocator.free(self.message);
+        self.* = undefined;
+    }
+};
+
 pub const BehaviorBinding = struct {
     entity: Entity,
     name: []u8,
@@ -274,6 +294,12 @@ pub const ScriptRuntime = struct {
     last_log: [256]u8 = @splat(0),
     last_log_len: usize = 0,
     error_buffer: [512]u8 = @splat(0),
+    logs: ArrayList(LogEntry) = .empty,
+    error_total: u64 = 0,
+    log_context_script: ?[]const u8 = null,
+    log_context_entity: u64 = 0,
+
+    pub const max_log_entries: usize = 128;
 
     pub fn init(allocator: Allocator) ScriptRuntime {
         return .{ .allocator = allocator };
@@ -281,6 +307,7 @@ pub const ScriptRuntime = struct {
 
     pub fn deinit(self: *ScriptRuntime) void {
         self.stop();
+        self.logs.deinit(self.allocator);
         self.behavior_param_values.deinit(self.allocator);
         for (self.behavior_instances.items) |*instance| instance.deinit(self.allocator);
         self.behavior_instances.deinit(self.allocator);
@@ -425,10 +452,81 @@ pub const ScriptRuntime = struct {
         return self.last_log[0..self.last_log_len];
     }
 
+    pub fn logCount(self: *const ScriptRuntime) usize {
+        return self.logs.items.len;
+    }
+
+    pub fn logAt(self: *const ScriptRuntime, index: usize) ?*const LogEntry {
+        if (index >= self.logs.items.len) return null;
+        return &self.logs.items[index];
+    }
+
+    pub fn errorCount(self: *const ScriptRuntime) u64 {
+        return self.error_total;
+    }
+
+    pub fn lastErrorEntry(self: *const ScriptRuntime) ?*const LogEntry {
+        var index = self.logs.items.len;
+        while (index > 0) {
+            index -= 1;
+            if (self.logs.items[index].kind == .error_event) return &self.logs.items[index];
+        }
+        return null;
+    }
+
+    fn clearLogs(self: *ScriptRuntime) void {
+        for (self.logs.items) |*entry| entry.deinit(self.allocator);
+        self.logs.clearRetainingCapacity();
+        self.error_total = 0;
+        self.last_log_len = 0;
+    }
+
     fn storeLog(self: *ScriptRuntime, message: []const u8) void {
         const length = @min(message.len, self.last_log.len);
         @memcpy(self.last_log[0..length], message[0..length]);
         self.last_log_len = length;
+        const script_name = self.log_context_script orelse "";
+        const is_error = std.mem.startsWith(u8, message, "Luau ") and
+            (std.mem.indexOf(u8, message, "failed") != null or
+                std.mem.indexOf(u8, message, "exceeded") != null or
+                std.mem.indexOf(u8, message, "cancelled") != null);
+        const owned_message = self.allocator.dupe(u8, message) catch return;
+        const owned_script = self.allocator.dupe(u8, script_name) catch {
+            self.allocator.free(owned_message);
+            return;
+        };
+        if (self.logs.items.len >= max_log_entries) {
+            var oldest = self.logs.orderedRemove(0);
+            oldest.deinit(self.allocator);
+        }
+        self.logs.append(self.allocator, .{
+            .script_name = owned_script,
+            .entity_bits = self.log_context_entity,
+            .kind = if (is_error) .error_event else .log,
+            .message = owned_message,
+        }) catch {
+            self.allocator.free(owned_script);
+            self.allocator.free(owned_message);
+            return;
+        };
+        if (is_error) self.error_total +%= 1;
+    }
+
+    const LogScope = struct {
+        script: ?[]const u8,
+        entity: u64,
+    };
+
+    fn enterLogScope(self: *ScriptRuntime, script_name: []const u8, entity_bits: u64) LogScope {
+        const previous = LogScope{ .script = self.log_context_script, .entity = self.log_context_entity };
+        self.log_context_script = script_name;
+        self.log_context_entity = entity_bits;
+        return previous;
+    }
+
+    fn leaveLogScope(self: *ScriptRuntime, previous: LogScope) void {
+        self.log_context_script = previous.script;
+        self.log_context_entity = previous.entity;
     }
 
     pub fn binder(self: *ScriptRuntime) scene_runtime.ScriptBinder {
@@ -490,7 +588,74 @@ pub const ScriptRuntime = struct {
         self.commands.clearRetainingCapacity();
         self.world = null;
         self.world_ready = false;
-        self.last_log_len = 0;
+        self.log_context_script = null;
+        self.log_context_entity = 0;
+        self.clearLogs();
+    }
+
+    /// Find the script definition attached to a runtime entity, either directly or through one
+    /// of its declared behaviors.
+    pub fn scriptForEntity(self: *const ScriptRuntime, entity: Entity) ?usize {
+        for (self.bindings.items) |binding| {
+            if (binding.entity.eql(entity)) return binding.definition_index;
+        }
+        for (self.behavior_bindings.items) |binding| {
+            if (!binding.entity.eql(entity)) continue;
+            if (self.behaviorOwnerIndex(binding.name)) |owner| return owner;
+        }
+        return null;
+    }
+
+    /// Update one live behavior parameter override for the running world. Subsequent behavior
+    /// hooks resolve values from this binding without reloading or restarting the VM.
+    pub fn setBehaviorParamOverride(
+        self: *ScriptRuntime,
+        entity: Entity,
+        behavior_name: []const u8,
+        param_name: []const u8,
+        value: ecs.Value,
+    ) bool {
+        for (self.behavior_bindings.items) |*binding| {
+            if (!binding.entity.eql(entity) or !std.mem.eql(u8, binding.name, behavior_name)) continue;
+            const owned = dupeValue(self.allocator, value) catch return false;
+            for (binding.params) |*param| {
+                if (!std.mem.eql(u8, param.name, param_name)) continue;
+                freeValue(self.allocator, param.value);
+                param.value = owned;
+                return true;
+            }
+            const name_copy = self.allocator.dupe(u8, param_name) catch {
+                freeValue(self.allocator, owned);
+                return false;
+            };
+            if (binding.params.len == 0) {
+                const allocated = self.allocator.alloc(OwnedBehaviorParam, 1) catch {
+                    self.allocator.free(name_copy);
+                    freeValue(self.allocator, owned);
+                    return false;
+                };
+                binding.params = allocated;
+            } else {
+                binding.params = self.allocator.realloc(binding.params, binding.params.len + 1) catch {
+                    self.allocator.free(name_copy);
+                    freeValue(self.allocator, owned);
+                    return false;
+                };
+            }
+            binding.params[binding.params.len - 1] = .{ .name = name_copy, .value = owned };
+            return true;
+        }
+        return false;
+    }
+
+    pub fn behaviorBindingAt(self: *ScriptRuntime, entity: Entity, ordinal: usize) ?*BehaviorBinding {
+        var index: usize = 0;
+        for (self.behavior_bindings.items) |*binding| {
+            if (!binding.entity.eql(entity)) continue;
+            if (index == ordinal) return binding;
+            index += 1;
+        }
+        return null;
     }
 
     fn attachEntity(self: *ScriptRuntime, world: *World, entity: Entity, name: []const u8) !void {
@@ -521,9 +686,11 @@ pub const ScriptRuntime = struct {
         luau.setMemoryBudget(context, self.script_memory_budget_bytes);
     }
 
-    fn createContext(self: *ScriptRuntime, definition: *const ScriptDefinition) ?*luau.Context {
+    fn createContext(self: *ScriptRuntime, definition: *const ScriptDefinition, entity_bits: u64) ?*luau.Context {
         var error_buffer: [512]u8 = @splat(0);
         const host = scriptHost(self);
+        const previous_scope = self.enterLogScope(definition.name, entity_bits);
+        defer self.leaveLogScope(previous_scope);
         const context = luau.create(&host, definition.name, definition.source, &error_buffer) orelse {
             const message = std.mem.sliceTo(&error_buffer, 0);
             if (message.len != 0) self.storeLog(message);
@@ -627,14 +794,13 @@ pub const ScriptRuntime = struct {
         dt: f64,
         binding: ?*const BehaviorBinding,
         declaration: *const behavior_schema.Declaration,
+        script_name: []const u8,
     ) bool {
         const values = self.buildBehaviorValues(binding, declaration);
         var error_buffer: [512]u8 = @splat(0);
+        const previous_scope = self.enterLogScope(script_name, entity.toBits());
+        defer self.leaveLogScope(previous_scope);
         const result = luau.invokeBehavior(context, entity.toBits(), hook, dt, values, &error_buffer);
-        if (result != 0) {
-            const message = std.mem.sliceTo(&error_buffer, 0);
-            if (message.len != 0) self.storeLog(message);
-        }
         return result == 0;
     }
 
@@ -653,6 +819,7 @@ pub const ScriptRuntime = struct {
                         0,
                         binding,
                         &owned.decl,
+                        definition.name,
                     );
                 }
             }
@@ -691,7 +858,7 @@ pub const ScriptRuntime = struct {
             const owner = self.behaviorOwnerIndex(binding.name) orelse continue;
             const definition = &self.definitions.items[owner];
             const owned = definition.declaration orelse continue;
-            const context = self.createContext(definition) orelse continue;
+            const context = self.createContext(definition, binding.entity.toBits()) orelse continue;
             self.configureContext(context);
             const name_copy = self.allocator.dupe(u8, binding.name) catch {
                 luau.destroy(context);
@@ -711,7 +878,7 @@ pub const ScriptRuntime = struct {
             const index = self.behavior_instances.items.len - 1;
             const instance = &self.behavior_instances.items[index];
             instance.started = true;
-            _ = self.invokeBehaviorHook(context, instance.entity, 0, 0, binding, &owned.decl);
+            _ = self.invokeBehaviorHook(context, instance.entity, 0, 0, binding, &owned.decl, definition.name);
         }
     }
 
@@ -742,7 +909,7 @@ pub const ScriptRuntime = struct {
             if (self.instanceIndexForEntity(binding.entity) != null) continue;
             const definition = &self.definitions.items[binding.definition_index];
             if (!definition.valid) continue;
-            const context = self.createContext(definition) orelse {
+            const context = self.createContext(definition, binding.entity.toBits()) orelse {
                 self.setDiagnostic(definition, if (self.last_log_len != 0) self.lastLog() else "script context creation failed");
                 continue;
             };
@@ -754,7 +921,9 @@ pub const ScriptRuntime = struct {
                 luau.destroy(context);
                 continue;
             };
+            const previous_scope = self.enterLogScope(definition.name, binding.entity.toBits());
             _ = luau.start(context, binding.entity.toBits());
+            self.leaveLogScope(previous_scope);
         }
     }
 
@@ -770,8 +939,12 @@ pub const ScriptRuntime = struct {
         self.syncInstances();
         self.syncBehaviorInstances();
         for (self.instances.items) |instance| {
+            if (instance.definition_index >= self.definitions.items.len) continue;
+            const definition = &self.definitions.items[instance.definition_index];
+            const previous_scope = self.enterLogScope(definition.name, instance.entity.toBits());
             _ = luau.frame(instance.context, dt);
             _ = luau.update(instance.context, instance.entity.toBits(), dt);
+            self.leaveLogScope(previous_scope);
         }
         for (self.behavior_instances.items) |*instance| {
             const binding = self.bindingForBehavior(instance.entity, instance.behavior_name);
@@ -779,14 +952,24 @@ pub const ScriptRuntime = struct {
             if (owner != instance.definition_index) continue;
             const definition = &self.definitions.items[owner];
             const owned = definition.declaration orelse continue;
+            const previous_scope = self.enterLogScope(definition.name, instance.entity.toBits());
             _ = luau.frame(instance.context, dt);
-            _ = self.invokeBehaviorHook(instance.context, instance.entity, 1, dt, binding, &owned.decl);
+            self.leaveLogScope(previous_scope);
+            _ = self.invokeBehaviorHook(instance.context, instance.entity, 1, dt, binding, &owned.decl, definition.name);
         }
         for (self.instances.items) |instance| {
+            if (instance.definition_index >= self.definitions.items.len) continue;
+            const definition = &self.definitions.items[instance.definition_index];
+            const previous_scope = self.enterLogScope(definition.name, instance.entity.toBits());
             _ = luau.advance(instance.context, dt);
+            self.leaveLogScope(previous_scope);
         }
         for (self.behavior_instances.items) |instance| {
+            if (instance.definition_index >= self.definitions.items.len) continue;
+            const definition = &self.definitions.items[instance.definition_index];
+            const previous_scope = self.enterLogScope(definition.name, instance.entity.toBits());
             _ = luau.advance(instance.context, dt);
+            self.leaveLogScope(previous_scope);
         }
         self.flushEvents(world);
         self.applyCommands(world);
@@ -819,6 +1002,9 @@ pub const ScriptRuntime = struct {
             const event = if (world.resourceMut(script_events.Queue) catch null) |queue| queue.pop() else break;
             const current = event orelse break;
             for (self.instances.items) |instance| {
+                if (instance.definition_index >= self.definitions.items.len) continue;
+                const definition = &self.definitions.items[instance.definition_index];
+                const previous_scope = self.enterLogScope(definition.name, instance.entity.toBits());
                 _ = luau.dispatchEvent(
                     instance.context,
                     current.nameSlice(),
@@ -827,8 +1013,12 @@ pub const ScriptRuntime = struct {
                     current.boolean,
                     current.textSlice(),
                 );
+                self.leaveLogScope(previous_scope);
             }
             for (self.behavior_instances.items) |instance| {
+                if (instance.definition_index >= self.definitions.items.len) continue;
+                const definition = &self.definitions.items[instance.definition_index];
+                const previous_scope = self.enterLogScope(definition.name, instance.entity.toBits());
                 _ = luau.dispatchEvent(
                     instance.context,
                     current.nameSlice(),
@@ -837,6 +1027,7 @@ pub const ScriptRuntime = struct {
                     current.boolean,
                     current.textSlice(),
                 );
+                self.leaveLogScope(previous_scope);
             }
         }
     }
@@ -883,6 +1074,7 @@ pub const ScriptRuntime = struct {
         for (self.instances.items) |instance| {
             if (instance.definition_index != definition_index) continue;
             var error_buffer: [512]u8 = @splat(0);
+            const previous_scope = self.enterLogScope(definition.name, instance.entity.toBits());
             const result = luau.reload(
                 instance.context,
                 definition.name,
@@ -896,10 +1088,12 @@ pub const ScriptRuntime = struct {
             } else if (result == 0) {
                 _ = luau.start(instance.context, instance.entity.toBits());
             }
+            self.leaveLogScope(previous_scope);
         }
         for (self.behavior_instances.items) |instance| {
             if (instance.definition_index != definition_index) continue;
             var error_buffer: [512]u8 = @splat(0);
+            const previous_scope = self.enterLogScope(definition.name, instance.entity.toBits());
             const result = luau.reload(
                 instance.context,
                 definition.name,
@@ -911,13 +1105,14 @@ pub const ScriptRuntime = struct {
                 failed = true;
                 recordFailure(&failure_buffer, &failure_len, std.mem.sliceTo(&error_buffer, 0));
             }
+            self.leaveLogScope(previous_scope);
         }
         if (!failed) {
             for (self.behavior_instances.items) |*instance| {
                 if (instance.definition_index != definition_index) continue;
                 const owned = definition.declaration orelse continue;
                 const binding = self.bindingForBehavior(instance.entity, instance.behavior_name);
-                _ = self.invokeBehaviorHook(instance.context, instance.entity, 0, 0, binding, &owned.decl);
+                _ = self.invokeBehaviorHook(instance.context, instance.entity, 0, 0, binding, &owned.decl, definition.name);
                 instance.started = true;
             }
         }
@@ -931,6 +1126,7 @@ pub const ScriptRuntime = struct {
             var rollback_error: [512]u8 = @splat(0);
             for (self.instances.items) |instance| {
                 if (instance.definition_index != definition_index) continue;
+                const previous_scope = self.enterLogScope(definition.name, instance.entity.toBits());
                 const result = luau.reload(
                     instance.context,
                     definition.name,
@@ -939,9 +1135,11 @@ pub const ScriptRuntime = struct {
                     &rollback_error,
                 );
                 if (result == 0) _ = luau.start(instance.context, instance.entity.toBits());
+                self.leaveLogScope(previous_scope);
             }
             for (self.behavior_instances.items) |*instance| {
                 if (instance.definition_index != definition_index) continue;
+                const previous_scope = self.enterLogScope(definition.name, instance.entity.toBits());
                 const reload_result = luau.reload(
                     instance.context,
                     definition.name,
@@ -952,9 +1150,10 @@ pub const ScriptRuntime = struct {
                 if (reload_result >= 0) {
                     if (old_declaration) |owned| {
                         const binding = self.bindingForBehavior(instance.entity, instance.behavior_name);
-                        _ = self.invokeBehaviorHook(instance.context, instance.entity, 0, 0, binding, &owned.decl);
+                        _ = self.invokeBehaviorHook(instance.context, instance.entity, 0, 0, binding, &owned.decl, definition.name);
                     }
                 }
+                self.leaveLogScope(previous_scope);
             }
             self.setDiagnostic(definition, if (failure_len != 0) failure_buffer[0..failure_len] else "reload failed");
             return false;
@@ -972,6 +1171,7 @@ pub const ScriptRuntime = struct {
             const definition = &self.definitions.items[instance.definition_index];
             if (!definition.valid) continue;
             var error_buffer: [512]u8 = @splat(0);
+            const previous_scope = self.enterLogScope(definition.name, instance.entity.toBits());
             const result = luau.reload(
                 instance.context,
                 definition.name,
@@ -980,6 +1180,7 @@ pub const ScriptRuntime = struct {
                 &error_buffer,
             );
             if (result == 0) _ = luau.start(instance.context, instance.entity.toBits());
+            self.leaveLogScope(previous_scope);
         }
     }
 
