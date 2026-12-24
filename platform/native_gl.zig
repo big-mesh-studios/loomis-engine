@@ -36,6 +36,14 @@ const gl_element_array_buffer: u32 = 0x8893;
 const gl_static_draw: u32 = 0x88E4;
 const gl_unsigned_int: u32 = 0x1405;
 const gl_scissor_test: u32 = 0x0C11;
+const gl_max_texture_size: u32 = 0x0D33;
+const gl_max_texture_image_units: u32 = 0x8872;
+const gl_max_vertex_uniform_components: u32 = 0x8B4A;
+const gl_max_fragment_uniform_components: u32 = 0x8B49;
+const gl_vendor: u32 = 0x1F00;
+const gl_renderer: u32 = 0x1F01;
+const gl_version: u32 = 0x1F02;
+const gl_shading_language_version: u32 = 0x8B8C;
 
 const GlClearColor = *const fn (f32, f32, f32, f32) callconv(.c) void;
 const GlClear = *const fn (u32) callconv(.c) void;
@@ -50,6 +58,8 @@ const GlLinkProgram = *const fn (u32) callconv(.c) void;
 const GlGetProgramiv = *const fn (u32, u32, *i32) callconv(.c) void;
 const GlUseProgram = *const fn (u32) callconv(.c) void;
 const GlGetUniformLocation = *const fn (u32, [*]const u8) callconv(.c) i32;
+const GlGetIntegerv = *const fn (u32, *i32) callconv(.c) void;
+const GlGetString = *const fn (u32) callconv(.c) ?[*:0]const u8;
 const GlUniform1i = *const fn (i32, i32) callconv(.c) void;
 const GlUniform2f = *const fn (i32, f32, f32) callconv(.c) void;
 const GlUniformMat4 = *const fn (i32, u32, u8, [*]const f32) callconv(.c) void;
@@ -93,6 +103,8 @@ const Functions = struct {
     get_programiv: GlGetProgramiv,
     use_program: GlUseProgram,
     get_uniform_location: GlGetUniformLocation,
+    get_integerv: GlGetIntegerv,
+    get_string: GlGetString,
     uniform1i: GlUniform1i,
     uniform2f: GlUniform2f,
     uniform_matrix4fv: GlUniformMat4,
@@ -148,6 +160,8 @@ pub fn load() !void {
     functions.get_programiv = try loadProc(GlGetProgramiv, "glGetProgramiv");
     functions.use_program = try loadProc(GlUseProgram, "glUseProgram");
     functions.get_uniform_location = try loadProc(GlGetUniformLocation, "glGetUniformLocation");
+    functions.get_integerv = try loadProc(GlGetIntegerv, "glGetIntegerv");
+    functions.get_string = try loadProc(GlGetString, "glGetString");
     functions.uniform1i = try loadProc(GlUniform1i, "glUniform1i");
     functions.uniform2f = try loadProc(GlUniform2f, "glUniform2f");
     functions.uniform_matrix4fv = try loadProc(GlUniformMat4, "glUniformMatrix4fv");
@@ -239,6 +253,42 @@ export fn loomis_gl_get_uniform(program: u32, name: [*]const u8, len: usize) cal
     @memcpy(buffer[0..len], name[0..len]);
     buffer[len] = 0;
     return functions.get_uniform_location(program, &buffer);
+}
+
+export fn loomis_gl_get_integer(capability: u32) callconv(.c) i32 {
+    var value: i32 = 0;
+    switch (capability) {
+        1 => functions.get_integerv(gl_max_texture_size, &value),
+        2 => {
+            functions.get_integerv(gl_max_vertex_uniform_components, &value);
+            value = @divTrunc(@max(value, 0), 4);
+        },
+        3 => {
+            functions.get_integerv(gl_max_fragment_uniform_components, &value);
+            value = @divTrunc(@max(value, 0), 4);
+        },
+        4 => functions.get_integerv(gl_max_texture_image_units, &value),
+        else => return 0,
+    }
+    return value;
+}
+
+export fn loomis_gl_get_string(kind: u32, output: [*]u8, capacity: i32) callconv(.c) i32 {
+    const parameter: u32 = switch (kind) {
+        0 => gl_vendor,
+        1 => gl_renderer,
+        2 => gl_version,
+        3 => gl_shading_language_version,
+        else => return -1,
+    };
+    const pointer = functions.get_string(parameter) orelse return -1;
+    const text = std.mem.span(pointer);
+    if (capacity <= 0) return @intCast(@min(text.len, @as(usize, std.math.maxInt(i32))));
+    const limit: usize = @intCast(capacity - 1);
+    const length = @min(text.len, limit);
+    if (length > 0) @memcpy(output[0..length], text[0..length]);
+    output[length] = 0;
+    return @intCast(length);
 }
 
 export fn loomis_gl_uniform_1i(location: i32, value: i32) callconv(.c) void {

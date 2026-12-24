@@ -325,6 +325,12 @@ specular shading, emissive surfaces, and an unlit override. Existing scenes with
   remain the base material inputs.
 - Both components are authorable from the generic Add Component inspector and round-trip through
   scene saves.
+- Older-hardware compatibility: the RHI queries GL/GLES3/WebGL2 capabilities at startup
+  (texture size, uniform-vector limits, renderer/version strings), validates minimum limits,
+  compiles a bounded light-capacity shader variant when uniform limits are low, rejects
+  oversized texture uploads cleanly, and sanitizes finite/clamped material and light uniforms.
+  The profiler line reports the active GL renderer/version plus max texture size, light
+  capacity, and vertex/fragment uniform vectors.
 
 ## Collision queries and character controller
 

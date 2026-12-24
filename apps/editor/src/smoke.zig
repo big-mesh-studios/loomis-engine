@@ -154,6 +154,11 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeExpect(runtime.debugUiRect("definition-row-1") != null, "smoke: definition tree lists project model definition");
     try smokeExpect(runtime.debugSelectedIndex() == -1, "smoke: no initial selection");
     if (gpu) try smokeExpect(runtime.debugMeshesDrawn() >= 3, "smoke: real RHI viewport drew meshes");
+    if (gpu) {
+        try smokeExpect(runtime.debugBackendMaxTextureSize() >= 512, "smoke: GL backend reports usable texture-size capability");
+        try smokeExpect(runtime.debugBackendMaxLights() > 0, "smoke: GL backend selects a bounded light capacity");
+        try smokeExpect(runtime.debugBackendRendererText().len > 0 and runtime.debugBackendVersionText().len > 0, "smoke: GL backend reports renderer and version");
+    }
     try smokeExpect(runtime.debugSceneCount() == 3, "smoke: three project scenes loaded");
     try smokeExpect(runtime.debugScriptCount() == 3, "smoke: project scripts loaded");
 
@@ -2639,6 +2644,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     var profiler_frames: usize = 0;
     while (profiler_frames < 5) : (profiler_frames += 1) _ = runtime.frame(0.05);
     try smokeExpect(std.mem.indexOf(u8, runtime.debugProfilerText(), "draws") != null, "smoke: profiler overlay reports frame and draw stats");
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugProfilerText(), "GL ") != null and std.mem.indexOf(u8, runtime.debugProfilerText(), "uniforms v") != null, "smoke: profiler overlay reports GL backend capabilities");
 
     // Tilemap creation + dual-grid inspector workflow.
     try smokeClickId(runtime, "btn-add-tilemap");

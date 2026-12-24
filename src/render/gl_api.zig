@@ -10,6 +10,22 @@ pub const ShaderKind = enum(u32) {
     fragment = 1,
 };
 
+/// Semantic backend capability queries. Hosts translate these to the right GL/GLES/WebGL
+/// enum and normalize component counts to vec4 uniform slots where APIs differ.
+pub const Capability = enum(u32) {
+    max_texture_size = 1,
+    max_vertex_uniform_vectors = 2,
+    max_fragment_uniform_vectors = 3,
+    max_texture_image_units = 4,
+};
+
+pub const BackendString = enum(u32) {
+    vendor = 0,
+    renderer = 1,
+    version = 2,
+    shading_language = 3,
+};
+
 extern fn loomis_gl_clear(r: f32, g: f32, b: f32, a: f32) void;
 extern fn loomis_gl_viewport(width: i32, height: i32) void;
 extern fn loomis_gl_set_viewport(x: i32, y: i32, width: i32, height: i32) void;
@@ -25,6 +41,8 @@ extern fn loomis_gl_link_program(program: u32) void;
 extern fn loomis_gl_program_linked(program: u32) u32;
 extern fn loomis_gl_use_program(program: u32) void;
 extern fn loomis_gl_get_uniform(program: u32, name: [*]const u8, len: usize) i32;
+extern fn loomis_gl_get_integer(capability: u32) i32;
+extern fn loomis_gl_get_string(kind: u32, output: [*]u8, capacity: i32) i32;
 extern fn loomis_gl_uniform_1i(location: i32, value: i32) void;
 extern fn loomis_gl_uniform_2f(location: i32, x: f32, y: f32) void;
 extern fn loomis_gl_uniform_mat4(location: i32, matrix: [*]const f32) void;
@@ -114,6 +132,20 @@ pub fn useProgram(program: u32) void {
 
 pub fn getUniform(program: u32, name: []const u8) i32 {
     return loomis_gl_get_uniform(program, name.ptr, name.len);
+}
+
+pub fn getInteger(capability: Capability) i32 {
+    return loomis_gl_get_integer(@backingInt(capability));
+}
+
+/// Copy a backend string into `output`, null-terminating when possible. Returns the written
+/// prefix without the terminator, or an empty slice when the host has no value.
+pub fn getString(kind: BackendString, output: []u8) []const u8 {
+    if (output.len == 0) return "";
+    const written = loomis_gl_get_string(@backingInt(kind), output.ptr, @intCast(output.len));
+    if (written <= 0) return "";
+    const length = @min(@as(usize, @intCast(written)), output.len - 1);
+    return output[0..length];
 }
 
 pub fn uniform1i(location: i32, value: i32) void {

@@ -26,6 +26,10 @@ fn clampColor(color: types.Color) types.Color {
 
 pub fn resolveMaterial(world: *const World, entity: Entity, base: types.Material) types.Material {
     var material = base;
+    material.tint = clampColor(base.tint);
+    material.roughness = clamp01(base.roughness);
+    material.metallic = clamp01(base.metallic);
+    material.emissive = clampColor(base.emissive);
     const override = world.get(entity, components.Material3D) orelse return material;
     const tint = clampColor(override.tint);
     material.tint = .{
@@ -132,6 +136,21 @@ test "material overrides multiply tint and clamp surface parameters" {
     const untouched = resolveMaterial(&world, untouched_entity, base);
     try testing.expectApproxEqAbs(@as(f32, 0.8), untouched.tint.r, 0.0001);
     try testing.expectApproxEqAbs(@as(f32, 1.0), untouched.roughness, 0.0001);
+
+    const sanitized_base = resolveMaterial(&world, untouched_entity, .{
+        .tint = .{ .r = std.math.nan(f32), .g = 2.0, .b = -1.0, .a = 1.0 },
+        .roughness = std.math.inf(f32),
+        .metallic = std.math.nan(f32),
+        .emissive = .{ .r = 3.0, .g = -1.0, .b = std.math.nan(f32), .a = 1.0 },
+    });
+    try testing.expectApproxEqAbs(@as(f32, 0.0), sanitized_base.tint.r, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 1.0), sanitized_base.tint.g, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), sanitized_base.tint.b, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), sanitized_base.roughness, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), sanitized_base.metallic, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 1.0), sanitized_base.emissive.r, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), sanitized_base.emissive.g, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), sanitized_base.emissive.b, 0.0001);
 }
 
 test "authored lights build directional, point, and spot packets with fallback" {

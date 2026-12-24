@@ -138,6 +138,45 @@
       gl.useProgram(get(programs, handle, "program"));
     },
 
+    loomis_gl_get_integer(capability) {
+      let parameter = null;
+      switch (capability) {
+        case 1: parameter = gl.MAX_TEXTURE_SIZE; break;
+        case 2: parameter = gl.MAX_VERTEX_UNIFORM_VECTORS; break;
+        case 3: parameter = gl.MAX_FRAGMENT_UNIFORM_VECTORS; break;
+        case 4: parameter = gl.MAX_TEXTURE_IMAGE_UNITS; break;
+        default: return 0;
+      }
+      try {
+        const value = gl.getParameter(parameter);
+        return typeof value === "number" ? (value | 0) : 0;
+      } catch {
+        return 0;
+      }
+    },
+
+    loomis_gl_get_string(kind, pointer, capacity) {
+      let parameter = null;
+      switch (kind) {
+        case 0: parameter = gl.VENDOR; break;
+        case 1: parameter = gl.RENDERER; break;
+        case 2: parameter = gl.VERSION; break;
+        case 3: parameter = gl.SHADING_LANGUAGE_VERSION; break;
+        default: return -1;
+      }
+      try {
+        const text = encoder.encode(String(gl.getParameter(parameter) ?? ""));
+        if (!pointer) return -1;
+        if (capacity <= 0) return text.length;
+        const length = Math.min(text.length, (capacity | 0) - 1);
+        if (length > 0) new Uint8Array(memory.buffer, pointer, length).set(text.subarray(0, length));
+        new Uint8Array(memory.buffer, pointer + length, 1)[0] = 0;
+        return length;
+      } catch {
+        return -1;
+      }
+    },
+
     loomis_gl_get_uniform(programHandle, pointer, length) {
       const program = get(programs, programHandle, "program");
       const location = gl.getUniformLocation(program, decoder.decode(bytes(pointer, length)));

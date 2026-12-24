@@ -48,7 +48,7 @@ const vertex_body =
     \\}
 ;
 
-const fragment_body =
+const fragment_body_template =
     \\in vec2 v_uv;
     \\in vec4 v_color;
     \\in vec3 v_world_normal;
@@ -62,45 +62,61 @@ const fragment_body =
     \\uniform vec3 u_emissive;
     \\uniform int u_unlit;
     \\uniform int u_light_count;
-    \\uniform int u_light_kind[8];
-    \\uniform vec3 u_light_position[8];
-    \\uniform vec3 u_light_direction[8];
-    \\uniform vec3 u_light_color[8];
-    \\uniform vec4 u_light_params[8];
+    \\uniform int u_light_kind[__MAX_LIGHTS__];
+    \\uniform vec3 u_light_position[__MAX_LIGHTS__];
+    \\uniform vec3 u_light_direction[__MAX_LIGHTS__];
+    \\uniform vec3 u_light_color[__MAX_LIGHTS__];
+    \\uniform vec4 u_light_params[__MAX_LIGHTS__];
     \\out vec4 frag_color;
     \\void main() {
     \\    vec4 base = texture(u_atlas, v_uv) * v_color * u_tint;
     \\    vec3 result = base.rgb;
     \\    if (u_unlit == 0) {
-    \\        vec3 normal = normalize(v_world_normal);
-    \\        vec3 view_direction = normalize(u_camera_position - v_world_position);
+    \\        vec3 normal_raw = v_world_normal;
+    \\        float normal_length = length(normal_raw);
+    \\        vec3 normal = normal_length > 0.00001 ? normal_raw / normal_length : vec3(0.0, 1.0, 0.0);
+    \\        vec3 view_raw = u_camera_position - v_world_position;
+    \\        float view_length = length(view_raw);
+    \\        vec3 view_direction = view_length > 0.00001 ? view_raw / view_length : vec3(0.0, 0.0, 1.0);
     \\        vec3 diffuse_color = base.rgb * (1.0 - u_metallic);
     \\        vec3 specular_color = mix(vec3(0.04), base.rgb, u_metallic);
     \\        float roughness = clamp(u_roughness, 0.0, 1.0);
     \\        float shininess = mix(128.0, 4.0, roughness);
     \\        float specular_strength = 1.0 - roughness;
     \\        vec3 lit = base.rgb * u_ambient;
-    \\        for (int index = 0; index < 8; ++index) {
+    \\        for (int index = 0; index < __MAX_LIGHTS__; ++index) {
     \\            if (index >= u_light_count) break;
     \\            vec3 light_direction;
     \\            float attenuation = 1.0;
     \\            int kind = u_light_kind[index];
     \\            if (kind == 0) {
-    \\                light_direction = normalize(u_light_direction[index]);
+    \\                vec3 direction_raw = u_light_direction[index];
+    \\                float direction_length = length(direction_raw);
+    \\                light_direction = direction_length > 0.00001 ? direction_raw / direction_length : vec3(0.0, 1.0, 0.0);
     \\            } else {
     \\                vec3 to_light = u_light_position[index] - v_world_position;
     \\                float distance = length(to_light);
-    \\                light_direction = to_light / max(distance, 0.0001);
+    \\                light_direction = distance > 0.00001 ? to_light / distance : vec3(0.0, 1.0, 0.0);
     \\                float range = max(u_light_params[index].x, 0.001);
     \\                float falloff = clamp(1.0 - pow(distance / range, 4.0), 0.0, 1.0);
     \\                attenuation = (falloff * falloff) / (1.0 + 0.1 * distance + 0.01 * distance * distance);
     \\                if (kind == 2) {
-    \\                    float cone = dot(-light_direction, normalize(u_light_direction[index]));
-    \\                    attenuation *= smoothstep(u_light_params[index].z, u_light_params[index].y, cone);
+    \\                    vec3 spot_raw = u_light_direction[index];
+    \\                    float spot_length = length(spot_raw);
+    \\                    vec3 spot_direction = spot_length > 0.00001 ? spot_raw / spot_length : vec3(0.0, -1.0, 0.0);
+    \\                    float cone = dot(-light_direction, spot_direction);
+    \\                    float outer_cos = u_light_params[index].z;
+    \\                    float inner_cos = u_light_params[index].y;
+    \\                    float cone_factor = inner_cos > outer_cos + 0.0001
+    \\                        ? smoothstep(outer_cos, inner_cos, cone)
+    \\                        : (cone >= inner_cos ? 1.0 : 0.0);
+    \\                    attenuation *= cone_factor;
     \\                }
     \\            }
     \\            float diffuse_amount = max(dot(normal, light_direction), 0.0);
-    \\            vec3 halfway = normalize(light_direction + view_direction);
+    \\            vec3 halfway_raw = light_direction + view_direction;
+    \\            float halfway_length = length(halfway_raw);
+    \\            vec3 halfway = halfway_length > 0.00001 ? halfway_raw / halfway_length : normal;
     \\            float specular_amount = pow(max(dot(normal, halfway), 0.0), shininess) * specular_strength;
     \\            vec3 radiance = u_light_color[index] * attenuation;
     \\            lit += (diffuse_color * diffuse_amount + specular_color * specular_amount * diffuse_amount) * radiance;
@@ -111,8 +127,9 @@ const fragment_body =
     \\}
 ;
 
+const light_capacity_token = "__MAX_LIGHTS__";
+
 const vertex_source = shader_header ++ vertex_body;
-const fragment_source = shader_header ++ fragment_body;
 
 const shape_vertex_body =
     \\layout(location = 0) in vec3 a_position;
@@ -173,6 +190,111 @@ const shape_fragment_body =
 const shape_vertex_source = shader_header ++ shape_vertex_body;
 const shape_fragment_source = shader_header ++ shape_fragment_body;
 
+pub const min_texture_size: i32 = 512;
+pub const min_vertex_uniform_vectors: i32 = 16;
+pub const fragment_uniform_base_vectors: i32 = 12;
+pub const fragment_uniform_vectors_per_light: i32 = 5;
+
+/// Queried backend limits and identity strings. A zero limit means the host could not report
+/// a value; initialization then assumes the GL/GLES3/WebGL2 baseline instead of failing.
+pub const BackendInfo = struct {
+    max_texture_size: i32 = 0,
+    max_vertex_uniform_vectors: i32 = 0,
+    max_fragment_uniform_vectors: i32 = 0,
+    max_texture_image_units: i32 = 0,
+    max_lights: u8 = types.max_lights,
+    vendor: [96]u8 = @splat(0),
+    renderer: [128]u8 = @splat(0),
+    version: [96]u8 = @splat(0),
+    glsl: [96]u8 = @splat(0),
+
+    pub fn vendorText(self: *const BackendInfo) []const u8 {
+        return std.mem.sliceTo(&self.vendor, 0);
+    }
+
+    pub fn rendererText(self: *const BackendInfo) []const u8 {
+        return std.mem.sliceTo(&self.renderer, 0);
+    }
+
+    pub fn versionText(self: *const BackendInfo) []const u8 {
+        return std.mem.sliceTo(&self.version, 0);
+    }
+
+    pub fn glslText(self: *const BackendInfo) []const u8 {
+        return std.mem.sliceTo(&self.glsl, 0);
+    }
+};
+
+fn requiredFragmentUniformVectors(light_capacity: u8) i32 {
+    return fragment_uniform_base_vectors + fragment_uniform_vectors_per_light * @as(i32, light_capacity);
+}
+
+fn chooseLightCapacity(fragment_vectors: i32) u8 {
+    if (fragment_vectors <= 0) return types.max_lights;
+    if (fragment_vectors >= requiredFragmentUniformVectors(types.max_lights)) return types.max_lights;
+    if (fragment_vectors >= requiredFragmentUniformVectors(4)) return 4;
+    if (fragment_vectors >= requiredFragmentUniformVectors(2)) return 2;
+    if (fragment_vectors >= requiredFragmentUniformVectors(1)) return 1;
+    return 0;
+}
+
+fn backendMeetsRequirements(info: BackendInfo) bool {
+    if (info.max_lights == 0) return false;
+    if (info.max_texture_size > 0 and info.max_texture_size < min_texture_size) return false;
+    if (info.max_texture_image_units > 0 and info.max_texture_image_units < 1) return false;
+    if (info.max_vertex_uniform_vectors > 0 and info.max_vertex_uniform_vectors < min_vertex_uniform_vectors) return false;
+    return true;
+}
+
+fn textureFitsLimit(width: u32, height: u32, limit: i32) bool {
+    if (limit <= 0) return true;
+    const max_size: u32 = @intCast(limit);
+    return width <= max_size and height <= max_size;
+}
+
+fn appendShaderPart(buffer: []u8, cursor: *usize, part: []const u8) !void {
+    if (part.len > buffer.len - cursor.*) return error.ShaderSourceTooLarge;
+    @memcpy(buffer[cursor.* .. cursor.* + part.len], part);
+    cursor.* += part.len;
+}
+
+fn buildFragmentShaderSource(buffer: []u8, light_capacity: u8) ![]const u8 {
+    var cursor: usize = 0;
+    try appendShaderPart(buffer, &cursor, shader_header);
+    var digits_buffer: [4]u8 = undefined;
+    const digits = std.fmt.bufPrint(&digits_buffer, "{d}", .{light_capacity}) catch unreachable;
+    var rest: []const u8 = fragment_body_template;
+    while (std.mem.indexOf(u8, rest, light_capacity_token)) |index| {
+        try appendShaderPart(buffer, &cursor, rest[0..index]);
+        try appendShaderPart(buffer, &cursor, digits);
+        rest = rest[index + light_capacity_token.len ..];
+    }
+    try appendShaderPart(buffer, &cursor, rest);
+    return buffer[0..cursor];
+}
+
+fn finiteOr(value: f32, fallback: f32) f32 {
+    return if (std.math.isFinite(value)) value else fallback;
+}
+
+fn clampFinite(value: f32, low: f32, high: f32, fallback: f32) f32 {
+    return std.math.clamp(finiteOr(value, fallback), low, high);
+}
+
+fn queryBackendInfo() BackendInfo {
+    var info = BackendInfo{};
+    info.max_texture_size = gl.getInteger(.max_texture_size);
+    info.max_vertex_uniform_vectors = gl.getInteger(.max_vertex_uniform_vectors);
+    info.max_fragment_uniform_vectors = gl.getInteger(.max_fragment_uniform_vectors);
+    info.max_texture_image_units = gl.getInteger(.max_texture_image_units);
+    info.max_lights = chooseLightCapacity(info.max_fragment_uniform_vectors);
+    _ = gl.getString(.vendor, &info.vendor);
+    _ = gl.getString(.renderer, &info.renderer);
+    _ = gl.getString(.version, &info.version);
+    _ = gl.getString(.shading_language, &info.glsl);
+    return info;
+}
+
 pub const GpuMesh = struct {
     vertex_array: u32,
     vertex_buffer: u32,
@@ -182,6 +304,7 @@ pub const GpuMesh = struct {
 
 pub const Renderer = struct {
     initialized: bool = false,
+    backend: BackendInfo = .{},
     program: u32 = 0,
     vertex_array: u32 = 0,
     vertex_buffer: u32 = 0,
@@ -212,6 +335,11 @@ pub const Renderer = struct {
 
     pub fn init(self: *Renderer) !void {
         if (self.initialized) return;
+
+        self.backend = queryBackendInfo();
+        if (!backendMeetsRequirements(self.backend)) return error.InsufficientGlCapabilities;
+        var fragment_source_buffer: [8192]u8 = undefined;
+        const fragment_source = try buildFragmentShaderSource(&fragment_source_buffer, self.backend.max_lights);
 
         const vertex_shader = gl.createShader(.vertex);
         gl.shaderSource(vertex_shader, vertex_source);
@@ -248,7 +376,7 @@ pub const Renderer = struct {
         self.unlit_uniform = gl.getUniform(self.program, "u_unlit");
         self.light_count_uniform = gl.getUniform(self.program, "u_light_count");
         var uniform_name_buffer: [64]u8 = undefined;
-        for (0..types.max_lights) |index| {
+        for (0..@as(usize, self.backend.max_lights)) |index| {
             self.light_kind_uniforms[index] = gl.getUniform(self.program, indexedUniformName(&uniform_name_buffer, "u_light_kind", index));
             self.light_position_uniforms[index] = gl.getUniform(self.program, indexedUniformName(&uniform_name_buffer, "u_light_position", index));
             self.light_direction_uniforms[index] = gl.getUniform(self.program, indexedUniformName(&uniform_name_buffer, "u_light_direction", index));
@@ -298,7 +426,7 @@ pub const Renderer = struct {
     }
 
     pub fn createTextureRgba(self: *Renderer, width: u32, height: u32, pixels: []const u8) !TextureHandle {
-        _ = self;
+        if (!textureFitsLimit(width, height, self.backend.max_texture_size)) return error.TextureTooLarge;
         const texture = gl.createTexture();
         if (texture == 0) return error.TextureCreationFailed;
         gl.bindTexture2d(texture);
@@ -308,7 +436,7 @@ pub const Renderer = struct {
     }
 
     pub fn updateTextureRgba(self: *Renderer, handle: TextureHandle, width: u32, height: u32, pixels: []const u8) !void {
-        _ = self;
+        if (!textureFitsLimit(width, height, self.backend.max_texture_size)) return error.TextureTooLarge;
         if (handle.id == 0) return error.InvalidTexture;
         gl.bindTexture2d(handle.id);
         gl.uploadRgbaTexture(@intCast(width), @intCast(height), pixels.ptr);
@@ -422,8 +550,8 @@ pub const Renderer = struct {
         gl.drawTriangles(0, @intCast(vertices.len));
     }
 
-    /// Draw an indexed GPU mesh with a model matrix, optional directional lighting, and a
-    /// material tint/texture.
+    /// Draw an indexed GPU mesh with a model matrix, bounded authored lighting, and sanitized
+    /// material inputs.
     pub fn drawMesh(
         self: *Renderer,
         mesh: GpuMesh,
@@ -438,26 +566,64 @@ pub const Renderer = struct {
         gl.uniformMat4(self.view_projection_uniform, &view_projection);
         gl.uniformMat4(self.model_uniform, &model);
         self.bindTextures(material.texture);
-        gl.uniform4f(self.tint_uniform, material.tint.r, material.tint.g, material.tint.b, material.tint.a);
-        gl.uniform3f(self.camera_position_uniform, lighting.view_position[0], lighting.view_position[1], lighting.view_position[2]);
-        gl.uniform1f(self.ambient_uniform, lighting.ambient);
-        gl.uniform1f(self.roughness_uniform, material.roughness);
-        gl.uniform1f(self.metallic_uniform, material.metallic);
-        gl.uniform3f(self.emissive_uniform, material.emissive.r, material.emissive.g, material.emissive.b);
+        gl.uniform4f(
+            self.tint_uniform,
+            clampFinite(material.tint.r, 0, 1, 1),
+            clampFinite(material.tint.g, 0, 1, 1),
+            clampFinite(material.tint.b, 0, 1, 1),
+            clampFinite(material.tint.a, 0, 1, 1),
+        );
+        gl.uniform3f(
+            self.camera_position_uniform,
+            finiteOr(lighting.view_position[0], 0),
+            finiteOr(lighting.view_position[1], 0),
+            finiteOr(lighting.view_position[2], 0),
+        );
+        gl.uniform1f(self.ambient_uniform, clampFinite(lighting.ambient, 0, 4, 0.28));
+        gl.uniform1f(self.roughness_uniform, clampFinite(material.roughness, 0, 1, 1));
+        gl.uniform1f(self.metallic_uniform, clampFinite(material.metallic, 0, 1, 0));
+        gl.uniform3f(
+            self.emissive_uniform,
+            clampFinite(material.emissive.r, 0, 1, 0),
+            clampFinite(material.emissive.g, 0, 1, 0),
+            clampFinite(material.emissive.b, 0, 1, 0),
+        );
         gl.uniform1i(self.unlit_uniform, if (material.unlit) 1 else 0);
-        const light_count: usize = if (lighting.enabled) @min(@as(usize, lighting.light_count), types.max_lights) else 0;
+        const backend_light_limit: usize = @min(@as(usize, types.max_lights), @as(usize, self.backend.max_lights));
+        const light_count: usize = if (lighting.enabled) @min(@as(usize, lighting.light_count), backend_light_limit) else 0;
         gl.uniform1i(self.light_count_uniform, @intCast(light_count));
         for (lighting.lights[0..light_count], 0..) |light, index| {
-            gl.uniform1i(self.light_kind_uniforms[index], @intCast(light.kind));
-            gl.uniform3f(self.light_position_uniforms[index], light.position[0], light.position[1], light.position[2]);
-            gl.uniform3f(self.light_direction_uniforms[index], light.direction[0], light.direction[1], light.direction[2]);
+            const kind: u32 = if (light.kind <= 2) light.kind else 0;
+            const direction_fallback: [3]f32 = if (kind == 2) .{ 0, -1, 0 } else .{ 0.45, 0.8, 0.35 };
+            const intensity = clampFinite(light.intensity, 0, 64, 1);
+            const inner_cos = clampFinite(light.inner_cos, -1, 1, 0.9);
+            const outer_cos = @min(clampFinite(light.outer_cos, -1, 1, 0.7), inner_cos);
+            gl.uniform1i(self.light_kind_uniforms[index], @intCast(kind));
+            gl.uniform3f(
+                self.light_position_uniforms[index],
+                finiteOr(light.position[0], 0),
+                finiteOr(light.position[1], 0),
+                finiteOr(light.position[2], 0),
+            );
+            gl.uniform3f(
+                self.light_direction_uniforms[index],
+                finiteOr(light.direction[0], direction_fallback[0]),
+                finiteOr(light.direction[1], direction_fallback[1]),
+                finiteOr(light.direction[2], direction_fallback[2]),
+            );
             gl.uniform3f(
                 self.light_color_uniforms[index],
-                light.color[0] * light.intensity,
-                light.color[1] * light.intensity,
-                light.color[2] * light.intensity,
+                clampFinite(light.color[0], 0, 1, 0) * intensity,
+                clampFinite(light.color[1], 0, 1, 0) * intensity,
+                clampFinite(light.color[2], 0, 1, 0) * intensity,
             );
-            gl.uniform4f(self.light_params_uniforms[index], light.range, light.inner_cos, light.outer_cos, 0);
+            gl.uniform4f(
+                self.light_params_uniforms[index],
+                clampFinite(light.range, 0.001, 1_000_000, 12),
+                inner_cos,
+                outer_cos,
+                0,
+            );
         }
 
         gl.bindVertexArray(mesh.vertex_array);
@@ -558,10 +724,13 @@ test "engine vertex layout is tightly packed for the shader attribute offsets" {
     try std.testing.expectEqual(@as(usize, 12), @offsetOf(Vertex, "normal"));
     try std.testing.expectEqual(@as(usize, 24), @offsetOf(Vertex, "uv"));
     try std.testing.expectEqual(@as(usize, 32), @offsetOf(Vertex, "color"));
+    var fragment_buffer: [8192]u8 = undefined;
+    const fragment_source = try buildFragmentShaderSource(&fragment_buffer, types.max_lights);
     try std.testing.expect(std.mem.indexOf(u8, vertex_source, "u_view_projection") != null);
     try std.testing.expect(std.mem.indexOf(u8, fragment_source, "u_light_count") != null);
     try std.testing.expect(std.mem.indexOf(u8, fragment_source, "u_roughness") != null);
     try std.testing.expect(std.mem.indexOf(u8, fragment_source, "u_light_kind[8]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fragment_source, "__MAX_LIGHTS__") == null);
     try std.testing.expect(std.mem.indexOf(u8, shape_fragment_source, "v_border_width") != null);
 }
 
@@ -576,4 +745,48 @@ test "built-in meshes have valid index ranges and vertex normals" {
         }
     }
     try std.testing.expectEqual(@as(usize, 36), mesh_data.cube().indices.len);
+}
+
+test "backend limits choose bounded light variants and validate minimums" {
+    try std.testing.expectEqual(@as(u8, types.max_lights), chooseLightCapacity(0));
+    try std.testing.expectEqual(@as(u8, types.max_lights), chooseLightCapacity(requiredFragmentUniformVectors(types.max_lights)));
+    try std.testing.expectEqual(@as(u8, 4), chooseLightCapacity(requiredFragmentUniformVectors(4)));
+    try std.testing.expectEqual(@as(u8, 2), chooseLightCapacity(requiredFragmentUniformVectors(2)));
+    try std.testing.expectEqual(@as(u8, 1), chooseLightCapacity(requiredFragmentUniformVectors(1)));
+    try std.testing.expectEqual(@as(u8, 0), chooseLightCapacity(requiredFragmentUniformVectors(1) - 1));
+
+    const baseline = BackendInfo{
+        .max_texture_size = 2048,
+        .max_vertex_uniform_vectors = 256,
+        .max_fragment_uniform_vectors = 224,
+        .max_texture_image_units = 16,
+        .max_lights = chooseLightCapacity(224),
+    };
+    try std.testing.expect(backendMeetsRequirements(baseline));
+    var too_small_texture = baseline;
+    too_small_texture.max_texture_size = 256;
+    try std.testing.expect(!backendMeetsRequirements(too_small_texture));
+    var too_few_lights = baseline;
+    too_few_lights.max_lights = chooseLightCapacity(8);
+    try std.testing.expect(!backendMeetsRequirements(too_few_lights));
+    var low_end = baseline;
+    low_end.max_fragment_uniform_vectors = requiredFragmentUniformVectors(2);
+    low_end.max_lights = chooseLightCapacity(low_end.max_fragment_uniform_vectors);
+    try std.testing.expectEqual(@as(u8, 2), low_end.max_lights);
+    try std.testing.expect(backendMeetsRequirements(low_end));
+
+    try std.testing.expect(textureFitsLimit(512, 512, 512));
+    try std.testing.expect(!textureFitsLimit(1024, 512, 512));
+    try std.testing.expect(textureFitsLimit(1024, 1024, 0));
+}
+
+test "fragment shader variant sizes light uniform arrays to the selected capacity" {
+    var buffer: [8192]u8 = undefined;
+    const source = try buildFragmentShaderSource(&buffer, 2);
+    try std.testing.expect(std.mem.indexOf(u8, source, "u_light_kind[2]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, source, "index < 2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, source, "u_light_kind[8]") == null);
+    try std.testing.expect(std.mem.indexOf(u8, source, "inner_cos > outer_cos + 0.0001") != null);
+    try std.testing.expect(std.mem.indexOf(u8, source, "normal_length > 0.00001") != null);
+    try std.testing.expectError(error.ShaderSourceTooLarge, buildFragmentShaderSource(buffer[0..64], 2));
 }

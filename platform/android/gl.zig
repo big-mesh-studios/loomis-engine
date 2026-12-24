@@ -35,6 +35,14 @@ const gl_element_array_buffer: u32 = 0x8893;
 const gl_static_draw: u32 = 0x88E4;
 const gl_unsigned_int: u32 = 0x1405;
 const gl_scissor_test: u32 = 0x0C11;
+const gl_max_texture_size: u32 = 0x0D33;
+const gl_max_texture_image_units: u32 = 0x8872;
+const gl_max_vertex_uniform_vectors: u32 = 0x8DFB;
+const gl_max_fragment_uniform_vectors: u32 = 0x8DFD;
+const gl_vendor: u32 = 0x1F00;
+const gl_renderer: u32 = 0x1F01;
+const gl_version: u32 = 0x1F02;
+const gl_shading_language_version: u32 = 0x8B8C;
 
 extern fn glClearColor(r: f32, g: f32, b: f32, a: f32) callconv(.c) void;
 extern fn glClear(mask: u32) callconv(.c) void;
@@ -49,6 +57,8 @@ extern fn glLinkProgram(program: u32) callconv(.c) void;
 extern fn glGetProgramiv(program: u32, pname: u32, params: *i32) callconv(.c) void;
 extern fn glUseProgram(program: u32) callconv(.c) void;
 extern fn glGetUniformLocation(program: u32, name: [*:0]const u8) callconv(.c) i32;
+extern fn glGetIntegerv(pname: u32, params: *i32) callconv(.c) void;
+extern fn glGetString(name: u32) callconv(.c) ?[*:0]const u8;
 extern fn glUniform1i(location: i32, value: i32) callconv(.c) void;
 extern fn glUniform2f(location: i32, x: f32, y: f32) callconv(.c) void;
 extern fn glUniformMatrix4fv(location: i32, count: i32, transpose: u8, value: [*]const f32) callconv(.c) void;
@@ -139,6 +149,36 @@ export fn loomis_gl_get_uniform(program: u32, name: [*]const u8, len: usize) cal
     @memcpy(buffer[0..len], name[0..len]);
     buffer[len] = 0;
     return glGetUniformLocation(program, @ptrCast(&buffer));
+}
+
+export fn loomis_gl_get_integer(capability: u32) callconv(.c) i32 {
+    var value: i32 = 0;
+    switch (capability) {
+        1 => glGetIntegerv(gl_max_texture_size, &value),
+        2 => glGetIntegerv(gl_max_vertex_uniform_vectors, &value),
+        3 => glGetIntegerv(gl_max_fragment_uniform_vectors, &value),
+        4 => glGetIntegerv(gl_max_texture_image_units, &value),
+        else => return 0,
+    }
+    return value;
+}
+
+export fn loomis_gl_get_string(kind: u32, output: [*]u8, capacity: i32) callconv(.c) i32 {
+    const parameter: u32 = switch (kind) {
+        0 => gl_vendor,
+        1 => gl_renderer,
+        2 => gl_version,
+        3 => gl_shading_language_version,
+        else => return -1,
+    };
+    const pointer = glGetString(parameter) orelse return -1;
+    const text = std.mem.span(pointer);
+    if (capacity <= 0) return @intCast(@min(text.len, @as(usize, std.math.maxInt(i32))));
+    const limit: usize = @intCast(capacity - 1);
+    const length = @min(text.len, limit);
+    if (length > 0) @memcpy(output[0..length], text[0..length]);
+    output[length] = 0;
+    return @intCast(length);
 }
 
 export fn loomis_gl_uniform_1i(location: i32, value: i32) callconv(.c) void {

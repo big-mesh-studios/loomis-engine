@@ -1018,7 +1018,7 @@ pub const Runtime = struct {
     width: i32 = 1100,
     height: i32 = 700,
     dp_ratio: f32 = 1.0,
-    profile_text: [384]u8 = undefined,
+    profile_text: [768]u8 = undefined,
     profile_len: usize = 0,
     profile_frame_ms: f32 = 0,
     profile_avg_ms: f32 = 0,
@@ -8255,7 +8255,8 @@ pub const Runtime = struct {
             return;
         }
         const stats = self.scene_renderer.stats;
-        const text = std.fmt.bufPrint(&self.profile_text, "frame {d:.1}ms avg {d:.1} peak {d:.1} | draws {d} meshes {d}/{d} tiles {d} | terrain {d}/{d} tris {d} builds {d} | sdf {d}/{d} tris {d} builds {d} | voxel {d}/{d} tris {d} builds {d}", .{
+        const backend = self.renderer.backend;
+        const text = std.fmt.bufPrint(&self.profile_text, "frame {d:.1}ms avg {d:.1} peak {d:.1} | draws {d} meshes {d}/{d} tiles {d} | terrain {d}/{d} tris {d} builds {d} | sdf {d}/{d} tris {d} builds {d} | voxel {d}/{d} tris {d} builds {d} | GL {s} ({s}) tex {d} lights {d} uniforms v{d}/f{d}", .{
             self.profile_frame_ms,
             self.profile_avg_ms,
             self.profile_peak_ms,
@@ -8275,6 +8276,12 @@ pub const Runtime = struct {
             stats.voxel_chunks_resident,
             stats.voxel_triangles,
             @min(self.scene_renderer.voxel.stats.mesh_builds, std.math.maxInt(u64)),
+            backend.rendererText(),
+            backend.versionText(),
+            backend.max_texture_size,
+            backend.max_lights,
+            backend.max_vertex_uniform_vectors,
+            backend.max_fragment_uniform_vectors,
         }) catch self.profile_text[0..];
         self.profile_len = text.len;
     }
@@ -15151,6 +15158,22 @@ pub const Runtime = struct {
 
     pub fn debugProfilerText(self: *const Runtime) []const u8 {
         return self.profile_text[0..self.profile_len];
+    }
+
+    pub fn debugBackendMaxTextureSize(self: *const Runtime) i32 {
+        return self.renderer.backend.max_texture_size;
+    }
+
+    pub fn debugBackendMaxLights(self: *const Runtime) i32 {
+        return self.renderer.backend.max_lights;
+    }
+
+    pub fn debugBackendRendererText(self: *const Runtime) []const u8 {
+        return self.renderer.backend.rendererText();
+    }
+
+    pub fn debugBackendVersionText(self: *const Runtime) []const u8 {
+        return self.renderer.backend.versionText();
     }
 
     pub fn debugSwitchScene(self: *Runtime, index: i32) void {

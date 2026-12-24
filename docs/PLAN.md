@@ -717,8 +717,16 @@ now share the registry's compatibility checks; unsupported newer or retired vers
 explicit errors while malformed data remains preserved on disk. Added checked-in released
 fixtures under `tests/fixtures/formats/` and `src/format_compat.zig` covering scene v1-v4, asset
 pack v1-v3, manifest v1, typed data/scenario/model-definition v1, prefab/model/tile fixtures,
-forward save upgrades, and future-version rejection. Remaining Phase 7: animation, plus
-compatibility hardening of the required GL/GLES/WebGL2 path.
+forward save upgrades, and future-version rejection. Seventh Phase 7 slice (2026-12-25):
+older-hardware GL/GLES3/WebGL2 compatibility hardening. Added semantic GL capability queries
+(max texture size, vertex/fragment uniform vectors, texture units, vendor/renderer/version/GLSL)
+to native SDL GL, Android GLES3, editor web, and platform web hosts; startup validation rejects
+insufficient limits, texture uploads enforce max texture size, and the 3D fragment shader is
+built with a bounded light-array variant (8/4/2/1) chosen from reported fragment uniform limits.
+Hardened shader math against degenerate normals, spot cones with equal inner/outer angles, and
+zero-length half-vectors, and sanitized/clamped light/material uniforms before upload. The
+profiler reports backend capabilities and smoke covers GPU capability/identity checks. Remaining
+Phase 7: basic animation.
 
 **Gate:** projects cook and package reproducibly; the shared OpenGL 3.3 / GLES 3.0 native
 backend and WebGL2 web target run the same content; compatibility tests cover released file
