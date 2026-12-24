@@ -36,6 +36,8 @@ pub const SceneNodeRow = struct {
     selected: bool,
     visible: bool = true,
     locked: bool = false,
+    prefab_child: bool = false,
+    prefab_target: u32 = 0,
 };
 
 pub const DefinitionRow = struct {
@@ -65,6 +67,7 @@ pub const ComponentFieldRow = struct {
     value: []const u8,
     can_reset: bool = false,
     mixed: bool = false,
+    overridden: bool = false,
     asset_kind: ?validation.AssetKind = null,
 };
 
@@ -174,6 +177,32 @@ pub const PlayLogRow = struct {
     is_error: bool,
 };
 
+pub const PrefabOverrideRow = struct {
+    index: u32,
+    label: []const u8,
+    orphan: bool = false,
+    can_revert: bool = true,
+};
+
+pub const PrefabView = struct {
+    editing_source: []const u8 = "",
+    active: bool = false,
+    asset_name: []const u8 = "",
+    source_path: []const u8 = "",
+    source_status: []const u8 = "",
+    diagnostic: []const u8 = "",
+    is_instance: bool = false,
+    is_child: bool = false,
+    is_added_child: bool = false,
+    child_name: []const u8 = "",
+    child_removed: bool = false,
+    override_count: u32 = 0,
+    overrides: []const PrefabOverrideRow = &.{},
+    promote_name: []const u8 = "",
+    transform_overridden: bool = false,
+    visible_overridden: bool = false,
+};
+
 pub const InspectorView = struct {
     has_selection: bool = false,
     locked: bool = false,
@@ -198,6 +227,7 @@ pub const InspectorView = struct {
     components: []const ComponentRow = &.{},
     available_components: []const AvailableComponentRow = &.{},
     model: ModelView = .{},
+    prefab: PrefabView = .{},
     terrain: LegacyComponentView = .{},
     sdf: LegacyComponentView = .{},
     voxel: LegacyComponentView = .{},
@@ -242,6 +272,7 @@ pub const View = struct {
     asset_picker_kind: validation.AssetKind = .mesh,
     asset_picker_query: []const u8 = "",
     picker_asset_rows: []const AssetRow = &.{},
+    prefab_editing: []const u8 = "",
     validation_rows: []const ValidationRow = &.{},
     validation_ran: bool = false,
     validation_errors: u32 = 0,
@@ -473,6 +504,20 @@ pub const Action = union(enum) {
     pick_asset_from_picker: u32,
     clear_asset_field,
     create_asset_from_picker,
+    select_prefab_row: u32,
+    revert_prefab_override: u32,
+    set_prefab_name: FixedText,
+    promote_to_prefab,
+    prefab_edit_source,
+    prefab_finish_edit,
+    prefab_revert_all,
+    prefab_apply_all,
+    prefab_unpack,
+    prefab_break_link,
+    prefab_add_child,
+    prefab_revert_node,
+    prefab_apply_node,
+    prefab_remove_node,
     align_selection: struct { axis: u8, mode: u8 },
     distribute_selection: u8,
     copy_nodes,
@@ -553,6 +598,7 @@ const TextAction = union(enum) {
     palette_query,
     asset_query,
     asset_picker_query,
+    prefab_name,
 };
 
 fn makeFixedText(text: []const u8) FixedText {
@@ -803,9 +849,11 @@ pub const Shell = struct {
             .width = .{ .percent = 100 },
             .height = .{ .px = total_height },
         }, null);
-        const offset = self.input.scrollOffset(list)[1];
+        const max_offset = @max(total_height - @max(previous_height, 1), 0);
+        const offset = @min(self.input.scrollOffset(list)[1], max_offset);
         var first: usize = if (row_height > 0 and offset > 0) @intFromFloat(@floor(offset / row_height)) else 0;
         if (first > row_count) first = row_count;
+        if (row_count > 0 and first >= row_count) first = row_count - 1;
         const visible_count: usize = if (row_height > 0) @as(usize, @intFromFloat(@ceil(@max(previous_height, 1) / row_height))) + 1 else row_count;
         const last = @min(row_count, first + visible_count);
         return .{ .content = content, .first = first, .last = last, .row_height = row_height };
@@ -1691,7 +1739,12 @@ pub const Shell = struct {
                 }, null);
                 var label_key_buffer: [80]u8 = undefined;
                 const label_key = std.fmt.bufPrint(&label_key_buffer, "{s}-label", .{field_key}) catch continue;
-                _ = try self.text(label_key, row, field.label, 11, palette.muted_text, .{
+                var field_label_buffer: [180]u8 = undefined;
+                const field_label = if (field.overridden)
+                    std.fmt.bufPrint(&field_label_buffer, "{s} *", .{field.label}) catch field.label
+                else
+                    field.label;
+                _ = try self.text(label_key, row, field_label, 11, palette.muted_text, .{
                     .width = .{ .px = 98 },
                     .height = .{ .px = 18 },
                     .flex_shrink = 0,
@@ -1972,6 +2025,135 @@ pub const Shell = struct {
             return;
         }
 
+        if (inspector.prefab.editing_source.len > 0) {
+            var editing_buffer: [180]u8 = undefined;
+            const editing_text = std.fmt.bufPrint(&editing_buffer, "EDITING PREFAB SOURCE: {s}", .{inspector.prefab.editing_source}) catch "EDITING PREFAB SOURCE";
+            const editing_row = try self.container("prefab-editing-row", parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .align_items = .center,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.text("prefab-editing-label", editing_row, editing_text, 11.5, palette.accent, .{
+                .width = .auto,
+                .height = .auto,
+                .flex_grow = 1,
+                .flex_basis = .{ .px = 0 },
+            }, null);
+            _ = try self.button("btn-prefab-finish", editing_row, "Finish", .prefab_finish_edit, false, false, .button, true);
+        }
+        const prefab = inspector.prefab;
+        if (prefab.active and prefab.is_instance) {
+            _ = try self.text("inspector-prefab-heading", parent, "PREFAB INSTANCE", 12.5, palette.text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            var prefab_info_buffer: [300]u8 = undefined;
+            const prefab_info = std.fmt.bufPrint(&prefab_info_buffer, "Prefab: {s}\nPath: {s}\nStatus: {s}", .{
+                prefab.asset_name,
+                prefab.source_path,
+                prefab.source_status,
+            }) catch prefab.asset_name;
+            _ = try self.text("prefab-instance-info", parent, prefab_info, 11, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            if (prefab.diagnostic.len > 0) {
+                _ = try self.text("prefab-instance-diagnostic", parent, prefab.diagnostic, 11, types.Color{ .r = 0.98, .g = 0.48, .b = 0.48, .a = 1 }, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                }, null);
+            }
+            const prefab_actions = try self.container("prefab-instance-actions", parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.button("btn-prefab-revert", prefab_actions, "Revert", .prefab_revert_all, false, false, .button, true);
+            _ = try self.button("btn-prefab-apply", prefab_actions, "Apply to Prefab", .prefab_apply_all, false, false, .button, true);
+            _ = try self.button("btn-prefab-unpack", prefab_actions, "Unpack", .prefab_unpack, false, false, .button, true);
+            const prefab_actions_b = try self.container("prefab-instance-actions-b", parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.button("btn-prefab-break-link", prefab_actions_b, "Break Link", .prefab_break_link, false, false, .button, true);
+            _ = try self.button("btn-prefab-edit-source", prefab_actions_b, "Edit Source", .prefab_edit_source, false, false, .button, true);
+            _ = try self.button("btn-prefab-add-child", prefab_actions_b, "Add Child", .prefab_add_child, false, false, .button, true);
+            var count_buffer: [100]u8 = undefined;
+            const count_text = std.fmt.bufPrint(&count_buffer, "Overrides: {d} (tap a row to revert it)", .{prefab.override_count}) catch "Overrides";
+            _ = try self.text("prefab-overrides-heading", parent, count_text, 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            for (prefab.overrides) |override_row| {
+                var row_key_buffer: [48]u8 = undefined;
+                const row_key = std.fmt.bufPrint(&row_key_buffer, "prefab-override-row-{d}", .{override_row.index}) catch continue;
+                var row_label_buffer: [240]u8 = undefined;
+                const row_label = if (override_row.orphan)
+                    std.fmt.bufPrint(&row_label_buffer, "{s} [orphan]", .{override_row.label}) catch override_row.label
+                else
+                    override_row.label;
+                _ = try self.button(row_key, parent, row_label, .{ .revert_prefab_override = override_row.index }, false, !override_row.can_revert, .button, true);
+            }
+        } else if (prefab.active and prefab.is_child) {
+            _ = try self.text("inspector-prefab-child-heading", parent, "PREFAB CHILD", 12.5, palette.text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            var child_buffer: [300]u8 = undefined;
+            const child_info = std.fmt.bufPrint(&child_buffer, "Prefab: {s} / {s}{s}\nStatus: {s}", .{
+                prefab.asset_name,
+                prefab.child_name,
+                if (prefab.is_added_child) " (added)" else "",
+                prefab.source_status,
+            }) catch prefab.child_name;
+            _ = try self.text("prefab-child-info", parent, child_info, 11, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            const child_actions = try self.container("prefab-child-actions", parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.button("btn-prefab-revert-node", child_actions, "Revert Node", .prefab_revert_node, false, false, .button, true);
+            _ = try self.button("btn-prefab-apply-node", child_actions, "Apply Node", .prefab_apply_node, false, prefab.is_added_child, .button, true);
+            _ = try self.button("btn-prefab-remove-node", child_actions, if (prefab.is_added_child) "Delete Child" else "Remove", .prefab_remove_node, false, false, .button, true);
+            if (prefab.override_count > 0) {
+                var count_buffer: [100]u8 = undefined;
+                const count_text = std.fmt.bufPrint(&count_buffer, "Node overrides: {d}", .{prefab.override_count}) catch "Node overrides";
+                _ = try self.text("prefab-child-overrides-heading", parent, count_text, 11.5, palette.muted_text, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                }, null);
+                for (prefab.overrides) |override_row| {
+                    var row_key_buffer: [48]u8 = undefined;
+                    const row_key = std.fmt.bufPrint(&row_key_buffer, "prefab-node-override-row-{d}", .{override_row.index}) catch continue;
+                    var row_label_buffer: [240]u8 = undefined;
+                    const row_label = if (override_row.orphan)
+                        std.fmt.bufPrint(&row_label_buffer, "{s} [orphan]", .{override_row.label}) catch override_row.label
+                    else
+                        override_row.label;
+                    _ = try self.button(row_key, parent, row_label, .{ .revert_prefab_override = override_row.index }, false, !override_row.can_revert, .button, true);
+                }
+            }
+        } else if (prefab.active) {
+            _ = try self.text("inspector-promote-heading", parent, "PROMOTE TO PREFAB", 12.5, palette.text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            try self.fieldRow("inp-prefab-name", parent, "Prefab", prefab.promote_name, .prefab_name, 60);
+            _ = try self.button("btn-promote-prefab", parent, "Promote to Prefab", .promote_to_prefab, false, false, .button, true);
+        }
         _ = try self.text("inspector-node-heading", parent, "NODE", 12.5, palette.text, .{
             .width = .{ .percent = 100 },
             .height = .auto,
@@ -1986,7 +2168,7 @@ pub const Shell = struct {
             .gap = 6,
             .flex_shrink = 0,
         }, null);
-        _ = try self.text("inp-visible-label", visible_row, "Visible", 11, palette.muted_text, .{
+        _ = try self.text("inp-visible-label", visible_row, if (inspector.prefab.visible_overridden) "Visible *" else "Visible", 11, palette.muted_text, .{
             .width = .{ .px = 78 },
             .height = .{ .px = 18 },
         }, null);
@@ -2016,7 +2198,12 @@ pub const Shell = struct {
         };
         for (transform_fields, 0..) |field, field_index| {
             const text_value = std.fmt.bufPrint(&value_buffer, "{d:.3}", .{field.value}) catch "0";
-            try self.fieldRow(field.id, parent, field.label, text_value, .{ .transform_field = @intCast(field_index) }, 78);
+            var transform_label_buffer: [40]u8 = undefined;
+            const transform_label = if (inspector.prefab.transform_overridden)
+                std.fmt.bufPrint(&transform_label_buffer, "{s} *", .{field.label}) catch field.label
+            else
+                field.label;
+            try self.fieldRow(field.id, parent, transform_label, text_value, .{ .transform_field = @intCast(field_index) }, 78);
         }
         const transform_actions = try self.container("transform-actions", parent, .{
             .width = .{ .percent = 100 },
@@ -2103,7 +2290,12 @@ pub const Shell = struct {
                 }, null);
                 var label_key_buffer: [80]u8 = undefined;
                 const label_key = std.fmt.bufPrint(&label_key_buffer, "{s}-label", .{field_key}) catch continue;
-                _ = try self.text(label_key, row, field.label, 11, palette.muted_text, .{
+                var field_label_buffer: [180]u8 = undefined;
+                const field_label = if (field.overridden)
+                    std.fmt.bufPrint(&field_label_buffer, "{s} *", .{field.label}) catch field.label
+                else
+                    field.label;
+                _ = try self.text(label_key, row, field_label, 11, palette.muted_text, .{
                     .width = .{ .px = 98 },
                     .height = .{ .px = 18 },
                     .flex_shrink = 0,
@@ -2333,6 +2525,7 @@ pub const Shell = struct {
             .tileset => "TS",
             .tilemap => "TM",
             .script => "SCR",
+            .prefab => "PFB",
         };
     }
 
@@ -2442,6 +2635,25 @@ pub const Shell = struct {
 
     fn buildAssetsPane(self: *Shell, parent: Entity, view: View) !void {
         const palette = &ui.theme.default;
+        if (view.prefab_editing.len > 0) {
+            var edit_buffer: [160]u8 = undefined;
+            const edit_text = std.fmt.bufPrint(&edit_buffer, "EDITING PREFAB: {s}", .{view.prefab_editing}) catch "EDITING PREFAB";
+            const edit_row = try self.container("prefab-edit-banner-row", parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .align_items = .center,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.text("prefab-edit-banner", edit_row, edit_text, 11.5, palette.accent, .{
+                .width = .auto,
+                .height = .auto,
+                .flex_grow = 1,
+                .flex_basis = .{ .px = 0 },
+            }, null);
+            _ = try self.button("btn-prefab-finish-assets", edit_row, "Finish", .prefab_finish_edit, false, false, .button, true);
+        }
         const heading_row = try self.container("assets-heading-row", parent, .{
             .width = .{ .percent = 100 },
             .height = .auto,
@@ -2482,9 +2694,10 @@ pub const Shell = struct {
             .{ .id = "asset-filter-tileset", .label = "Tiles", .value = 5 },
             .{ .id = "asset-filter-tilemap", .label = "Map", .value = 6 },
             .{ .id = "asset-filter-script", .label = "Script", .value = 7 },
+            .{ .id = "asset-filter-prefab", .label = "Prefab", .value = 8 },
         };
         var filter_index: usize = 0;
-        while (filter_index < 2) : (filter_index += 1) {
+        while (filter_index < 3) : (filter_index += 1) {
             var row_key_buffer: [40]u8 = undefined;
             const row_key = std.fmt.bufPrint(&row_key_buffer, "asset-filter-row-{d}", .{filter_index}) catch continue;
             const filter_row = try self.container(row_key, parent, .{
@@ -2494,7 +2707,10 @@ pub const Shell = struct {
                 .gap = 4,
                 .flex_shrink = 0,
             }, null);
-            for (filter_defs[filter_index * 4 .. filter_index * 4 + 4]) |filter_def| {
+            const start = filter_index * 4;
+            const end = @min(start + 4, filter_defs.len);
+            if (start >= end) continue;
+            for (filter_defs[start..end]) |filter_def| {
                 _ = try self.button(filter_def.id, filter_row, filter_def.label, .{ .set_asset_filter = filter_def.value }, view.asset_kind_filter == filter_def.value, false, .button, true);
             }
         }
@@ -2563,10 +2779,14 @@ pub const Shell = struct {
             .flex_shrink = 0,
         }, null);
         const selected_is_script = std.mem.eql(u8, view.selected_asset_kind, "script");
+        const selected_is_prefab = std.mem.eql(u8, view.selected_asset_kind, "prefab");
         const selected_is_placeable = std.mem.eql(u8, view.selected_asset_kind, "mesh") or
             std.mem.eql(u8, view.selected_asset_kind, "model") or
-            std.mem.eql(u8, view.selected_asset_kind, "tilemap") or selected_is_script;
+            std.mem.eql(u8, view.selected_asset_kind, "tilemap") or selected_is_script or selected_is_prefab;
         _ = try self.button("btn-asset-place", asset_actions, if (selected_is_script) "Attach Behavior" else "Place", .place_selected_asset, false, view.selected_asset < 0 or view.selected_asset_status != .ok or !selected_is_placeable, .button, true);
+        if (selected_is_prefab) {
+            _ = try self.button("btn-asset-edit-source", asset_actions, "Edit Source", .prefab_edit_source, false, view.selected_asset_status != .ok, .button, true);
+        }
         _ = try self.button("btn-asset-validate", asset_actions, "Validate Project", .validate_project, false, false, .button, true);
 
         _ = try self.text("validation-heading", parent, "PROJECT VALIDATION", 12, palette.text, .{
@@ -2911,7 +3131,8 @@ pub const Shell = struct {
                 if (row.locked) " [locked]" else "",
             }) catch row.name;
             const color = if (row.selected) palette.text else palette.muted_text;
-            try self.listRow(key, scene_list.content, index, scene_list.row_height, label, .{ .select_node = row.index }, row.selected, row.depth, color);
+            const row_action: Action = if (row.prefab_child) .{ .select_prefab_row = row.prefab_target } else .{ .select_node = row.index };
+            try self.listRow(key, scene_list.content, index, scene_list.row_height, label, row_action, row.selected, row.depth, color);
         }
         if (view.nodes.len == 0) {
             _ = try self.text("scene-filter-empty", panel, if (view.tree_filter.len > 0) "No nodes match the filter." else "No nodes in this scene.", 11, palette.muted_text, .{
@@ -3529,6 +3750,9 @@ pub const Shell = struct {
                         },
                         .asset_picker_query => {
                             self.actions.append(self.allocator, .{ .set_asset_picker_query = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
+                        .prefab_name => {
+                            self.actions.append(self.allocator, .{ .set_prefab_name = makeFixedTextFromCopy(copy, length) }) catch {};
                         },
                     }
                 },

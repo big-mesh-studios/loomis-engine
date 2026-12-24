@@ -1441,7 +1441,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
 
         var files = try runtime_mod.readProjectFiles(allocator, io, temp_project_dir);
         defer files.deinit();
-        try runtime.openProject(temp_project_dir, files.manifest_bytes, files.scenes, files.scripts, files.textures, files.models, files.meshes, files.tiles);
+        try runtime.openProject(temp_project_dir, files.manifest_bytes, files.scenes, files.scripts, files.textures, files.models, files.meshes, files.tiles, files.prefabs);
         runtime.setDiskIo(io);
         _ = runtime.frame(0);
         try smokeExpect(!runtime.debugDirty() and runtime.debugRecoveryAvailable() and runtime.debugRecoveryDiffers(), "smoke: reload detects recovery copy differing from saved scene");
@@ -1480,7 +1480,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
 
         var crash_files = try runtime_mod.readProjectFiles(allocator, io, temp_project_dir);
         defer crash_files.deinit();
-        try runtime.openProject(temp_project_dir, crash_files.manifest_bytes, crash_files.scenes, crash_files.scripts, crash_files.textures, crash_files.models, crash_files.meshes, crash_files.tiles);
+        try runtime.openProject(temp_project_dir, crash_files.manifest_bytes, crash_files.scenes, crash_files.scripts, crash_files.textures, crash_files.models, crash_files.meshes, crash_files.tiles, crash_files.prefabs);
         runtime.setDiskIo(io);
         _ = runtime.frame(0);
         try smokeExpect(runtime.debugRecoveryAvailable() and runtime.debugRecoveryDiffers(), "smoke: updated recovery survives reload");
@@ -1494,7 +1494,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
 
         var final_files = try runtime_mod.readProjectFiles(allocator, io, temp_project_dir);
         defer final_files.deinit();
-        try runtime.openProject(temp_project_dir, final_files.manifest_bytes, final_files.scenes, final_files.scripts, final_files.textures, final_files.models, final_files.meshes, final_files.tiles);
+        try runtime.openProject(temp_project_dir, final_files.manifest_bytes, final_files.scenes, final_files.scripts, final_files.textures, final_files.models, final_files.meshes, final_files.tiles, final_files.prefabs);
         runtime.setDiskIo(io);
         _ = runtime.frame(0);
         try smokeExpect(!runtime.debugRecoveryAvailable(), "smoke: discarded recovery does not return after reload");
@@ -1734,6 +1734,349 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         try smokeClickId(runtime, "btn-save-all");
         _ = runtime.frame(0);
         try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: phase4 scenario restores original project");
+        _ = runtime.frame(0);
+    }
+
+    // Phase 5: prefabs, overrides, source edits, unpack/break link, and validation.
+    {
+        const io = runtime.process_io orelse return error.SmokeMissingIo;
+        const allocator = std.heap.page_allocator;
+        const original_project_dir = try allocator.dupe(u8, runtime.project.project_dir orelse return error.SmokeMissingProjectDir);
+        defer allocator.free(original_project_dir);
+        const temp_project_dir = ".zig-cache/tmp/loomis-editor-smoke-phase5";
+        defer std.Io.Dir.cwd().deleteTree(io, temp_project_dir) catch {};
+        const saved_io = runtime.io;
+        defer runtime.setDiskIo(saved_io);
+        try smokeCopyTree(io, allocator, original_project_dir, temp_project_dir);
+        runtime.setDiskIo(io);
+
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: phase5 temp project opens");
+        _ = runtime.frame(0);
+
+        // Seed a small two-node door subtree with the Pickup behavior, then promote it.
+        const root_id = runtime.state.document.nodes.items[0].id;
+        const door_id = loomis.Id.fromWords(0xD001, 1);
+        const panel_id = loomis.Id.fromWords(0xD001, 2);
+        try runtime.state.addNode(runtime.state.document.nodes.items.len, .{
+            .id = door_id,
+            .parent = root_id,
+            .name = "Door",
+            .kind = .group,
+            .transform = .{ .position = .{ 2, 0, 0 } },
+        });
+        const tint = [4]f32{ 0.8, 0.6, 0.35, 1.0 };
+        var panel_fields = [_]loomis.model.FieldValue{
+            .{ .name = "mesh", .value = .{ .u64 = 1 } },
+            .{ .name = "tint", .value = .{ .bytes = std.mem.sliceAsBytes(&tint) } },
+            .{ .name = "layer_mask", .value = .{ .u64 = 2 } },
+        };
+        var panel_components = [_]loomis.model.GeneratedComponent{
+            .{ .name = "render.MeshInstance3D", .fields = &panel_fields },
+        };
+        try runtime.state.addNode(runtime.state.document.nodes.items.len, .{
+            .id = panel_id,
+            .parent = door_id,
+            .name = "Panel",
+            .kind = .mesh,
+            .transform = .{ .position = .{ 2.5, 1, 0 } },
+            .components = &panel_components,
+        });
+        try smokeExpect(try runtime.state.addNodeBehavior(door_id, "Pickup"), "smoke: phase5 door behavior attached");
+        try smokeExpect(runtime.state.selectNode(door_id), "smoke: phase5 door selected");
+        runtime.ui_model_dirty = true;
+        runtime.redraw_requested = true;
+        _ = runtime.frame(0);
+
+        try smokeClickId(runtime, "tab-inspector");
+        try smokeClickId(runtime, "node-row-8");
+        try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Door"), "smoke: phase5 door subtree selected");
+        try smokeClickId(runtime, "inp-prefab-name");
+        smokeSelectAllAndType(runtime, "door");
+        try smokeClickId(runtime, "btn-promote-prefab");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Promoted subtree to prefab door"), "smoke: promote subtree to prefab");
+        try smokeExpect(runtime.debugPrefabSourceCount() == 1 and runtime.debugPrefabSourceStatus("door") == 0, "smoke: promoted prefab source is registered and valid");
+        try smokeExpect(runtime.debugPrefabSourceNodeCount("door") == 2, "smoke: promoted prefab holds root and child nodes");
+        try smokeExpect(std.mem.eql(u8, runtime.debugNodeKind(8), "prefab_instance") and std.mem.eql(u8, runtime.debugNodePrefabAssetName(8), "door"), "smoke: scene node replaced by prefab instance");
+        try smokeExpect(std.mem.eql(u8, runtime.debugSelectedKind(), "prefab_instance"), "smoke: promoted instance stays selected");
+        try smokeExpect(runtime.debugExpandedNodeCount() == 10, "smoke: prefab expansion emits source tree in place");
+        const panel_row = runtime.debugExpandedNodeIndexByName("Panel");
+        try smokeExpect(panel_row >= 0 and runtime.debugExpandedNodeName(@intCast(panel_row)).len == 5, "smoke: expanded prefab child appears in tree");
+
+        // Select the prefab child row and author a transform override; verify marking and revert.
+        try smokeClickId(runtime, "tab-inspector");
+        var panel_row_buf: [32]u8 = undefined;
+        try smokeClickId(runtime, try std.fmt.bufPrint(&panel_row_buf, "node-row-{d}", .{panel_row}));
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPrefabSelected() and std.mem.startsWith(u8, runtime.debugStatus(), "Selected prefab child"), "smoke: prefab child tree row selects override context");
+        try smokeExpect(std.mem.eql(u8, runtime.debugExpandedNodeName(runtime.debugExpandedNodeIndexByName("Panel")), "Panel"), "smoke: prefab child stays resolved");
+        try smokeClickId(runtime, "inp-x");
+        smokeSelectAllAndType(runtime, "4");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Updated prefab child transform"), "smoke: prefab child transform edit creates override");
+        try smokeExpect(@abs(runtime.debugExpandedNodeX(runtime.debugExpandedNodeIndexByName("Panel")) - 4.0) < 0.001, "smoke: prefab child override drives resolved transform");
+        try smokeExpect(runtime.debugPrefabOverrideCountForNode("Door") == 1, "smoke: prefab child override listed");
+        try smokeExpect(runtime.debugUiRect("btn-prefab-revert-node") != null and runtime.debugUiRect("prefab-child-info") != null, "smoke: prefab child inspector controls visible");
+
+        // Save writes the prefab asset and manifest; reopen preserves the override.
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-save");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Saved scene"), "smoke: save with prefab reports saved scene");
+        try smokeExpect(runtime.debugPrefabSourceExistsOnDisk("door"), "smoke: prefab asset saved to disk");
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: reopen project with prefab");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPrefabSourceStatus("door") == 0 and runtime.debugPrefabSourceNodeCount("door") == 2, "smoke: reopened project loads prefab source");
+        try smokeExpect(runtime.debugExpandedNodeCount() == 10 and @abs(runtime.debugExpandedNodeX(runtime.debugExpandedNodeIndexByName("Panel")) - 4.0) < 0.001, "smoke: reopened prefab instance keeps transform override");
+        try smokeExpect(runtime.debugPrefabOverrideCountForNode("Door") == 1, "smoke: reopened override bookkeeping persists");
+
+        // Prefab source hot reload accepts valid files, rejects malformed ones, and keeps overrides.
+        {
+            const source = runtime.project.findPrefabConst("door") orelse return error.SmokeMissingPrefab;
+            const bytes = try loomis.prefab.encodeSource(allocator, source, runtime.definitions);
+            defer allocator.free(bytes);
+            try smokeExpect(runtime.reloadPrefabSource("door", bytes), "smoke: prefab source reload succeeds");
+            _ = runtime.frame(0);
+            try smokeExpect(!runtime.reloadPrefabSource("door", "not-a-prefab"), "smoke: malformed prefab reload rejected");
+            try smokeExpect(runtime.debugPrefabSourceStatus("door") == 2, "smoke: malformed prefab source reports invalid state");
+            try smokeExpect(runtime.reloadPrefabSource("door", bytes), "smoke: valid prefab reload restores source");
+            _ = runtime.frame(0);
+            try smokeExpect(runtime.debugPrefabSourceStatus("door") == 0 and runtime.debugExpandedNodeCount() == 10, "smoke: reloaded prefab expands normally");
+            try smokeExpect(@abs(runtime.debugExpandedNodeX(runtime.debugExpandedNodeIndexByName("Panel")) - 4.0) < 0.001, "smoke: reload preserves local override");
+        }
+
+        // Place prefab instances from the Asset palette.
+        try smokeClickId(runtime, "tab-assets");
+        try smokeClickId(runtime, "asset-search");
+        smokeSelectAllAndType(runtime, "door");
+        try smokeExpect(runtime.debugVisibleAssetCount() == 1 and runtime.debugAssetIndexByName("prefab", "door") >= 0, "smoke: asset palette lists prefab source");
+        try smokeClickId(runtime, "asset-row-0");
+        try smokeExpect(runtime.debugUiRect("btn-asset-edit-source") != null, "smoke: prefab asset offers Edit Source");
+        const before_place = runtime.debugNodeCount();
+        try smokeClickId(runtime, "btn-asset-place");
+        _ = runtime.frame(0);
+        var inst_a_buf: [64]u8 = undefined;
+        const selected_a = runtime.debugSelectedName();
+        const len_a = @min(selected_a.len, inst_a_buf.len);
+        @memcpy(inst_a_buf[0..len_a], selected_a[0..len_a]);
+        const inst_a = inst_a_buf[0..len_a];
+        try smokeExpect(runtime.debugNodeCount() == before_place + 1 and std.mem.eql(u8, runtime.debugSelectedKind(), "prefab_instance") and std.mem.startsWith(u8, inst_a, "door "), "smoke: placing prefab asset creates prefab instance node");
+        try smokeClickId(runtime, "btn-asset-place");
+        _ = runtime.frame(0);
+        var inst_b_buf: [64]u8 = undefined;
+        const selected_b = runtime.debugSelectedName();
+        const len_b = @min(selected_b.len, inst_b_buf.len);
+        @memcpy(inst_b_buf[0..len_b], selected_b[0..len_b]);
+        const inst_b = inst_b_buf[0..len_b];
+        try smokeExpect(runtime.debugNodeCount() == before_place + 2 and !std.mem.eql(u8, inst_a, inst_b), "smoke: prefab can be placed multiple times");
+        try smokeExpect(runtime.debugExpandedNodeCount() == 14, "smoke: placed prefab instances expand into the viewport scene");
+        try smokeExpect(std.mem.eql(u8, runtime.debugNodePrefabAssetName(runtime.debugNodeIndexByName(inst_a)), "door"), "smoke: placed prefab instance references source");
+
+        // Different behavior energy override on the first placed instance.
+        const inst_a_row = runtime.debugExpandedNodeIndexByName(inst_a);
+        const inst_b_row = runtime.debugExpandedNodeIndexByName(inst_b);
+        try smokeExpect(inst_a_row > 0 and inst_b_row > 0, "smoke: placed prefab instances appear in scene tree");
+        try smokeClickId(runtime, "tab-inspector");
+        var row_buf: [32]u8 = undefined;
+        try smokeClickId(runtime, try std.fmt.bufPrint(&row_buf, "node-row-{d}", .{inst_a_row}));
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), inst_a), "smoke: placed prefab instance selected");
+        var phase5_pickup_entry: i32 = -1;
+        {
+            var i: i32 = 0;
+            while (i < runtime.debugBehaviorEntryCount()) : (i += 1) {
+                if (std.mem.eql(u8, runtime.debugBehaviorEntryName(i), "Pickup")) {
+                    phase5_pickup_entry = i;
+                    break;
+                }
+            }
+        }
+        try smokeExpect(phase5_pickup_entry >= 0, "smoke: prefab behavior available for instance override");
+        const phase5_pickup_schema = runtime.debugBehaviorSchemaIndex(phase5_pickup_entry);
+        var amount_buf: [48]u8 = undefined;
+        try smokeClickId(runtime, try std.fmt.bufPrint(&amount_buf, "cf-{d}-0", .{phase5_pickup_schema}));
+        smokeSelectAllAndType(runtime, "4");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Updated prefab Pickup.amount"), "smoke: prefab instance behavior param override commits");
+        try smokeExpect(@abs(runtime.debugExpandedNodeBehaviorParamNumber(runtime.debugExpandedNodeIndexByName(inst_a), "Pickup", "amount") - 4.0) < 0.001, "smoke: first prefab instance has overridden energy");
+        try smokeExpect(@abs(runtime.debugExpandedNodeBehaviorParamNumber(runtime.debugExpandedNodeIndexByName(inst_b), "Pickup", "amount") - 1.0) < 0.001, "smoke: second prefab instance keeps prefab default energy");
+        try smokeExpect(runtime.debugPrefabOverrideCountForNode(inst_a) == 1, "smoke: prefab instance behavior override listed");
+        try smokeClickId(runtime, "btn-play");
+        _ = runtime.frame(0.1);
+        _ = runtime.frame(0.1);
+        const y_a = runtime.debugPlayEntityY(inst_a);
+        const y_b = runtime.debugPlayEntityY(inst_b);
+        try smokeExpect(!std.math.isNan(y_a) and !std.math.isNan(y_b) and @abs((y_a - y_b) - 3.0) < 0.5, "smoke: Play expands prefab instances and applies per-instance behavior overrides");
+        try smokeClickId(runtime, "btn-play");
+
+        // Removal override and override row revert on the second instance.
+        try smokeClickId(runtime, "tab-inspector");
+        const inst_b_child_row = inst_b_row + 1;
+        var child_row_buf: [32]u8 = undefined;
+        try smokeClickId(runtime, try std.fmt.bufPrint(&child_row_buf, "node-row-{d}", .{inst_b_child_row}));
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPrefabSelected(), "smoke: second instance child selected");
+        const expanded_before_remove = runtime.debugExpandedNodeCount();
+        try smokeClickId(runtime, "btn-prefab-remove-node");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugExpandedNodeCount() == expanded_before_remove - 1 and runtime.debugPrefabOverrideCountForNode(inst_b) == 1, "smoke: removal override hides prefab child");
+        try smokeClickId(runtime, "prefab-override-row-0");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugExpandedNodeCount() == expanded_before_remove and runtime.debugPrefabOverrideCountForNode(inst_b) == 0, "smoke: override row reverts removal and restores child");
+
+        // Added child on the instance, then delete it.
+        const inst_b_root_row = runtime.debugExpandedNodeIndexByName(inst_b);
+        try smokeClickId(runtime, try std.fmt.bufPrint(&row_buf, "node-row-{d}", .{inst_b_root_row}));
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-prefab-add-child");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Added child to prefab instance"), "smoke: Add Child authors added prefab child");
+        try smokeExpect(runtime.debugExpandedNodeCount() == expanded_before_remove + 1 and runtime.debugPrefabOverrideCountForNode(inst_b) == 1, "smoke: added child expands under prefab instance");
+        try smokeClickId(runtime, "btn-prefab-remove-node");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugExpandedNodeCount() == expanded_before_remove and runtime.debugPrefabOverrideCountForNode(inst_b) == 0, "smoke: deleting added child restores instance");
+
+        // Local override survives source edit while unmodified children follow the source.
+        try smokeClickId(runtime, try std.fmt.bufPrint(&child_row_buf, "node-row-{d}", .{inst_b_child_row}));
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "inp-x");
+        smokeSelectAllAndType(runtime, "6");
+        _ = runtime.frame(0);
+        try smokeExpect(@abs(runtime.debugExpandedNodeX(runtime.debugExpandedNodeIndexByName(inst_b) + 1) - 6.0) < 0.001, "smoke: second instance local child override set");
+        const inst_a_root_row = runtime.debugExpandedNodeIndexByName(inst_a);
+        try smokeClickId(runtime, try std.fmt.bufPrint(&row_buf, "node-row-{d}", .{inst_a_root_row}));
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-prefab-edit-source");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Editing prefab source: door") and runtime.debugNodeCount() == 2, "smoke: Edit Source loads prefab source document");
+        try smokeClickId(runtime, "tab-inspector");
+        try smokeClickId(runtime, "node-row-1");
+        try smokeExpect(std.mem.eql(u8, runtime.debugSelectedName(), "Panel"), "smoke: prefab source child selected for editing");
+        try smokeClickId(runtime, "inp-x");
+        smokeSelectAllAndType(runtime, "1");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "tab-assets");
+        try smokeClickId(runtime, "btn-prefab-finish-assets");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Finished prefab door"), "smoke: Finish Prefab Edit returns to scene");
+        try smokeExpect(@abs(runtime.debugPrefabSourceNodeX("door", 1) - 1.0) < 0.001, "smoke: prefab source edited transform committed");
+        const a_root = runtime.debugExpandedNodeIndexByName(inst_a);
+        const b_root = runtime.debugExpandedNodeIndexByName(inst_b);
+        try smokeExpect(a_root >= 0 and b_root >= 0, "smoke: placed instances remain after source edit");
+        try smokeExpect(@abs(runtime.debugExpandedNodeX(a_root + 1) - (runtime.debugExpandedNodeX(a_root) + 1.0)) < 0.001, "smoke: unmodified prefab instance follows source edit");
+        try smokeExpect(@abs(runtime.debugExpandedNodeX(b_root + 1) - 6.0) < 0.001 and runtime.debugPrefabOverrideCountForNode(inst_b) == 1, "smoke: local override survives prefab source edit");
+
+        // Apply the surviving node override back into the prefab source.
+        try smokeClickId(runtime, "tab-inspector");
+        try smokeClickId(runtime, try std.fmt.bufPrint(&child_row_buf, "node-row-{d}", .{b_root + 1}));
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-prefab-apply-node");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Applied node override to prefab door"), "smoke: Apply Node writes override to prefab source");
+        try smokeExpect(runtime.debugPrefabOverrideCountForNode(inst_b) == 0, "smoke: applied override is cleared from instance");
+        try smokeExpect(@abs(runtime.debugPrefabSourceNodeX("door", 1) - (6.0 - runtime.debugExpandedNodeX(runtime.debugExpandedNodeIndexByName(inst_b)))) < 0.01, "smoke: prefab source adopts applied override value");
+        try smokeExpect(@abs(runtime.debugExpandedNodeX(runtime.debugExpandedNodeIndexByName(inst_b) + 1) - 6.0) < 0.001, "smoke: resolved instance keeps applied value");
+
+        // Revert to prefab clears a local override on the second instance.
+        const b_root2 = runtime.debugExpandedNodeIndexByName(inst_b);
+        try smokeClickId(runtime, "tab-inspector");
+        try smokeClickId(runtime, try std.fmt.bufPrint(&row_buf, "node-row-{d}", .{b_root2}));
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-prefab-add-child");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPrefabOverrideCountForNode(inst_b) == 1, "smoke: instance has override before revert");
+        try smokeClickId(runtime, try std.fmt.bufPrint(&row_buf, "node-row-{d}", .{runtime.debugExpandedNodeIndexByName(inst_b)}));
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-prefab-revert");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPrefabOverrideCountForNode(inst_b) == 0, "smoke: Revert to Prefab clears all instance overrides and additions");
+
+        // Unpack one instance and Break Link on another.
+        const a_root2 = runtime.debugExpandedNodeIndexByName(inst_a);
+        try smokeClickId(runtime, "tab-inspector");
+        try smokeClickId(runtime, try std.fmt.bufPrint(&row_buf, "node-row-{d}", .{a_root2}));
+        _ = runtime.frame(0);
+        const doc_before_unpack = runtime.debugNodeCount();
+        try smokeClickId(runtime, "btn-prefab-unpack");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Unpacked prefab"), "smoke: Unpack prefab bakes instance");
+        try smokeExpect(runtime.debugNodeCount() == doc_before_unpack + 1 and !std.mem.eql(u8, runtime.debugSelectedKind(), "prefab_instance"), "smoke: unpacked prefab becomes ordinary nodes");
+        const b_root3 = runtime.debugExpandedNodeIndexByName(inst_b);
+        try smokeClickId(runtime, try std.fmt.bufPrint(&row_buf, "node-row-{d}", .{b_root3}));
+        _ = runtime.frame(0);
+        const source_count_before = runtime.debugPrefabSourceCount();
+        try smokeClickId(runtime, "btn-prefab-break-link");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Broke prefab link: created door_variant"), "smoke: Break Link creates independent prefab asset");
+        try smokeExpect(runtime.debugPrefabSourceCount() == source_count_before + 1 and runtime.debugPrefabSourceStatus("door_variant") == 0, "smoke: break link registers variant source");
+        try smokeExpect(std.mem.eql(u8, runtime.debugNodePrefabAssetName(runtime.debugNodeIndexByName(inst_b)), "door_variant"), "smoke: break link retargets instance");
+        try smokeExpect(runtime.debugPrefabSourceNodeCount("door_variant") == 2 and runtime.debugPrefabOverrideCountForNode(inst_b) == 0, "smoke: break link bakes resolved tree into variant");
+
+        // Missing and cyclic prefab references stay as unresolved placeholders and report validation errors.
+        const orphan_id = loomis.Id.fromWords(0xD001, 9);
+        try runtime.state.addNode(runtime.state.document.nodes.items.len, .{
+            .id = orphan_id,
+            .parent = root_id,
+            .name = "Orphan Prefab",
+            .kind = .prefab_instance,
+            .prefab_asset = "missing_prefab",
+        });
+        runtime.ui_model_dirty = true;
+        runtime.redraw_requested = true;
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugExpandedNodeCount() > 0, "smoke: missing prefab expands to placeholder without dropping nodes");
+        try smokeClickId(runtime, "tab-assets");
+        try smokeClickId(runtime, "btn-asset-validate");
+        _ = runtime.frame(0);
+        var saw_missing_prefab = false;
+        {
+            var issue: i32 = 0;
+            while (issue < runtime.debugValidationIssueCount()) : (issue += 1) {
+                if (std.mem.indexOf(u8, runtime.debugValidationMessage(issue), "prefab asset 'missing_prefab' is missing") != null) {
+                    saw_missing_prefab = true;
+                    break;
+                }
+            }
+        }
+        try smokeExpect(saw_missing_prefab, "smoke: validation reports missing prefab source");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+
+        // Introduce a self-cycle in a prefab source; expansion/validation must terminate with a clear error.
+        if (runtime.project.findPrefab("door")) |source| {
+            try source.document.addNode(.{
+                .id = loomis.Id.fromWords(0xD001, 0x77),
+                .parent = loomis.Id.fromWords(0xD001, 1),
+                .name = "Door Self Cycle",
+                .kind = .prefab_instance,
+                .prefab_asset = "door",
+            });
+            source.dirty = true;
+        }
+        runtime.asset_catalog_dirty = true;
+        runtime.ui_model_dirty = true;
+        runtime.redraw_requested = true;
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugExpandedNodeCount() > 0 and runtime.debugExpandedNodeCount() < 1000, "smoke: prefab cycle expands to bounded placeholder");
+        try smokeClickId(runtime, "tab-assets");
+        try smokeClickId(runtime, "btn-asset-validate");
+        _ = runtime.frame(0);
+        var saw_cycle = false;
+        {
+            var issue: i32 = 0;
+            while (issue < runtime.debugValidationIssueCount()) : (issue += 1) {
+                if (std.mem.indexOf(u8, runtime.debugValidationMessage(issue), "prefab cycle detected") != null) {
+                    saw_cycle = true;
+                    break;
+                }
+            }
+        }
+        try smokeExpect(saw_cycle, "smoke: validation reports prefab cycle with explanation");
+
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-save-all");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: phase5 scenario restores original project");
         _ = runtime.frame(0);
     }
 

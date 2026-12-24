@@ -11,6 +11,7 @@ const model = @import("../model.zig");
 const model_io = @import("../model_io.zig");
 const scene_document = @import("../scene_document.zig");
 const tile_assets = @import("../tile_assets.zig");
+const prefab = @import("../prefab.zig");
 
 const Value = component.Value;
 const SceneDocument = scene_document.SceneDocument;
@@ -38,6 +39,13 @@ pub const HistoryError = error{
     AddedChildNotFound,
     TilemapNotFound,
     TilemapPatchMismatch,
+    BadPrefabDocumentMagic,
+    UnsupportedPrefabDocumentVersion,
+    CorruptPrefabData,
+    DuplicateInstanceId,
+    BadSceneDocumentMagic,
+    UnsupportedSceneDocumentVersion,
+    CorruptSceneDocument,
 } || scene_document.Error || tile_assets.Error;
 
 fn dupeValue(allocator: Allocator, value: Value) !Value {
@@ -278,6 +286,8 @@ const OwnedNode = struct {
         errdefer freeOptionalString(allocator, @constCast(copy.script));
         copy.tilemap_asset = try dupeOptionalString(allocator, source.tilemap_asset);
         errdefer freeOptionalString(allocator, @constCast(copy.tilemap_asset));
+        copy.prefab_asset = try dupeOptionalString(allocator, source.prefab_asset);
+        errdefer freeOptionalString(allocator, @constCast(copy.prefab_asset));
 
         copy.behaviors = &.{};
         if (source.behaviors.len != 0) {
@@ -354,6 +364,7 @@ const OwnedNode = struct {
         allocator.free(self.node.name);
         freeOptionalString(allocator, if (self.node.script) |script_name| @constCast(script_name) else null);
         freeOptionalString(allocator, if (self.node.tilemap_asset) |asset| @constCast(asset) else null);
+        freeOptionalString(allocator, if (self.node.prefab_asset) |asset| @constCast(asset) else null);
         for (self.node.behaviors) |behavior| {
             allocator.free(behavior.name);
             freeBehaviorParamsOwned(allocator, behavior.params);
@@ -525,6 +536,8 @@ const Edit = union(enum) {
     field_changes: []FieldChange,
     set_reference: struct { before: ?OwnedReference, after: ?OwnedReference },
     set_model: struct { before: []u8, after: []u8 },
+    set_prefab: struct { before: []u8, after: []u8 },
+    replace_document: struct { before: []u8, after: []u8 },
     add_node: struct { index: usize, node: OwnedNode },
     add_model_node: struct {
         index: usize,
@@ -590,6 +603,14 @@ const Edit = union(enum) {
                 if (edit.after) |*ref| ref.deinit(allocator);
             },
             .set_model => |*edit| {
+                allocator.free(edit.before);
+                allocator.free(edit.after);
+            },
+            .set_prefab => |*edit| {
+                allocator.free(edit.before);
+                allocator.free(edit.after);
+            },
+            .replace_document => |*edit| {
                 allocator.free(edit.before);
                 allocator.free(edit.after);
             },
@@ -770,6 +791,62 @@ pub const SceneHistory = struct {
         try self.restoreModel(document, after);
         self.append(label, .{ .set_model = .{ .before = before_copy, .after = after_copy } }) catch |err| {
             self.restoreModel(document, before) catch {};
+            return err;
+        };
+        return true;
+    }
+
+    fn restorePrefab(self: *SceneHistory, document: *SceneDocument, bytes: []const u8) !void {
+        var decoded = try prefab.decodeDocument(self.allocator, bytes);
+        errdefer decoded.deinit();
+        document.prefabs.deinit();
+        document.prefabs = decoded;
+    }
+
+    fn restoreDocument(self: *SceneHistory, document: *SceneDocument, bytes: []const u8) !void {
+        var decoded = try scene_document.decode(self.allocator, bytes, self.definitions);
+        errdefer decoded.deinit();
+        document.deinit();
+        document.* = decoded;
+    }
+
+    pub fn recordPrefabEdit(
+        self: *SceneHistory,
+        document: *SceneDocument,
+        label: []const u8,
+        before: []const u8,
+        after: []const u8,
+    ) !bool {
+        if (std.mem.eql(u8, before, after)) return false;
+        const before_copy = try self.allocator.dupe(u8, before);
+        errdefer self.allocator.free(before_copy);
+        const after_copy = try self.allocator.dupe(u8, after);
+        errdefer self.allocator.free(after_copy);
+        try self.restorePrefab(document, after);
+        self.append(label, .{ .set_prefab = .{ .before = before_copy, .after = after_copy } }) catch |err| {
+            self.restorePrefab(document, before) catch {};
+            return err;
+        };
+        return true;
+    }
+
+    pub fn recordDocumentEdit(
+        self: *SceneHistory,
+        document: *SceneDocument,
+        definitions: []const model.Definition,
+        label: []const u8,
+        before: []const u8,
+        after: []const u8,
+    ) !bool {
+        if (std.mem.eql(u8, before, after)) return false;
+        self.definitions = definitions;
+        const before_copy = try self.allocator.dupe(u8, before);
+        errdefer self.allocator.free(before_copy);
+        const after_copy = try self.allocator.dupe(u8, after);
+        errdefer self.allocator.free(after_copy);
+        try self.restoreDocument(document, after);
+        self.append(label, .{ .replace_document = .{ .before = before_copy, .after = after_copy } }) catch |err| {
+            self.restoreDocument(document, before) catch {};
             return err;
         };
         return true;
@@ -1874,6 +1951,8 @@ pub const SceneHistory = struct {
             },
             .set_reference => |entry| try document.setReference(if (entry.before) |value| value.view() else null),
             .set_model => |entry| try self.restoreModel(document, entry.before),
+            .set_prefab => |entry| try self.restorePrefab(document, entry.before),
+            .replace_document => |entry| try self.restoreDocument(document, entry.before),
             .add_node => |entry| {
                 const index = document.nodeIndex(entry.node.node.id) orelse return error.NodeNotFound;
                 _ = document.removeNodeAt(index);
@@ -1965,6 +2044,8 @@ pub const SceneHistory = struct {
             },
             .set_reference => |entry| try document.setReference(if (entry.after) |value| value.view() else null),
             .set_model => |entry| try self.restoreModel(document, entry.after),
+            .set_prefab => |entry| try self.restorePrefab(document, entry.after),
+            .replace_document => |entry| try self.restoreDocument(document, entry.after),
             .add_node => |entry| try document.insertNode(entry.index, entry.node.node),
             .add_model_node => |entry| {
                 try self.restoreModel(document, entry.after_model);

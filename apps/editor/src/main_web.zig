@@ -48,6 +48,11 @@ const OwnedTileAsset = struct {
     path: []u8,
     bytes: []u8,
 };
+const OwnedPrefab = struct {
+    name: []u8,
+    path: []u8,
+    bytes: []u8,
+};
 
 const OwnedRecovery = struct {
     scene_path: []u8,
@@ -61,6 +66,7 @@ var preload_textures: std.ArrayList(OwnedTexture) = .empty;
 var preload_models: std.ArrayList(OwnedModel) = .empty;
 var preload_meshes: std.ArrayList(OwnedMesh) = .empty;
 var preload_tile_assets: std.ArrayList(OwnedTileAsset) = .empty;
+var preload_prefabs: std.ArrayList(OwnedPrefab) = .empty;
 var preload_recoveries: std.ArrayList(OwnedRecovery) = .empty;
 
 fn setError(err: anyerror) void {
@@ -114,6 +120,12 @@ fn freePreload() void {
         allocator.free(entry.bytes);
     }
     preload_tile_assets.clearRetainingCapacity();
+    for (preload_prefabs.items) |entry| {
+        allocator.free(entry.name);
+        allocator.free(entry.path);
+        allocator.free(entry.bytes);
+    }
+    preload_prefabs.clearRetainingCapacity();
     for (preload_recoveries.items) |entry| {
         allocator.free(entry.scene_path);
         allocator.free(entry.bytes);
@@ -291,6 +303,27 @@ export fn loomis_editor_preload_tile(
     return 1;
 }
 
+export fn loomis_editor_preload_prefab(name_pointer: [*]const u8, name_length: usize, path_pointer: [*]const u8, path_length: usize, bytes_pointer: [*]const u8, bytes_length: usize) u32 {
+    if (name_length == 0 or path_length == 0) return 0;
+    const name = dupeBytes(name_pointer, name_length) orelse return 0;
+    const path = dupeBytes(path_pointer, path_length) orelse {
+        allocator.free(name);
+        return 0;
+    };
+    const bytes = dupeBytes(bytes_pointer, bytes_length) orelse {
+        allocator.free(name);
+        allocator.free(path);
+        return 0;
+    };
+    preload_prefabs.append(allocator, .{ .name = name, .path = path, .bytes = bytes }) catch {
+        allocator.free(name);
+        allocator.free(path);
+        allocator.free(bytes);
+        return 0;
+    };
+    return 1;
+}
+
 export fn loomis_editor_preload_recovery(scene_path_pointer: [*]const u8, scene_path_length: usize, bytes_pointer: [*]const u8, bytes_length: usize) u32 {
     if (scene_path_length == 0 or bytes_length == 0) return 0;
     const scene_path = dupeBytes(scene_path_pointer, scene_path_length) orelse return 0;
@@ -354,6 +387,11 @@ export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8,
             .bytes = tile_asset.bytes,
         };
     }
+    const prefab_files = allocator.alloc(runtime_mod.PrefabFile, preload_prefabs.items.len) catch return 0;
+    defer allocator.free(prefab_files);
+    for (preload_prefabs.items, 0..) |prefab_file, index| {
+        prefab_files[index] = .{ .name = prefab_file.name, .path = prefab_file.path, .bytes = prefab_file.bytes };
+    }
     runtime.init(
         width,
         height,
@@ -367,6 +405,7 @@ export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8,
         model_files,
         mesh_files,
         tile_files,
+        prefab_files,
         font_pointer[0..font_length],
     ) catch |err| {
         setError(err);
@@ -429,7 +468,12 @@ export fn loomis_editor_reopen_project() i32 {
             .bytes = tile_asset.bytes,
         };
     }
-    runtime.openProject(null, preload_manifest, scene_files, script_files, texture_files, model_files, mesh_files, tile_files) catch |err| {
+    const prefab_files = allocator.alloc(runtime_mod.PrefabFile, preload_prefabs.items.len) catch return 0;
+    defer allocator.free(prefab_files);
+    for (preload_prefabs.items, 0..) |prefab_file, index| {
+        prefab_files[index] = .{ .name = prefab_file.name, .path = prefab_file.path, .bytes = prefab_file.bytes };
+    }
+    runtime.openProject(null, preload_manifest, scene_files, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files) catch |err| {
         setError(err);
         freePreload();
         return 0;

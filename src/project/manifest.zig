@@ -35,6 +35,7 @@ pub const Project = struct {
     sounds: ArrayList(SourceAsset) = .empty,
     tilesets: ArrayList(SourceAsset) = .empty,
     tilemaps: ArrayList(SourceAsset) = .empty,
+    prefabs: ArrayList(SourceAsset) = .empty,
 
     pub fn init(backing: Allocator) Project {
         return .{ .arena = std.heap.ArenaAllocator.init(backing) };
@@ -115,6 +116,18 @@ pub const Project = struct {
                     .name = try project.arena.allocator().dupe(u8, name),
                     .path = try project.arena.allocator().dupe(u8, path),
                 });
+            } else if (std.mem.eql(u8, key, "prefab")) {
+                const inner_equals = std.mem.indexOfScalar(u8, value, '=') orelse return error.InvalidAssetEntry;
+                const name = std.mem.trim(u8, value[0..inner_equals], " \t");
+                const path = std.mem.trim(u8, value[inner_equals + 1 ..], " \t");
+                if (name.len == 0 or path.len == 0) return error.InvalidAssetEntry;
+                for (project.prefabs.items) |existing| {
+                    if (std.mem.eql(u8, existing.name, name)) return error.DuplicateAssetName;
+                }
+                try project.prefabs.append(project.arena.allocator(), .{
+                    .name = try project.arena.allocator().dupe(u8, name),
+                    .path = try project.arena.allocator().dupe(u8, path),
+                });
             } else if (std.mem.eql(u8, key, "texture") or std.mem.eql(u8, key, "mesh") or std.mem.eql(u8, key, "sound")) {
                 const bar = std.mem.indexOfScalar(u8, value, '|');
                 const asset_value = if (bar) |index| std.mem.trim(u8, value[0..index], " \t") else value;
@@ -170,6 +183,7 @@ pub const Project = struct {
         for (self.scenes.items) |path| try output.print(allocator, "scene = {s}\n", .{path});
         for (self.scripts.items) |script| try output.print(allocator, "script = {s} = {s}\n", .{ script.name, script.path });
         for (self.models.items) |asset| try output.print(allocator, "model = {s} = {s}\n", .{ asset.name, asset.path });
+        for (self.prefabs.items) |asset| try output.print(allocator, "prefab = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.textures.items) |asset| try output.print(allocator, "texture = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.tilesets.items) |asset| try output.print(allocator, "tileset = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.tilemaps.items) |asset| try output.print(allocator, "tilemap = {s} = {s}\n", .{ asset.name, asset.path });
@@ -188,6 +202,11 @@ pub const Project = struct {
 
     pub fn findModel(self: *const Project, name: []const u8) ?*const SourceAsset {
         for (self.models.items) |*asset| if (std.mem.eql(u8, asset.name, name)) return asset;
+        return null;
+    }
+
+    pub fn findPrefab(self: *const Project, name: []const u8) ?*const SourceAsset {
+        for (self.prefabs.items) |*asset| if (std.mem.eql(u8, asset.name, name)) return asset;
         return null;
     }
 
@@ -262,6 +281,7 @@ test "project manifest parses, encodes, and finds assets" {
         \\mesh = cube = assets/cube.obj
         \\mesh = crate = assets/crate.stl | scale = 0.001
         \\mesh = hero = assets/hero.obj | fit = 1.75
+        \\prefab = door = prefabs/door.lprefab
         \\sound = blip = assets/blip.ogg
         \\tileset = tiles = assets/tiles.png
         \\tilemap = map = scenes/map.tm
@@ -279,6 +299,7 @@ test "project manifest parses, encodes, and finds assets" {
     try testing.expectEqualStrings("assets/blip.ogg", project.findSound("blip").?.path);
     try testing.expectEqualStrings("assets/tiles.png", project.findTileset("tiles").?.path);
     try testing.expectEqualStrings("scenes/map.tm", project.findTilemap("map").?.path);
+    try testing.expectEqualStrings("prefabs/door.lprefab", project.findPrefab("door").?.path);
     try testing.expect(project.findTexture("missing") == null);
 
     const encoded = try project.encode(testing.allocator);
@@ -287,6 +308,7 @@ test "project manifest parses, encodes, and finds assets" {
     defer reparsed.deinit();
     try testing.expectEqualStrings("assets/tiles.png", reparsed.findTileset("tiles").?.path);
     try testing.expectEqualStrings("scenes/map.tm", reparsed.findTilemap("map").?.path);
+    try testing.expectEqualStrings("prefabs/door.lprefab", reparsed.findPrefab("door").?.path);
     const encoded_again = try reparsed.encode(testing.allocator);
     defer testing.allocator.free(encoded_again);
     try testing.expectEqualSlices(u8, encoded, encoded_again);

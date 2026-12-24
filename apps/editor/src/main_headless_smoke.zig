@@ -68,6 +68,12 @@ pub fn main(init: std.process.Init) !void {
         const mesh_bytes = std.Io.Dir.cwd().readFileAlloc(init.io, mesh_full_path, arena, .limited(32 * 1024 * 1024)) catch try arena.dupe(u8, "");
         mesh_files[index] = .{ .name = mesh_file.name, .path = mesh_file.path, .bytes = mesh_bytes, .scale = mesh_file.import.scale, .fit = mesh_file.import.fit };
     }
+    var prefab_files = try arena.alloc(runtime_mod.PrefabFile, parsed_project.prefabs.items.len);
+    for (parsed_project.prefabs.items, 0..) |prefab_file, index| {
+        const prefab_full_path = try std.fs.path.join(arena, &.{ project_dir, prefab_file.path });
+        const prefab_bytes = std.Io.Dir.cwd().readFileAlloc(init.io, prefab_full_path, arena, .limited(32 * 1024 * 1024)) catch try arena.dupe(u8, "");
+        prefab_files[index] = .{ .name = prefab_file.name, .path = prefab_file.path, .bytes = prefab_bytes };
+    }
     const font_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, font_path, arena, .limited(8 * 1024 * 1024));
 
     var runtime: runtime_mod.Runtime = undefined;
@@ -84,6 +90,7 @@ pub fn main(init: std.process.Init) !void {
         model_files,
         mesh_files,
         tile_files,
+        prefab_files,
         font_bytes,
     );
     defer runtime.deinit();

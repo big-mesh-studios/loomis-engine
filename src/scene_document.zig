@@ -14,14 +14,16 @@ const Id = @import("core/id.zig").Id;
 const component = @import("ecs/component.zig");
 const model = @import("model.zig");
 const model_io = @import("model_io.zig");
+const prefab = @import("prefab.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const Value = component.Value;
 
 pub const magic = "LMSCENE1";
-pub const format_version: u32 = 4;
-pub const previous_format_version: u32 = 3;
+pub const format_version: u32 = 5;
+pub const previous_format_version: u32 = 4;
+pub const v3_format_version: u32 = 3;
 pub const v2_format_version: u32 = 2;
 pub const legacy_format_version: u32 = 1;
 
@@ -39,6 +41,7 @@ pub const NodeKind = enum(u8) {
     terrain = 10,
     sdf = 11,
     voxel = 12,
+    prefab_instance = 13,
 };
 
 /// One stored behavior parameter, either an explicit parameter override or behavior-owned
@@ -74,6 +77,8 @@ pub const SceneNode = struct {
     model_instance: ?Id = null,
     /// For `.tilemap` nodes: the project tilemap asset name.
     tilemap_asset: ?[]const u8 = null,
+    /// For `.prefab_instance` nodes: the project prefab asset name.
+    prefab_asset: ?[]const u8 = null,
     /// Script-declared behavior attachments in authored order.
     behaviors: []const BehaviorAttachment = &.{},
     components: []const model.GeneratedComponent = &.{},
@@ -110,16 +115,20 @@ pub const SceneDocument = struct {
     nodes: std.ArrayListUnmanaged(SceneNode) = .empty,
     /// Parametric model instances live beside plain scene nodes and embed through `model_io`.
     models: model.Document,
+    /// Prefab instance overrides/additions for `.prefab_instance` nodes.
+    prefabs: prefab.Document,
     reference: ?ReferenceImage = null,
 
     pub fn init(backing_allocator: Allocator) SceneDocument {
         return .{
             .arena = std.heap.ArenaAllocator.init(backing_allocator),
             .models = model.Document.init(backing_allocator),
+            .prefabs = prefab.Document.init(backing_allocator),
         };
     }
 
     pub fn deinit(self: *SceneDocument) void {
+        self.prefabs.deinit();
         self.models.deinit();
         self.arena.deinit();
         self.* = undefined;
@@ -165,6 +174,13 @@ pub const SceneDocument = struct {
         if (node.tilemap_asset) |tilemap_asset| {
             if (tilemap_asset.len == 0) return error.InvalidNode;
             copy.tilemap_asset = try allocator.dupe(u8, tilemap_asset);
+        }
+        if (node.prefab_asset) |prefab_asset| {
+            if (prefab_asset.len == 0) return error.InvalidNode;
+            copy.prefab_asset = try allocator.dupe(u8, prefab_asset);
+        }
+        if (node.kind == .prefab_instance and (node.prefab_asset == null or node.prefab_asset.?.len == 0)) {
+            return error.InvalidNode;
         }
         if (node.script) |script_name| {
             if (script_name.len == 0) return error.InvalidNode;
@@ -247,6 +263,17 @@ pub const SceneDocument = struct {
             node.tilemap_asset = try self.arena.allocator().dupe(u8, name);
         } else {
             node.tilemap_asset = null;
+        }
+    }
+
+    pub fn setNodePrefabAsset(self: *SceneDocument, id: Id, prefab_asset: ?[]const u8) Error!void {
+        const node = self.findNode(id) orelse return error.NodeNotFound;
+        if (prefab_asset) |name| {
+            if (name.len == 0) return error.InvalidNode;
+            node.prefab_asset = try self.arena.allocator().dupe(u8, name);
+        } else {
+            if (node.kind == .prefab_instance) return error.InvalidNode;
+            node.prefab_asset = null;
         }
     }
 
@@ -771,7 +798,11 @@ pub const SceneDocument = struct {
             }
             if (node.kind == .model_instance and node.model_instance == null) return error.InvalidNode;
             if (node.kind == .tilemap and node.tilemap_asset == null) return error.InvalidNode;
+            if (node.kind == .prefab_instance and (node.prefab_asset == null or node.prefab_asset.?.len == 0)) return error.InvalidNode;
             if (node.tilemap_asset) |asset| {
+                if (asset.len == 0) return error.InvalidNode;
+            }
+            if (node.prefab_asset) |asset| {
                 if (asset.len == 0) return error.InvalidNode;
             }
             if (node.model_instance) |instance_id| {
@@ -819,6 +850,19 @@ fn copyValue(allocator: Allocator, value: Value) !Value {
         .f32, .f64, .i64, .u64, .boolean => value,
         .bytes => |bytes| .{ .bytes = try allocator.dupe(u8, bytes) },
     };
+}
+
+/// Deep-copy a scene node's owned slices into `allocator`. Used by prefab snapshots and added
+/// child storage; the caller owns the destination arena.
+pub fn copyNode(allocator: Allocator, source: SceneNode) !SceneNode {
+    var copy = source;
+    copy.name = try allocator.dupe(u8, source.name);
+    if (source.script) |script_name| copy.script = try allocator.dupe(u8, script_name);
+    if (source.tilemap_asset) |tilemap_asset| copy.tilemap_asset = try allocator.dupe(u8, tilemap_asset);
+    if (source.prefab_asset) |prefab_asset| copy.prefab_asset = try allocator.dupe(u8, prefab_asset);
+    copy.components = try copyComponents(allocator, source.components);
+    copy.behaviors = try copyBehaviors(allocator, source.behaviors);
+    return copy;
 }
 
 fn copyComponents(allocator: Allocator, source: []const model.GeneratedComponent) ![]model.GeneratedComponent {
@@ -1147,6 +1191,12 @@ pub fn encode(allocator: Allocator, document: *const SceneDocument, definitions:
         } else {
             try writer.writeU8(0);
         }
+        if (node.prefab_asset) |prefab_asset| {
+            try writer.writeU8(1);
+            try writer.writeString(prefab_asset);
+        } else {
+            try writer.writeU8(0);
+        }
         try writer.writeComponents(node.components);
         try writer.writeBehaviors(node.behaviors);
     }
@@ -1168,6 +1218,11 @@ pub fn encode(allocator: Allocator, document: *const SceneDocument, definitions:
     try writer.writeU32(@intCast(model_bytes.len));
     try writer.raw(model_bytes);
 
+    const prefab_bytes = try prefab.encodeDocument(allocator, &document.prefabs);
+    defer allocator.free(prefab_bytes);
+    try writer.writeU32(@intCast(prefab_bytes.len));
+    try writer.raw(prefab_bytes);
+
     return writer.finish();
 }
 
@@ -1175,7 +1230,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
     var reader: Reader = .{ .bytes = bytes };
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.BadSceneDocumentMagic;
     const encoded_version = try reader.readU32();
-    if (encoded_version != format_version and encoded_version != previous_format_version and encoded_version != v2_format_version and encoded_version != legacy_format_version) return error.UnsupportedSceneDocumentVersion;
+    if (encoded_version != format_version and encoded_version != previous_format_version and encoded_version != v3_format_version and encoded_version != v2_format_version and encoded_version != legacy_format_version) return error.UnsupportedSceneDocumentVersion;
 
     var document = SceneDocument.init(allocator);
     {
@@ -1215,6 +1270,14 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
                     tilemap_asset = try reader.readString();
                 }
             }
+            var prefab_asset: ?[]const u8 = null;
+            if (encoded_version >= 5) {
+                const has_prefab_asset = try reader.readU8();
+                if (has_prefab_asset > 1) return error.CorruptSceneDocument;
+                if (has_prefab_asset == 1) {
+                    prefab_asset = try reader.readString();
+                }
+            }
             _ = scratch.reset(.retain_capacity);
             const components = try reader.readComponents(temp);
             // Components and behaviors share the per-node scratch arena; resetting between
@@ -1231,6 +1294,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
                 .script = script_name,
                 .model_instance = model_instance,
                 .tilemap_asset = tilemap_asset,
+                .prefab_asset = prefab_asset,
                 .behaviors = behaviors,
                 .components = components,
             });
@@ -1251,11 +1315,19 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
 
         const model_length = try reader.readU32();
         const model_bytes = try reader.take(model_length);
-        if (reader.cursor != reader.bytes.len) return error.CorruptSceneDocument;
         var decoded_models = try model_io.decode(allocator, model_bytes, definitions);
         errdefer decoded_models.deinit();
         document.models.deinit();
         document.models = decoded_models;
+        if (encoded_version >= 5) {
+            const prefab_length = try reader.readU32();
+            const prefab_bytes = try reader.take(prefab_length);
+            var decoded_prefabs = try prefab.decodeDocument(allocator, prefab_bytes);
+            errdefer decoded_prefabs.deinit();
+            document.prefabs.deinit();
+            document.prefabs = decoded_prefabs;
+        }
+        if (reader.cursor != reader.bytes.len) return error.CorruptSceneDocument;
     }
 
     document.validate() catch |err| {
@@ -1471,7 +1543,7 @@ test "scene document v4 round-trips behavior attachments, edit lock, and preserv
 
     const encoded = try encode(testing.allocator, &document, &.{});
     defer testing.allocator.free(encoded);
-    try testing.expectEqual(@as(u32, 4), std.mem.readInt(u32, encoded[magic.len .. magic.len + 4][0..4], .little));
+    try testing.expectEqual(@as(u32, 5), std.mem.readInt(u32, encoded[magic.len .. magic.len + 4][0..4], .little));
 
     var restored = try decode(testing.allocator, encoded, &.{});
     defer restored.deinit();
@@ -1638,4 +1710,86 @@ test "ui demo scene file decodes with UI components and parent link" {
         }
         try testing.expect(found);
     }
+}
+
+test "scene document v5 round-trips prefab instance data and v4 still decodes" {
+    var document = SceneDocument.init(testing.allocator);
+    defer document.deinit();
+    try document.setName("prefabs");
+    const root = Id.fromWords(0xC001, 1);
+    const instance_id = Id.fromWords(0xC001, 2);
+    const local_child = Id.fromWords(0xC001, 3);
+    const added_local = Id.fromWords(0xC001, 4);
+    try document.addNode(.{ .id = root, .name = "Root", .kind = .group });
+    try document.addNode(.{
+        .id = instance_id,
+        .parent = root,
+        .name = "Door",
+        .kind = .prefab_instance,
+        .prefab_asset = "door",
+        .transform = .{ .position = .{ 5, 0, 0 } },
+    });
+    try document.prefabs.setAssetName(instance_id, "door");
+    try document.prefabs.setTransformOverride(instance_id, local_child, .{ .position = .{ 0.25, 1, 0 } });
+    try document.prefabs.setComponentFieldOverride(instance_id, local_child, "render.MeshInstance3D", "layer_mask", .{ .u64 = 3 });
+    try document.prefabs.setBehaviorParamOverride(instance_id, local_child, "Pickup", "amount", .{ .f64 = 4 });
+    var added_fields = [_]model.FieldValue{
+        .{ .name = "mesh", .value = .{ .u64 = 1 } },
+    };
+    var added_components = [_]model.GeneratedComponent{
+        .{ .name = "render.MeshInstance3D", .fields = &added_fields },
+    };
+    try document.prefabs.addChild(instance_id, "door", .{
+        .id = added_local,
+        .parent = local_child,
+        .name = "Added",
+        .kind = .mesh,
+        .components = &added_components,
+    });
+
+    const encoded = try encode(testing.allocator, &document, &.{});
+    defer testing.allocator.free(encoded);
+    try testing.expectEqual(@as(u32, 5), std.mem.readInt(u32, encoded[magic.len .. magic.len + 4][0..4], .little));
+    var restored = try decode(testing.allocator, encoded, &.{});
+    defer restored.deinit();
+    const restored_instance = restored.findNodeConst(instance_id).?;
+    try testing.expectEqualStrings("door", restored_instance.prefab_asset.?);
+    try testing.expect(restored.prefabs.findOverrideConst(instance_id, local_child) != null);
+    try testing.expect(restored.prefabs.findAddedNodeConst(instance_id, added_local) != null);
+    const encoded_again = try encode(testing.allocator, &restored, &.{});
+    defer testing.allocator.free(encoded_again);
+    try testing.expectEqualSlices(u8, encoded, encoded_again);
+
+    // A v4 document lacks the per-node prefab asset field and trailing prefab document.
+    var writer: Writer = .{ .allocator = testing.allocator };
+    defer writer.deinit();
+    try writer.raw(magic);
+    try writer.writeU32(previous_format_version);
+    try writer.writeString("legacy-v4");
+    try writer.writeU32(1);
+    const v4_id = Id.fromWords(0xC001, 20);
+    try writer.writeId(v4_id);
+    try writer.writeU8(0);
+    try writer.writeString("Root");
+    try writer.writeU8(@backingInt(NodeKind.group));
+    try writer.writeBool(true);
+    try writer.writeBool(false);
+    try writer.writeTransform(.{});
+    try writer.writeU8(0);
+    try writer.writeU8(0);
+    try writer.writeU8(0);
+    try writer.writeU32(0);
+    try writer.writeU32(0);
+    try writer.writeU8(0);
+    const v4_model_bytes = try model_io.encode(testing.allocator, &(model.Document.init(testing.allocator)), &.{});
+    defer testing.allocator.free(v4_model_bytes);
+    try writer.writeU32(@intCast(v4_model_bytes.len));
+    try writer.raw(v4_model_bytes);
+    const v4_bytes = try writer.bytes.toOwnedSlice(testing.allocator);
+    defer testing.allocator.free(v4_bytes);
+    var legacy = try decode(testing.allocator, v4_bytes, &.{});
+    defer legacy.deinit();
+    try testing.expectEqualStrings("legacy-v4", legacy.name);
+    try testing.expect(legacy.findNodeConst(v4_id).?.prefab_asset == null);
+    try testing.expectEqual(@as(usize, 0), legacy.prefabs.instances.items.len);
 }

@@ -10,6 +10,7 @@ const model = loomis.model;
 const model_definition = loomis.model_definition;
 const model_io = loomis.model_io;
 const scene_document = loomis.scene_document;
+const prefab_mod = loomis.prefab;
 const tile_assets = loomis.tile_assets;
 const scene_runtime = loomis.scene_runtime;
 const editor = loomis.editor;
@@ -250,6 +251,12 @@ pub const TileFile = struct {
     bytes: []const u8,
 };
 
+pub const PrefabFile = struct {
+    name: []const u8,
+    path: []const u8,
+    bytes: []const u8,
+};
+
 /// Transient project data loaded from a project folder on disk. The arena owns every byte and
 /// path string; callers must deinit after handing slices to `Runtime.init` or `openProject`.
 pub const ProjectFiles = struct {
@@ -261,6 +268,7 @@ pub const ProjectFiles = struct {
     models: []ModelFile,
     meshes: []MeshFile,
     tiles: []TileFile,
+    prefabs: []PrefabFile,
 
     pub fn deinit(self: *ProjectFiles) void {
         self.arena.deinit();
@@ -333,6 +341,17 @@ pub fn readProjectFiles(backing: Allocator, io: std.Io, project_dir: []const u8)
         };
     }
 
+    const prefabs = try allocator.alloc(PrefabFile, parsed.prefabs.items.len);
+    for (parsed.prefabs.items, 0..) |prefab_file, index| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, prefab_file.path });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(32 * 1024 * 1024)) catch try allocator.dupe(u8, "");
+        prefabs[index] = .{
+            .name = prefab_file.name,
+            .path = prefab_file.path,
+            .bytes = bytes,
+        };
+    }
+
     return .{
         .arena = arena,
         .manifest_bytes = manifest_bytes,
@@ -342,6 +361,7 @@ pub fn readProjectFiles(backing: Allocator, io: std.Io, project_dir: []const u8)
         .models = models,
         .meshes = meshes,
         .tiles = tiles,
+        .prefabs = prefabs,
     };
 }
 
@@ -781,6 +801,41 @@ const AssetPickerState = struct {
     focus_pending: bool = true,
 };
 
+const PrefabSelection = struct {
+    instance_root_id: Id,
+    local_id: Id,
+    added: bool = false,
+};
+
+const PrefabEdit = struct {
+    name: []u8,
+};
+
+const PrefabTreeTarget = struct {
+    instance_root_id: Id,
+    local_id: Id,
+    added: bool = false,
+};
+
+const PrefabOverrideTarget = struct {
+    instance_root_id: Id,
+    local_id: Id,
+    added: bool = false,
+    kind: enum { transform, visible, removed, component_field, component_removed, behavior_param, behavior_removed, added_child },
+    component_name: []u8 = &.{},
+    field_name: []u8 = &.{},
+    behavior_name: []u8 = &.{},
+    param_name: []u8 = &.{},
+
+    fn deinit(self: *PrefabOverrideTarget, allocator: Allocator) void {
+        if (self.component_name.len != 0) allocator.free(self.component_name);
+        if (self.field_name.len != 0) allocator.free(self.field_name);
+        if (self.behavior_name.len != 0) allocator.free(self.behavior_name);
+        if (self.param_name.len != 0) allocator.free(self.param_name);
+        self.* = undefined;
+    }
+};
+
 const PlayEdit = struct {
     authored_id: Id,
     kind: PlayEditKind,
@@ -878,6 +933,12 @@ pub const Runtime = struct {
     asset_picker: ?AssetPickerState = null,
     validation_report: ?validation_mod.Report = null,
     validation_ran: bool = false,
+    prefab_selection: ?PrefabSelection = null,
+    prefab_edit: ?PrefabEdit = null,
+    prefab_tree_targets: std.ArrayListUnmanaged(PrefabTreeTarget) = .empty,
+    prefab_override_targets: std.ArrayListUnmanaged(PrefabOverrideTarget) = .empty,
+    prefab_promote_name: [64]u8 = @splat(0),
+    prefab_promote_name_len: usize = 0,
     pause_on_script_error: bool = false,
     folder_pick_requested: bool = false,
     width: i32 = 1100,
@@ -897,6 +958,7 @@ pub const Runtime = struct {
     next_node_id: u64 = 1,
     status_buffer: [256]u8 = @splat(0),
     status_len: usize = 0,
+    debug_text_buffer: [512]u8 = @splat(0),
     overlay_vertices: std.ArrayList(types.Vertex) = .empty,
     viewport_rect: [4]i32 = .{ 0, 0, 0, 0 },
     last_pointer: [2]f32 = .{ 0, 0 },
@@ -961,6 +1023,7 @@ pub const Runtime = struct {
         model_files: []const ModelFile,
         mesh_files: []const MeshFile,
         tile_files: []const TileFile,
+        prefab_files: []const PrefabFile,
     ) !void {
         const allocator = self.allocator;
         if (self.ui_previews == null) {
@@ -1010,6 +1073,7 @@ pub const Runtime = struct {
         session.setActive(0) catch {};
         self.project = session;
         self.scanRecoveryFiles();
+        try self.loadPrefabFiles(prefab_files);
 
         for (tile_files) |tile_file| {
             if (tile_file.name.len == 0) continue;
@@ -1097,11 +1161,29 @@ pub const Runtime = struct {
             };
         }
 
-        try self.preview.start(&self.state.document, self.definitions, script_binder);
+        try self.preview.start(&self.state.document, self.definitions, self.project.prefabs.items, script_binder);
         self.applyAuthoredTilemapsToSession(&self.preview);
         self.ensureTileSelections();
         self.asset_catalog_dirty = true;
         _ = self.validateProjectInternal(false);
+    }
+
+    fn loadPrefabFiles(self: *Runtime, prefab_files: []const PrefabFile) !void {
+        const allocator = self.allocator;
+        for (prefab_files) |prefab_file| {
+            if (prefab_file.name.len == 0) continue;
+            if (self.project.findPrefabConst(prefab_file.name) != null) continue;
+            var source = try prefab_mod.makeSource(allocator, prefab_file.name, prefab_file.path, prefab_file.bytes, self.definitions);
+            errdefer source.deinit(allocator);
+            _ = try self.project.addPrefabSource(source);
+        }
+        // Manifests may declare prefab entries whose bytes were not supplied by an embedder.
+        for (self.project.manifest.prefabs.items) |asset| {
+            if (self.project.findPrefabConst(asset.name) != null) continue;
+            var source = try prefab_mod.makeSource(allocator, asset.name, asset.path, "", self.definitions);
+            errdefer source.deinit(allocator);
+            _ = try self.project.addPrefabSource(source);
+        }
     }
 
     fn replaceOptionalName(self: *Runtime, slot: *?[]u8, value: []const u8) void {
@@ -1150,6 +1232,7 @@ pub const Runtime = struct {
         if (self.validation_report) |*report| report.deinit();
         self.validation_report = null;
         self.validation_ran = false;
+        self.clearPrefabUiState();
         self.play_selection = null;
         self.scripts.stop();
         self.scripts.deinit();
@@ -1365,6 +1448,10 @@ pub const Runtime = struct {
             if (announce) self.setStatus("Stop play before saving a recovery copy");
             return false;
         }
+        if (self.prefab_edit != null) {
+            if (announce) self.setStatus("Finish prefab source editing before saving a recovery copy");
+            return false;
+        }
         const entry = self.project.activeEntry() orelse return false;
         const scene_path = self.allocator.dupe(u8, entry.path) catch return false;
         defer self.allocator.free(scene_path);
@@ -1413,6 +1500,7 @@ pub const Runtime = struct {
             self.setStatusFmt("Recovery restore failed: {s}", .{@errorName(err)});
             return;
         };
+        self.prefab_selection = null;
         self.state.active_panel = previous_panel;
         self.state.mobile_panel = previous_mobile_panel;
         self.state.tool = previous_tool;
@@ -1448,6 +1536,41 @@ pub const Runtime = struct {
         self.ui_model_dirty = true;
         self.redraw_requested = true;
         self.setStatusFmt("Discarded recovery copy for {s}", .{scene_path});
+    }
+
+    fn clearPrefabTreeTargets(self: *Runtime) void {
+        self.prefab_tree_targets.clearRetainingCapacity();
+    }
+
+    fn clearPrefabOverrideTargets(self: *Runtime) void {
+        for (self.prefab_override_targets.items) |*target| target.deinit(self.allocator);
+        self.prefab_override_targets.clearRetainingCapacity();
+    }
+
+    fn clearPrefabUiState(self: *Runtime) void {
+        self.prefab_selection = null;
+        if (self.prefab_edit) |edit| self.allocator.free(edit.name);
+        self.prefab_edit = null;
+        self.clearPrefabTreeTargets();
+        self.clearPrefabOverrideTargets();
+        self.prefab_promote_name_len = 0;
+        @memset(&self.prefab_promote_name, 0);
+    }
+
+    fn hasPrefabInstances(self: *const Runtime) bool {
+        for (self.state.document.nodes.items) |node| {
+            if (node.kind == .prefab_instance) return true;
+        }
+        return false;
+    }
+
+    fn expandDocumentForUi(self: *Runtime, backing: Allocator) !prefab_mod.Expanded {
+        return prefab_mod.expand(backing, &self.state.document, self.project.prefabs.items, self.definitions);
+    }
+
+    fn prefabEditingName(self: *const Runtime) []const u8 {
+        if (self.prefab_edit) |edit| return edit.name;
+        return "";
     }
 
     fn clearAssetCatalog(self: *Runtime) void {
@@ -1637,6 +1760,24 @@ pub const Runtime = struct {
             }
             self.addCatalogEntry(.script, asset.name, asset.path, status, detail);
         }
+
+        for (self.project.prefabs.items) |*source| {
+            const status: validation_mod.AssetStatus = switch (source.status) {
+                .ok => .ok,
+                .missing => .missing,
+                .invalid => .invalid,
+            };
+            var detail_buffer: [240]u8 = undefined;
+            const detail: []const u8 = if (source.status == .ok) blk: {
+                const root = prefab_mod.sourceRootNode(&source.document);
+                const node_count = source.document.nodes.items.len;
+                if (root) |node| {
+                    break :blk std.fmt.bufPrint(&detail_buffer, "Prefab source: {d} node(s), root '{s}'", .{ node_count, node.name }) catch "Prefab source";
+                }
+                break :blk std.fmt.bufPrint(&detail_buffer, "Prefab source: {d} node(s)", .{node_count}) catch "Prefab source";
+            } else if (source.diagnostic.len > 0) source.diagnostic else if (source.status == .missing) "prefab file missing" else "prefab file malformed";
+            self.addCatalogEntry(.prefab, source.name, source.path, status, detail);
+        }
     }
 
     fn ensureAssetCatalog(self: *Runtime) void {
@@ -1744,6 +1885,7 @@ pub const Runtime = struct {
             .scripts = self.scripts.definitions.items,
             .assets = assets,
             .mesh_handles = handles.items,
+            .prefabs = self.project.prefabs.items,
         }) catch |err| {
             if (announce) self.setStatusFmt("Validation failed: {s}", .{@errorName(err)});
             return 0;
@@ -1975,9 +2117,10 @@ pub const Runtime = struct {
         model_files: []const ModelFile,
         mesh_files: []const MeshFile,
         tile_files: []const TileFile,
+        prefab_files: []const PrefabFile,
         font_data: []const u8,
     ) !void {
-        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, font_data, true);
+        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files, font_data, true);
     }
 
     pub fn initHeadless(
@@ -1994,9 +2137,10 @@ pub const Runtime = struct {
         model_files: []const ModelFile,
         mesh_files: []const MeshFile,
         tile_files: []const TileFile,
+        prefab_files: []const PrefabFile,
         font_data: []const u8,
     ) !void {
-        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, font_data, false);
+        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files, font_data, false);
     }
 
     fn initImpl(
@@ -2013,6 +2157,7 @@ pub const Runtime = struct {
         model_files: []const ModelFile,
         mesh_files: []const MeshFile,
         tile_files: []const TileFile,
+        prefab_files: []const PrefabFile,
         font_data: []const u8,
         gpu: bool,
     ) !void {
@@ -2069,6 +2214,7 @@ pub const Runtime = struct {
             model_files,
             mesh_files,
             tile_files,
+            prefab_files,
         );
 
         self.initialized = true;
@@ -2087,6 +2233,7 @@ pub const Runtime = struct {
         model_files: []const ModelFile,
         mesh_files: []const MeshFile,
         tile_files: []const TileFile,
+        prefab_files: []const PrefabFile,
     ) !void {
         if (!self.initialized) return error.EditorNotInitialized;
         self.clearProjectData();
@@ -2099,6 +2246,7 @@ pub const Runtime = struct {
             model_files,
             mesh_files,
             tile_files,
+            prefab_files,
         );
         self.ui_model_dirty = true;
         self.redraw_requested = true;
@@ -2110,7 +2258,7 @@ pub const Runtime = struct {
     /// reads and validates the new folder before clearing the current project.
     pub fn openProjectDirectory(self: *Runtime, project_dir: []const u8) bool {
         if (!self.initialized) return false;
-        var unsaved = self.state.isDirty();
+        var unsaved = self.state.isDirty() or self.project.dirtyPrefabCount() > 0 or self.prefab_edit != null;
         for (self.project.scenes.items) |entry| {
             if (entry.dirty) {
                 unsaved = true;
@@ -2153,6 +2301,7 @@ pub const Runtime = struct {
             files.models,
             files.meshes,
             files.tiles,
+            files.prefabs,
         ) catch |err| {
             self.setStatusFmt("Open project failed: {s}", .{@errorName(err)});
             self.ui_model_dirty = true;
@@ -2177,6 +2326,8 @@ pub const Runtime = struct {
             self.clearProjectData();
             self.recoveries.deinit(self.allocator);
             self.asset_catalog.deinit(self.allocator);
+            self.prefab_tree_targets.deinit(self.allocator);
+            self.prefab_override_targets.deinit(self.allocator);
             if (self.validation_report) |*report| report.deinit();
             self.validation_report = null;
             if (self.node_clipboard) |*clipboard| clipboard.deinit();
@@ -2852,48 +3003,213 @@ pub const Runtime = struct {
         inspector_view.components = component_list.items;
     }
 
+    const PrefabContextInfo = struct {
+        instance_root_id: Id,
+        local_id: Id,
+        added: bool,
+        is_root: bool,
+        asset_name: []const u8,
+        source: ?*const prefab_mod.Source,
+        resolved_node: *const scene_document.SceneNode,
+    };
+
+    fn prefabHasOverride(self: *Runtime, instance_root_id: Id, local_id: Id, added: bool) bool {
+        if (added) return true;
+        const override = self.state.document.prefabs.findOverrideConst(instance_root_id, local_id) orelse return false;
+        return !override.isEmpty();
+    }
+
+    fn prefabOverrideFor(self: *Runtime, ctx: PrefabContextInfo) ?*const prefab_mod.NodeOverride {
+        if (ctx.added) return null;
+        return self.state.document.prefabs.findOverrideConst(ctx.instance_root_id, ctx.local_id);
+    }
+
+    fn prefabComponentFieldOverridden(self: *Runtime, ctx: PrefabContextInfo, component_name: []const u8, field_name: []const u8) bool {
+        const override = self.prefabOverrideFor(ctx) orelse return false;
+        for (override.components) |component_override| {
+            if (!std.mem.eql(u8, component_override.name, component_name)) continue;
+            if (component_override.removed) return true;
+            for (component_override.fields) |field| {
+                if (std.mem.eql(u8, field.name, field_name)) return true;
+            }
+        }
+        return false;
+    }
+
+    fn prefabBehaviorParamOverridden(self: *Runtime, ctx: PrefabContextInfo, behavior_name: []const u8, param_name: []const u8) bool {
+        const override = self.prefabOverrideFor(ctx) orelse return false;
+        for (override.behaviors) |behavior_override| {
+            if (!std.mem.eql(u8, behavior_override.name, behavior_name)) continue;
+            if (behavior_override.removed) return true;
+            for (behavior_override.params) |param| {
+                if (std.mem.eql(u8, param.name, param_name)) return true;
+            }
+        }
+        return false;
+    }
+
+    fn activePrefabContext(self: *Runtime, expanded_opt: ?*prefab_mod.Expanded) ?PrefabContextInfo {
+        if (self.prefab_selection) |selection| {
+            const selected_id = self.state.selection orelse return null;
+            if (!selected_id.eql(selection.instance_root_id)) return null;
+            const instance_node = self.state.document.findNodeConst(selection.instance_root_id) orelse return null;
+            if (instance_node.kind != .prefab_instance) return null;
+            const asset_name = instance_node.prefab_asset orelse return null;
+            const expanded = expanded_opt orelse return null;
+            for (expanded.document.nodes.items, 0..) |*node, index| {
+                const meta = expanded.metaForIndex(index) orelse continue;
+                const owner = meta.instance_root_id orelse continue;
+                if (!owner.eql(selection.instance_root_id)) continue;
+                if (meta.is_root and node.id.eql(selection.instance_root_id)) continue;
+                if (meta.added != selection.added) continue;
+                const local_id = meta.local_id orelse continue;
+                if (!local_id.eql(selection.local_id)) continue;
+                return .{
+                    .instance_root_id = selection.instance_root_id,
+                    .local_id = selection.local_id,
+                    .added = selection.added,
+                    .is_root = false,
+                    .asset_name = asset_name,
+                    .source = prefab_mod.findSource(self.project.prefabs.items, asset_name),
+                    .resolved_node = node,
+                };
+            }
+            return null;
+        }
+        const doc_node = self.state.selectedNode() orelse return null;
+        if (doc_node.kind != .prefab_instance) return null;
+        const asset_name = doc_node.prefab_asset orelse return null;
+        const expanded = expanded_opt orelse return null;
+        const source = prefab_mod.findSource(self.project.prefabs.items, asset_name);
+        for (expanded.document.nodes.items, 0..) |*node, index| {
+            const meta = expanded.metaForIndex(index) orelse continue;
+            const owner = meta.instance_root_id orelse continue;
+            if (!owner.eql(doc_node.id)) continue;
+            if (!meta.is_root or !node.id.eql(doc_node.id)) continue;
+            const root_local = if (source) |entry|
+                if (prefab_mod.sourceRootNode(&entry.document)) |root| root.id else doc_node.id
+            else
+                doc_node.id;
+            return .{
+                .instance_root_id = doc_node.id,
+                .local_id = meta.local_id orelse root_local,
+                .added = false,
+                .is_root = true,
+                .asset_name = asset_name,
+                .source = source,
+                .resolved_node = node,
+            };
+        }
+        return null;
+    }
+
+    fn prefabEffectivePlacement(self: *Runtime, instance_node: *const scene_document.SceneNode) model.Transform {
+        const asset_name = instance_node.prefab_asset orelse return instance_node.transform;
+        const source = self.project.findPrefabConst(asset_name) orelse return instance_node.transform;
+        if (source.status != .ok) return instance_node.transform;
+        const root = prefab_mod.sourceRootNode(&source.document) orelse return instance_node.transform;
+        const root_override = self.state.document.prefabs.findOverrideConst(instance_node.id, root.id);
+        const root_local = if (root_override) |override| override.transform orelse root.transform else root.transform;
+        return prefab_mod.composeTransform(instance_node.transform, root_local);
+    }
+
+    fn clearPrefabSelection(self: *Runtime) void {
+        self.prefab_selection = null;
+    }
+
     fn buildEditorShellView(self: *Runtime, arena: Allocator) !editor_ui_mod.View {
         const scene_path = if (self.project.activeEntry()) |entry| entry.path else "";
         const selected_name = if (self.state.selectedNode()) |node| node.name else "";
 
         const filter_text = self.tree_filter[0..self.tree_filter_len];
-        const included = try arena.alloc(bool, self.state.document.nodes.items.len);
+        var prefab_expanded: ?prefab_mod.Expanded = null;
+        defer if (prefab_expanded) |*expanded| expanded.deinit();
+        if (self.hasPrefabInstances()) {
+            prefab_expanded = try prefab_mod.expand(arena, &self.state.document, self.project.prefabs.items, self.definitions);
+        }
+        const tree_doc: *const scene_document.SceneDocument = if (prefab_expanded) |*expanded| &expanded.document else &self.state.document;
+        self.clearPrefabTreeTargets();
+        self.clearPrefabOverrideTargets();
+        if (self.prefab_selection != null and self.activePrefabContext(if (prefab_expanded) |*expanded| expanded else null) == null) {
+            self.prefab_selection = null;
+        }
+        const tree_nodes = tree_doc.nodes.items;
+        const included = try arena.alloc(bool, tree_nodes.len);
         if (filter_text.len == 0) {
             @memset(included, true);
         } else {
             @memset(included, false);
-            for (self.state.document.nodes.items, 0..) |node, index| {
+            for (tree_nodes, 0..) |node, index| {
                 if (!containsIgnoreCase(node.name, filter_text)) continue;
                 var current_index: ?usize = index;
                 while (current_index) |ancestor_index| {
                     if (included[ancestor_index]) break;
                     included[ancestor_index] = true;
-                    const ancestor = self.state.document.nodes.items[ancestor_index];
+                    const ancestor = tree_nodes[ancestor_index];
                     const parent_id = ancestor.parent orelse break;
-                    current_index = self.state.document.nodeIndex(parent_id);
+                    current_index = tree_doc.nodeIndex(parent_id);
                 }
             }
         }
-        var visible_rows: usize = 0;
-        for (included) |keep| {
-            if (keep) visible_rows += 1;
-        }
-        self.ui_node_row_count = visible_rows;
-        const node_rows = try arena.alloc(editor_ui_mod.SceneNodeRow, visible_rows);
-        var row_write: usize = 0;
-        for (self.state.document.nodes.items, 0..) |node, index| {
+        var node_rows_build: std.ArrayListUnmanaged(editor_ui_mod.SceneNodeRow) = .empty;
+        for (tree_nodes, 0..) |node, index| {
             if (!included[index]) continue;
-            node_rows[row_write] = .{
-                .index = @intCast(index),
-                .name = node.name,
+            const meta: ?prefab_mod.ExpandedNode = if (prefab_expanded) |*expanded| expanded.metaForIndex(index) else null;
+            var is_prefab_child = false;
+            var prefab_target: u32 = 0;
+            if (meta) |entry| {
+                if (entry.instance_root_id) |owner| {
+                    const is_top_root = entry.is_root and node.id.eql(owner);
+                    if (!is_top_root) {
+                        is_prefab_child = true;
+                        prefab_target = @intCast(self.prefab_tree_targets.items.len);
+                        try self.prefab_tree_targets.append(self.allocator, .{
+                            .instance_root_id = owner,
+                            .local_id = entry.local_id orelse Id.zero,
+                            .added = entry.added,
+                        });
+                    }
+                }
+            }
+            const doc_index: ?usize = if (is_prefab_child) null else self.state.document.nodeIndex(node.id);
+            if (!is_prefab_child and doc_index == null) continue;
+            var display_name: []const u8 = node.name;
+            var selected = false;
+            if (is_prefab_child) {
+                const entry = meta.?;
+                const owner = entry.instance_root_id.?;
+                if (self.prefab_selection) |selection| {
+                    selected = selection.instance_root_id.eql(owner) and selection.added == entry.added and
+                        selection.local_id.eql(entry.local_id orelse Id.zero);
+                }
+                if (self.prefabHasOverride(owner, entry.local_id orelse Id.zero, entry.added)) {
+                    display_name = try std.fmt.allocPrint(arena, "{s} *", .{node.name});
+                }
+            } else {
+                selected = self.state.isNodeSelected(node.id);
+                if (meta) |entry| {
+                    if (entry.is_root) {
+                        display_name = try std.fmt.allocPrint(arena, "{s} [prefab]", .{node.name});
+                        if (self.prefab_selection) |selection| {
+                            if (selection.instance_root_id.eql(node.id)) selected = false;
+                        }
+                    }
+                }
+            }
+            try node_rows_build.append(arena, .{
+                .index = @intCast(doc_index orelse 0),
+                .name = display_name,
                 .kind = @tagName(node.kind),
-                .depth = @intCast(depthOf(&self.state.document, node)),
-                .selected = self.state.isNodeSelected(node.id),
+                .depth = @intCast(depthOf(tree_doc, node)),
+                .selected = selected,
                 .visible = node.visible,
                 .locked = node.locked,
-            };
-            row_write += 1;
+                .prefab_child = is_prefab_child,
+                .prefab_target = prefab_target,
+            });
         }
+        const node_rows = try node_rows_build.toOwnedSlice(arena);
+        self.ui_node_row_count = node_rows.len;
 
         const definition_rows = try arena.alloc(editor_ui_mod.DefinitionRow, self.definitions.len);
         for (self.definitions, 0..) |definition, index| {
@@ -2939,35 +3255,45 @@ pub const Runtime = struct {
         }
 
         var inspector_view = editor_ui_mod.InspectorView{};
+        inspector_view.prefab.editing_source = self.prefabEditingName();
+        inspector_view.prefab.promote_name = if (self.prefab_promote_name_len > 0) self.prefab_promote_name[0..self.prefab_promote_name_len] else "prefab";
         if (self.state.playing) {
             try self.buildPlayInspectorView(arena, &inspector_view);
         } else if (self.state.selectedCount() > 1) {
             try self.buildMultiInspectorView(arena, &inspector_view);
-        } else if (self.state.selectedNode()) |node| {
+        } else if (self.state.selectedNode()) |doc_node| {
+            const prefab_ctx = self.activePrefabContext(if (prefab_expanded) |*expanded| expanded else null);
+            const inspect_doc: *const scene_document.SceneDocument = if (prefab_ctx != null) &prefab_expanded.?.document else &self.state.document;
+            const inspect_node: *const scene_document.SceneNode = if (prefab_ctx) |ctx| ctx.resolved_node else doc_node;
             inspector_view.has_selection = true;
-            inspector_view.name = node.name;
-            inspector_view.script = if (node.script) |script| script else "";
-            inspector_view.visible = node.visible;
-            inspector_view.locked = node.locked;
-            inspector_view.position = node.transform.position;
-            inspector_view.yaw = node.transform.rotation_degrees[1];
-            inspector_view.scale = node.transform.scale;
-            inspector_view.model = try self.buildModelView(arena, node);
-            inspector_view.terrain = try self.buildLegacyView(arena, node, "render.Terrain3D", &terrain_legacy_fields);
-            inspector_view.sdf = try self.buildLegacyView(arena, node, "render.Sdf3D", &sdf_legacy_fields);
-            inspector_view.voxel = try self.buildLegacyView(arena, node, "render.Voxel3D", &voxel_legacy_fields);
-            inspector_view.tilemap = try self.buildLegacyView(arena, node, "render.TilemapRenderer", &tilemap_legacy_fields);
+            inspector_view.name = if (prefab_ctx) |ctx| if (ctx.is_root) doc_node.name else inspect_node.name else doc_node.name;
+            inspector_view.script = if (prefab_ctx) |ctx| if (ctx.is_root) "" else if (inspect_node.script) |script| script else "" else if (doc_node.script) |script| script else "";
+            inspector_view.visible = if (prefab_ctx) |ctx| if (ctx.is_root) doc_node.visible else inspect_node.visible else doc_node.visible;
+            inspector_view.locked = if (prefab_ctx) |ctx| if (ctx.is_root) doc_node.locked else inspect_node.locked else doc_node.locked;
+            const display_transform = if (prefab_ctx) |ctx| if (ctx.is_root) doc_node.transform else inspect_node.transform else doc_node.transform;
+            inspector_view.position = display_transform.position;
+            inspector_view.yaw = display_transform.rotation_degrees[1];
+            inspector_view.scale = display_transform.scale;
+            if (prefab_ctx == null) {
+                inspector_view.model = try self.buildModelView(arena, doc_node);
+                inspector_view.terrain = try self.buildLegacyView(arena, doc_node, "render.Terrain3D", &terrain_legacy_fields);
+                inspector_view.sdf = try self.buildLegacyView(arena, doc_node, "render.Sdf3D", &sdf_legacy_fields);
+                inspector_view.voxel = try self.buildLegacyView(arena, doc_node, "render.Voxel3D", &voxel_legacy_fields);
+                inspector_view.tilemap = try self.buildLegacyView(arena, doc_node, "render.TilemapRenderer", &tilemap_legacy_fields);
+            }
             var component_list: std.ArrayList(editor_ui_mod.ComponentRow) = .empty;
             var available_list: std.ArrayList(editor_ui_mod.AvailableComponentRow) = .empty;
             for (&component_schema.components, 0..) |*spec, schema_index| {
-                const provided = component_schema.providedByKind(node.kind, spec.name);
-                const authored = self.state.document.findNodeComponentConst(node.id, spec.name);
+                const provided = component_schema.providedByKind(inspect_node.kind, spec.name);
+                const authored = inspect_doc.findNodeComponentConst(inspect_node.id, spec.name);
                 if (!provided and authored == null) {
-                    try available_list.append(arena, .{
-                        .schema_index = @intCast(schema_index),
-                        .label = spec.label,
-                        .category = spec.category,
-                    });
+                    if (prefab_ctx == null) {
+                        try available_list.append(arena, .{
+                            .schema_index = @intCast(schema_index),
+                            .label = spec.label,
+                            .category = spec.category,
+                        });
+                    }
                     continue;
                 }
                 const field_rows = try arena.alloc(editor_ui_mod.ComponentFieldRow, spec.fields.len);
@@ -2985,12 +3311,23 @@ pub const Runtime = struct {
                     }
                     const formatted = component_schema.formatValue(arena, field_spec, value) catch "";
                     const is_default = component_schema.valueEql(value, component_schema.defaultValue(field_spec));
+                    var overridden = false;
+                    var can_reset = authored_value != null and (!provided or !is_default);
+                    if (prefab_ctx) |ctx| {
+                        if (ctx.added) {
+                            can_reset = authored_value != null;
+                        } else {
+                            overridden = self.prefabComponentFieldOverridden(ctx, spec.name, field_spec.name);
+                            can_reset = overridden;
+                        }
+                    }
                     field_rows[field_index] = .{
                         .schema_index = @intCast(schema_index),
                         .field_index = @intCast(field_index),
                         .label = field_spec.label,
                         .value = formatted,
-                        .can_reset = authored_value != null and (!provided or !is_default),
+                        .can_reset = can_reset,
+                        .overridden = overridden,
                         .asset_kind = componentFieldAssetKind(spec.name, field_spec.name),
                     };
                 }
@@ -2998,22 +3335,24 @@ pub const Runtime = struct {
                     .schema_index = @intCast(schema_index),
                     .label = spec.label,
                     .name = spec.name,
-                    .removable = true,
+                    .removable = prefab_ctx == null,
                     .fields = field_rows,
                 });
             }
-            self.rebuildBehaviorEntries(node);
+            self.rebuildBehaviorEntries(inspect_node);
             for (self.behavior_entries.items, 0..) |*entry, entry_index| {
                 const schema_index: u32 = @intCast(component_schema.components.len + entry_index);
                 const declaration = self.declarationForBehaviorEntry(entry);
                 const decl_label: []const u8 = if (declaration) |decl| decl.displayLabel() else entry.name;
                 const label: []const u8 = if (decl_label.len != 0) decl_label else if (entry.name.len != 0) entry.name else "Behavior";
                 if (!entry.attached) {
-                    try available_list.append(arena, .{
-                        .schema_index = schema_index,
-                        .label = label,
-                        .category = "Behavior",
-                    });
+                    if (prefab_ctx == null) {
+                        try available_list.append(arena, .{
+                            .schema_index = schema_index,
+                            .label = label,
+                            .category = "Behavior",
+                        });
+                    }
                     continue;
                 }
                 var reason: ?[]const u8 = null;
@@ -3038,7 +3377,7 @@ pub const Runtime = struct {
                     }
                 }
                 var behavior_fields: std.ArrayList(editor_ui_mod.ComponentFieldRow) = .empty;
-                const attachment = self.state.document.findBehaviorConst(node.id, entry.name);
+                const attachment = inspect_doc.findBehaviorConst(inspect_node.id, entry.name);
                 if (attachment) |attach| {
                     if (declaration) |decl| {
                         for (decl.params, 0..) |*param, param_index| {
@@ -3060,12 +3399,23 @@ pub const Runtime = struct {
                             if (suffix.len != 0) {
                                 full_label = try std.fmt.allocPrint(arena, "{s}{s}", .{ param.displayLabel(), suffix });
                             }
+                            var overridden = false;
+                            var can_reset = is_override;
+                            if (prefab_ctx) |ctx| {
+                                if (ctx.added) {
+                                    can_reset = is_override;
+                                } else {
+                                    overridden = self.prefabBehaviorParamOverridden(ctx, entry.name, param.name);
+                                    can_reset = overridden;
+                                }
+                            }
                             try behavior_fields.append(arena, .{
                                 .schema_index = schema_index,
                                 .field_index = @intCast(param_index),
                                 .label = full_label,
                                 .value = value_text,
-                                .can_reset = is_override,
+                                .can_reset = can_reset,
+                                .overridden = overridden,
                                 .asset_kind = behaviorParamAssetKind(param.kind),
                             });
                         }
@@ -3078,7 +3428,7 @@ pub const Runtime = struct {
                                 .field_index = orphan_index,
                                 .label = try std.fmt.allocPrint(arena, "{s} (removed)", .{stored.name}),
                                 .value = value_text,
-                                .can_reset = true,
+                                .can_reset = prefab_ctx == null or prefab_ctx.?.added,
                             });
                             orphan_index += 1;
                         }
@@ -3102,7 +3452,7 @@ pub const Runtime = struct {
                                 .field_index = field_index,
                                 .label = try std.fmt.allocPrint(arena, "{s} (unresolved)", .{stored.name}),
                                 .value = value_text,
-                                .can_reset = true,
+                                .can_reset = prefab_ctx == null or prefab_ctx.?.added,
                             });
                             field_index += 1;
                         }
@@ -3123,13 +3473,81 @@ pub const Runtime = struct {
                     .schema_index = schema_index,
                     .label = label,
                     .name = entry.name,
-                    .removable = true,
+                    .removable = prefab_ctx == null,
                     .fields = behavior_fields.items,
                     .reason = reason orelse "",
                 });
             }
             inspector_view.components = component_list.items;
             inspector_view.available_components = available_list.items;
+
+            if (prefab_ctx) |ctx| {
+                inspector_view.prefab.active = true;
+                inspector_view.prefab.asset_name = ctx.asset_name;
+                if (ctx.source) |source| {
+                    inspector_view.prefab.source_path = source.path;
+                    inspector_view.prefab.source_status = switch (source.status) {
+                        .ok => "ok",
+                        .missing => "missing",
+                        .invalid => "invalid",
+                    };
+                    inspector_view.prefab.diagnostic = source.diagnostic;
+                } else {
+                    inspector_view.prefab.source_path = "(not in manifest)";
+                    inspector_view.prefab.source_status = "missing";
+                }
+                inspector_view.prefab.is_instance = ctx.is_root;
+                inspector_view.prefab.is_child = !ctx.is_root;
+                inspector_view.prefab.is_added_child = ctx.added;
+                inspector_view.prefab.child_name = inspect_node.name;
+                if (self.prefabOverrideFor(ctx)) |override| {
+                    inspector_view.prefab.transform_overridden = override.transform != null;
+                    inspector_view.prefab.visible_overridden = override.visible != null;
+                }
+                const summaries = prefab_mod.collectOverrideSummaries(
+                    arena,
+                    &self.state.document,
+                    self.project.prefabs.items,
+                    ctx.instance_root_id,
+                    ctx.asset_name,
+                ) catch &.{};
+                var override_rows: std.ArrayList(editor_ui_mod.PrefabOverrideRow) = .empty;
+                for (summaries) |summary| {
+                    if (!ctx.is_root and summary.kind == .added_child) continue;
+                    if (!ctx.is_root and !summary.local_id.eql(ctx.local_id)) continue;
+                    var target = PrefabOverrideTarget{
+                        .instance_root_id = ctx.instance_root_id,
+                        .local_id = summary.local_id,
+                        .added = summary.kind == .added_child,
+                        .kind = switch (summary.kind) {
+                            .transform => .transform,
+                            .visible => .visible,
+                            .removed => .removed,
+                            .component_field => .component_field,
+                            .component_removed => .component_removed,
+                            .behavior_param => .behavior_param,
+                            .behavior_removed => .behavior_removed,
+                            .added_child => .added_child,
+                        },
+                    };
+                    if (summary.component_name.len != 0) target.component_name = self.allocator.dupe(u8, summary.component_name) catch &.{};
+                    if (summary.field_name.len != 0) target.field_name = self.allocator.dupe(u8, summary.field_name) catch &.{};
+                    if (summary.behavior_name.len != 0) target.behavior_name = self.allocator.dupe(u8, summary.behavior_name) catch &.{};
+                    if (summary.param_name.len != 0) target.param_name = self.allocator.dupe(u8, summary.param_name) catch &.{};
+                    const target_index: u32 = @intCast(self.prefab_override_targets.items.len);
+                    self.prefab_override_targets.append(self.allocator, target) catch continue;
+                    try override_rows.append(arena, .{
+                        .index = target_index,
+                        .label = try std.fmt.allocPrint(arena, "{s}: {s}", .{ summary.local_name, summary.label }),
+                        .orphan = summary.orphan,
+                        .can_revert = true,
+                    });
+                }
+                inspector_view.prefab.overrides = override_rows.items;
+                inspector_view.prefab.override_count = @intCast(override_rows.items.len);
+            } else {
+                inspector_view.prefab.active = true;
+            }
         }
 
         const selected_script = self.scripts.definitionAt(self.selected_script);
@@ -3362,6 +3780,7 @@ pub const Runtime = struct {
             .asset_picker_kind = picker_kind,
             .asset_picker_query = picker_query,
             .picker_asset_rows = picker_rows,
+            .prefab_editing = self.prefabEditingName(),
             .validation_rows = validation_rows,
             .validation_ran = self.validation_ran,
             .validation_errors = validation_errors,
@@ -3690,6 +4109,1002 @@ pub const Runtime = struct {
         return false;
     }
 
+    const PrefabTarget = struct {
+        instance_root_id: Id,
+        local_id: Id,
+        added: bool,
+        is_root: bool,
+        asset_name: []const u8,
+    };
+
+    fn currentPrefabTarget(self: *Runtime) ?PrefabTarget {
+        if (self.state.playing) return null;
+        if (self.prefab_selection) |selection| {
+            const selected_id = self.state.selection orelse return null;
+            if (!selected_id.eql(selection.instance_root_id)) return null;
+            const instance_node = self.state.document.findNodeConst(selection.instance_root_id) orelse return null;
+            if (instance_node.kind != .prefab_instance) return null;
+            const asset_name = instance_node.prefab_asset orelse return null;
+            return .{
+                .instance_root_id = selection.instance_root_id,
+                .local_id = selection.local_id,
+                .added = selection.added,
+                .is_root = false,
+                .asset_name = asset_name,
+            };
+        }
+        const doc_node = self.state.selectedNode() orelse return null;
+        if (doc_node.kind != .prefab_instance) return null;
+        const asset_name = doc_node.prefab_asset orelse return null;
+        const source = self.project.findPrefabConst(asset_name);
+        const root_local = if (source) |entry|
+            if (entry.status == .ok) blk: {
+                if (prefab_mod.sourceRootNode(&entry.document)) |root| break :blk root.id;
+                break :blk doc_node.id;
+            } else doc_node.id
+        else
+            doc_node.id;
+        return .{
+            .instance_root_id = doc_node.id,
+            .local_id = root_local,
+            .added = false,
+            .is_root = true,
+            .asset_name = asset_name,
+        };
+    }
+
+    fn currentPrefabChildTarget(self: *Runtime) ?PrefabTarget {
+        const target = self.currentPrefabTarget() orelse return null;
+        if (target.is_root) return null;
+        return target;
+    }
+
+    fn prefabBegin(self: *Runtime) ?[]u8 {
+        return prefab_mod.encodeDocument(self.allocator, &self.state.document.prefabs) catch |err| {
+            self.setStatusFmt("prefab encode failed: {s}", .{@errorName(err)});
+            return null;
+        };
+    }
+
+    fn prefabCommit(self: *Runtime, before: []u8, label: []const u8) bool {
+        defer self.allocator.free(before);
+        const after = prefab_mod.encodeDocument(self.allocator, &self.state.document.prefabs) catch |err| {
+            self.setStatusFmt("prefab encode failed: {s}", .{@errorName(err)});
+            return false;
+        };
+        defer self.allocator.free(after);
+        if (std.mem.eql(u8, before, after)) return false;
+        const changed = self.state.recordPrefabEdit(label, before, after) catch |err| {
+            self.setStatusFmt("prefab edit failed: {s}", .{@errorName(err)});
+            return false;
+        };
+        if (changed) {
+            self.preview_dirty = true;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+        }
+        return changed;
+    }
+
+    fn ensurePrefabInstanceData(self: *Runtime, target: PrefabTarget) bool {
+        self.state.document.prefabs.setAssetName(target.instance_root_id, target.asset_name) catch |err| {
+            self.setStatusFmt("prefab instance data failed: {s}", .{@errorName(err)});
+            return false;
+        };
+        return true;
+    }
+
+    fn resolvedPrefabChildTransform(self: *Runtime, target: PrefabTarget) ?model.Transform {
+        const instance_node = self.state.document.findNodeConst(target.instance_root_id) orelse return null;
+        var local = model.Transform{};
+        if (target.added) {
+            const added = self.state.document.prefabs.findAddedNodeConst(target.instance_root_id, target.local_id) orelse return null;
+            local = added.transform;
+        } else {
+            const source = self.project.findPrefabConst(target.asset_name) orelse return null;
+            if (source.status != .ok) return null;
+            const source_node = source.document.findNodeConst(target.local_id) orelse return null;
+            local = source_node.transform;
+            if (self.state.document.prefabs.findOverrideConst(target.instance_root_id, target.local_id)) |override| {
+                if (override.transform) |override_transform| local = override_transform;
+            }
+        }
+        const effective = self.prefabEffectivePlacement(instance_node);
+        return prefab_mod.composeTransform(effective, local);
+    }
+
+    fn setPrefabChildTransform(self: *Runtime, target: PrefabTarget, world: model.Transform) bool {
+        const instance_node = self.state.document.findNodeConst(target.instance_root_id) orelse return false;
+        if (instance_node.locked) {
+            self.setStatus("Prefab instance is locked");
+            return false;
+        }
+        const effective = self.prefabEffectivePlacement(instance_node);
+        const local = prefab_mod.composeTransform(prefab_mod.inverseTransform(effective), world);
+        const before = self.prefabBegin() orelse return false;
+        if (target.added) {
+            _ = self.state.document.prefabs.setAddedNodeTransform(target.instance_root_id, target.local_id, local) catch {
+                self.allocator.free(before);
+                return false;
+            };
+        } else {
+            if (!self.ensurePrefabInstanceData(target)) {
+                self.allocator.free(before);
+                return false;
+            }
+            self.state.document.prefabs.setTransformOverride(target.instance_root_id, target.local_id, local) catch |err| {
+                self.allocator.free(before);
+                self.setStatusFmt("prefab transform override failed: {s}", .{@errorName(err)});
+                return false;
+            };
+        }
+        const changed = self.prefabCommit(before, "Edit prefab transform");
+        if (changed) self.setStatus("Updated prefab child transform");
+        return changed;
+    }
+
+    fn resetPrefabChildTransform(self: *Runtime, target: PrefabTarget) bool {
+        const before = self.prefabBegin() orelse return false;
+        if (target.added) {
+            _ = self.state.document.prefabs.setAddedNodeTransform(target.instance_root_id, target.local_id, .{}) catch {
+                self.allocator.free(before);
+                return false;
+            };
+        } else {
+            self.state.document.prefabs.setTransformOverride(target.instance_root_id, target.local_id, null) catch {
+                self.allocator.free(before);
+                return false;
+            };
+        }
+        if (self.prefabCommit(before, "Reset prefab transform")) {
+            self.setStatus("Reset prefab child transform");
+            return true;
+        }
+        return false;
+    }
+
+    fn setPrefabChildVisible(self: *Runtime, target: PrefabTarget, visible: bool) bool {
+        const before = self.prefabBegin() orelse return false;
+        if (target.added) {
+            _ = self.state.document.prefabs.setAddedNodeVisible(target.instance_root_id, target.local_id, visible) catch {
+                self.allocator.free(before);
+                return false;
+            };
+        } else {
+            if (!self.ensurePrefabInstanceData(target)) {
+                self.allocator.free(before);
+                return false;
+            }
+            self.state.document.prefabs.setVisibleOverride(target.instance_root_id, target.local_id, visible) catch {
+                self.allocator.free(before);
+                return false;
+            };
+        }
+        if (self.prefabCommit(before, "Toggle prefab visibility")) {
+            self.setStatus(if (visible) "Prefab child visible" else "Prefab child hidden");
+            return true;
+        }
+        return false;
+    }
+
+    fn setPrefabComponentField(self: *Runtime, target: PrefabTarget, spec: *const component_schema.ComponentSpec, field: *const component_schema.FieldSpec, value: ecs.Value) bool {
+        const before = self.prefabBegin() orelse return false;
+        if (target.added) {
+            _ = self.state.document.prefabs.setAddedNodeField(target.instance_root_id, target.local_id, spec.name, field.name, value) catch {
+                self.allocator.free(before);
+                return false;
+            };
+        } else {
+            if (!self.ensurePrefabInstanceData(target)) {
+                self.allocator.free(before);
+                return false;
+            }
+            self.state.document.prefabs.setComponentFieldOverride(target.instance_root_id, target.local_id, spec.name, field.name, value) catch |err| {
+                self.allocator.free(before);
+                self.setStatusFmt("prefab field override failed: {s}", .{@errorName(err)});
+                return false;
+            };
+        }
+        const changed = self.prefabCommit(before, "Edit prefab field");
+        if (changed) self.setStatusFmt("Updated prefab {s}.{s}", .{ spec.label, field.label });
+        return changed;
+    }
+
+    fn clearPrefabComponentField(self: *Runtime, target: PrefabTarget, spec: *const component_schema.ComponentSpec, field: *const component_schema.FieldSpec) bool {
+        const before = self.prefabBegin() orelse return false;
+        if (target.added) {
+            _ = self.state.document.prefabs.clearAddedNodeField(target.instance_root_id, target.local_id, spec.name, field.name) catch {
+                self.allocator.free(before);
+                return false;
+            };
+        } else {
+            _ = self.state.document.prefabs.clearComponentFieldOverride(target.instance_root_id, target.local_id, spec.name, field.name) catch {
+                self.allocator.free(before);
+                return false;
+            };
+        }
+        if (self.prefabCommit(before, "Revert prefab field")) {
+            self.setStatusFmt("Reset prefab {s}.{s}", .{ spec.label, field.label });
+            return true;
+        }
+        return false;
+    }
+
+    fn setPrefabBehaviorParam(self: *Runtime, target: PrefabTarget, behavior_name: []const u8, param_name: []const u8, value: ?ecs.Value) bool {
+        const before = self.prefabBegin() orelse return false;
+        if (target.added) {
+            _ = self.state.document.prefabs.setAddedNodeBehaviorParam(target.instance_root_id, target.local_id, behavior_name, param_name, value) catch {
+                self.allocator.free(before);
+                return false;
+            };
+        } else {
+            if (value == null) {
+                _ = self.state.document.prefabs.clearBehaviorParamOverride(target.instance_root_id, target.local_id, behavior_name, param_name) catch {
+                    self.allocator.free(before);
+                    return false;
+                };
+            } else {
+                if (!self.ensurePrefabInstanceData(target)) {
+                    self.allocator.free(before);
+                    return false;
+                }
+                self.state.document.prefabs.setBehaviorParamOverride(target.instance_root_id, target.local_id, behavior_name, param_name, value.?) catch |err| {
+                    self.allocator.free(before);
+                    self.setStatusFmt("prefab behavior override failed: {s}", .{@errorName(err)});
+                    return false;
+                };
+            }
+        }
+        const label = if (value == null) "Revert prefab behavior parameter" else "Edit prefab behavior parameter";
+        const changed = self.prefabCommit(before, label);
+        if (changed) {
+            if (value == null) {
+                self.setStatusFmt("Reset prefab {s}.{s}", .{ behavior_name, param_name });
+            } else {
+                self.setStatusFmt("Updated prefab {s}.{s}", .{ behavior_name, param_name });
+            }
+        }
+        return changed;
+    }
+
+    fn selectPrefabRow(self: *Runtime, index: u32) void {
+        if (index >= self.prefab_tree_targets.items.len) return;
+        const target = self.prefab_tree_targets.items[index];
+        const root = self.state.document.findNodeConst(target.instance_root_id) orelse return;
+        if (root.kind != .prefab_instance) return;
+        if (!self.state.selectNode(target.instance_root_id)) return;
+        self.prefab_selection = .{
+            .instance_root_id = target.instance_root_id,
+            .local_id = target.local_id,
+            .added = target.added,
+        };
+        self.play_selection = null;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatus("Selected prefab child");
+    }
+
+    fn setPrefabPromoteName(self: *Runtime, text: []const u8) void {
+        const length = @min(text.len, self.prefab_promote_name.len - 1);
+        @memset(&self.prefab_promote_name, 0);
+        @memcpy(self.prefab_promote_name[0..length], text[0..length]);
+        self.prefab_promote_name_len = length;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn sanitizePrefabName(self: *Runtime) ?[]u8 {
+        var raw: []const u8 = if (self.prefab_promote_name_len > 0)
+            self.prefab_promote_name[0..self.prefab_promote_name_len]
+        else if (self.state.selectedNode()) |node|
+            node.name
+        else
+            "prefab";
+        raw = std.mem.trim(u8, raw, " \t\r\n");
+        var buffer: [64]u8 = undefined;
+        var length: usize = 0;
+        for (raw) |char| {
+            if (length >= buffer.len) break;
+            if (std.ascii.isAlphanumeric(char) or char == '_' or char == '-') {
+                buffer[length] = std.ascii.toLower(char);
+            } else {
+                buffer[length] = '_';
+            }
+            length += 1;
+        }
+        if (length == 0) {
+            @memcpy(buffer[0..6], "prefab");
+            length = 6;
+        }
+        const name = buffer[0..length];
+        if (self.project.findPrefabConst(name) != null) {
+            self.setStatusFmt("Prefab already exists: {s}", .{name});
+            return null;
+        }
+        return self.allocator.dupe(u8, name) catch null;
+    }
+
+    fn restoreCurrentDocument(self: *Runtime, bytes: []const u8) void {
+        self.state.loadBytes(bytes, self.definitions) catch {};
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn promoteSelectedToPrefab(self: *Runtime) void {
+        if (self.prefab_selection != null) {
+            self.setStatus("Select the prefab instance node rather than a prefab child");
+            return;
+        }
+        const selected_id = self.state.selection orelse {
+            self.setStatus("Select a node to promote to a prefab");
+            return;
+        };
+        const selected = self.state.document.findNodeConst(selected_id) orelse return;
+        if (selected.kind == .prefab_instance) {
+            self.setStatus("Select an ordinary node subtree to promote; prefab instances can be placed from Assets");
+            return;
+        }
+        if (selected.locked) {
+            self.setStatus("Node is locked");
+            return;
+        }
+        const name = self.sanitizePrefabName() orelse return;
+        defer self.allocator.free(name);
+        const path = std.fmt.allocPrint(self.allocator, "prefabs/{s}.lprefab", .{name}) catch return;
+        defer self.allocator.free(path);
+        const before = self.state.encode(self.definitions) catch |err| {
+            self.setStatusFmt("prefab promote encode failed: {s}", .{@errorName(err)});
+            return;
+        };
+        var source = prefab_mod.Source.init(self.allocator, name, path) catch {
+            self.allocator.free(before);
+            self.setStatus("prefab promote failed: OutOfMemory");
+            return;
+        };
+        var source_added = false;
+        defer if (!source_added) source.deinit(self.allocator);
+        source.document.setName(name) catch {
+            self.allocator.free(before);
+            self.setStatus("prefab promote failed: OutOfMemory");
+            return;
+        };
+        const placement = selected.transform;
+        const inverse_placement = prefab_mod.inverseTransform(placement);
+        var root_copied = false;
+        const nodes = self.state.document.nodes.items;
+        for (nodes) |node| {
+            if (!self.state.document.isInSubtree(node.id, selected_id)) continue;
+            if (!node.id.eql(selected_id)) continue;
+            var local = node;
+            local.parent = null;
+            local.transform = .{};
+            local.prefab_asset = null;
+            local.locked = false;
+            source.document.insertNode(source.document.nodes.items.len, local) catch {
+                self.allocator.free(before);
+                self.setStatus("prefab promote failed");
+                return;
+            };
+            if (node.kind == .model_instance) {
+                if (node.model_instance) |instance_id| {
+                    if (source.document.models.findInstanceConst(instance_id) == null and self.state.document.models.findInstanceConst(instance_id) != null) {
+                        source.document.models.cloneInstanceFrom(&self.state.document.models, instance_id, instance_id) catch {};
+                    }
+                }
+            }
+            if (node.kind == .prefab_instance) {
+                source.document.prefabs.cloneInstanceFrom(&self.state.document.prefabs, node.id) catch {};
+            }
+            root_copied = true;
+            break;
+        }
+        if (!root_copied) {
+            self.allocator.free(before);
+            self.setStatus("prefab promote failed: root node missing");
+            return;
+        }
+        for (nodes) |node| {
+            if (node.id.eql(selected_id)) continue;
+            if (!self.state.document.isInSubtree(node.id, selected_id)) continue;
+            var local = node;
+            local.transform = prefab_mod.composeTransform(inverse_placement, node.transform);
+            local.prefab_asset = if (node.kind == .prefab_instance) node.prefab_asset else null;
+            source.document.insertNode(source.document.nodes.items.len, local) catch {
+                self.allocator.free(before);
+                self.setStatus("prefab promote failed");
+                return;
+            };
+            if (node.kind == .model_instance) {
+                if (node.model_instance) |instance_id| {
+                    if (source.document.models.findInstanceConst(instance_id) == null and self.state.document.models.findInstanceConst(instance_id) != null) {
+                        source.document.models.cloneInstanceFrom(&self.state.document.models, instance_id, instance_id) catch {};
+                    }
+                }
+            }
+            if (node.kind == .prefab_instance) {
+                source.document.prefabs.cloneInstanceFrom(&self.state.document.prefabs, node.id) catch {};
+            }
+        }
+        source.dirty = true;
+        _ = self.project.addPrefabSource(source) catch |err| {
+            self.allocator.free(before);
+            self.setStatusFmt("prefab promote failed: {s}", .{@errorName(err)});
+            return;
+        };
+        source_added = true;
+        self.asset_catalog_dirty = true;
+        const root_index = self.state.document.nodeIndex(selected_id) orelse 0;
+        const root_parent = selected.parent;
+        const root_name = selected.name;
+        const root_locked = selected.locked;
+        _ = self.state.document.removeNode(selected_id);
+        const instance_node = scene_document.SceneNode{
+            .id = selected_id,
+            .parent = root_parent,
+            .name = root_name,
+            .kind = .prefab_instance,
+            .visible = true,
+            .locked = root_locked,
+            .transform = placement,
+            .prefab_asset = name,
+        };
+        self.state.document.insertNode(@min(root_index, self.state.document.nodes.items.len), instance_node) catch {
+            self.allocator.free(before);
+            self.restoreCurrentDocument(before);
+            self.setStatus("prefab promote failed: insert instance");
+            return;
+        };
+        const after = self.state.encode(self.definitions) catch {
+            self.restoreCurrentDocument(before);
+            self.allocator.free(before);
+            self.setStatus("prefab promote failed: encode result");
+            return;
+        };
+        _ = self.state.recordDocumentEdit(self.definitions, "Promote to prefab", before, after) catch {
+            self.restoreCurrentDocument(before);
+        };
+        self.allocator.free(after);
+        self.allocator.free(before);
+        self.prefab_selection = null;
+        self.prefab_promote_name_len = 0;
+        @memset(&self.prefab_promote_name, 0);
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        _ = self.validateProjectInternal(false);
+        self.setStatusFmt("Promoted subtree to prefab {s}", .{name});
+    }
+
+    fn prefabNameForEdit(self: *Runtime) ?[]const u8 {
+        if (self.state.active_panel == .assets) {
+            if (self.selected_asset) |index| {
+                if (index < self.asset_catalog.items.len) {
+                    const entry = &self.asset_catalog.items[index];
+                    if (entry.kind == .prefab) return entry.name;
+                }
+            }
+        }
+        if (self.currentPrefabTarget()) |target| return target.asset_name;
+        if (self.state.selectedNode()) |node| {
+            if (node.prefab_asset) |asset| return asset;
+        }
+        if (self.selected_asset) |index| {
+            if (index < self.asset_catalog.items.len) {
+                const entry = &self.asset_catalog.items[index];
+                if (entry.kind == .prefab) return entry.name;
+            }
+        }
+        return null;
+    }
+
+    fn editPrefabSource(self: *Runtime) void {
+        if (self.prefab_edit) |edit| {
+            self.setStatusFmt("Already editing prefab source {s}", .{edit.name});
+            return;
+        }
+        if (self.state.playing) {
+            self.setStatus("Stop play before editing prefab source");
+            return;
+        }
+        const raw_name = self.prefabNameForEdit() orelse {
+            self.setStatus("Select a prefab instance or prefab asset to edit its source");
+            return;
+        };
+        const name = self.allocator.dupe(u8, raw_name) catch return;
+        defer self.allocator.free(name);
+        const source = self.project.findPrefabConst(name) orelse {
+            self.setStatusFmt("Prefab source {s} is missing", .{name});
+            return;
+        };
+        if (source.status != .ok) {
+            self.setStatusFmt("Prefab source {s} is {s}", .{ name, if (source.status == .missing) "missing" else "malformed" });
+            return;
+        }
+        self.flushStateToSession() catch |err| {
+            self.setStatusFmt("prefab edit flush failed: {s}", .{@errorName(err)});
+            return;
+        };
+        const bytes = scene_document.encode(self.allocator, &source.document, self.definitions) catch |err| {
+            self.setStatusFmt("prefab source encode failed: {s}", .{@errorName(err)});
+            return;
+        };
+        defer self.allocator.free(bytes);
+        const previous_panel = self.state.active_panel;
+        const previous_mobile_panel = self.state.mobile_panel;
+        const previous_tool = self.state.tool;
+        const previous_gizmo = self.state.gizmo;
+        self.state.loadBytes(bytes, self.definitions) catch |err| {
+            self.setStatusFmt("prefab source load failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.state.active_panel = previous_panel;
+        self.state.mobile_panel = previous_mobile_panel;
+        self.state.tool = previous_tool;
+        self.state.gizmo = previous_gizmo;
+        self.prefab_edit = .{ .name = self.allocator.dupe(u8, name) catch return };
+        self.prefab_selection = null;
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Editing prefab source: {s}", .{name});
+    }
+
+    fn finishPrefabEdit(self: *Runtime) void {
+        const edit = self.prefab_edit orelse return;
+        const name = self.allocator.dupe(u8, edit.name) catch return;
+        defer self.allocator.free(name);
+        if (self.state.isDirty() and !self.commitPrefabEditState()) return;
+        self.allocator.free(edit.name);
+        self.prefab_edit = null;
+        self.prefab_selection = null;
+        const active = self.project.active_scene;
+        const bytes = self.project.encodeScene(active) catch |err| {
+            self.setStatusFmt("scene reload failed: {s}", .{@errorName(err)});
+            return;
+        };
+        defer self.allocator.free(bytes);
+        const previous_panel = self.state.active_panel;
+        const previous_mobile_panel = self.state.mobile_panel;
+        const previous_tool = self.state.tool;
+        const previous_gizmo = self.state.gizmo;
+        self.state.loadBytes(bytes, self.definitions) catch |err| {
+            self.setStatusFmt("scene reload failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.state.active_panel = previous_panel;
+        self.state.mobile_panel = previous_mobile_panel;
+        self.state.tool = previous_tool;
+        self.state.gizmo = previous_gizmo;
+        self.camera_manual_override = false;
+        self.authored_camera_valid = false;
+        self.last_preview_camera = null;
+        self.selectInitialCamera();
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.asset_catalog_dirty = true;
+        self.redraw_requested = true;
+        _ = self.validateProjectInternal(false);
+        self.setStatusFmt("Finished prefab {s}; instances updated", .{name});
+    }
+
+    fn revertPrefabInstance(self: *Runtime) void {
+        const doc_node = self.state.selectedNode() orelse return;
+        if (doc_node.kind != .prefab_instance) return;
+        if (self.prefab_selection != null) {
+            self.revertPrefabChild();
+            return;
+        }
+        const before = self.prefabBegin() orelse return;
+        const changed = self.state.document.prefabs.clearInstanceData(doc_node.id);
+        if (!changed) {
+            self.allocator.free(before);
+            self.setStatus("Prefab instance has no overrides to revert");
+            return;
+        }
+        if (self.prefabCommit(before, "Revert prefab overrides")) {
+            self.setStatusFmt("Reverted prefab instance {s}", .{doc_node.name});
+        }
+    }
+
+    fn applyPrefabInstance(self: *Runtime) void {
+        const target = self.currentPrefabTarget() orelse return;
+        if (!target.is_root) {
+            self.applyPrefabChild();
+            return;
+        }
+        const source = self.project.findPrefab(target.asset_name) orelse {
+            self.setStatusFmt("Prefab source {s} is missing", .{target.asset_name});
+            return;
+        };
+        if (source.status != .ok) {
+            self.setStatusFmt("Prefab source {s} is {s}", .{ target.asset_name, if (source.status == .missing) "missing" else "malformed" });
+            return;
+        }
+        const before = self.prefabBegin() orelse return;
+        const applied = prefab_mod.applyOverridesToSource(&source.document, &self.state.document.prefabs, target.instance_root_id, null) catch |err| {
+            self.allocator.free(before);
+            self.setStatusFmt("Apply to prefab failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (applied == 0) {
+            self.allocator.free(before);
+            self.setStatus("No applicable overrides to apply to prefab");
+            return;
+        }
+        source.dirty = true;
+        self.asset_catalog_dirty = true;
+        if (self.prefabCommit(before, "Apply overrides to prefab")) {
+            _ = self.validateProjectInternal(false);
+            self.setStatusFmt("Applied {d} override(s) to prefab {s}", .{ applied, target.asset_name });
+        }
+    }
+
+    fn revertPrefabChild(self: *Runtime) void {
+        const target = self.currentPrefabChildTarget() orelse return;
+        if (target.added) {
+            self.setStatus("Added children are local; use Delete Child to remove them");
+            return;
+        }
+        const before = self.prefabBegin() orelse return;
+        const cleared = self.state.document.prefabs.clearNodeOverride(target.instance_root_id, target.local_id);
+        if (!cleared) {
+            self.allocator.free(before);
+            self.setStatus("Prefab child has no overrides to revert");
+            return;
+        }
+        if (self.prefabCommit(before, "Revert prefab child overrides")) {
+            self.setStatus("Reverted prefab child overrides");
+        }
+    }
+
+    fn applyPrefabChild(self: *Runtime) void {
+        const target = self.currentPrefabChildTarget() orelse return;
+        if (target.added) {
+            self.setStatus("Apply Node is unavailable for added children; edit the prefab source to add them");
+            return;
+        }
+        const source = self.project.findPrefab(target.asset_name) orelse {
+            self.setStatusFmt("Prefab source {s} is missing", .{target.asset_name});
+            return;
+        };
+        if (source.status != .ok) {
+            self.setStatusFmt("Prefab source {s} is {s}", .{ target.asset_name, if (source.status == .missing) "missing" else "malformed" });
+            return;
+        }
+        const before = self.prefabBegin() orelse return;
+        const applied = prefab_mod.applyOverridesToSource(&source.document, &self.state.document.prefabs, target.instance_root_id, target.local_id) catch |err| {
+            self.allocator.free(before);
+            self.setStatusFmt("Apply node to prefab failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (applied == 0) {
+            self.allocator.free(before);
+            self.setStatus("No applicable node override (or the override is orphaned)");
+            return;
+        }
+        source.dirty = true;
+        self.asset_catalog_dirty = true;
+        if (self.prefabCommit(before, "Apply node overrides to prefab")) {
+            _ = self.validateProjectInternal(false);
+            self.setStatusFmt("Applied node override to prefab {s}", .{target.asset_name});
+        }
+    }
+
+    fn removePrefabChild(self: *Runtime) void {
+        const target = self.currentPrefabChildTarget() orelse return;
+        const before = self.prefabBegin() orelse return;
+        if (target.added) {
+            const removed = self.state.document.prefabs.removeAddedNode(target.instance_root_id, target.local_id) catch {
+                self.allocator.free(before);
+                return;
+            };
+            if (!removed) {
+                self.allocator.free(before);
+                return;
+            }
+            if (self.prefabCommit(before, "Delete added prefab child")) {
+                self.prefab_selection = null;
+                if (self.state.selection) |root_id| _ = self.state.selectNode(root_id);
+                self.setStatus("Deleted added prefab child");
+            }
+            return;
+        }
+        if (!self.ensurePrefabInstanceData(target)) {
+            self.allocator.free(before);
+            return;
+        }
+        self.state.document.prefabs.setRemovedOverride(target.instance_root_id, target.local_id, true) catch {
+            self.allocator.free(before);
+            return;
+        };
+        if (self.prefabCommit(before, "Remove prefab child from instance")) {
+            self.prefab_selection = null;
+            if (self.state.selection) |root_id| _ = self.state.selectNode(root_id);
+            self.setStatus("Removed node from prefab instance; revert the override to restore");
+        }
+    }
+
+    fn addPrefabChild(self: *Runtime) void {
+        const target = self.currentPrefabTarget() orelse return;
+        if (!target.is_root and target.added) {
+            self.setStatus("Select the prefab instance root to add a child");
+            return;
+        }
+        var local_id: Id = Id.zero;
+        var attempts: usize = 0;
+        while (attempts < 1024) : (attempts += 1) {
+            local_id = Id.fromWords(0xED17ADD0, self.next_node_id);
+            self.next_node_id += 1;
+            if (self.state.document.prefabs.findAddedNodeConst(target.instance_root_id, local_id) != null) continue;
+            if (self.project.findPrefabConst(target.asset_name)) |source| {
+                if (source.status == .ok and source.document.findNodeConst(local_id) != null) continue;
+            }
+            break;
+        }
+        const tint = [4]f32{ 0.95, 0.58, 0.35, 1.0 };
+        var fields = [_]model.FieldValue{
+            .{ .name = "mesh", .value = .{ .u64 = 1 } },
+            .{ .name = "tint", .value = .{ .bytes = std.mem.sliceAsBytes(&tint) } },
+            .{ .name = "layer_mask", .value = .{ .u64 = 2 } },
+        };
+        var components = [_]model.GeneratedComponent{
+            .{ .name = "render.MeshInstance3D", .fields = &fields },
+        };
+        const parent_local: ?Id = if (target.is_root) null else target.local_id;
+        const node = scene_document.SceneNode{
+            .id = local_id,
+            .parent = parent_local,
+            .name = "Child",
+            .kind = .mesh,
+            .transform = .{ .position = .{ 1, 0, 0 } },
+            .components = &components,
+        };
+        const before = self.prefabBegin() orelse return;
+        self.state.document.prefabs.addChild(target.instance_root_id, target.asset_name, node) catch |err| {
+            self.allocator.free(before);
+            self.setStatusFmt("Add prefab child failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (self.prefabCommit(before, "Add prefab child")) {
+            const root_id = target.instance_root_id;
+            _ = self.state.selectNode(root_id);
+            self.prefab_selection = .{ .instance_root_id = root_id, .local_id = local_id, .added = true };
+            self.setStatus("Added child to prefab instance");
+        }
+    }
+
+    fn revertPrefabOverride(self: *Runtime, index: u32) void {
+        if (index >= self.prefab_override_targets.items.len) return;
+        const target = self.prefab_override_targets.items[index];
+        const before = self.prefabBegin() orelse return;
+        switch (target.kind) {
+            .transform => {
+                self.state.document.prefabs.setTransformOverride(target.instance_root_id, target.local_id, null) catch {};
+            },
+            .visible => {
+                self.state.document.prefabs.setVisibleOverride(target.instance_root_id, target.local_id, null) catch {};
+            },
+            .removed => {
+                self.state.document.prefabs.setRemovedOverride(target.instance_root_id, target.local_id, false) catch {};
+            },
+            .component_field => {
+                _ = self.state.document.prefabs.clearComponentFieldOverride(target.instance_root_id, target.local_id, target.component_name, target.field_name) catch false;
+            },
+            .component_removed => {
+                self.state.document.prefabs.setComponentRemovedOverride(target.instance_root_id, target.local_id, target.component_name, false) catch {};
+            },
+            .behavior_param => {
+                _ = self.state.document.prefabs.clearBehaviorParamOverride(target.instance_root_id, target.local_id, target.behavior_name, target.param_name) catch false;
+            },
+            .behavior_removed => {
+                self.state.document.prefabs.setBehaviorRemovedOverride(target.instance_root_id, target.local_id, target.behavior_name, false) catch {};
+            },
+            .added_child => {
+                _ = self.state.document.prefabs.removeAddedNode(target.instance_root_id, target.local_id) catch false;
+            },
+        }
+        if (self.prefabCommit(before, "Revert prefab override")) {
+            if (target.kind == .added_child and self.prefab_selection != null and self.prefab_selection.?.local_id.eql(target.local_id)) {
+                self.prefab_selection = null;
+            }
+            self.setStatus("Reverted prefab override");
+        }
+    }
+
+    fn unpackPrefabInstance(self: *Runtime) void {
+        const doc_node = self.state.selectedNode() orelse return;
+        if (doc_node.kind != .prefab_instance) {
+            self.setStatus("Select a prefab instance node to unpack");
+            return;
+        }
+        if (self.prefab_selection != null) return;
+        const root_id = doc_node.id;
+        const before = self.state.encode(self.definitions) catch |err| {
+            self.setStatusFmt("Unpack encode failed: {s}", .{@errorName(err)});
+            return;
+        };
+        var expanded = prefab_mod.expand(self.allocator, &self.state.document, self.project.prefabs.items, self.definitions) catch |err| {
+            self.allocator.free(before);
+            self.setStatusFmt("Unpack failed: {s}", .{@errorName(err)});
+            return;
+        };
+        defer expanded.deinit();
+        const baked = prefab_mod.unpackResolvedSubtree(&self.state.document, &expanded, root_id) catch |err| {
+            self.allocator.free(before);
+            self.setStatusFmt("Unpack failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (baked == 0) {
+            self.allocator.free(before);
+            self.setStatus("Prefab instance could not be resolved");
+            return;
+        }
+        _ = self.state.document.prefabs.clearInstanceData(root_id);
+        const after = self.state.encode(self.definitions) catch {
+            self.restoreCurrentDocument(before);
+            self.allocator.free(before);
+            self.setStatus("Unpack failed: encode result");
+            return;
+        };
+        _ = self.state.recordDocumentEdit(self.definitions, "Unpack prefab", before, after) catch {
+            self.restoreCurrentDocument(before);
+        };
+        self.allocator.free(before);
+        self.allocator.free(after);
+        self.prefab_selection = null;
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        _ = self.validateProjectInternal(false);
+        self.setStatus("Unpacked prefab into ordinary nodes");
+    }
+
+    fn breakPrefabLink(self: *Runtime) void {
+        const doc_node = self.state.selectedNode() orelse return;
+        if (doc_node.kind != .prefab_instance) {
+            self.setStatus("Select a prefab instance node to break its link");
+            return;
+        }
+        if (self.prefab_selection != null) return;
+        const root_id = doc_node.id;
+        const old_asset = doc_node.prefab_asset orelse return;
+        const effective = self.prefabEffectivePlacement(doc_node);
+        const before = self.state.encode(self.definitions) catch |err| {
+            self.setStatusFmt("Break link encode failed: {s}", .{@errorName(err)});
+            return;
+        };
+        var expanded = prefab_mod.expand(self.allocator, &self.state.document, self.project.prefabs.items, self.definitions) catch |err| {
+            self.allocator.free(before);
+            self.setStatusFmt("Break link failed: {s}", .{@errorName(err)});
+            return;
+        };
+        defer expanded.deinit();
+        var serial: usize = 1;
+        var name_buffer: [96]u8 = undefined;
+        var new_name: []const u8 = "";
+        while (serial < 1000) : (serial += 1) {
+            const candidate = if (serial == 1)
+                std.fmt.bufPrint(&name_buffer, "{s}_variant", .{old_asset}) catch continue
+            else
+                std.fmt.bufPrint(&name_buffer, "{s}_variant_{d}", .{ old_asset, serial }) catch continue;
+            if (self.project.findPrefabConst(candidate) != null) continue;
+            new_name = self.allocator.dupe(u8, candidate) catch return;
+            break;
+        }
+        if (new_name.len == 0) {
+            self.allocator.free(before);
+            self.setStatus("Could not allocate a prefab variant name");
+            return;
+        }
+        defer self.allocator.free(new_name);
+        const path = std.fmt.allocPrint(self.allocator, "prefabs/{s}.lprefab", .{new_name}) catch {
+            self.allocator.free(before);
+            return;
+        };
+        defer self.allocator.free(path);
+        var source = prefab_mod.Source.init(self.allocator, new_name, path) catch {
+            self.allocator.free(before);
+            return;
+        };
+        var source_added = false;
+        defer if (!source_added) source.deinit(self.allocator);
+        const new_doc = prefab_mod.buildSourceFromResolved(&expanded, root_id, effective, new_name) catch |err| {
+            self.allocator.free(before);
+            self.setStatusFmt("Break link failed: {s}", .{@errorName(err)});
+            return;
+        };
+        source.document.deinit();
+        source.document = new_doc;
+        source.dirty = true;
+        _ = self.project.addPrefabSource(source) catch |err| {
+            self.allocator.free(before);
+            self.setStatusFmt("Break link failed: {s}", .{@errorName(err)});
+            return;
+        };
+        source_added = true;
+        self.asset_catalog_dirty = true;
+        _ = self.state.document.prefabs.clearInstanceData(root_id);
+        self.state.document.setNodePrefabAsset(root_id, new_name) catch {
+            self.restoreCurrentDocument(before);
+            self.allocator.free(before);
+            self.setStatus("Break link failed: retarget");
+            return;
+        };
+        self.state.document.setNodeTransform(root_id, effective) catch {};
+        const after = self.state.encode(self.definitions) catch {
+            self.restoreCurrentDocument(before);
+            self.allocator.free(before);
+            self.setStatus("Break link failed: encode result");
+            return;
+        };
+        _ = self.state.recordDocumentEdit(self.definitions, "Break prefab link", before, after) catch {
+            self.restoreCurrentDocument(before);
+        };
+        self.allocator.free(before);
+        self.allocator.free(after);
+        self.prefab_selection = null;
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        _ = self.validateProjectInternal(false);
+        self.setStatusFmt("Broke prefab link: created {s}", .{new_name});
+    }
+
+    fn resolvedPrefabChildVisible(self: *Runtime, target: PrefabTarget) ?bool {
+        if (target.added) {
+            const added = self.state.document.prefabs.findAddedNodeConst(target.instance_root_id, target.local_id) orelse return null;
+            return added.visible;
+        }
+        const source = self.project.findPrefabConst(target.asset_name) orelse return null;
+        if (source.status != .ok) return null;
+        const node = source.document.findNodeConst(target.local_id) orelse return null;
+        var visible = node.visible;
+        if (self.state.document.prefabs.findOverrideConst(target.instance_root_id, target.local_id)) |override| {
+            if (override.visible) |override_visible| visible = override_visible;
+        }
+        return visible;
+    }
+
+    fn setPrefabBehaviorField(self: *Runtime, target: PrefabTarget, schema_index: usize, field_index: i32, raw_text: []const u8) void {
+        const entry = self.behaviorEntryAt(schema_index) orelse return;
+        if (!entry.attached) return;
+        const declaration = self.declarationForBehaviorEntry(entry) orelse {
+            self.setStatusFmt("Behavior {s} is unresolved; stored values are preserved", .{entry.name});
+            return;
+        };
+        if (field_index < 0) return;
+        const param_index: usize = @intCast(field_index);
+        if (param_index >= declaration.params.len) {
+            self.setStatusFmt("Stored {s} value is preserved; use Def to clear it", .{entry.name});
+            return;
+        }
+        const param = &declaration.params[param_index];
+        var parsed = behavior_schema.parseValue(self.allocator, param, raw_text) catch |err| {
+            self.setStatusFmt("Invalid {s}.{s}: {s}", .{ entry.name, param.name, @errorName(err) });
+            return;
+        };
+        defer parsed.deinit(self.allocator);
+        const default_value = behavior_schema.resolveValue(param, null);
+        if (behavior_schema.valueEql(parsed.value, default_value)) {
+            _ = self.setPrefabBehaviorParam(target, entry.name, param.name, null);
+            return;
+        }
+        _ = self.setPrefabBehaviorParam(target, entry.name, param.name, parsed.value);
+    }
+
+    fn resetPrefabBehaviorField(self: *Runtime, target: PrefabTarget, schema_index: usize, field_index: i32) void {
+        const entry = self.behaviorEntryAt(schema_index) orelse return;
+        if (!entry.attached or field_index < 0) return;
+        const field: usize = @intCast(field_index);
+        const declaration = self.declarationForBehaviorEntry(entry) orelse return;
+        if (field >= declaration.params.len) {
+            self.setStatusFmt("Behavior data on {s} is preserved", .{entry.name});
+            return;
+        }
+        _ = self.setPrefabBehaviorParam(target, entry.name, declaration.params[field].name, null);
+    }
+
     fn applyShellTextTransform(self: *Runtime, field: u8, text: []const u8) void {
         const node = self.selectedNode() orelse return;
         if (node.locked) {
@@ -3704,7 +5119,11 @@ pub const Runtime = struct {
             self.setStatusFmt("Invalid transform value: {s}", .{text});
             return;
         }
-        var next = node.transform;
+        const prefab_child = self.currentPrefabChildTarget();
+        var next = if (prefab_child) |target|
+            self.resolvedPrefabChildTransform(target) orelse return
+        else
+            node.transform;
         switch (field) {
             0 => next.position[0] = self.snapValue(@floatCast(parsed), self.snap_move),
             1 => next.position[1] = self.snapValue(@floatCast(parsed), self.snap_move),
@@ -3714,6 +5133,12 @@ pub const Runtime = struct {
             5 => next.scale[1] = @max(self.snapValue(@floatCast(parsed), self.snap_scale), 0.001),
             6 => next.scale[2] = @max(self.snapValue(@floatCast(parsed), self.snap_scale), 0.001),
             else => return,
+        }
+        if (prefab_child) |target| {
+            _ = self.setPrefabChildTransform(target, next);
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            return;
         }
         var values: [8]f64 = @splat(0);
         values[0] = next.position[0];
@@ -3789,7 +5214,11 @@ pub const Runtime = struct {
             .reset_transform => self.applyShellCommand(.reset_transform, 0),
             .toggle_visible => {
                 const node = self.selectedNode() orelse return;
-                self.applyShellCommandWithFlag(.set_visible, 0, @intFromBool(!node.visible), "");
+                var visible = node.visible;
+                if (self.currentPrefabChildTarget()) |target| {
+                    visible = self.resolvedPrefabChildVisible(target) orelse visible;
+                }
+                self.applyShellCommandWithFlag(.set_visible, 0, @intFromBool(!visible), "");
             },
             .rename_node => |value| self.applyShellCommandWithFlag(.rename_node, 0, 0, value.slice()),
             .set_script => |value| self.applyShellCommandWithFlag(.set_script, 0, 0, value.slice()),
@@ -3826,7 +5255,7 @@ pub const Runtime = struct {
             .set_asset_query => |value| self.setAssetQuery(value.slice()),
             .clear_asset_query => self.setAssetQuery(""),
             .set_asset_filter => |filter| {
-                self.asset_kind_filter = @min(filter, 7);
+                self.asset_kind_filter = @min(filter, 8);
                 self.ui_model_dirty = true;
                 self.redraw_requested = true;
                 self.setStatus(if (self.asset_kind_filter == 0) "Asset filter: all" else "Asset filter updated");
@@ -3843,6 +5272,20 @@ pub const Runtime = struct {
             .pick_asset_from_picker => |asset_index| self.pickAssetFromPicker(@intCast(@min(asset_index, @as(u32, std.math.maxInt(i32))))),
             .clear_asset_field => self.clearAssetField(),
             .create_asset_from_picker => self.createAssetFromPicker(),
+            .select_prefab_row => |target_index| self.selectPrefabRow(target_index),
+            .revert_prefab_override => |target_index| self.revertPrefabOverride(target_index),
+            .set_prefab_name => |value| self.setPrefabPromoteName(value.slice()),
+            .promote_to_prefab => self.promoteSelectedToPrefab(),
+            .prefab_edit_source => self.editPrefabSource(),
+            .prefab_finish_edit => self.finishPrefabEdit(),
+            .prefab_revert_all => self.revertPrefabInstance(),
+            .prefab_apply_all => self.applyPrefabInstance(),
+            .prefab_unpack => self.unpackPrefabInstance(),
+            .prefab_break_link => self.breakPrefabLink(),
+            .prefab_add_child => self.addPrefabChild(),
+            .prefab_revert_node => self.revertPrefabChild(),
+            .prefab_apply_node => self.applyPrefabChild(),
+            .prefab_remove_node => self.removePrefabChild(),
             .align_selection => |align_action| self.applyShellCommandWithFlag(.align_selection, align_action.axis, align_action.mode, ""),
             .distribute_selection => |axis| self.applyShellCommand(.distribute_selection, axis),
             .copy_nodes => self.applyShellCommand(.copy_nodes, 0),
@@ -4078,7 +5521,7 @@ pub const Runtime = struct {
     }
 
     fn currentGizmoFrame(self: *const Runtime) ?gizmo.Frame {
-        if (self.state.playing) return null;
+        if (self.state.playing or self.prefab_selection != null) return null;
         const node = self.state.selectedNode() orelse return null;
         if (node.kind == .reference_image or node.locked) return null;
         const rect = self.viewport_rect;
@@ -4456,6 +5899,7 @@ pub const Runtime = struct {
         ring: ?gizmo.RingOnScreen,
         arm_length_world: f32,
     ) void {
+        if (self.prefab_selection != null) return;
         var eligible_count: usize = 0;
         for (self.state.selectedIds()) |id| {
             const candidate = self.state.document.findNodeConst(id) orelse continue;
@@ -5644,7 +7088,7 @@ pub const Runtime = struct {
         const raw_dt: f32 = if (dt > 0.0 and std.math.isFinite(dt)) dt else 0.0;
         const clamped_dt = std.math.clamp(dt, 0.0, 0.05);
         self.processUiCommands();
-        if (self.state.isDirty() and !self.state.playing and (builtin.target.os.tag == .freestanding or self.io != null)) {
+        if (self.state.isDirty() and !self.state.playing and self.prefab_edit == null and (builtin.target.os.tag == .freestanding or self.io != null)) {
             self.autosave_elapsed += raw_dt;
             if (self.activeRecovery() == null or self.autosave_elapsed >= autosave_interval_seconds) {
                 self.autosave_elapsed = 0;
@@ -5764,6 +7208,7 @@ pub const Runtime = struct {
     }
 
     fn applyNodeSelection(self: *Runtime, id: Id, force_toggle: bool) void {
+        self.prefab_selection = null;
         const mode = self.currentSelectionMode();
         if (force_toggle or mode.toggle) {
             self.state.toggleNode(id);
@@ -5891,6 +7336,7 @@ pub const Runtime = struct {
         switch (kind) {
             .select_node => {
                 if (index >= 0 and index < @as(i32, @intCast(self.state.document.nodes.items.len))) {
+                    self.prefab_selection = null;
                     const node = self.state.document.nodes.items[@intCast(index)];
                     if (self.state.playing) {
                         _ = self.state.selectNode(node.id);
@@ -5913,6 +7359,21 @@ pub const Runtime = struct {
                         return;
                     }
                 }
+                if (self.currentPrefabChildTarget()) |target| {
+                    if (!target.added) {
+                        self.setStatus("Prefab child names follow the prefab source; edit the prefab source to rename it");
+                        return;
+                    }
+                    const before = self.prefabBegin() orelse return;
+                    _ = self.state.document.prefabs.setAddedNodeName(target.instance_root_id, target.local_id, text) catch {
+                        self.allocator.free(before);
+                        return;
+                    };
+                    if (self.prefabCommit(before, "Rename added prefab child")) {
+                        self.setStatusFmt("Renamed added prefab child to {s}", .{text});
+                    }
+                    return;
+                }
                 if (self.state.renameSelected(text) catch |err| {
                     self.setStatusFmt("rename failed: {s}", .{@errorName(err)});
                     return;
@@ -5925,6 +7386,14 @@ pub const Runtime = struct {
                 const node = self.selectedNode() orelse return;
                 if (node.locked) {
                     self.setStatus("Node is locked");
+                    return;
+                }
+                if (self.currentPrefabChildTarget()) |target| {
+                    var child_next = self.resolvedPrefabChildTransform(target) orelse return;
+                    child_next.position = .{ @floatCast(values[0]), @floatCast(values[1]), @floatCast(values[2]) };
+                    child_next.rotation_degrees[1] = @floatCast(values[3]);
+                    child_next.scale = .{ @floatCast(std.math.clamp(values[4], 0.001, 1.0e6)), @floatCast(std.math.clamp(values[5], 0.001, 1.0e6)), @floatCast(std.math.clamp(values[6], 0.001, 1.0e6)) };
+                    _ = self.setPrefabChildTransform(target, child_next);
                     return;
                 }
                 var next = node.transform;
@@ -5976,6 +7445,10 @@ pub const Runtime = struct {
                         return;
                     }
                 }
+                if (self.currentPrefabTarget() != null) {
+                    self.setStatus("Prefab scripts follow the prefab source; edit the prefab source");
+                    return;
+                }
                 const script_name: ?[]const u8 = if (text.len == 0) null else text;
                 if (self.state.setNodeScript(id, script_name) catch |err| {
                     self.setStatusFmt("script edit failed: {s}", .{@errorName(err)});
@@ -5986,6 +7459,10 @@ pub const Runtime = struct {
                 }
             },
             .set_visible => {
+                if (self.currentPrefabChildTarget()) |target| {
+                    _ = self.setPrefabChildVisible(target, flag != 0);
+                    return;
+                }
                 if (self.state.setSelectedVisible(flag != 0) catch |err| {
                     self.setStatusFmt("visibility failed: {s}", .{@errorName(err)});
                     return;
@@ -6061,6 +7538,7 @@ pub const Runtime = struct {
                         self.setStatusFmt("undo failed: {s}", .{@errorName(err)});
                         return;
                     };
+                    self.prefab_selection = null;
                     self.preview_dirty = true;
                     self.setStatus("Undo");
                 }
@@ -6071,6 +7549,7 @@ pub const Runtime = struct {
                         self.setStatusFmt("redo failed: {s}", .{@errorName(err)});
                         return;
                     };
+                    self.prefab_selection = null;
                     self.preview_dirty = true;
                     self.setStatus("Redo");
                 }
@@ -6081,6 +7560,10 @@ pub const Runtime = struct {
                 const node = self.selectedNode() orelse return;
                 if (node.locked) {
                     self.setStatus("Node is locked");
+                    return;
+                }
+                if (self.currentPrefabChildTarget()) |target| {
+                    _ = self.resetPrefabChildTransform(target);
                     return;
                 }
                 if (self.state.selectedCount() > 1) {
@@ -6425,10 +7908,14 @@ pub const Runtime = struct {
 
     /// Start the play fork (shared by Play and Play Here).
     fn startPlayFork(self: *Runtime) bool {
+        if (self.prefab_edit) |edit| {
+            self.setStatusFmt("Finish editing prefab {s} before Play", .{edit.name});
+            return false;
+        }
         if (!self.validatePlayTilemaps()) return false;
         self.scripts.beginPlay();
         self.play.stop();
-        self.play.start(&self.state.document, self.definitions, self.scripts.binder()) catch |err| {
+        self.play.start(&self.state.document, self.definitions, self.project.prefabs.items, self.scripts.binder()) catch |err| {
             self.scripts.stop();
             self.setStatusFmt("play start failed: {s}", .{@errorName(err)});
             return false;
@@ -6635,7 +8122,107 @@ pub const Runtime = struct {
         return true;
     }
 
+    fn commitPrefabEditState(self: *Runtime) bool {
+        const edit = self.prefab_edit orelse return false;
+        const source = self.project.findPrefab(edit.name) orelse {
+            self.setStatusFmt("Prefab source {s} is no longer loaded", .{edit.name});
+            return false;
+        };
+        const bytes = self.state.encode(self.definitions) catch |err| {
+            self.setStatusFmt("Prefab encode failed: {s}", .{@errorName(err)});
+            return false;
+        };
+        defer self.allocator.free(bytes);
+        var decoded = scene_document.decode(self.allocator, bytes, self.definitions) catch |err| {
+            self.setStatusFmt("Prefab decode failed: {s}", .{@errorName(err)});
+            return false;
+        };
+        errdefer decoded.deinit();
+        source.document.deinit();
+        source.document = decoded;
+        source.status = .ok;
+        source.setDiagnostic(self.allocator, "");
+        source.dirty = true;
+        self.asset_catalog_dirty = true;
+        return true;
+    }
+
+    fn savePrefabEdit(self: *Runtime) void {
+        if (!self.commitPrefabEditState()) return;
+        const edit = self.prefab_edit orelse return;
+        const name_copy = self.allocator.dupe(u8, edit.name) catch return;
+        defer self.allocator.free(name_copy);
+        const source = self.project.findPrefab(name_copy) orelse return;
+        if (builtin.target.os.tag != .freestanding) {
+            if (self.io) |io| {
+                if (self.project.project_dir != null) {
+                    self.project.savePrefab(io, name_copy) catch |err| {
+                        self.setStatusFmt("save prefab failed: {s}", .{@errorName(err)});
+                        return;
+                    };
+                    if (self.project.manifest_dirty) {
+                        self.project.saveManifest(io) catch |err| {
+                            self.setStatusFmt("save manifest failed: {s}", .{@errorName(err)});
+                            return;
+                        };
+                    }
+                    self.state.markSaved();
+                    self.setStatusFmt("Saved prefab {s} to project folder", .{name_copy});
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    return;
+                }
+            }
+        } else {
+            const bytes = prefab_mod.encodeSource(self.allocator, source, self.definitions) catch |err| {
+                self.setStatusFmt("prefab encode failed: {s}", .{@errorName(err)});
+                return;
+            };
+            defer self.allocator.free(bytes);
+            const mode = loomis_host_write_file(source.path.ptr, source.path.len, bytes.ptr, bytes.len);
+            if (mode != 0) {
+                if (self.project.manifest_dirty) {
+                    if (self.project.encodeManifest()) |manifest_bytes| {
+                        defer self.allocator.free(manifest_bytes);
+                        if (loomis_host_write_file("loomis.project".ptr, "loomis.project".len, manifest_bytes.ptr, manifest_bytes.len) != 0) {
+                            self.project.markManifestClean();
+                        }
+                    } else |_| {}
+                }
+                source.dirty = false;
+                self.state.markSaved();
+                if (mode == 2) {
+                    self.setStatusFmt("Saving prefab {s} to browser storage", .{name_copy});
+                } else {
+                    self.setStatusFmt("Saving prefab {s} to project folder", .{name_copy});
+                }
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+                return;
+            }
+        }
+        source.dirty = false;
+        self.state.markSaved();
+        self.setStatusFmt("Saved prefab {s} in memory", .{name_copy});
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn writeDirtyPrefabsToHost(self: *Runtime, queued_mode: *c_int) void {
+        for (self.project.prefabs.items) |*source| {
+            if (!source.dirty or source.status != .ok) continue;
+            const bytes = prefab_mod.encodeSource(self.allocator, source, self.definitions) catch continue;
+            defer self.allocator.free(bytes);
+            const mode = loomis_host_write_file(source.path.ptr, source.path.len, bytes.ptr, bytes.len);
+            if (mode != 0) {
+                queued_mode.* = mode;
+                source.dirty = false;
+            }
+        }
+    }
+
     fn flushStateToSession(self: *Runtime) !void {
+        if (self.prefab_edit != null) return;
         if (!self.state.isDirty()) return;
         const active = self.project.active_scene;
         const bytes = try self.state.encode(self.definitions);
@@ -6762,6 +8349,10 @@ pub const Runtime = struct {
     }
 
     fn saveProject(self: *Runtime) void {
+        if (self.prefab_edit != null) {
+            self.savePrefabEdit();
+            return;
+        }
         const active = self.project.active_scene;
         self.flushStateToSession() catch |err| {
             self.setStatusFmt("save encode failed: {s}", .{@errorName(err)});
@@ -6782,6 +8373,12 @@ pub const Runtime = struct {
                         self.setStatusFmt("save tile assets failed: {s}", .{@errorName(err)});
                         return;
                     };
+                    if (self.project.dirtyPrefabCount() > 0) {
+                        self.project.savePrefabs(io) catch |err| {
+                            self.setStatusFmt("save prefab assets failed: {s}", .{@errorName(err)});
+                            return;
+                        };
+                    }
                     if (self.project.manifest_dirty) {
                         self.project.saveManifest(io) catch |err| {
                             self.setStatusFmt("save manifest failed: {s}", .{@errorName(err)});
@@ -6803,6 +8400,7 @@ pub const Runtime = struct {
             defer self.allocator.free(bytes);
             var queued_mode = loomis_host_write_file(entry.path.ptr, entry.path.len, bytes.ptr, bytes.len);
             if (queued_mode != 0) self.writeDirtyTileAssetsToHost(&queued_mode);
+            self.writeDirtyPrefabsToHost(&queued_mode);
             if (queued_mode != 0) {
                 if (self.project.manifest_dirty) {
                     if (self.project.encodeManifest()) |manifest_bytes| {
@@ -6851,6 +8449,9 @@ pub const Runtime = struct {
     }
 
     fn saveAllProject(self: *Runtime) void {
+        if (self.prefab_edit != null) {
+            if (!self.commitPrefabEditState()) return;
+        }
         self.flushStateToSession() catch |err| {
             self.setStatusFmt("save encode failed: {s}", .{@errorName(err)});
             return;
@@ -6885,6 +8486,7 @@ pub const Runtime = struct {
                 if (mode != 0) queued_mode = mode;
             }
             if (queued_mode != 0) self.writeDirtyTileAssetsToHost(&queued_mode);
+            self.writeDirtyPrefabsToHost(&queued_mode);
             if (queued_mode != 0) {
                 if (self.project.encodeManifest()) |manifest_bytes| {
                     defer self.allocator.free(manifest_bytes);
@@ -6910,6 +8512,10 @@ pub const Runtime = struct {
     }
 
     fn switchScene(self: *Runtime, index: i32) void {
+        if (self.prefab_edit) |edit| {
+            self.setStatusFmt("Finish editing prefab {s} before switching scenes", .{edit.name});
+            return;
+        }
         const count: i32 = @intCast(self.project.sceneCount());
         if (index < 0 or index >= count) return;
         const target: usize = @intCast(index);
@@ -6937,6 +8543,7 @@ pub const Runtime = struct {
             self.setStatusFmt("scene decode failed: {s}", .{@errorName(err)});
             return;
         };
+        self.prefab_selection = null;
         self.state.active_panel = previous_panel;
         self.state.mobile_panel = previous_mobile_panel;
         self.state.tool = previous_tool;
@@ -6956,6 +8563,10 @@ pub const Runtime = struct {
     }
 
     fn createScene(self: *Runtime) void {
+        if (self.prefab_edit) |edit| {
+            self.setStatusFmt("Finish editing prefab {s} before creating a scene", .{edit.name});
+            return;
+        }
         if (self.state.playing) self.stopPlay();
         self.flushStateToSession() catch |err| {
             self.setStatusFmt("scene flush failed: {s}", .{@errorName(err)});
@@ -7120,6 +8731,10 @@ pub const Runtime = struct {
     }
 
     fn addSelectedComponent(self: *Runtime, schema_index: i32) void {
+        if (self.currentPrefabTarget() != null) {
+            self.setStatus("Prefab overrides edit existing fields; edit the prefab source to add components or behaviors");
+            return;
+        }
         const node = self.selectedNode() orelse {
             self.setStatus("Select a node before adding a component");
             return;
@@ -7169,6 +8784,10 @@ pub const Runtime = struct {
     }
 
     fn removeSelectedComponent(self: *Runtime, schema_index: i32) void {
+        if (self.currentPrefabTarget() != null) {
+            self.setStatus("Prefab overrides edit existing fields; edit the prefab source to add or remove components or behaviors");
+            return;
+        }
         const node = self.selectedNode() orelse return;
         if (node.locked) {
             self.setStatus("Node is locked");
@@ -7641,8 +9260,13 @@ pub const Runtime = struct {
         }
         if (schema_index < 0) return;
         const requested: usize = @intCast(schema_index);
+        const prefab_target = self.currentPrefabTarget();
         if (requested >= component_schema.components.len) {
-            self.setSelectedBehaviorField(node, requested, field_index, raw_text);
+            if (prefab_target) |target| {
+                self.setPrefabBehaviorField(target, requested, field_index, raw_text);
+            } else {
+                self.setSelectedBehaviorField(node, requested, field_index, raw_text);
+            }
             return;
         }
         const spec = &component_schema.components[requested];
@@ -7653,6 +9277,10 @@ pub const Runtime = struct {
             return;
         };
         defer parsed.deinit(self.allocator);
+        if (prefab_target) |target| {
+            _ = self.setPrefabComponentField(target, spec, field, parsed.value);
+            return;
+        }
         const changed = self.state.setNodeField(node.id, spec.name, field.name, parsed.value) catch |err| {
             self.setStatusFmt("Set component field failed: {s}", .{@errorName(err)});
             return;
@@ -7680,13 +9308,22 @@ pub const Runtime = struct {
         }
         if (schema_index < 0) return;
         const requested: usize = @intCast(schema_index);
+        const prefab_target = self.currentPrefabTarget();
         if (requested >= component_schema.components.len) {
-            self.resetSelectedBehaviorField(node, requested, field_index);
+            if (prefab_target) |target| {
+                self.resetPrefabBehaviorField(target, requested, field_index);
+            } else {
+                self.resetSelectedBehaviorField(node, requested, field_index);
+            }
             return;
         }
         const spec = &component_schema.components[requested];
         if (field_index < 0 or @as(usize, @intCast(field_index)) >= spec.fields.len) return;
         const field = &spec.fields[@intCast(field_index)];
+        if (prefab_target) |target| {
+            _ = self.clearPrefabComponentField(target, spec, field);
+            return;
+        }
         const changed = if (component_schema.providedByKind(node.kind, spec.name))
             self.state.clearNodeField(node.id, spec.name, field.name) catch |err| {
                 self.setStatusFmt("Reset component field failed: {s}", .{@errorName(err)});
@@ -9339,6 +10976,44 @@ pub const Runtime = struct {
         });
     }
 
+    fn placePrefabAsset(self: *Runtime, asset_name: []const u8, parent: ?Id, position: [3]f32) void {
+        const source = self.project.findPrefabConst(asset_name) orelse {
+            self.setStatusFmt("Prefab asset {s} is missing", .{asset_name});
+            return;
+        };
+        if (source.status != .ok) {
+            self.setStatusFmt("Prefab asset {s} is {s}", .{ asset_name, if (source.status == .missing) "missing" else "malformed" });
+            return;
+        }
+        if (self.prefab_edit) |edit| {
+            if (prefab_mod.wouldCreateCycle(self.project.prefabs.items, asset_name, edit.name)) {
+                self.setStatusFmt("Placing prefab {s} inside {s} would create a cycle", .{ asset_name, edit.name });
+                return;
+            }
+        }
+        const node_id = self.allocateNodeId(0xED17000E);
+        const serial = self.next_node_id;
+        const node_name = std.fmt.allocPrint(self.allocator, "{s} {d}", .{ asset_name, serial }) catch return;
+        defer self.allocator.free(node_name);
+        const node = scene_document.SceneNode{
+            .id = node_id,
+            .parent = parent orelse self.defaultParentId(),
+            .name = node_name,
+            .kind = .prefab_instance,
+            .prefab_asset = asset_name,
+            .transform = .{ .position = position },
+        };
+        self.state.addNode(self.state.document.nodes.items.len, node) catch |err| {
+            self.setStatusFmt("Place prefab failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.prefab_selection = null;
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Placed prefab {s}", .{asset_name});
+    }
+
     fn placeAsset(self: *Runtime, catalog_index: usize, parent: ?Id, position: [3]f32, target_node: ?Id) void {
         self.ensureAssetCatalog();
         if (catalog_index >= self.asset_catalog.items.len) return;
@@ -9538,6 +11213,9 @@ pub const Runtime = struct {
                     self.setStatusFmt("Assigned texture {s} to {s}", .{ entry.name, node.name });
                 }
             },
+            .prefab => {
+                self.placePrefabAsset(entry.name, parent, position);
+            },
             .sound, .tileset => {
                 self.setStatusFmt("{s} assets are assigned through reference fields or the tile palette", .{entry.kind.pluralLabel()});
             },
@@ -9554,6 +11232,10 @@ pub const Runtime = struct {
     }
 
     fn removeSelected(self: *Runtime) void {
+        if (self.prefab_selection != null) {
+            self.removePrefabChild();
+            return;
+        }
         const selected = self.state.selectedIds();
         if (selected.len == 0) {
             self.setStatus("No node selected");
@@ -9832,6 +11514,10 @@ pub const Runtime = struct {
     }
 
     fn duplicateSelected(self: *Runtime) void {
+        if (self.prefab_selection != null) {
+            self.setStatus("Select the prefab instance node to duplicate; child variations are prefab overrides");
+            return;
+        }
         const selected = self.state.selectedIds();
         if (selected.len == 0) {
             self.setStatus("Select a node to duplicate");
@@ -9892,6 +11578,10 @@ pub const Runtime = struct {
     }
 
     fn copySelectedNodes(self: *Runtime) void {
+        if (self.prefab_selection != null) {
+            self.setStatus("Select the prefab instance node to copy; child variations are prefab overrides");
+            return;
+        }
         const selected = self.state.selectedIds();
         if (selected.len == 0) {
             self.setStatus("Select a node to copy");
@@ -9909,6 +11599,10 @@ pub const Runtime = struct {
     }
 
     fn cutSelectedNodes(self: *Runtime) void {
+        if (self.prefab_selection != null) {
+            self.setStatus("Select the prefab instance node to cut; child variations are prefab overrides");
+            return;
+        }
         const selected = self.state.selectedIds();
         if (selected.len == 0) {
             self.setStatus("Select a node to cut");
@@ -10312,6 +12006,68 @@ pub const Runtime = struct {
         self.redraw_requested = true;
         self.setStatusFmt("Updated camera2d.{s}", .{label});
     }
+    pub fn reloadPrefabSource(self: *Runtime, name: []const u8, bytes: []const u8) bool {
+        const source = self.project.findPrefab(name) orelse return false;
+        if (bytes.len == 0) {
+            source.status = .missing;
+            source.setDiagnostic(self.allocator, "prefab file missing or empty");
+            self.asset_catalog_dirty = true;
+            self.preview_dirty = true;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            _ = self.validateProjectInternal(false);
+            self.setStatusFmt("Reload prefab {s} failed: file missing", .{name});
+            return false;
+        }
+        var decoded = prefab_mod.decodeSource(self.allocator, bytes, self.definitions) catch |err| {
+            source.status = .invalid;
+            const message = std.fmt.allocPrint(self.allocator, "prefab file malformed: {s}", .{@errorName(err)}) catch "prefab file malformed";
+            defer self.allocator.free(message);
+            source.setDiagnostic(self.allocator, message);
+            self.asset_catalog_dirty = true;
+            self.preview_dirty = true;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            _ = self.validateProjectInternal(false);
+            self.setStatusFmt("Reload prefab {s} failed: {s}", .{ name, @errorName(err) });
+            return false;
+        };
+        defer decoded.deinit(self.allocator);
+        if (!std.mem.eql(u8, decoded.name, name)) {
+            source.status = .invalid;
+            const message = std.fmt.allocPrint(self.allocator, "prefab name '{s}' does not match manifest name '{s}'", .{ decoded.name, name }) catch "prefab name mismatch";
+            defer self.allocator.free(message);
+            source.setDiagnostic(self.allocator, message);
+            self.asset_catalog_dirty = true;
+            self.preview_dirty = true;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            _ = self.validateProjectInternal(false);
+            self.setStatusFmt("Reload prefab {s} failed: name mismatch", .{name});
+            return false;
+        }
+        source.document.deinit();
+        source.document = decoded.document;
+        decoded.document = scene_document.SceneDocument.init(self.allocator);
+        source.status = .ok;
+        source.setDiagnostic(self.allocator, "");
+        if (source.description.len != 0) self.allocator.free(source.description);
+        source.description = self.allocator.dupe(u8, decoded.description) catch &.{};
+        source.preview_color = decoded.preview_color;
+        source.dirty = false;
+        self.asset_catalog_dirty = true;
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        _ = self.validateProjectInternal(false);
+        if (self.prefab_edit != null and std.mem.eql(u8, self.prefab_edit.?.name, name)) {
+            self.setStatusFmt("Reloaded prefab source {s}; finish editing to apply it to the scene", .{name});
+        } else {
+            self.setStatusFmt("Reloaded prefab {s}; instances updated", .{name});
+        }
+        return true;
+    }
+
     pub fn reloadMeshSource(self: *Runtime, path: []const u8, bytes: []const u8) bool {
         self.asset_catalog_dirty = true;
         var existing: std.ArrayList(usize) = .empty;
@@ -11339,6 +13095,11 @@ pub const Runtime = struct {
         return self.state.isNodeSelected(self.state.document.nodes.items[@intCast(index)].id);
     }
 
+    pub fn debugNodeKind(self: *const Runtime, index: i32) []const u8 {
+        if (index < 0 or @as(usize, @intCast(index)) >= self.state.document.nodes.items.len) return "";
+        return @tagName(self.state.document.nodes.items[@intCast(index)].kind);
+    }
+
     pub fn debugNodeName(self: *const Runtime, index: i32) []const u8 {
         if (index < 0 or index >= self.state.document.nodes.items.len) return "";
         return self.state.document.nodes.items[@intCast(index)].name;
@@ -12246,6 +14007,219 @@ pub const Runtime = struct {
     pub fn debugBehaviorEntryAttached(self: *const Runtime, index: i32) bool {
         if (index < 0 or index >= self.behavior_entries.items.len) return false;
         return self.behavior_entries.items[@intCast(index)].attached;
+    }
+
+    fn debugExpand(self: *Runtime) ?prefab_mod.Expanded {
+        return prefab_mod.expand(self.allocator, &self.state.document, self.project.prefabs.items, self.definitions) catch null;
+    }
+
+    pub fn debugExpandedNodeCount(self: *Runtime) i32 {
+        var expanded = self.debugExpand() orelse return 0;
+        defer expanded.deinit();
+        return @intCast(expanded.document.nodes.items.len);
+    }
+
+    pub fn debugExpandedNodeName(self: *Runtime, index: i32) []const u8 {
+        if (index < 0) return "";
+        var expanded = self.debugExpand() orelse return "";
+        defer expanded.deinit();
+        if (@as(usize, @intCast(index)) >= expanded.document.nodes.items.len) return "";
+        const name = expanded.document.nodes.items[@intCast(index)].name;
+        const length = @min(name.len, self.debug_text_buffer.len - 1);
+        @memcpy(self.debug_text_buffer[0..length], name[0..length]);
+        self.debug_text_buffer[length] = 0;
+        return self.debug_text_buffer[0..length];
+    }
+
+    pub fn debugExpandedNodeIndexByName(self: *Runtime, name: []const u8) i32 {
+        var expanded = self.debugExpand() orelse return -1;
+        defer expanded.deinit();
+        for (expanded.document.nodes.items, 0..) |node, index| {
+            if (std.mem.eql(u8, node.name, name)) return @intCast(index);
+        }
+        return -1;
+    }
+
+    pub fn debugExpandedNodeKind(self: *Runtime, index: i32) []const u8 {
+        if (index < 0) return "";
+        var expanded = self.debugExpand() orelse return "";
+        defer expanded.deinit();
+        if (@as(usize, @intCast(index)) >= expanded.document.nodes.items.len) return "";
+        return @tagName(expanded.document.nodes.items[@intCast(index)].kind);
+    }
+
+    pub fn debugExpandedNodeX(self: *Runtime, index: i32) f64 {
+        if (index < 0) return 0;
+        var expanded = self.debugExpand() orelse return 0;
+        defer expanded.deinit();
+        if (@as(usize, @intCast(index)) >= expanded.document.nodes.items.len) return 0;
+        return expanded.document.nodes.items[@intCast(index)].transform.position[0];
+    }
+
+    pub fn debugExpandedNodeY(self: *Runtime, index: i32) f64 {
+        if (index < 0) return 0;
+        var expanded = self.debugExpand() orelse return 0;
+        defer expanded.deinit();
+        if (@as(usize, @intCast(index)) >= expanded.document.nodes.items.len) return 0;
+        return expanded.document.nodes.items[@intCast(index)].transform.position[1];
+    }
+
+    pub fn debugExpandedNodeVisible(self: *Runtime, index: i32) bool {
+        if (index < 0) return false;
+        var expanded = self.debugExpand() orelse return false;
+        defer expanded.deinit();
+        if (@as(usize, @intCast(index)) >= expanded.document.nodes.items.len) return false;
+        return expanded.document.nodes.items[@intCast(index)].visible;
+    }
+
+    pub fn debugExpandedNodeBehaviorParamNumber(self: *Runtime, index: i32, behavior_name: []const u8, param_name: []const u8) f64 {
+        if (index < 0) return std.math.nan(f64);
+        var expanded = self.debugExpand() orelse return std.math.nan(f64);
+        defer expanded.deinit();
+        if (@as(usize, @intCast(index)) >= expanded.document.nodes.items.len) return std.math.nan(f64);
+        const node = expanded.document.nodes.items[@intCast(index)];
+        for (node.behaviors) |behavior| {
+            if (!std.mem.eql(u8, behavior.name, behavior_name)) continue;
+            for (behavior.params) |param| {
+                if (!std.mem.eql(u8, param.name, param_name)) continue;
+                return switch (param.value) {
+                    .f32 => |number| number,
+                    .f64 => |number| number,
+                    .i64 => |number| @floatFromInt(number),
+                    .u64 => |number| @floatFromInt(number),
+                    else => std.math.nan(f64),
+                };
+            }
+            if (self.scripts.behaviorDeclaration(behavior_name)) |decl| {
+                for (decl.params) |*param| {
+                    if (!std.mem.eql(u8, param.name, param_name)) continue;
+                    const value = behavior_schema.resolveValue(param, null);
+                    return switch (value) {
+                        .f32 => |number| number,
+                        .f64 => |number| number,
+                        .i64 => |number| @floatFromInt(number),
+                        .u64 => |number| @floatFromInt(number),
+                        else => std.math.nan(f64),
+                    };
+                }
+            }
+        }
+        if (self.scripts.behaviorDeclaration(behavior_name)) |decl| {
+            for (decl.params) |*param| {
+                if (!std.mem.eql(u8, param.name, param_name)) continue;
+                const value = behavior_schema.resolveValue(param, null);
+                return switch (value) {
+                    .f32 => |number| number,
+                    .f64 => |number| number,
+                    .i64 => |number| @floatFromInt(number),
+                    .u64 => |number| @floatFromInt(number),
+                    else => std.math.nan(f64),
+                };
+            }
+        }
+        return std.math.nan(f64);
+    }
+
+    pub fn debugPrefabSourceCount(self: *const Runtime) i32 {
+        return @intCast(self.project.prefabs.items.len);
+    }
+
+    pub fn debugPrefabSourceName(self: *const Runtime, index: i32) []const u8 {
+        if (index < 0 or @as(usize, @intCast(index)) >= self.project.prefabs.items.len) return "";
+        return self.project.prefabs.items[@intCast(index)].name;
+    }
+
+    pub fn debugPrefabSourceStatus(self: *const Runtime, name: []const u8) i32 {
+        const source = self.project.findPrefabConst(name) orelse return -1;
+        return switch (source.status) {
+            .ok => 0,
+            .missing => 1,
+            .invalid => 2,
+        };
+    }
+
+    pub fn debugPrefabSourceNodeCount(self: *const Runtime, name: []const u8) i32 {
+        const source = self.project.findPrefabConst(name) orelse return -1;
+        return @intCast(source.document.nodes.items.len);
+    }
+
+    pub fn debugPrefabSourceNodeName(self: *const Runtime, name: []const u8, index: i32) []const u8 {
+        const source = self.project.findPrefabConst(name) orelse return "";
+        if (index < 0 or @as(usize, @intCast(index)) >= source.document.nodes.items.len) return "";
+        return source.document.nodes.items[@intCast(index)].name;
+    }
+
+    pub fn debugPrefabSourceNodeX(self: *const Runtime, name: []const u8, index: i32) f64 {
+        const source = self.project.findPrefabConst(name) orelse return 0;
+        if (index < 0 or @as(usize, @intCast(index)) >= source.document.nodes.items.len) return 0;
+        return source.document.nodes.items[@intCast(index)].transform.position[0];
+    }
+
+    pub fn debugPrefabSourceNodeFieldNumber(self: *const Runtime, name: []const u8, index: i32, component_name: []const u8, field_name: []const u8) f64 {
+        const source = self.project.findPrefabConst(name) orelse return std.math.nan(f64);
+        if (index < 0 or @as(usize, @intCast(index)) >= source.document.nodes.items.len) return std.math.nan(f64);
+        const node = source.document.nodes.items[@intCast(index)];
+        for (node.components) |component| {
+            if (!std.mem.eql(u8, component.name, component_name)) continue;
+            for (component.fields) |field| {
+                if (!std.mem.eql(u8, field.name, field_name)) continue;
+                return switch (field.value) {
+                    .f32 => |number| number,
+                    .f64 => |number| number,
+                    .i64 => |number| @floatFromInt(number),
+                    .u64 => |number| @floatFromInt(number),
+                    else => std.math.nan(f64),
+                };
+            }
+        }
+        return std.math.nan(f64);
+    }
+
+    pub fn debugNodePrefabAssetName(self: *const Runtime, index: i32) []const u8 {
+        if (index < 0 or @as(usize, @intCast(index)) >= self.state.document.nodes.items.len) return "";
+        return self.state.document.nodes.items[@intCast(index)].prefab_asset orelse "";
+    }
+
+    pub fn debugPrefabInstanceDataCount(self: *const Runtime) i32 {
+        return @intCast(self.state.document.prefabs.instances.items.len);
+    }
+
+    pub fn debugPrefabSelected(self: *const Runtime) bool {
+        return self.prefab_selection != null;
+    }
+
+    pub fn debugPrefabSelectedLocalIdHex(self: *Runtime) []const u8 {
+        const selection = self.prefab_selection orelse return "";
+        const hex = selection.local_id.toHex();
+        @memcpy(self.debug_text_buffer[0..32], &hex);
+        self.debug_text_buffer[32] = 0;
+        return self.debug_text_buffer[0..32];
+    }
+
+    pub fn debugPrefabOverrideCountForNode(self: *Runtime, node_name: []const u8) i32 {
+        var expanded = self.debugExpand() orelse return -1;
+        defer expanded.deinit();
+        for (self.state.document.nodes.items) |node| {
+            if (!std.mem.eql(u8, node.name, node_name)) continue;
+            if (node.kind != .prefab_instance) continue;
+            const asset_name = node.prefab_asset orelse return -1;
+            var arena = std.heap.ArenaAllocator.init(self.allocator);
+            defer arena.deinit();
+            const summaries = prefab_mod.collectOverrideSummaries(arena.allocator(), &self.state.document, self.project.prefabs.items, node.id, asset_name) catch return -1;
+            return @intCast(summaries.len);
+        }
+        return -1;
+    }
+
+    pub fn debugPrefabSourceExistsOnDisk(self: *Runtime, name: []const u8) bool {
+        const io = self.io orelse return false;
+        const directory = self.project.project_dir orelse return false;
+        const source = self.project.findPrefabConst(name) orelse return false;
+        const full_path = std.fs.path.join(self.allocator, &.{ directory, source.path }) catch return false;
+        defer self.allocator.free(full_path);
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, self.allocator, .limited(32 * 1024 * 1024)) catch return false;
+        self.allocator.free(bytes);
+        return true;
     }
 
     pub fn debugBehaviorSchemaIndex(self: *const Runtime, index: i32) i32 {

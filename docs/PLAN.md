@@ -565,7 +565,8 @@ authoring and auto-tile materials, project scenes/files, external-IDE script lau
 typings, telemetry/profiler readout, virtualized lists, resizable/docked panels, mobile drawer,
 DPR/pointer scaling, clipboard, browser IME/soft-keyboard, folder-backed and OPFS/ZIP project
 persistence, hot reload, project-defined model generators, the Phase 4 asset palette/placement
-flow, and shared project validation. Authoring-flow progress is tracked
+flow, shared project validation, and Phase 5 prefabs/overrides (promote, placement, overrides,
+source editing, unpack/break link, nested expansion/cycles). Authoring-flow progress is tracked
 in [`editor-authoring-flow-plan.md`](editor-authoring-flow-plan.md); the 2D tile workflow is
 tracked in [`editor-2d-plan.md`](editor-2d-plan.md).
 

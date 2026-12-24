@@ -379,6 +379,7 @@ const NativeWatches = struct {
     textures: std.ArrayList(NativeAssetWatch) = .empty,
     models: std.ArrayList(NativeNamedWatch) = .empty,
     meshes: std.ArrayList(NativeAssetWatch) = .empty,
+    prefabs: std.ArrayList(NativeNamedWatch) = .empty,
 
     fn init(allocator: std.mem.Allocator) NativeWatches {
         return .{ .allocator = allocator };
@@ -390,6 +391,7 @@ const NativeWatches = struct {
         self.textures.deinit(self.allocator);
         self.models.deinit(self.allocator);
         self.meshes.deinit(self.allocator);
+        self.prefabs.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -418,6 +420,12 @@ const NativeWatches = struct {
             self.allocator.free(watch.current);
         }
         self.meshes.clearRetainingCapacity();
+        for (self.prefabs.items) |watch| {
+            self.allocator.free(watch.name);
+            self.allocator.free(watch.full_path);
+            self.allocator.free(watch.current);
+        }
+        self.prefabs.clearRetainingCapacity();
     }
 
     fn appendNamed(list: *std.ArrayList(NativeNamedWatch), allocator: std.mem.Allocator, project_dir: []const u8, name: []const u8, path: []const u8, bytes: []const u8) !void {
@@ -448,6 +456,7 @@ const NativeWatches = struct {
         for (files.textures) |texture| try appendAsset(&self.textures, self.allocator, project_dir, texture.path, texture.bytes);
         for (files.models) |model_file| try appendNamed(&self.models, self.allocator, project_dir, model_file.name, model_file.path, model_file.bytes);
         for (files.meshes) |mesh_file| try appendAsset(&self.meshes, self.allocator, project_dir, mesh_file.path, mesh_file.bytes);
+        for (files.prefabs) |prefab_file| try appendNamed(&self.prefabs, self.allocator, project_dir, prefab_file.name, prefab_file.path, prefab_file.bytes);
     }
 
     fn poll(self: *NativeWatches, runtime: *runtime_mod.Runtime, io: std.Io) void {
@@ -493,6 +502,18 @@ const NativeWatches = struct {
                     const previous = watch.current;
                     watch.current = new_bytes;
                     _ = runtime.reloadMeshSource(watch.path, new_bytes);
+                    self.allocator.free(previous);
+                } else {
+                    self.allocator.free(new_bytes);
+                }
+            } else |_| {}
+        }
+        for (self.prefabs.items) |*watch| {
+            if (std.Io.Dir.cwd().readFileAlloc(io, watch.full_path, self.allocator, .limited(32 * 1024 * 1024))) |new_bytes| {
+                if (!std.mem.eql(u8, new_bytes, watch.current)) {
+                    const previous = watch.current;
+                    watch.current = new_bytes;
+                    _ = runtime.reloadPrefabSource(watch.name, new_bytes);
                     self.allocator.free(previous);
                 } else {
                     self.allocator.free(new_bytes);
@@ -832,6 +853,12 @@ pub fn main(init: std.process.Init) !void {
         const mesh_bytes = std.Io.Dir.cwd().readFileAlloc(init.io, mesh_full_path, arena, .limited(32 * 1024 * 1024)) catch try arena.dupe(u8, "");
         mesh_files[index] = .{ .name = mesh_file.name, .path = mesh_file.path, .bytes = mesh_bytes, .scale = mesh_file.import.scale, .fit = mesh_file.import.fit };
     }
+    var prefab_files = try arena.alloc(runtime_mod.PrefabFile, parsed_project.prefabs.items.len);
+    for (parsed_project.prefabs.items, 0..) |prefab_file, index| {
+        const prefab_full_path = try std.fs.path.join(arena, &.{ project_dir, prefab_file.path });
+        const prefab_bytes = std.Io.Dir.cwd().readFileAlloc(init.io, prefab_full_path, arena, .limited(32 * 1024 * 1024)) catch try arena.dupe(u8, "");
+        prefab_files[index] = .{ .name = prefab_file.name, .path = prefab_file.path, .bytes = prefab_bytes };
+    }
     const font_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, font_path, arena, .limited(8 * 1024 * 1024));
 
     try require(sdl.SDL_Init(sdl.SDL_INIT_VIDEO), "SDL_Init");
@@ -887,6 +914,7 @@ pub fn main(init: std.process.Init) !void {
         model_files,
         mesh_files,
         tile_files,
+        prefab_files,
         font_bytes,
     );
     defer runtime.deinit();

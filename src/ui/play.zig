@@ -155,7 +155,7 @@ test "ui play lifecycle: HUD forks, snapshots, restores, and rebuilds without de
     const binder = scene_runtime.ScriptBinder{ .attach = noopAttach, .detach = noopDetach };
     var play = session.PlaySession.init(testing.allocator);
     defer play.deinit();
-    try play.start(&document, &.{}, binder);
+    try play.start(&document, &.{}, &.{}, binder);
     const world = play.world().?;
     const runtime = play.sceneRuntime().?;
     try testing.expectEqual(@as(usize, 21), world.entityCount());
@@ -212,7 +212,7 @@ test "ui play lifecycle: HUD forks, snapshots, restores, and rebuilds without de
     }
     try testing.expectEqualStrings("HUD Kit Demo", authored_text.?);
     play.stop();
-    try play.start(&document, &.{}, binder);
+    try play.start(&document, &.{}, &.{}, binder);
     const fresh_label = play.sceneRuntime().?.entityFor(label_node_id).?;
     try testing.expectEqualStrings("HUD Kit Demo", play.world().?.get(fresh_label, components.Text).?.asSlice());
     try testing.expect(play.world().?.get(play.sceneRuntime().?.entityFor(toggle_node_id).?, components.Toggle).?.checked);

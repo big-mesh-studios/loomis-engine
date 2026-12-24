@@ -11,6 +11,7 @@ const model = @import("../model.zig");
 const scene_document = @import("../scene_document.zig");
 const script_runtime = @import("../editor/script_runtime.zig");
 const behavior_schema = @import("../behavior_schema.zig");
+const prefab = @import("../prefab.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -23,6 +24,7 @@ pub const AssetKind = enum {
     tileset,
     tilemap,
     script,
+    prefab,
 
     pub fn label(self: AssetKind) []const u8 {
         return switch (self) {
@@ -33,6 +35,7 @@ pub const AssetKind = enum {
             .tileset => "tileset",
             .tilemap => "tilemap",
             .script => "script",
+            .prefab => "prefab",
         };
     }
 
@@ -45,6 +48,7 @@ pub const AssetKind = enum {
             .tileset => "Tilesets",
             .tilemap => "Tilemaps",
             .script => "Scripts",
+            .prefab => "Prefabs",
         };
     }
 
@@ -56,6 +60,7 @@ pub const AssetKind = enum {
         if (std.ascii.eqlIgnoreCase(text, "tileset")) return .tileset;
         if (std.ascii.eqlIgnoreCase(text, "tilemap")) return .tilemap;
         if (std.ascii.eqlIgnoreCase(text, "script")) return .script;
+        if (std.ascii.eqlIgnoreCase(text, "prefab")) return .prefab;
         return null;
     }
 };
@@ -98,6 +103,7 @@ pub const Context = struct {
     scripts: []const script_runtime.ScriptDefinition = &.{},
     assets: []const AssetInfo = &.{},
     mesh_handles: []const MeshHandleInfo = &.{},
+    prefabs: []const prefab.Source = &.{},
 };
 
 pub const Report = struct {
@@ -465,6 +471,69 @@ fn behaviorFieldHint(node: scene_document.SceneNode, attachment: scene_document.
     return "behaviors";
 }
 
+fn validatePrefabData(
+    list: *ArrayList(Issue),
+    arena: Allocator,
+    ctx: Context,
+    scene_index: usize,
+    scene_path: []const u8,
+    document: *const scene_document.SceneDocument,
+) !void {
+    if (!prefab.hasPrefabInstances(document) and document.prefabs.instances.items.len == 0) return;
+    if (prefab.hasPrefabInstances(document)) {
+        var expanded = prefab.expand(arena, document, ctx.prefabs, &.{}) catch |err| {
+            const message = try std.fmt.allocPrint(arena, "prefab expansion failed: {s}", .{@errorName(err)});
+            try list.append(arena, .{
+                .severity = .error_issue,
+                .message = message,
+                .scene_index = scene_index,
+                .scene_path = try arena.dupe(u8, scene_path),
+            });
+            return;
+        };
+        defer expanded.deinit();
+        for (expanded.diagnostics) |diagnostic| {
+            const owner_id = diagnostic.owner_root_id;
+            const node = if (owner_id) |id| document.findNodeConst(id) else null;
+            const severity: Severity = if (diagnostic.severity == .warning) .warning else .error_issue;
+            try list.append(arena, .{
+                .severity = severity,
+                .message = try arena.dupe(u8, diagnostic.message),
+                .scene_index = scene_index,
+                .scene_path = try arena.dupe(u8, scene_path),
+                .node_id = owner_id,
+                .node_index = if (owner_id) |id| document.nodeIndex(id) else null,
+                .node_name = if (node) |entry| try arena.dupe(u8, entry.name) else "",
+                .field_hint = "prefab",
+            });
+        }
+    }
+    for (document.prefabs.instances.items) |instance| {
+        const node = document.findNodeConst(instance.id) orelse {
+            const hex = instance.id.toHex();
+            try list.append(arena, .{
+                .severity = .warning,
+                .message = try std.fmt.allocPrint(arena, "prefab instance data for missing scene node {s} is preserved", .{&hex}),
+                .scene_index = scene_index,
+                .scene_path = try arena.dupe(u8, scene_path),
+                .field_hint = "prefab",
+            });
+            continue;
+        };
+        if (node.kind != .prefab_instance) {
+            try appendNodeIssue(list, arena, .warning, scene_index, scene_path, document.nodeIndex(node.id) orelse 0, node.*, "prefab", "prefab instance data on node '{s}' is not linked to a prefab instance node", .{node.name});
+            continue;
+        }
+        const asset_name = node.prefab_asset orelse "";
+        const summaries = prefab.collectOverrideSummaries(arena, document, ctx.prefabs, node.id, asset_name) catch &.{};
+        for (summaries) |summary| {
+            if (!summary.orphan) continue;
+            if (summary.kind != .component_field and summary.kind != .behavior_param) continue;
+            try appendNodeIssue(list, arena, .warning, scene_index, scene_path, document.nodeIndex(node.id) orelse 0, node.*, "prefab", "orphaned prefab override ({s}: {s}) is preserved", .{ summary.local_name, summary.label });
+        }
+    }
+}
+
 /// Validate the current project context and return an owned report. The report contains
 /// all detected errors and warnings in deterministic order.
 pub fn validate(backing: Allocator, ctx: Context) !Report {
@@ -480,6 +549,7 @@ pub fn validate(backing: Allocator, ctx: Context) !Report {
     for (ctx.scenes[0..scene_count], ctx.scene_paths[0..scene_count]) |document, scene_path| {
         const scene_index = indexOfScene(ctx, document);
         try validateScene(&issues, allocator, ctx, scene_index, scene_path, document);
+        try validatePrefabData(&issues, allocator, ctx, scene_index, scene_path, document);
     }
     const slice = try issues.toOwnedSlice(allocator);
     return .{ .arena = arena, .issues = slice };
@@ -564,4 +634,91 @@ test "project validation reports duplicate IDs, hierarchy, asset, model, tilemap
         if (std.mem.indexOf(u8, issue.message, "malformed at 'assets/missing.png'") != null) saw_asset = true;
     }
     try testing.expect(saw_duplicate and saw_parent and saw_mesh and saw_tilemap and saw_model and saw_asset);
+}
+
+test "project validation reports missing, cyclic, and orphaned prefab references" {
+    var door = try prefab.Source.init(testing.allocator, "door", "prefabs/door.lprefab");
+    defer door.deinit(testing.allocator);
+    try door.document.setName("door");
+    const door_root = Id.fromWords(0xE001, 1);
+    const door_child = Id.fromWords(0xE001, 2);
+    try door.document.addNode(.{ .id = door_root, .name = "Door", .kind = .group });
+    var door_fields = [_]model.FieldValue{
+        .{ .name = "mesh", .value = .{ .u64 = 1 } },
+    };
+    var door_components = [_]model.GeneratedComponent{
+        .{ .name = "render.MeshInstance3D", .fields = &door_fields },
+    };
+    try door.document.addNode(.{
+        .id = door_child,
+        .parent = door_root,
+        .name = "Panel",
+        .kind = .mesh,
+        .components = &door_components,
+    });
+    var loop = try prefab.Source.init(testing.allocator, "loop", "prefabs/loop.lprefab");
+    defer loop.deinit(testing.allocator);
+    try loop.document.setName("loop");
+    const loop_root = Id.fromWords(0xE001, 10);
+    try loop.document.addNode(.{ .id = loop_root, .name = "Loop", .kind = .group });
+    try loop.document.addNode(.{
+        .id = Id.fromWords(0xE001, 11),
+        .parent = loop_root,
+        .name = "Loop Self",
+        .kind = .prefab_instance,
+        .prefab_asset = "loop",
+    });
+
+    var document = scene_document.SceneDocument.init(testing.allocator);
+    defer document.deinit();
+    const root = Id.fromWords(0xE001, 100);
+    try document.addNode(.{ .id = root, .name = "Root", .kind = .group });
+    try document.addNode(.{
+        .id = Id.fromWords(0xE001, 101),
+        .parent = root,
+        .name = "Missing",
+        .kind = .prefab_instance,
+        .prefab_asset = "missing",
+    });
+    const loop_instance = Id.fromWords(0xE001, 102);
+    try document.addNode(.{
+        .id = loop_instance,
+        .parent = root,
+        .name = "Loop Instance",
+        .kind = .prefab_instance,
+        .prefab_asset = "loop",
+    });
+    const door_instance = Id.fromWords(0xE001, 103);
+    try document.addNode(.{
+        .id = door_instance,
+        .parent = root,
+        .name = "Door Instance",
+        .kind = .prefab_instance,
+        .prefab_asset = "door",
+    });
+    try document.prefabs.setAssetName(door_instance, "door");
+    try document.prefabs.setComponentFieldOverride(door_instance, door_child, "render.MeshInstance3D", "removed_field", .{ .u64 = 1 });
+
+    const scene_paths = [_][]const u8{"scenes/main.scene"};
+    const scenes = [_]*const scene_document.SceneDocument{&document};
+    const prefabs = [_]prefab.Source{ door, loop };
+    var report = try validate(testing.allocator, .{
+        .scene_paths = &scene_paths,
+        .scenes = &scenes,
+        .prefabs = &prefabs,
+        .assets = &[_]AssetInfo{
+            .{ .kind = .prefab, .name = "door", .path = "prefabs/door.lprefab", .status = .ok },
+            .{ .kind = .prefab, .name = "loop", .path = "prefabs/loop.lprefab", .status = .ok },
+        },
+    });
+    defer report.deinit();
+    var saw_missing = false;
+    var saw_cycle = false;
+    var saw_orphan = false;
+    for (report.issues) |issue| {
+        if (std.mem.indexOf(u8, issue.message, "prefab asset 'missing' is missing") != null) saw_missing = true;
+        if (std.mem.indexOf(u8, issue.message, "prefab cycle detected") != null) saw_cycle = true;
+        if (std.mem.indexOf(u8, issue.message, "orphaned prefab override") != null) saw_orphan = true;
+    }
+    try testing.expect(saw_missing and saw_cycle and saw_orphan);
 }

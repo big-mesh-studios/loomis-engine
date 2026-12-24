@@ -322,6 +322,39 @@ pub const Document = struct {
         return instance.overrides.remove(path);
     }
 
+    /// Deep-copy an authored model instance (parameters, overrides, added children, domain
+    /// edits) from another document under a new stable ID. Used when prefab expansion embeds a
+    /// prefab source's model instances into the resolved scene.
+    pub fn cloneInstanceFrom(
+        self: *Document,
+        source: *const Document,
+        source_id: Id,
+        new_id: Id,
+    ) DocumentError!void {
+        if (self.findInstanceMut(new_id) != null) return error.InstanceAlreadyExists;
+        const original = source.findInstanceConst(source_id) orelse return error.InstanceNotFound;
+        const allocator = self.arena.allocator();
+        const values = try allocator.alloc(ParamValue, original.values.len);
+        @memcpy(values, original.values);
+        try self.instances.append(allocator, .{
+            .id = new_id,
+            .definition_name = try allocator.dupe(u8, original.definition_name),
+            .values = values,
+        });
+        var iterator = original.overrides.iterator();
+        while (iterator.next()) |entry| {
+            try self.setOverride(new_id, entry.key_ptr.*, entry.value_ptr.*);
+        }
+        for (original.additions.items) |added| {
+            try self.addChild(new_id, added.parent_path, added);
+        }
+        for (original.edit_layers.items) |layer| {
+            for (layer.edits.items) |edit| {
+                try self.addDomainEdit(new_id, layer.name, edit);
+            }
+        }
+    }
+
     /// Attach an authored child to a generated or previously added node. The child is stored
     /// outside the generator output, so regenerating the parent does not remove it.
     pub fn addChild(
@@ -459,7 +492,7 @@ pub const Document = struct {
         return null;
     }
 
-    fn findInstanceConst(self: *const Document, id: Id) ?*const Instance {
+    pub fn findInstanceConst(self: *const Document, id: Id) ?*const Instance {
         for (self.instances.items) |*entry| {
             if (entry.id.eql(id)) return entry;
         }

@@ -1,8 +1,8 @@
 # Loomis editor: authoring-flow plan
 
-Status: active implementation plan. Phases 1–4 are implemented (multi-selection, tree/clipboard
+Status: active implementation plan. Phases 1–5 are implemented (multi-selection, tree/clipboard
 operations, snapping/grid, command palette/shortcuts, autosave recovery, asset palette/placement,
-and shared project validation); Phases 5–6 are planned. This plan turns the current editor shell
+shared project validation, and prefabs/overrides); Phase 6 is planned. This plan turns the current editor shell
 into a tight loop from an idea to a playable, correct scene. It builds on the existing
 command-driven document, reflected ECS components, forked play world, and script hot reload.
 The 2D tile workflow remains owned by [`editor-2d-plan.md`](editor-2d-plan.md); this plan covers
@@ -412,7 +412,10 @@ Every phase is expected to keep these green unless it deliberately changes the c
 - [x] Phase 4: asset palette and project validation
   - [x] 4.1: asset palette/placement: searchable/filterable catalog over built-ins and manifest meshes, models, textures, sounds, tilesets, tilemaps, and scripts; texture/tileset/tilemap previews and missing/error states; mesh/model/tilemap placement via button, drag into the viewport with cursor-world placement, or drag onto a tree node; script drops attach behaviors (or script bindings) without creating bare nodes; shared asset picker for mesh/texture/behavior asset fields with clear and script create-new actions, paths, and import metadata; placement/model-node history is one undo step
   - [x] 4.2: shared project validation: `editor.project_validation` checks missing/malformed assets, missing/invalid scripts and behaviors, removed/incompatible behavior params, invalid model definitions/tilemaps, duplicate/missing node IDs, broken hierarchy/cycles, missing model targets, unresolved mesh/tilemap references, missing reference textures, and missing cameras; Assets panel results list with severity/scene/node and one-action locate/open; project-load validation, play preflight warning, and headless tests share the same checks
-- [ ] Phase 5: prefabs and overrides
+- [x] Phase 5: prefabs and overrides (see ADR 0007 for identity, nesting, override order, and v5 scene format)
+  - [x] 5.1: prefab asset and resolution core: deterministic `.lprefab` source wrapper, manifest `prefab` entries, scene format v5 with per-node prefab links and embedded prefab-instance data (overrides, added children), transform/visibility/component/behavior overrides, removals, added children, nested prefab expansion, cycle detection with unresolved placeholders and diagnostics, and play/preview expansion through `SceneRuntime` without runtime override components
+  - [x] 5.2: authoring flows: Promote to Prefab (moves the subtree into a source asset and replaces it with an instance), expanded prefab rows in the scene tree with prefab-child selection, inspector override markers, offset diffs/orphan list with one-tap revert, Revert to Prefab / Apply to Prefab (all or node), Add Child, Edit Source mode with Finish, Unpack Prefab, Break Link into an independent variant asset, and prefab asset placement through the Assets palette
+  - [x] 5.3: validation and persistence: shared project validation reports missing/malformed prefab sources, cycles, orphaned overrides, and prefab-instance data issues; prefab files save atomically/deterministically and reopen with overrides; native hot reload replaces source data without discarding applicable overrides; headless smoke covers promote, multiple placements, behavior energy overrides, play expansion, source edits, save/reload, revert/apply, added children/removals, unpack/break link, and missing/cycle states
 - [ ] Phase 6: data assets and project testing tools
 
 Check off individual slices inside a phase as they are completed. Keep this file as the shared

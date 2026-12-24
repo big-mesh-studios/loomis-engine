@@ -1947,12 +1947,14 @@
   let projectTextureEntries = [];
   let projectModelEntries = [];
   let projectMeshEntries = [];
+  let projectPrefabEntries = [];
 
   function parseProjectManifest(text) {
     const scenes = [];
     const scripts = [];
     const textures = [];
     const models = [];
+    const prefabs = [];
     const meshes = [];
     const tilesets = [];
     const tilemaps = [];
@@ -1994,6 +1996,13 @@
           const path = value.slice(inner + 1).trim();
           if (name && path) models.push({ name, path });
         }
+      } else if (key === "prefab") {
+        const inner = value.indexOf("=");
+        if (inner >= 0) {
+          const name = value.slice(0, inner).trim();
+          const path = value.slice(inner + 1).trim();
+          if (name && path) prefabs.push({ name, path });
+        }
       } else if (key === "tileset") {
         const inner = value.indexOf("=");
         if (inner >= 0) {
@@ -2033,7 +2042,7 @@
         }
       }
     }
-    return { scenes, scripts, textures, models, meshes, tilesets, tilemaps };
+    return { scenes, scripts, textures, models, prefabs, meshes, tilesets, tilemaps };
   }
 
   function notifyHostStatus(message) {
@@ -2129,7 +2138,7 @@
     }
   }
 
-  function preloadProjectData(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, recoveryEntries) {
+  function preloadProjectData(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries, recoveryEntries) {
     wasm.loomis_editor_preload_reset();
     {
       const manifest = allocAndSet(manifestBytes);
@@ -2227,6 +2236,22 @@
       wasm.loomis_free(data.pointer, data.size);
       if (!ok) throw new Error(`could not preload tile ${entry.name}`);
     }
+    for (const entry of prefabEntries || []) {
+      const nameBytes = encoder.encode(entry.name);
+      const pathBytes = encoder.encode(entry.path);
+      const name = allocAndSet(nameBytes);
+      const path = allocAndSet(pathBytes);
+      const data = allocAndSet(entry.bytes);
+      const ok = wasm.loomis_editor_preload_prefab(
+        name.pointer, nameBytes.length,
+        path.pointer, pathBytes.length,
+        data.pointer, entry.bytes.length,
+      );
+      wasm.loomis_free(name.pointer, name.size);
+      wasm.loomis_free(path.pointer, path.size);
+      wasm.loomis_free(data.pointer, data.size);
+      if (!ok) throw new Error(`could not preload prefab ${entry.name}`);
+    }
     for (const entry of recoveryEntries || []) {
       const pathBytes = encoder.encode(entry.path);
       const path = allocAndSet(pathBytes);
@@ -2238,16 +2263,17 @@
     }
   }
 
-  function seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries) {
+  function seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries) {
     projectSnapshots = new Map();
     for (const entry of scriptEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.source));
     for (const entry of textureEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of modelEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of meshEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of tileEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
+    for (const entry of prefabEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
   }
 
-  function seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries) {
+  function seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries) {
     const next = new Map();
     if (manifestBytes) next.set("loomis.project", new Uint8Array(manifestBytes));
     for (const entry of sceneEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
@@ -2256,6 +2282,7 @@
     for (const entry of modelEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of meshEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of tileEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
+    for (const entry of prefabEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     projectFileMap = next;
   }
 
@@ -2281,6 +2308,11 @@
       name: model.name,
       path: model.path,
       bytes: bytesFor(model.path),
+    }));
+    const prefabEntries = (project.prefabs || []).map((prefab) => ({
+      name: prefab.name,
+      path: prefab.path,
+      bytes: bytesFor(prefab.path),
     }));
     const meshEntries = (project.meshes || []).map((mesh) => ({
       name: mesh.name,
@@ -2310,6 +2342,7 @@
       scriptEntries,
       textureEntries,
       modelEntries,
+      prefabEntries,
       meshEntries,
       tileEntries,
       recoveryEntries,
@@ -2333,6 +2366,7 @@
     for (const script of project.scripts) map.set(script.path, await readOrEmpty(script.path));
     for (const texture of project.textures || []) map.set(texture.path, await readOrEmpty(texture.path));
     for (const model of project.models || []) map.set(model.path, await readOrEmpty(model.path));
+    for (const prefab of project.prefabs || []) map.set(prefab.path, await readOrEmpty(prefab.path));
     for (const mesh of project.meshes || []) map.set(mesh.path, await readOrEmpty(mesh.path));
     for (const tile of (project.tilesets || []).concat(project.tilemaps || [])) map.set(tile.path, await readOrEmpty(tile.path));
     const data = projectDataFromFileMap(map);
@@ -2358,6 +2392,7 @@
       data.modelEntries,
       data.meshEntries,
       data.tileEntries,
+      data.prefabEntries,
       data.recoveryEntries,
     );
     if (!wasm.loomis_editor_reopen_project()) {
@@ -2371,8 +2406,9 @@
     scriptRelativePaths = new Map(data.scriptEntries.map((entry) => [entry.name, entry.path]));
     projectTextureEntries = data.textureEntries;
     projectModelEntries = data.modelEntries;
+    projectPrefabEntries = data.prefabEntries || [];
     projectMeshEntries = data.meshEntries;
-    seedProjectSnapshots(data.scriptEntries, data.textureEntries, data.modelEntries, data.meshEntries, data.tileEntries);
+    seedProjectSnapshots(data.scriptEntries, data.textureEntries, data.modelEntries, data.meshEntries, data.tileEntries, data.prefabEntries);
     seedProjectFileMap(
       data.manifestBytes,
       data.sceneEntries,
@@ -2381,6 +2417,7 @@
       data.modelEntries,
       data.meshEntries,
       data.tileEntries,
+      data.prefabEntries,
     );
   }
 
@@ -2973,6 +3010,17 @@
         modelEntries.push({ name: model.name, path: model.path, bytes });
       }
       projectModelEntries = modelEntries;
+      const prefabEntries = [];
+      for (const prefab of project.prefabs || []) {
+        let bytes = new Uint8Array(0);
+        try {
+          bytes = await fetchProjectFile(prefab.path);
+        } catch {
+          bytes = new Uint8Array(0);
+        }
+        prefabEntries.push({ name: prefab.name, path: prefab.path, bytes });
+      }
+      projectPrefabEntries = prefabEntries;
       const meshEntries = [];
       for (const mesh of project.meshes || []) {
         let bytes = new Uint8Array(0);
@@ -2994,8 +3042,8 @@
         }
         tileEntries.push({ name: tile.name, path: tile.path, bytes: tileBytes });
       }
-      seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries);
-      seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries);
+      seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries);
+      seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries);
 
       const luauFactory = await import("./luau_web.mjs");
       luau = await luauFactory.default();
@@ -3105,6 +3153,22 @@
         wasm.loomis_free(path.pointer, path.size);
         wasm.loomis_free(bytes.pointer, bytes.size);
         if (!ok) throw new Error(`could not preload tile ${entry.name}`);
+      }
+      for (const entry of prefabEntries) {
+        const nameBytes = encoder.encode(entry.name);
+        const pathBytes = encoder.encode(entry.path);
+        const name = allocAndSet(nameBytes);
+        const path = allocAndSet(pathBytes);
+        const bytes = allocAndSet(entry.bytes);
+        const ok = wasm.loomis_editor_preload_prefab(
+          name.pointer, nameBytes.length,
+          path.pointer, pathBytes.length,
+          bytes.pointer, entry.bytes.length,
+        );
+        wasm.loomis_free(name.pointer, name.size);
+        wasm.loomis_free(path.pointer, path.size);
+        wasm.loomis_free(bytes.pointer, bytes.size);
+        if (!ok) throw new Error(`could not preload prefab ${entry.name}`);
       }
       wasm.loomis_editor_set_dp_ratio(dpr);
       const font = allocAndSet(fontBytes);

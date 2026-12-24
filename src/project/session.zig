@@ -13,6 +13,7 @@ const model = @import("../model.zig");
 const scene_document = @import("../scene_document.zig");
 const scene_runtime = @import("../scene_runtime.zig");
 const tile_assets = @import("../tile_assets.zig");
+const prefab = @import("../prefab.zig");
 const world_mod = @import("../ecs/world.zig");
 
 const Allocator = std.mem.Allocator;
@@ -52,6 +53,7 @@ pub const ProjectSession = struct {
     scenes: ArrayList(SceneEntry) = .empty,
     tilesets: ArrayList(TileAssetEntry) = .empty,
     tilemaps: ArrayList(TileAssetEntry) = .empty,
+    prefabs: ArrayList(prefab.Source) = .empty,
     active_scene: usize = 0,
     project_dir: ?[]u8 = null,
     manifest_dirty: bool = false,
@@ -80,9 +82,11 @@ pub const ProjectSession = struct {
             self.allocator.free(entry.path);
             if (entry.owns_bytes) self.allocator.free(entry.bytes);
         }
+        for (self.prefabs.items) |*source| source.deinit(self.allocator);
         self.scenes.deinit(self.allocator);
         self.tilesets.deinit(self.allocator);
         self.tilemaps.deinit(self.allocator);
+        self.prefabs.deinit(self.allocator);
         if (self.project_dir) |directory| self.allocator.free(directory);
         self.manifest.deinit();
         self.* = undefined;
@@ -114,6 +118,15 @@ pub const ProjectSession = struct {
         }
         for (session.manifest.tilemaps.items) |asset| {
             _ = try session.loadTileAssetKind(asset.name, asset.path, io, .tilemap);
+        }
+        for (session.manifest.prefabs.items) |asset| {
+            const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+            defer allocator.free(full_path);
+            const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(max_file_bytes)) catch try allocator.dupe(u8, "");
+            defer allocator.free(bytes);
+            var source = try prefab.makeSource(session.allocator, asset.name, asset.path, bytes, definitions);
+            errdefer source.deinit(session.allocator);
+            try session.prefabs.append(session.allocator, source);
         }
 
         const scene_count = session.manifest.scenes.items.len;
@@ -326,6 +339,84 @@ pub const ProjectSession = struct {
         return self.allocator.dupe(u8, entry.bytes);
     }
 
+    pub fn findPrefab(self: *ProjectSession, name: []const u8) ?*prefab.Source {
+        for (self.prefabs.items) |*source| {
+            if (std.mem.eql(u8, source.name, name)) return source;
+        }
+        return null;
+    }
+
+    pub fn findPrefabConst(self: *const ProjectSession, name: []const u8) ?*const prefab.Source {
+        for (self.prefabs.items) |*source| {
+            if (std.mem.eql(u8, source.name, name)) return source;
+        }
+        return null;
+    }
+
+    /// Take ownership of a prefab source and register its manifest entry if needed.
+    pub fn addPrefabSource(self: *ProjectSession, source: prefab.Source) !usize {
+        for (self.prefabs.items) |existing| {
+            if (std.mem.eql(u8, existing.name, source.name)) return error.DuplicateAssetName;
+        }
+        var manifest_has_path = false;
+        for (self.manifest.prefabs.items) |existing| {
+            if (!std.mem.eql(u8, existing.name, source.name)) continue;
+            manifest_has_path = true;
+            break;
+        }
+        if (!manifest_has_path) {
+            const manifest_allocator = self.manifest.arena.allocator();
+            try self.manifest.prefabs.append(manifest_allocator, .{
+                .name = try manifest_allocator.dupe(u8, source.name),
+                .path = try manifest_allocator.dupe(u8, source.path),
+            });
+            self.manifest_dirty = true;
+        }
+        try self.prefabs.append(self.allocator, source);
+        return self.prefabs.items.len - 1;
+    }
+
+    pub fn markPrefabDirty(self: *ProjectSession, name: []const u8) void {
+        if (self.findPrefab(name)) |source| source.dirty = true;
+    }
+
+    pub fn markPrefabClean(self: *ProjectSession, name: []const u8) void {
+        if (self.findPrefab(name)) |source| source.dirty = false;
+    }
+
+    pub fn dirtyPrefabCount(self: *const ProjectSession) usize {
+        var count: usize = 0;
+        for (self.prefabs.items) |source| {
+            if (source.dirty) count += 1;
+        }
+        return count;
+    }
+
+    pub fn encodePrefab(self: *ProjectSession, name: []const u8) ![]u8 {
+        const source = self.findPrefabConst(name) orelse return error.PrefabNotFound;
+        if (source.status != .ok) return error.PrefabUnavailable;
+        return prefab.encodeSource(self.allocator, source, self.definitions);
+    }
+
+    pub fn savePrefab(self: *ProjectSession, io: std.Io, name: []const u8) !void {
+        const source = self.findPrefab(name) orelse return error.PrefabNotFound;
+        if (source.status != .ok) return error.PrefabUnavailable;
+        const bytes = try prefab.encodeSource(self.allocator, source, self.definitions);
+        defer self.allocator.free(bytes);
+        try self.writeProjectFile(io, source.path, bytes);
+        source.dirty = false;
+    }
+
+    pub fn savePrefabs(self: *ProjectSession, io: std.Io) !void {
+        for (self.prefabs.items) |*source| {
+            if (source.status != .ok) continue;
+            const bytes = try prefab.encodeSource(self.allocator, source, self.definitions);
+            defer self.allocator.free(bytes);
+            try self.writeProjectFile(io, source.path, bytes);
+            source.dirty = false;
+        }
+    }
+
     pub fn findSceneIndex(self: *const ProjectSession, path: []const u8) ?usize {
         for (self.scenes.items, 0..) |entry, index| {
             if (std.mem.eql(u8, entry.path, path)) return index;
@@ -422,7 +513,7 @@ pub const ProjectSession = struct {
     }
 
     pub fn hasUnsavedChanges(self: *const ProjectSession) bool {
-        return self.manifest_dirty or self.dirtySceneCount() > 0 or self.dirtyTileAssetCount() > 0;
+        return self.manifest_dirty or self.dirtySceneCount() > 0 or self.dirtyTileAssetCount() > 0 or self.dirtyPrefabCount() > 0;
     }
 
     pub fn encodeScene(self: *ProjectSession, index: usize) ![]u8 {
@@ -462,6 +553,7 @@ pub const ProjectSession = struct {
     pub fn saveAll(self: *ProjectSession, io: std.Io) !void {
         for (self.scenes.items, 0..) |_, index| try self.saveScene(io, index);
         try self.saveTileAssets(io);
+        try self.savePrefabs(io);
         try self.saveManifest(io);
     }
 
@@ -473,7 +565,7 @@ pub const ProjectSession = struct {
         binder: scene_runtime.ScriptBinder,
     ) !void {
         const entry = self.activeEntry() orelse return error.NoActiveScene;
-        try play.start(&entry.document, self.definitions, binder);
+        try play.start(&entry.document, self.definitions, self.prefabs.items, binder);
     }
 };
 
@@ -570,6 +662,7 @@ pub const PlaySession = struct {
         self: *PlaySession,
         document: *const scene_document.SceneDocument,
         definitions: []const model.Definition,
+        prefabs: []const prefab.Source,
         binder: scene_runtime.ScriptBinder,
     ) !void {
         if (self.runtime != null) return error.AlreadyPlaying;
@@ -578,6 +671,7 @@ pub const PlaySession = struct {
         runtime.world = World.init(self.allocator);
         errdefer runtime.world.deinit();
         runtime.scene = try scene_runtime.SceneRuntime.init(self.allocator, &runtime.world, definitions, binder);
+        runtime.scene.prefabs = prefabs;
         errdefer runtime.scene.deinit();
         _ = try runtime.scene.sync(document);
         self.resetTiming();
@@ -780,7 +874,7 @@ test "play session starts a fresh forked world and discards gameplay mutations o
     try testing.expect(document.findNodeConst(Id.fromWords(500, 4)) != null);
     try testing.expectEqual(@as(f32, 4.0), document.models.instances.items[0].values[0].float);
 
-    try testing.expectError(error.AlreadyPlaying, play.start(&document, &session_definitions, .{}));
+    try testing.expectError(error.AlreadyPlaying, play.start(&document, &session_definitions, &.{}, .{}));
     play.stop();
     try testing.expect(!play.isPlaying());
     try testing.expect(play.world() == null);
@@ -803,7 +897,7 @@ test "play session timing supports pause, step, slow motion, and reset" {
 
     var play = PlaySession.init(testing.allocator);
     defer play.deinit();
-    try play.start(&document, &session_definitions, .{});
+    try play.start(&document, &session_definitions, &.{}, .{});
     try testing.expect(!play.isPaused());
     try testing.expect(play.isRunning());
     try testing.expectEqual(@as(f32, 1.0), play.timeScale());
@@ -988,4 +1082,73 @@ test "2d project saves and reopens tileset, layered tilemap, Camera2D, and isola
     try testing.expectEqual(@as(f32, 0.0), map_node.transform.position[0]);
     play.stop();
     try testing.expect(!play.isPlaying());
+}
+
+test "project session loads and saves prefab assets and play expands prefab instances" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const project_dir = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}", .{tmp.sub_path[0..]});
+    defer testing.allocator.free(project_dir);
+
+    var source = try prefab.Source.init(testing.allocator, "door", "prefabs/door.lprefab");
+    defer source.deinit(testing.allocator);
+    try source.document.setName("door");
+    const src_root = Id.fromWords(0xD101, 1);
+    const src_child = Id.fromWords(0xD101, 2);
+    try source.document.addNode(.{ .id = src_root, .name = "Door", .kind = .group });
+    try source.document.addNode(.{ .id = src_child, .parent = src_root, .name = "Panel", .kind = .mesh });
+    const prefab_bytes = try prefab.encodeSource(testing.allocator, &source, &session_definitions);
+    defer testing.allocator.free(prefab_bytes);
+
+    var scene = scene_document.SceneDocument.init(testing.allocator);
+    defer scene.deinit();
+    const instance_id = Id.fromWords(0xD101, 10);
+    try scene.addNode(.{
+        .id = instance_id,
+        .name = "Door Instance",
+        .kind = .prefab_instance,
+        .prefab_asset = "door",
+    });
+    try scene.prefabs.setAssetName(instance_id, "door");
+    const scene_bytes = try scene_document.encode(testing.allocator, &scene, &session_definitions);
+    defer testing.allocator.free(scene_bytes);
+
+    try tmp.dir.createDirPath(testing.io, "scenes");
+    try tmp.dir.createDirPath(testing.io, "prefabs");
+    try tmp.dir.writeFile(testing.io, .{
+        .sub_path = "loomis.project",
+        .data = "loomis_project = 1\nname = Prefab Project\nscene = scenes/main.scene\nprefab = door = prefabs/door.lprefab\nprefab = broken = prefabs/broken.lprefab\n",
+    });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "scenes/main.scene", .data = scene_bytes });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "prefabs/door.lprefab", .data = prefab_bytes });
+
+    var session = try ProjectSession.open(testing.allocator, testing.io, project_dir, &session_definitions);
+    defer session.deinit();
+    try testing.expectEqual(@as(usize, 2), session.prefabs.items.len);
+    try testing.expectEqual(prefab.AssetStatus.ok, session.findPrefabConst("door").?.status);
+    try testing.expectEqual(@as(usize, 2), session.findPrefabConst("door").?.document.nodes.items.len);
+    try testing.expectEqual(prefab.AssetStatus.missing, session.findPrefabConst("broken").?.status);
+    try testing.expect(!session.hasUnsavedChanges());
+
+    // Play expands the prefab through the runtime bridge: root + child entities.
+    var play = PlaySession.init(testing.allocator);
+    defer play.deinit();
+    try session.beginPlay(&play, .{});
+    try testing.expectEqual(@as(usize, 2), play.world().?.entityCount());
+    try testing.expect(play.sceneRuntime().?.entityFor(instance_id) != null);
+    try testing.expect(play.sceneRuntime().?.entityFor(Id.derive(instance_id, &src_child.toHex())) != null);
+    play.stop();
+
+    // Editing the source marks the asset dirty and saveAll writes the updated source.
+    const mutable = session.findPrefab("door").?;
+    try mutable.document.addNode(.{ .id = Id.fromWords(0xD101, 3), .parent = src_root, .name = "Latch", .kind = .mesh });
+    session.markPrefabDirty("door");
+    try testing.expect(session.hasUnsavedChanges() and session.dirtyPrefabCount() == 1);
+    try session.saveAll(testing.io);
+    try testing.expect(!session.hasUnsavedChanges());
+    const saved = try tmp.dir.readFileAlloc(testing.io, "prefabs/door.lprefab", testing.allocator, .limited(max_file_bytes));
+    defer testing.allocator.free(saved);
+    var decoded = try prefab.decodeSource(testing.allocator, saved, &session_definitions);
+    defer decoded.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 3), decoded.document.nodes.items.len);
 }

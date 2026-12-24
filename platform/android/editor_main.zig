@@ -58,6 +58,11 @@ const OwnedTileAsset = struct {
     path: []u8,
     bytes: []u8,
 };
+const OwnedPrefabAsset = struct {
+    name: []u8,
+    path: []u8,
+    bytes: []u8,
+};
 
 var manifest_bytes: []u8 = &.{};
 var scenes: std.ArrayList(OwnedScene) = .empty;
@@ -66,6 +71,7 @@ var textures: std.ArrayList(OwnedTexture) = .empty;
 var models: std.ArrayList(OwnedModel) = .empty;
 var meshes: std.ArrayList(OwnedMesh) = .empty;
 var tile_assets: std.ArrayList(OwnedTileAsset) = .empty;
+var prefab_assets: std.ArrayList(OwnedPrefabAsset) = .empty;
 var font_bytes: []u8 = &.{};
 
 fn dupe(allocator: Allocator, bytes: []const u8) ![]u8 {
@@ -114,6 +120,12 @@ fn clearLoadedProject(allocator: Allocator) void {
         allocator.free(entry.bytes);
     }
     tile_assets.clearRetainingCapacity();
+    for (prefab_assets.items) |entry| {
+        allocator.free(entry.name);
+        allocator.free(entry.path);
+        allocator.free(entry.bytes);
+    }
+    prefab_assets.clearRetainingCapacity();
     if (font_bytes.len != 0) allocator.free(font_bytes);
     font_bytes = &.{};
 }
@@ -189,6 +201,15 @@ fn loadProject(allocator: Allocator, io: std.Io, project_dir: []const u8, font_p
             .bytes = bytes,
         });
     }
+    for (project.prefabs.items) |prefab_file| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, prefab_file.path });
+        const bytes = readFile(allocator, io, full_path, 32 * 1024 * 1024) catch try dupe(allocator, "");
+        try prefab_assets.append(allocator, .{
+            .name = try dupe(allocator, prefab_file.name),
+            .path = try dupe(allocator, prefab_file.path),
+            .bytes = bytes,
+        });
+    }
     font_bytes = try readFile(allocator, io, font_path, 8 * 1024 * 1024);
 }
 
@@ -238,6 +259,16 @@ fn tileSlices(allocator: Allocator) ![]runtime_mod.TileFile {
     return result;
 }
 
+fn prefabSlices(allocator: Allocator) ![]runtime_mod.PrefabFile {
+    const result = try allocator.alloc(runtime_mod.PrefabFile, prefab_assets.items.len);
+    for (prefab_assets.items, 0..) |entry, index| result[index] = .{
+        .name = entry.name,
+        .path = entry.path,
+        .bytes = entry.bytes,
+    };
+    return result;
+}
+
 fn syncSoftKeyboard() void {
     if (!initialized) return;
     const active = runtime.debugTextInputActive();
@@ -268,6 +299,7 @@ export fn loomis_android_editor_init(
     const model_files = modelSlices(allocator) catch return 0;
     const mesh_files = meshSlices(allocator) catch return 0;
     const tile_files = tileSlices(allocator) catch return 0;
+    const prefab_files = prefabSlices(allocator) catch return 0;
     runtime.init(
         @max(width, 1),
         @max(height, 1),
@@ -281,6 +313,7 @@ export fn loomis_android_editor_init(
         model_files,
         mesh_files,
         tile_files,
+        prefab_files,
         font_bytes,
     ) catch |err| {
         std.debug.print("loomis-editor-android: runtime init failed: {s}\n", .{@errorName(err)});

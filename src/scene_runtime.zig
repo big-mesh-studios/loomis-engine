@@ -22,6 +22,7 @@ const math = @import("render/math.zig");
 const scene = @import("scene.zig");
 const scene_document = @import("scene_document.zig");
 const model = @import("model.zig");
+const prefab = @import("prefab.zig");
 const ui_components = @import("ui/components.zig");
 
 const Allocator = std.mem.Allocator;
@@ -150,6 +151,7 @@ pub const SceneRuntime = struct {
     allocator: Allocator,
     world: *World,
     definitions: []const model.Definition,
+    prefabs: []const prefab.Source = &.{},
     binder: ScriptBinder = .{},
     mapping: std.AutoHashMapUnmanaged([16]u8, Entry) = .empty,
     seen: std.AutoHashMapUnmanaged([16]u8, void) = .empty,
@@ -231,12 +233,19 @@ pub const SceneRuntime = struct {
         defer temp_arena.deinit();
         const temp = temp_arena.allocator();
 
-        var resolved = try model.expand(self.allocator, &document.models, self.definitions);
+        var expanded_opt: ?prefab.Expanded = null;
+        defer if (expanded_opt) |*expanded| expanded.deinit();
+        const effective_document: *const scene_document.SceneDocument = if (prefab.hasPrefabInstances(document)) blk: {
+            expanded_opt = try prefab.expand(self.allocator, document, self.prefabs, self.definitions);
+            break :blk &expanded_opt.?.document;
+        } else document;
+
+        var resolved = try model.expand(self.allocator, &effective_document.models, self.definitions);
         defer resolved.deinit();
 
         var specs: ArrayList(RuntimeNodeSpec) = .empty;
         defer specs.deinit(self.allocator);
-        try self.buildSpecs(document, &resolved, temp, &specs);
+        try self.buildSpecs(effective_document, &resolved, temp, &specs);
 
         self.seen.clearRetainingCapacity();
         for (specs.items) |*spec| {
@@ -368,7 +377,7 @@ pub const SceneRuntime = struct {
             stats.despawned += 1;
         }
 
-        try self.syncBehaviors(document);
+        try self.syncBehaviors(effective_document);
         return stats;
     }
 
@@ -1149,4 +1158,86 @@ test "ui demo scene syncs through the scene runtime bridge" {
     const restored_label = restored.get(label_entity, ui_components.Bounds).?;
     try testing.expectEqual(label_bounds.rect, restored_label.rect);
     try testing.expectEqual(icon_bounds.rect, restored.get(icon_entity, ui_components.Bounds).?.rect);
+}
+
+test "scene bridge expands prefab instances with overrides and hides prefab bookkeeping" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    _ = try world.registerComponent(Switch, "test.Switch");
+
+    var source = try prefab.Source.init(testing.allocator, "box", "prefabs/box.lprefab");
+    const src_root = Id.fromWords(0xB001, 1);
+    const src_child = Id.fromWords(0xB001, 2);
+    const src_added = Id.fromWords(0xB001, 3);
+    try source.document.setName("box");
+    try source.document.addNode(.{ .id = src_root, .name = "Box Root", .kind = .group });
+    var child_fields = [_]model.FieldValue{
+        .{ .name = "level", .value = .{ .u64 = 4 } },
+    };
+    var child_components = [_]model.GeneratedComponent{
+        .{ .name = "test.Switch", .fields = &child_fields },
+    };
+    try source.document.addNode(.{
+        .id = src_child,
+        .parent = src_root,
+        .name = "Box Child",
+        .kind = .mesh,
+        .transform = .{ .position = .{ 1, 0, 0 } },
+        .components = &child_components,
+    });
+    const sources = [_]prefab.Source{source};
+    defer source.deinit(testing.allocator);
+
+    var document = scene_document.SceneDocument.init(testing.allocator);
+    defer document.deinit();
+    const scene_root = Id.fromWords(0xB001, 10);
+    const instance_id = Id.fromWords(0xB001, 11);
+    try document.addNode(.{ .id = scene_root, .name = "World", .kind = .group });
+    try document.addNode(.{
+        .id = instance_id,
+        .parent = scene_root,
+        .name = "Box Instance",
+        .kind = .prefab_instance,
+        .prefab_asset = "box",
+        .transform = .{ .position = .{ 10, 2, 0 } },
+    });
+    try document.prefabs.setAssetName(instance_id, "box");
+    try document.prefabs.setTransformOverride(instance_id, src_child, .{ .position = .{ 2, 0, 0 } });
+    try document.prefabs.setComponentFieldOverride(instance_id, src_child, "test.Switch", "level", .{ .u64 = 9 });
+    const added_node = scene_document.SceneNode{
+        .id = src_added,
+        .parent = src_root,
+        .name = "Box Added",
+        .kind = .group,
+        .transform = .{ .position = .{ 3, 0, 0 } },
+    };
+    try document.prefabs.addChild(instance_id, "box", added_node);
+
+    var scene_runtime = try SceneRuntime.init(testing.allocator, &world, &bridge_definitions, .{});
+    defer scene_runtime.deinit();
+    scene_runtime.prefabs = &sources;
+
+    const first = try scene_runtime.sync(&document);
+    try testing.expectEqual(@as(usize, 4), first.spawned);
+    try testing.expectEqual(@as(usize, 4), world.entityCount());
+    const world_entity = scene_runtime.entityFor(scene_root).?;
+    const root_entity = scene_runtime.entityFor(instance_id).?;
+    const child_runtime = Id.derive(instance_id, &src_child.toHex());
+    const added_runtime = Id.derive(instance_id, &src_added.toHex());
+    const child_entity = scene_runtime.entityFor(child_runtime).?;
+    const added_entity = scene_runtime.entityFor(added_runtime).?;
+    try testing.expect(world.parentOf(root_entity).?.eql(world_entity));
+    try testing.expect(world.parentOf(child_entity).?.eql(root_entity));
+    try testing.expect(world.parentOf(added_entity).?.eql(root_entity));
+    try testing.expectApproxEqAbs(@as(f32, 10), world.get(root_entity, render.Transform3D).?.position[0], 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 12), world.get(child_entity, render.Transform3D).?.position[0], 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 13), world.get(added_entity, render.Transform3D).?.position[0], 0.001);
+    try testing.expectEqual(@as(u32, 9), world.get(child_entity, Switch).?.level);
+    try testing.expect(world.componentIdByName("prefab.override") == null);
+    try testing.expect(world.componentIdByName("loomis.prefab.Override") == null);
+
+    const second = try scene_runtime.sync(&document);
+    try testing.expectEqual(@as(usize, 0), second.spawned);
+    try testing.expectEqual(@as(usize, 0), second.updated);
+    try testing.expectEqual(@as(usize, 4), second.unchanged);
 }

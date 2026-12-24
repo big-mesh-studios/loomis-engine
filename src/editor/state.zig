@@ -592,6 +592,27 @@ pub const EditorState = struct {
         return changed;
     }
 
+    pub fn recordPrefabEdit(self: *EditorState, label: []const u8, before: []const u8, after: []const u8) HistoryError!bool {
+        const changed = try self.history.recordPrefabEdit(&self.document, label, before, after);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
+    pub fn recordDocumentEdit(
+        self: *EditorState,
+        definitions: []const model.Definition,
+        label: []const u8,
+        before: []const u8,
+        after: []const u8,
+    ) HistoryError!bool {
+        const changed = try self.history.recordDocumentEdit(&self.document, definitions, label, before, after);
+        if (changed) {
+            self.dirty = true;
+            self.reconcileSelection();
+        }
+        return changed;
+    }
+
     /// Record one sparse tilemap patch (brush/rectangle/fill) in the shared undo history.
     pub fn recordTilemapPatch(
         self: *EditorState,

@@ -102,7 +102,19 @@ UI shell on both native and browser targets.
   removed/incompatible behavior params, invalid models/tilemaps, duplicate/missing IDs, broken
   hierarchy, missing model/camera/reference targets); results show severity, scene, node, and
   direct locate/open actions. Validation also runs on project load and as a non-blocking play
-  preflight warning.
+  preflight warning. Phase 5 adds **prefabs and overrides** (see
+  `docs/adr/0007-prefabs-and-overrides.md`): Promote to Prefab moves a selected subtree into a
+  deterministic `.lprefab` project asset and replaces it with an instance; placed instances and
+  nested prefabs expand into the scene tree/viewport/play world with stable local IDs and no
+  runtime override components. Prefab instance/child rows show override markers and an override
+  list/diff; inspector edits author transform, visibility, component, and behavior parameter
+  overrides, with orphaned overrides retained and flagged. Controls include Revert to Prefab,
+  Apply to Prefab (all or selected node), Add Child, Edit Source/Finish with all instances updating
+  when the source edit finishes, Unpack Prefab, and Break Link into an independent variant asset. Prefab assets are
+  listed in the Assets palette (search/filter/Edit Source) and can be placed or dragged
+  like other assets; project validation reports missing/malformed sources, cycles, and orphaned
+  overrides. Scene format v5 stores prefab links plus embedded instance data while v1–v4 scenes
+  still decode.
 - **Scripts, diagnostics, typings, hot reload**:
   - project scripts are loaded from `loomis.project` listings (ordinary files on disk on
     native, fetched from the served project folder on web);
@@ -116,9 +128,11 @@ UI shell on both native and browser targets.
     native (`--editor <command>` or `LOOMIS_EXTERNAL_EDITOR`, with `{path}` substitution, default
     `xdg-open`) and copies the script path to the clipboard as its browser fallback. `Copy Path`
     is always available. Launch/exit errors report the editor command and failure reason.
-- **Asset hot reload**: project scripts, PPM/PGM textures, manifest meshes, and `.lmdef` model
-  definitions are watched (native) or polled (browser); valid changes rebind/redraw while
-  editing, while invalid changes report diagnostics/status and keep the previous working data.
+- **Asset hot reload**: project scripts, PPM/PGM textures, manifest meshes, `.lmdef` model
+  definitions, and prefab source files (native) are watched (or polled in the browser for the
+  non-prefab assets); valid changes rebind/redraw while editing, while invalid changes report
+  diagnostics/status and keep the previous working data. Prefab source edits update instances
+  without discarding overrides that still apply.
 - **Play as a debugging loop (Phase 2 first slice)**: `Play Here` starts the forked play world
   with the selected camera node as the play camera (falling back to the authored active camera)
   without changing the authored camera or selection; the play-here camera override is cleared
@@ -209,8 +223,10 @@ mesh hot reload, Luau play-mode updates and fork discard, the mobile drawer/insp
 project folder switching, divider resizing/side docking, virtualized scene-list scrolling,
 configurable external-editor launch, soft-keyboard editing, tilemap authoring, snapping/grid,
 command-palette and shortcut flows, recovery copy write/reload/restore/discard with idle
-redraw checks, asset palette search/filter/placement/drag-drop and picker assignment, and
-project validation issue location with non-blocking play preflight.
+redraw checks, asset palette search/filter/placement/drag-drop and picker assignment, project
+validation issue location with non-blocking play preflight, and prefab promote/placement/
+behavior overrides/play expansion/source editing/save-reload/revert-apply/added children/removals/
+unpack/break link/missing-source/cycle validation.
 
 ## UI components
 
