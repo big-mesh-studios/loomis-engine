@@ -847,6 +847,10 @@ pub fn main(init: std.process.Init) !void {
         data_index += 1;
     }
     const font_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, font_path, arena, .limited(8 * 1024 * 1024));
+    const pack_data: []const u8 = if (pack_path) |path|
+        try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .limited(256 * 1024 * 1024))
+    else
+        &.{};
 
     try require(sdl.SDL_Init(sdl.SDL_INIT_VIDEO), "SDL_Init");
     defer sdl.SDL_Quit();
