@@ -1,0 +1,6 @@
+loomis_data = 1
+schema = item
+record = health_pack
+field.name = "Health Kit"
+field.energy = 5
+field.future_flag = raw_new_value

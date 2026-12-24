@@ -300,6 +300,16 @@ check with the same runner and failure messages:
 A scenario run stops any current Play fork and leaves authored scenes, dirty state, and saves
 untouched. Real-time input and arbitrary Luau side effects are not promised to be reproducible.
 
+## File format compatibility and migration
+
+Authored and cooked files follow the policy in `docs/adr/0008-file-format-versioning.md`.
+`src/versioning.zig` records each format's current/minimum supported version and migration
+policy; readers decode released older layouts, writers save the current layout, and newer or
+retired versions fail with explicit diagnostics instead of being overwritten. Checked-in
+released fixtures under `tests/fixtures/formats/` are exercised by `src/format_compat.zig`, and
+compatibility tests cover scene v1-v4, asset pack v1-v3, project manifest v1, data/scenario/
+model-definition v1, prefab/model/tile fixtures, and newer-version rejection.
+
 ## Lighting and materials
 
 The 3D shader supports up to eight authored lights plus ambient light, roughness/metallic

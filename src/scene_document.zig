@@ -15,17 +15,18 @@ const component = @import("ecs/component.zig");
 const model = @import("model.zig");
 const model_io = @import("model_io.zig");
 const prefab = @import("prefab.zig");
+const versioning = @import("versioning.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const Value = component.Value;
 
 pub const magic = "LMSCENE1";
-pub const format_version: u32 = 5;
+pub const format_version: u32 = versioning.scene_document.current;
 pub const previous_format_version: u32 = 4;
 pub const v3_format_version: u32 = 3;
 pub const v2_format_version: u32 = 2;
-pub const legacy_format_version: u32 = 1;
+pub const legacy_format_version: u32 = versioning.scene_document.min_supported;
 
 pub const NodeKind = enum(u8) {
     group = 0,
@@ -1230,7 +1231,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
     var reader: Reader = .{ .bytes = bytes };
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.BadSceneDocumentMagic;
     const encoded_version = try reader.readU32();
-    if (encoded_version != format_version and encoded_version != previous_format_version and encoded_version != v3_format_version and encoded_version != v2_format_version and encoded_version != legacy_format_version) return error.UnsupportedSceneDocumentVersion;
+    if (!versioning.isSupported(.scene_document, encoded_version)) return error.UnsupportedSceneDocumentVersion;
 
     var document = SceneDocument.init(allocator);
     {

@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
+const versioning = @import("../versioning.zig");
 
 pub const format_version = "2";
 pub const legacy_format_version = "1";
@@ -66,9 +67,8 @@ pub const Project = struct {
             if (value.len == 0) return error.InvalidProjectLine;
 
             if (std.mem.eql(u8, key, "loomis_project")) {
-                if (!std.mem.eql(u8, value, format_version) and !std.mem.eql(u8, value, legacy_format_version)) {
-                    return error.UnsupportedProjectVersion;
-                }
+                const header_version = versioning.parseHeaderLine(line, "loomis_project") orelse return error.UnsupportedProjectVersion;
+                if (!versioning.isSupported(.project_manifest, header_version)) return error.UnsupportedProjectVersion;
                 saw_header = true;
             } else if (std.mem.eql(u8, key, "name")) {
                 project.name = try project.arena.allocator().dupe(u8, value);

@@ -1,0 +1,7 @@
+# released v1 project manifest fixture
+loomis_project = 1
+name = Legacy Fixture
+scene = scenes/main.scene
+script = scripts/player.luau
+texture = pixel = assets/pixel.ppm
+mesh = box = assets/box.obj | scale = 0.5

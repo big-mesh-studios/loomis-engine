@@ -8,7 +8,9 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
+const versioning = @import("../versioning.zig");
 
+pub const header_key = "loomis_scenario";
 pub const header = "loomis_scenario = 1";
 
 pub const AssetStatus = enum { ok, missing, invalid };
@@ -117,7 +119,8 @@ fn parseScenarioArena(arena: Allocator, source: []const u8) !Scenario {
         const line = trim(raw_line);
         if (line.len == 0 or line[0] == '#') continue;
         if (!saw_header) {
-            if (!std.mem.eql(u8, line, header)) return error.InvalidScenarioHeader;
+            const header_version = versioning.parseHeaderLine(line, header_key) orelse return error.InvalidScenarioHeader;
+            if (!versioning.isSupported(.scenario, header_version)) return error.UnsupportedScenarioVersion;
             saw_header = true;
             continue;
         }
@@ -240,6 +243,7 @@ fn parseScenarioArena(arena: Allocator, source: []const u8) !Scenario {
 pub fn describeError(err: anyerror) []const u8 {
     return switch (err) {
         error.InvalidScenarioHeader => "missing or invalid loomis_scenario header",
+        error.UnsupportedScenarioVersion => "unsupported loomis_scenario version",
         error.InvalidScenarioLine => "unknown scenario directive or malformed line",
         error.InvalidScenarioAction => "invalid scenario action arguments",
         error.InvalidScenarioAssertion => "invalid scenario assertion arguments",

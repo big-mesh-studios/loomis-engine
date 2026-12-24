@@ -7,14 +7,15 @@
 const std = @import("std");
 const types = @import("../render/types.zig");
 const mesh_mod = @import("../render/mesh.zig");
+const versioning = @import("../versioning.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const Vertex = types.Vertex;
 
 pub const magic = "LMPACK01";
-pub const format_version: u32 = 4;
-pub const min_supported_format_version: u32 = 1;
+pub const format_version: u32 = versioning.asset_pack.current;
+pub const min_supported_format_version: u32 = versioning.asset_pack.min_supported;
 pub const font_atlas_page_size: u32 = 512;
 
 pub const TextureAsset = struct {
@@ -135,7 +136,7 @@ pub const PackDirectory = struct {
         var reader: Reader = .{ .bytes = bytes };
         if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.BadAssetPackMagic;
         const version = try reader.readU32();
-        if (version < min_supported_format_version or version > format_version) return error.UnsupportedAssetPackVersion;
+        if (!versioning.isSupported(.asset_pack, version)) return error.UnsupportedAssetPackVersion;
         if (version < 4) return error.UnindexedAssetPack;
         const count = try reader.readU32();
         if (count != section_tags.len) return error.CorruptAssetPack;
@@ -720,7 +721,7 @@ pub const AssetPack = struct {
         var header: Reader = .{ .bytes = bytes };
         if (!std.mem.eql(u8, try header.take(magic.len), magic)) return error.BadAssetPackMagic;
         const version = try header.readU32();
-        if (version < min_supported_format_version or version > format_version) return error.UnsupportedAssetPackVersion;
+        if (!versioning.isSupported(.asset_pack, version)) return error.UnsupportedAssetPackVersion;
 
         var pack = AssetPack.init(backing_allocator);
         errdefer pack.deinit();

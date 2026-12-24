@@ -12,7 +12,10 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
+const versioning = @import("versioning.zig");
 
+pub const schema_header_key = "loomis_data_schema";
+pub const data_header_key = "loomis_data";
 pub const schema_header = "loomis_data_schema = 1";
 pub const data_header = "loomis_data = 1";
 
@@ -232,7 +235,8 @@ fn parseSchemaArena(arena: Allocator, source: []const u8) !Schema {
         if (line.len == 0) continue;
         if (line[0] == '#') continue;
         if (!saw_header) {
-            if (!std.mem.eql(u8, line, schema_header)) return error.InvalidSchemaHeader;
+            const header_version = versioning.parseHeaderLine(line, schema_header_key) orelse return error.InvalidSchemaHeader;
+            if (!versioning.isSupported(.data_schema, header_version)) return error.UnsupportedSchemaVersion;
             saw_header = true;
             continue;
         }
@@ -374,7 +378,7 @@ pub const SchemaAsset = struct {
         }
         const schema = parseSchemaArena(self.arena.allocator(), self.source) catch |err| {
             self.status = .invalid;
-            const message = std.fmt.allocPrint(self.allocator, "schema file malformed: {s}", .{@errorName(err)}) catch "schema file malformed";
+            const message = std.fmt.allocPrint(self.allocator, "schema file malformed: {s}", .{parseErrorMessage.describe(err)}) catch "schema file malformed";
             defer self.allocator.free(message);
             self.setDiagnostic(message);
             return;
@@ -485,7 +489,7 @@ pub const TableAsset = struct {
         }
         self.parseTable(self.arena.allocator()) catch |err| {
             self.status = .invalid;
-            const message = std.fmt.allocPrint(self.allocator, "data file malformed: {s}", .{@errorName(err)}) catch "data file malformed";
+            const message = std.fmt.allocPrint(self.allocator, "data file malformed: {s}", .{parseErrorMessage.describe(err)}) catch "data file malformed";
             defer self.allocator.free(message);
             self.setDiagnostic(message);
             return;
@@ -503,7 +507,8 @@ pub const TableAsset = struct {
             const line = trimText(raw_line);
             if (line.len == 0 or line[0] == '#') continue;
             if (!saw_header) {
-                if (!std.mem.eql(u8, line, data_header)) return error.InvalidDataHeader;
+                const header_version = versioning.parseHeaderLine(line, data_header_key) orelse return error.InvalidDataHeader;
+                if (!versioning.isSupported(.data_table, header_version)) return error.UnsupportedDataVersion;
                 saw_header = true;
                 continue;
             }
@@ -848,11 +853,13 @@ pub const parseErrorMessage = struct {
     pub fn describe(err: anyerror) []const u8 {
         return switch (err) {
             error.InvalidSchemaHeader => "missing or invalid loomis_data_schema header",
+            error.UnsupportedSchemaVersion => "unsupported loomis_data_schema version",
             error.InvalidSchemaLine => "expected key = value line",
             error.InvalidSchemaFieldType => "unknown field type (use string, number, integer, boolean, or enum)",
             error.InvalidSchemaOptions => "enum options must be non-empty comma-separated names",
             error.MissingSchemaName => "schema is missing name",
             error.InvalidDataHeader => "missing or invalid loomis_data header",
+            error.UnsupportedDataVersion => "unsupported loomis_data version",
             error.InvalidDataLine => "invalid data line or field outside a record",
             else => @errorName(err),
         };

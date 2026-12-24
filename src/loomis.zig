@@ -4,6 +4,7 @@
 //! layers. Those layers consume this API rather than owning parallel scene representations.
 
 pub const core = @import("core/id.zig");
+pub const versioning = @import("versioning.zig");
 pub const ecs = struct {
     pub const Entity = @import("ecs/entity.zig").Entity;
     pub const ResourceId = @import("ecs/resource.zig").ResourceId;
@@ -109,6 +110,8 @@ test {
     _ = @import("ecs/entity.zig");
     _ = @import("ecs/component.zig");
     _ = @import("ecs/resource.zig");
+    _ = @import("versioning.zig");
+    _ = @import("format_compat.zig");
     _ = @import("ecs/world.zig");
     _ = @import("ecs/commands.zig");
     _ = @import("ecs/schedule.zig");

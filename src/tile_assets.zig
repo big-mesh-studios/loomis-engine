@@ -8,10 +8,13 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
+const versioning = @import("versioning.zig");
 
 pub const tileset_magic = "LSTILES1";
 pub const tilemap_magic = "LTMAP001";
-pub const format_version: u32 = 1;
+pub const tileset_format_version: u32 = versioning.tileset.current;
+pub const tilemap_format_version: u32 = versioning.tilemap.current;
+pub const format_version: u32 = tileset_format_version;
 
 pub const max_dimension: u32 = 4096;
 pub const max_tile_dimension: u32 = 4096;
@@ -600,7 +603,7 @@ pub fn encodeTileset(allocator: Allocator, tileset: *const Tileset) Error![]u8 {
     var writer: Writer = .{ .allocator = allocator };
     errdefer writer.deinit();
     try writer.raw(tileset_magic);
-    try writer.u32v(format_version);
+    try writer.u32v(tileset_format_version);
     try writer.string(tileset.atlas_texture);
     try writer.u32v(tileset.atlas_width);
     try writer.u32v(tileset.atlas_height);
@@ -619,7 +622,8 @@ pub fn encodeTileset(allocator: Allocator, tileset: *const Tileset) Error![]u8 {
 pub fn decodeTileset(allocator: Allocator, bytes: []const u8) Error!Tileset {
     var reader: Reader = .{ .bytes = bytes };
     if (!std.mem.eql(u8, reader.take(tileset_magic.len) catch return error.CorruptTileset, tileset_magic)) return error.CorruptTileset;
-    if ((reader.u32v() catch return error.CorruptTileset) != format_version) return error.UnsupportedVersion;
+    const tileset_version = reader.u32v() catch return error.CorruptTileset;
+    if (!versioning.isSupported(.tileset, tileset_version)) return error.UnsupportedVersion;
     const texture = reader.string() catch return error.CorruptTileset;
     const atlas_width = reader.u32v() catch return error.CorruptTileset;
     const atlas_height = reader.u32v() catch return error.CorruptTileset;
@@ -649,7 +653,7 @@ pub fn encodeTilemap(allocator: Allocator, tilemap: *const Tilemap) Error![]u8 {
     var writer: Writer = .{ .allocator = allocator };
     errdefer writer.deinit();
     try writer.raw(tilemap_magic);
-    try writer.u32v(format_version);
+    try writer.u32v(tilemap_format_version);
     try writer.string(tilemap.tileset);
     try writer.u32v(tilemap.width);
     try writer.u32v(tilemap.height);
@@ -674,7 +678,8 @@ pub fn encodeTilemap(allocator: Allocator, tilemap: *const Tilemap) Error![]u8 {
 pub fn decodeTilemap(allocator: Allocator, bytes: []const u8) Error!Tilemap {
     var reader: Reader = .{ .bytes = bytes };
     if (!std.mem.eql(u8, reader.take(tilemap_magic.len) catch return error.CorruptTilemap, tilemap_magic)) return error.CorruptTilemap;
-    if ((reader.u32v() catch return error.CorruptTilemap) != format_version) return error.UnsupportedVersion;
+    const tilemap_version = reader.u32v() catch return error.CorruptTilemap;
+    if (!versioning.isSupported(.tilemap, tilemap_version)) return error.UnsupportedVersion;
     const tileset_name = reader.string() catch return error.CorruptTilemap;
     const width = reader.u32v() catch return error.CorruptTilemap;
     const height = reader.u32v() catch return error.CorruptTilemap;

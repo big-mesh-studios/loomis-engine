@@ -9,6 +9,7 @@ const std = @import("std");
 const model = @import("model.zig");
 const edits_mod = @import("edits.zig");
 const Id = @import("core/id.zig").Id;
+const versioning = @import("versioning.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -19,7 +20,7 @@ const ComponentFieldOverride = model.ComponentFieldOverride;
 const DomainEdit = edits_mod.DomainEdit;
 
 pub const magic = "LMODDOC1";
-pub const format_version: u32 = 1;
+pub const format_version: u32 = versioning.model_document.current;
 
 const Writer = struct {
     allocator: Allocator,
@@ -463,7 +464,8 @@ pub fn encode(allocator: Allocator, document: *const model.Document, definitions
 pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const model.Definition) !model.Document {
     var reader: Reader = .{ .bytes = bytes };
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.BadDocumentMagic;
-    if (try reader.readU32() != format_version) return error.UnsupportedDocumentVersion;
+    const document_version = try reader.readU32();
+    if (!versioning.isSupported(.model_document, document_version)) return error.UnsupportedDocumentVersion;
 
     var scratch = std.heap.ArenaAllocator.init(allocator);
     defer scratch.deinit();

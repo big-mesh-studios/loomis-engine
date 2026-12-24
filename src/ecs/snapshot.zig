@@ -17,12 +17,13 @@ const World = world_mod.World;
 const Entity = @import("entity.zig").Entity;
 const ComponentId = component.ComponentId;
 const FieldMeta = component.FieldMeta;
+const versioning = @import("../versioning.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 
 pub const magic = "LMSNAP01";
-pub const format_version: u32 = 3;
+pub const format_version: u32 = versioning.ecs_snapshot.current;
 
 const Writer = struct {
     allocator: Allocator,
@@ -232,7 +233,7 @@ pub fn decode(allocator: Allocator, world: *World, bytes: []const u8) !void {
 
     if (!std.mem.eql(u8, try reader.take(magic.len), magic)) return error.BadSnapshotMagic;
     const version = try reader.readU32();
-    if (version != format_version) return error.UnsupportedSnapshotVersion;
+    if (!versioning.isSupported(.ecs_snapshot, version)) return error.UnsupportedSnapshotVersion;
     const saved_tick = try reader.readU64();
 
     const slot_count = try reader.readU32();

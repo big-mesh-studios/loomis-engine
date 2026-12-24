@@ -1,0 +1,8 @@
+loomis_data_schema = 1
+name = item
+label = Item
+field = name
+type = string
+field = energy
+type = integer
+default = 3

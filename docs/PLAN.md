@@ -710,7 +710,14 @@ scene-save round trips. Also hid the demo scene's editor-only reference overlay 
 Backend decision (2026-12-25): Loomis targets older hardware, so desktop OpenGL 3.3, GLES 3.0,
 and WebGL2 remain the required renderer baseline. A modern native backend is optional and
 deferred; if added later it is an accelerator that does not replace GL or raise minimum
-hardware requirements. Remaining Phase 7: animation and migration/versioning rules, plus
+hardware requirements. Sixth Phase 7 slice (2026-12-25): migration and versioning rules.
+Added ADR 0008 and a central `src/versioning.zig` registry describing current/minimum supported
+versions and migration policies for every authored, cooked, and internal file format. Parsers
+now share the registry's compatibility checks; unsupported newer or retired versions produce
+explicit errors while malformed data remains preserved on disk. Added checked-in released
+fixtures under `tests/fixtures/formats/` and `src/format_compat.zig` covering scene v1-v4, asset
+pack v1-v3, manifest v1, typed data/scenario/model-definition v1, prefab/model/tile fixtures,
+forward save upgrades, and future-version rejection. Remaining Phase 7: animation, plus
 compatibility hardening of the required GL/GLES/WebGL2 path.
 
 **Gate:** projects cook and package reproducibly; the shared OpenGL 3.3 / GLES 3.0 native

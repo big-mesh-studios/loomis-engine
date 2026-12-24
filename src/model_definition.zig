@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const model = @import("model.zig");
+const versioning = @import("versioning.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -399,6 +400,8 @@ pub fn parse(backing_allocator: Allocator, bytes: []const u8) !ParsedDefinition 
         if (value.len == 0) return error.InvalidModelDefLine;
         if (std.mem.eql(u8, key, magic)) {
             if (!std.mem.eql(u8, value, format_version)) return error.UnsupportedModelDefVersion;
+            const header_version = versioning.parseHeaderLine(line, magic) orelse return error.UnsupportedModelDefVersion;
+            if (!versioning.isSupported(.model_definition, header_version)) return error.UnsupportedModelDefVersion;
             saw_header = true;
         } else if (std.mem.eql(u8, key, "name")) {
             name = try allocator.dupe(u8, value);

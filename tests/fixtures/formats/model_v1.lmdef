@@ -1,0 +1,4 @@
+loomis_model_def = 1
+name = legacy_box
+param = size float 1.0
+node = @root mesh=1 scale=size,size,size

@@ -16,6 +16,7 @@ const ecs_component = @import("ecs/component.zig");
 const model = @import("model.zig");
 const math = @import("render/math.zig");
 const scene_document = @import("scene_document.zig");
+const versioning = @import("versioning.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -25,9 +26,9 @@ const Value = ecs_component.Value;
 const Transform = model.Transform;
 
 pub const asset_magic = "LMPREFAB1";
-pub const asset_format_version: u32 = 1;
+pub const asset_format_version: u32 = versioning.prefab_asset.current;
 pub const document_magic = "LMPFDOC2";
-pub const document_format_version: u32 = 1;
+pub const document_format_version: u32 = versioning.prefab_document.current;
 pub const max_nesting_depth: usize = 16;
 
 pub const AssetStatus = enum { ok, missing, invalid };
@@ -2689,7 +2690,8 @@ pub fn encodeDocument(allocator: Allocator, document: *const Document) ![]u8 {
 pub fn decodeDocument(allocator: Allocator, bytes: []const u8) !Document {
     var reader: Reader = .{ .bytes = bytes };
     if (!std.mem.eql(u8, try reader.take(document_magic.len), document_magic)) return error.BadPrefabDocumentMagic;
-    if (try reader.readU32() != document_format_version) return error.UnsupportedPrefabDocumentVersion;
+    const document_version = try reader.readU32();
+    if (!versioning.isSupported(.prefab_document, document_version)) return error.UnsupportedPrefabDocumentVersion;
     var document = Document.init(allocator);
     errdefer document.deinit();
     const doc_allocator = document.arena.allocator();
@@ -2801,7 +2803,8 @@ pub fn encodeSource(allocator: Allocator, source: *const Source, definitions: []
 pub fn decodeSource(allocator: Allocator, bytes: []const u8, definitions: []const model.Definition) !DecodedSource {
     var reader: Reader = .{ .bytes = bytes };
     if (!std.mem.eql(u8, try reader.take(asset_magic.len), asset_magic)) return error.BadPrefabAssetMagic;
-    if (try reader.readU32() != asset_format_version) return error.UnsupportedPrefabAssetVersion;
+    const asset_version = try reader.readU32();
+    if (!versioning.isSupported(.prefab_asset, asset_version)) return error.UnsupportedPrefabAssetVersion;
     const name = try allocator.dupe(u8, try reader.readString());
     errdefer allocator.free(name);
     const description = try allocator.dupe(u8, try reader.readString());

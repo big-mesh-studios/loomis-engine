@@ -1,0 +1,5 @@
+loomis_scenario = 1
+name = legacy_flow
+scene = scenes/main.scene
+steps = 2
+assert_entity = Coin
