@@ -14,6 +14,7 @@ const behavior_schema = @import("../behavior_schema.zig");
 const prefab = @import("../prefab.zig");
 const data_assets = @import("../data_assets.zig");
 const scenario_mod = @import("../project/scenario.zig");
+const animation_mod = @import("../animation.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -108,6 +109,7 @@ pub const Context = struct {
     prefabs: []const prefab.Source = &.{},
     data: ?*const data_assets.Store = null,
     scenarios: []const scenario_mod.ScenarioAsset = &.{},
+    animations: []const animation_mod.ClipAsset = &.{},
 };
 
 pub const Report = struct {
@@ -391,6 +393,20 @@ fn validateScene(
                 }
             } else {
                 try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, "model_instance", "model node '{s}' has no model target", .{node.name});
+            }
+        }
+
+        const animator_clip = componentText(node, "animation.Animator", "clip");
+        if (animator_clip.len != 0) {
+            var clip_ok = false;
+            for (ctx.animations) |*asset| {
+                if (asset.status == .ok and std.mem.eql(u8, asset.name, animator_clip)) {
+                    clip_ok = true;
+                    break;
+                }
+            }
+            if (!clip_ok) {
+                try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, "animation.Animator.clip", "node '{s}' references missing or invalid animation clip '{s}'", .{ node.name, animator_clip });
             }
         }
 
@@ -681,6 +697,28 @@ fn validateDataStore(list: *ArrayList(Issue), arena: Allocator, store: *const da
     }
 }
 
+fn validateAnimations(list: *ArrayList(Issue), arena: Allocator, ctx: Context) !void {
+    for (ctx.animations) |*asset| {
+        switch (asset.status) {
+            .missing => {
+                try list.append(arena, .{
+                    .severity = .error_issue,
+                    .message = try std.fmt.allocPrint(arena, "animation clip '{s}' is missing at '{s}'", .{ asset.name, asset.path }),
+                    .field_hint = "animation",
+                });
+            },
+            .invalid => {
+                try list.append(arena, .{
+                    .severity = .error_issue,
+                    .message = try std.fmt.allocPrint(arena, "animation clip '{s}' is malformed at '{s}': {s}", .{ asset.name, asset.path, asset.diagnostic }),
+                    .field_hint = "animation",
+                });
+            },
+            .ok => {},
+        }
+    }
+}
+
 fn validateScenarios(list: *ArrayList(Issue), arena: Allocator, ctx: Context) !void {
     for (ctx.scenarios) |*asset| {
         switch (asset.status) {
@@ -818,6 +856,7 @@ pub fn validate(backing: Allocator, ctx: Context) !Report {
         try validateDataStore(&issues, allocator, store);
     }
     try validateScenarios(&issues, allocator, ctx);
+    try validateAnimations(&issues, allocator, ctx);
     const scene_count = @min(ctx.scenes.len, ctx.scene_paths.len);
     for (ctx.scenes[0..scene_count], ctx.scene_paths[0..scene_count]) |document, scene_path| {
         const scene_index = indexOfScene(ctx, document);

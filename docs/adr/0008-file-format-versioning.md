@@ -93,6 +93,7 @@ When changing a format:
 | Typed data schema (`.ldschema`) | 1 | 1 | exact_current |
 | Typed data table (`.ldata`) | 1 | 1 | exact_current |
 | Smoke scenario (`.lscenario`) | 1 | 1 | exact_current |
+| Animation clip (`.lanim`) | 1 | 1 | exact_current |
 | Runtime ECS snapshot (internal) | 3 | 3 | exact_current |
 
 ## Consequences

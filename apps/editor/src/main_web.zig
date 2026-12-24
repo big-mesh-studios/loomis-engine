@@ -354,6 +354,7 @@ export fn loomis_editor_preload_data(
         0 => .schema,
         1 => .table,
         2 => .scenario,
+        3 => .animation,
         else => return 0,
     };
     const name = dupeBytes(name_pointer, name_length) orelse return 0;

@@ -140,6 +140,7 @@ optional browser interaction smoke test.
 - `src/render/` — math (column-major matrices, quaternions), RHI/lighting/material shading, mesh data, font atlas, overlay UI, render components, and ECS scene renderer.
 - `src/collision.zig` — deterministic ray/overlap collision queries, terrain/SDF/voxel/mesh-bound queries, collider/character components, and an axis-separated character controller.
 - `src/versioning.zig` / `src/format_compat.zig` — central file-format version registry and compatibility tests against checked-in released fixtures.
+- `src/animation.zig` — deterministic transform keyframe clips (`.lanim`), playback sampling, and the `animation.Animator` ECS component.
 - `src/assets/` — versioned runtime asset packs (textures, meshes, audio, scripts, baked fonts, section directory), OBJ/STL/3MF/glTF mesh import, PNG/PGM/PPM texture import, WAV/OGG audio import, font atlas cooking, and deterministic incremental project cooking with `.loomis/cook/` metadata.
 - `src/audio.zig` — minimal PCM upload/playback API over native SDL3/WebAudio host backends.
 - `src/scripting/` — native Luau bridge and direct typed script context wrapper.

@@ -16,6 +16,7 @@ const tile_assets = @import("../tile_assets.zig");
 const prefab = @import("../prefab.zig");
 const data_assets = @import("../data_assets.zig");
 const scenario_mod = @import("scenario.zig");
+const animation_mod = @import("../animation.zig");
 const world_mod = @import("../ecs/world.zig");
 
 const Allocator = std.mem.Allocator;
@@ -58,6 +59,7 @@ pub const ProjectSession = struct {
     prefabs: ArrayList(prefab.Source) = .empty,
     data: data_assets.Store,
     scenarios: ArrayList(scenario_mod.ScenarioAsset) = .empty,
+    animations: ArrayList(animation_mod.ClipAsset) = .empty,
     active_scene: usize = 0,
     project_dir: ?[]u8 = null,
     manifest_dirty: bool = false,
@@ -89,8 +91,10 @@ pub const ProjectSession = struct {
         }
         for (self.prefabs.items) |*source| source.deinit(self.allocator);
         for (self.scenarios.items) |*scenario| scenario.deinit();
+        for (self.animations.items) |*asset| asset.deinit();
         self.data.deinit();
         self.scenarios.deinit(self.allocator);
+        self.animations.deinit(self.allocator);
         self.scenes.deinit(self.allocator);
         self.tilesets.deinit(self.allocator);
         self.tilemaps.deinit(self.allocator);
@@ -156,6 +160,13 @@ pub const ProjectSession = struct {
             const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(max_file_bytes)) catch try allocator.dupe(u8, "");
             defer allocator.free(bytes);
             _ = try session.addScenarioSource(asset.name, asset.path, bytes);
+        }
+        for (session.manifest.animations.items) |asset| {
+            const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+            defer allocator.free(full_path);
+            const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(max_file_bytes)) catch try allocator.dupe(u8, "");
+            defer allocator.free(bytes);
+            _ = try session.addAnimationSource(asset.name, asset.path, bytes);
         }
 
         const scene_count = session.manifest.scenes.items.len;
@@ -479,6 +490,33 @@ pub const ProjectSession = struct {
     pub fn findScenarioConst(self: *const ProjectSession, name: []const u8) ?*const scenario_mod.ScenarioAsset {
         const index = self.findScenarioIndex(name) orelse return null;
         return &self.scenarios.items[index];
+    }
+
+    pub fn addAnimationSource(self: *ProjectSession, name: []const u8, path: []const u8, bytes: []const u8) !usize {
+        for (self.animations.items) |existing| {
+            if (std.mem.eql(u8, existing.name, name)) return error.DuplicateAssetName;
+        }
+        var asset = try animation_mod.ClipAsset.init(self.allocator, name, path, bytes);
+        errdefer asset.deinit();
+        try self.animations.append(self.allocator, asset);
+        return self.animations.items.len - 1;
+    }
+
+    pub fn findAnimationIndex(self: *const ProjectSession, name: []const u8) ?usize {
+        for (self.animations.items, 0..) |asset, index| {
+            if (std.mem.eql(u8, asset.name, name)) return index;
+        }
+        return null;
+    }
+
+    pub fn findAnimation(self: *ProjectSession, name: []const u8) ?*animation_mod.ClipAsset {
+        const index = self.findAnimationIndex(name) orelse return null;
+        return &self.animations.items[index];
+    }
+
+    pub fn findAnimationConst(self: *const ProjectSession, name: []const u8) ?*const animation_mod.ClipAsset {
+        const index = self.findAnimationIndex(name) orelse return null;
+        return &self.animations.items[index];
     }
 
     pub fn dirtyDataCount(self: *const ProjectSession) usize {

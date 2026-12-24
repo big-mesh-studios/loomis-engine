@@ -35,6 +35,7 @@ pub const behavior_schema = @import("behavior_schema.zig");
 pub const tile_assets = @import("tile_assets.zig");
 pub const scene_runtime = @import("scene_runtime.zig");
 pub const collision = @import("collision.zig");
+pub const animation = @import("animation.zig");
 pub const editor = struct {
     pub const state = @import("editor/state.zig");
     pub const history = @import("editor/history.zig");
@@ -128,6 +129,7 @@ test {
     _ = @import("tile_assets.zig");
     _ = @import("scene_runtime.zig");
     _ = @import("collision.zig");
+    _ = @import("animation.zig");
     _ = @import("editor/state.zig");
     _ = @import("editor/history.zig");
     _ = @import("editor/gizmo.zig");

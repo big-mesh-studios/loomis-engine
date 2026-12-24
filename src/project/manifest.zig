@@ -38,6 +38,7 @@ pub const Project = struct {
     tilesets: ArrayList(SourceAsset) = .empty,
     tilemaps: ArrayList(SourceAsset) = .empty,
     prefabs: ArrayList(SourceAsset) = .empty,
+    animations: ArrayList(SourceAsset) = .empty,
     data_schemas: ArrayList(SourceAsset) = .empty,
     data_tables: ArrayList(SourceAsset) = .empty,
     scenarios: ArrayList(SourceAsset) = .empty,
@@ -150,6 +151,18 @@ pub const Project = struct {
                     .name = try project.arena.allocator().dupe(u8, name),
                     .path = try project.arena.allocator().dupe(u8, path),
                 });
+            } else if (std.mem.eql(u8, key, "animation")) {
+                const inner_equals = std.mem.indexOfScalar(u8, value, '=') orelse return error.InvalidAssetEntry;
+                const name = std.mem.trim(u8, value[0..inner_equals], " \t");
+                const path = std.mem.trim(u8, value[inner_equals + 1 ..], " \t");
+                if (name.len == 0 or path.len == 0) return error.InvalidAssetEntry;
+                for (project.animations.items) |existing| {
+                    if (std.mem.eql(u8, existing.name, name)) return error.DuplicateAssetName;
+                }
+                try project.animations.append(project.arena.allocator(), .{
+                    .name = try project.arena.allocator().dupe(u8, name),
+                    .path = try project.arena.allocator().dupe(u8, path),
+                });
             } else if (std.mem.eql(u8, key, "texture") or std.mem.eql(u8, key, "mesh") or std.mem.eql(u8, key, "sound") or std.mem.eql(u8, key, "font")) {
                 const bar = std.mem.indexOfScalar(u8, value, '|');
                 const asset_value = if (bar) |index| std.mem.trim(u8, value[0..index], " \t") else value;
@@ -208,6 +221,7 @@ pub const Project = struct {
         for (self.scripts.items) |script| try output.print(allocator, "script = {s} = {s}\n", .{ script.name, script.path });
         for (self.models.items) |asset| try output.print(allocator, "model = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.prefabs.items) |asset| try output.print(allocator, "prefab = {s} = {s}\n", .{ asset.name, asset.path });
+        for (self.animations.items) |asset| try output.print(allocator, "animation = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.data_schemas.items) |asset| try output.print(allocator, "dataschema = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.data_tables.items) |asset| try output.print(allocator, "data = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.scenarios.items) |asset| try output.print(allocator, "scenario = {s} = {s}\n", .{ asset.name, asset.path });
@@ -235,6 +249,11 @@ pub const Project = struct {
 
     pub fn findPrefab(self: *const Project, name: []const u8) ?*const SourceAsset {
         for (self.prefabs.items) |*asset| if (std.mem.eql(u8, asset.name, name)) return asset;
+        return null;
+    }
+
+    pub fn findAnimation(self: *const Project, name: []const u8) ?*const SourceAsset {
+        for (self.animations.items) |*asset| if (std.mem.eql(u8, asset.name, name)) return asset;
         return null;
     }
 
@@ -315,6 +334,7 @@ test "project manifest parses, encodes, and finds assets" {
         \\mesh = crate = assets/crate.stl | scale = 0.001
         \\mesh = hero = assets/hero.obj | fit = 1.75
         \\prefab = door = prefabs/door.lprefab
+        \\animation = bob = animations/bob.lanim
         \\dataschema = item = data/item.ldschema
         \\data = items = data/items.ldata
         \\scenario = pickup_flow = scenarios/pickup_flow.lscenario
@@ -337,6 +357,7 @@ test "project manifest parses, encodes, and finds assets" {
     try testing.expectEqualStrings("assets/tiles.png", project.findTileset("tiles").?.path);
     try testing.expectEqualStrings("scenes/map.tm", project.findTilemap("map").?.path);
     try testing.expectEqualStrings("prefabs/door.lprefab", project.findPrefab("door").?.path);
+    try testing.expectEqualStrings("animations/bob.lanim", project.findAnimation("bob").?.path);
     try testing.expectEqualStrings("assets/ui.ttf", project.findFont("ui").?.path);
     try testing.expectEqualStrings("data/item.ldschema", project.data_schemas.items[0].path);
     try testing.expectEqualStrings("data/items.ldata", project.data_tables.items[0].path);
@@ -350,6 +371,7 @@ test "project manifest parses, encodes, and finds assets" {
     try testing.expectEqualStrings("assets/tiles.png", reparsed.findTileset("tiles").?.path);
     try testing.expectEqualStrings("scenes/map.tm", reparsed.findTilemap("map").?.path);
     try testing.expectEqualStrings("prefabs/door.lprefab", reparsed.findPrefab("door").?.path);
+    try testing.expectEqualStrings("animations/bob.lanim", reparsed.findAnimation("bob").?.path);
     try testing.expectEqualStrings("assets/ui.ttf", reparsed.findFont("ui").?.path);
     try testing.expectEqualStrings("data/items.ldata", reparsed.data_tables.items[0].path);
     try testing.expectEqualStrings("scenarios/pickup_flow.lscenario", reparsed.scenarios.items[0].path);

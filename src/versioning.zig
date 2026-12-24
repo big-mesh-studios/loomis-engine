@@ -27,6 +27,7 @@ pub const Format = enum {
     data_schema,
     data_table,
     scenario,
+    animation_clip,
     ecs_snapshot,
 };
 
@@ -47,6 +48,7 @@ pub const tilemap = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const data_schema = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const data_table = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const scenario = VersionSpan{ .current = 1, .min_supported = 1 };
+pub const animation_clip = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const ecs_snapshot = VersionSpan{ .current = 3, .min_supported = 3 };
 
 pub const FormatInfo = struct {
@@ -72,6 +74,7 @@ pub const formats = [_]FormatInfo{
     .{ .format = .data_schema, .name = "Typed data schema", .extension = ".ldschema", .owner = "src/data_assets.zig", .current = data_schema.current, .min_supported = data_schema.min_supported, .policy = .exact_current },
     .{ .format = .data_table, .name = "Typed data table", .extension = ".ldata", .owner = "src/data_assets.zig", .current = data_table.current, .min_supported = data_table.min_supported, .policy = .exact_current },
     .{ .format = .scenario, .name = "Project smoke scenario", .extension = ".lscenario", .owner = "src/project/scenario.zig", .current = scenario.current, .min_supported = scenario.min_supported, .policy = .exact_current },
+    .{ .format = .animation_clip, .name = "Animation clip", .extension = ".lanim", .owner = "src/animation.zig", .current = animation_clip.current, .min_supported = animation_clip.min_supported, .policy = .exact_current },
     .{ .format = .ecs_snapshot, .name = "Runtime ECS snapshot", .extension = "(internal)", .owner = "src/ecs/snapshot.zig", .current = ecs_snapshot.current, .min_supported = ecs_snapshot.min_supported, .policy = .exact_current },
 };
 

@@ -23,6 +23,23 @@ pub const NodeIdentity = struct {
     instance_id: Id,
 };
 
+/// Human-readable leaf name attached by the scene bridge. Animation tracks and editor debug
+/// helpers use it to address entities by authored/prefab node name.
+pub const SceneName = struct {
+    bytes: [64]u8 = @splat(0),
+
+    pub fn fromSlice(name: []const u8) SceneName {
+        var result: SceneName = .{};
+        const length = @min(name.len, result.bytes.len);
+        @memcpy(result.bytes[0..length], name[0..length]);
+        return result;
+    }
+
+    pub fn asSlice(self: *const SceneName) []const u8 {
+        return std.mem.sliceTo(&self.bytes, 0);
+    }
+};
+
 /// Runtime transform data. The model layer uses the same layout for now; conversion to the
 /// engine's final math types happens when those types exist.
 pub const LocalTransform = struct {

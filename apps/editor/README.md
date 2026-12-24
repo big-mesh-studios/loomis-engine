@@ -247,7 +247,9 @@ unpack/break link/missing-source/cycle validation, data asset tables/form/search
 with unknown-field preservation and undo, typed component/behavior data pickers, scenario
 pass/fail reports, missing data/scenario validation, and a mobile Data-tab touch pass, plus
 project cooking with baked fonts, incremental cache reuse, pack v4 section/font decoding,
-pack-overrides-source loading, and legacy pack reads.
+pack-overrides-source loading, and legacy pack reads, plus authored `.lanim` clip loading,
+play-mode animation stepping, completion holds, component schema inspection, and scene-save
+round trips.
 
 ## Data assets and project scenarios
 
@@ -331,6 +333,28 @@ specular shading, emissive surfaces, and an unlit override. Existing scenes with
   oversized texture uploads cleanly, and sanitizes finite/clamped material and light uniforms.
   The profiler line reports the active GL renderer/version plus max texture size, light
   capacity, and vertex/fragment uniform vectors.
+
+## Basic keyframe animation
+
+Project manifests can declare deterministic transform clips with
+`animation = name = path` pointing at `.lanim` files (see
+`docs/adr/0009-basic-keyframe-animation.md`). Clips contain `position`, `rotation` (Euler
+degrees), and `scale` tracks with `linear`, `step`, or `smooth` interpolation; `@self` targets
+the animator entity, otherwise tracks address a runtime node by name.
+
+Attach `animation.Animator` from the component inspector and choose a clip name. In play mode
+the animation system advances `time`/`speed`, honors `loop` and `playing`, and applies tracks
+before scripts each fixed step. Scripts can control the same fields through generic ECS APIs:
+
+```lua
+loomis.set_text(entity, "animation.Animator", "clip", "bob")
+loomis.set_field(entity, "animation.Animator", "time", 0)
+loomis.set_field(entity, "animation.Animator", "playing", 1)
+```
+
+Pausing play freezes animation, and `Step` advances one animation/script step together. This
+slice covers transform keyframes only; skeletal rigs, blend trees, and event markers are future
+work.
 
 ## Collision queries and character controller
 

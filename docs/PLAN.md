@@ -725,8 +725,17 @@ insufficient limits, texture uploads enforce max texture size, and the 3D fragme
 built with a bounded light-array variant (8/4/2/1) chosen from reported fragment uniform limits.
 Hardened shader math against degenerate normals, spot cones with equal inner/outer angles, and
 zero-length half-vectors, and sanitized/clamped light/material uniforms before upload. The
-profiler reports backend capabilities and smoke covers GPU capability/identity checks. Remaining
-Phase 7: basic animation.
+profiler reports backend capabilities and smoke covers GPU capability/identity checks. Eighth
+Phase 7 slice (2026-12-25): basic keyframe animation. Added `src/animation.zig` with
+versioned `.lanim` transform clips (position/rotation/scale tracks, linear/step/smooth
+interpolation, `@self`/node-name targeting), deterministic playback sampling, and the
+`animation.Animator` component (`clip`, `time`, `speed`, `loop`, `playing`). Added manifest
+`animation = name = path` loading across native/headless/web hosts, scene-runtime defaults and
+component-schema inspection/authoring, project validation diagnostics, typings, and script
+control through existing generic ECS field/text APIs. Play mode, single-step, scenarios, and
+initial forks evaluate animation before scripts in fixed steps; pausing freezes it. Added ADR
+0009, compatibility fixture/tests, parser/playback unit tests, and smoke coverage for authored
+clip playback. Remaining Phase 7: PC/CI verification of native desktop/Android packaging only.
 
 **Gate:** projects cook and package reproducibly; the shared OpenGL 3.3 / GLES 3.0 native
 backend and WebGL2 web target run the same content; compatibility tests cover released file

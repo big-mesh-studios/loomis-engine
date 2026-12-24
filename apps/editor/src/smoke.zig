@@ -2535,7 +2535,91 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         _ = runtime.frame(0);
     }
 
+    // Phase 7: basic animation clips and the ECS animator component.
+    {
+        const io = runtime.process_io orelse return error.SmokeMissingIo;
+        const allocator = std.heap.page_allocator;
+        const original_project_dir = try allocator.dupe(u8, runtime.project.project_dir orelse return error.SmokeMissingProjectDir);
+        defer allocator.free(original_project_dir);
+        const temp_project_dir = ".zig-cache/tmp/loomis-editor-smoke-animation";
+        defer std.Io.Dir.cwd().deleteTree(io, temp_project_dir) catch {};
+        const saved_io = runtime.io;
+        defer runtime.setDiskIo(saved_io);
+        try smokeCopyTree(io, allocator, original_project_dir, temp_project_dir);
+        runtime.setDiskIo(io);
+        const cwd = std.Io.Dir.cwd();
+        const manifest_path = try std.fs.path.join(allocator, &.{ temp_project_dir, "loomis.project" });
+        defer allocator.free(manifest_path);
+        const base_manifest = try cwd.readFileAlloc(io, manifest_path, allocator, .limited(1024 * 1024));
+        defer allocator.free(base_manifest);
+        const extended_manifest = try std.fmt.allocPrint(allocator, "{s}\nanimation = bob = animations/bob.lanim\n", .{base_manifest});
+        defer allocator.free(extended_manifest);
+        try cwd.writeFile(io, .{ .sub_path = manifest_path, .data = extended_manifest });
+        try cwd.createDirPath(io, try std.fs.path.join(allocator, &.{ temp_project_dir, "animations" }));
+        const animation_path = try std.fs.path.join(allocator, &.{ temp_project_dir, "animations/bob.lanim" });
+        defer allocator.free(animation_path);
+        const animation_source =
+            \\loomis_animation = 1
+            \\name = bob
+            \\duration = 1
+            \\track = position | @self | linear
+            \\key = 0 | 0, 0, 0
+            \\key = 1 | 0, 2, 0
+        ;
+        try cwd.writeFile(io, .{ .sub_path = animation_path, .data = animation_source });
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: animation temp project opens");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.project.findAnimationConst("bob") != null and runtime.project.findAnimationConst("bob").?.status == .ok, "smoke: animation clip loads from manifest");
+
+        const root_id = runtime.state.document.nodes.items[0].id;
+        const animated_id = loomis.Id.fromWords(0xA1A1, 1);
+        var clip_bytes: [128]u8 = @splat(0);
+        @memcpy(clip_bytes[0..3], "bob");
+        const animator_fields = [_]loomis.model.FieldValue{
+            .{ .name = "clip", .value = .{ .bytes = clip_bytes[0..] } },
+            .{ .name = "time", .value = .{ .f32 = 0 } },
+            .{ .name = "speed", .value = .{ .f32 = 1 } },
+            .{ .name = "loop", .value = .{ .u64 = 0 } },
+            .{ .name = "playing", .value = .{ .u64 = 1 } },
+        };
+        const animator_components = [_]loomis.model.GeneratedComponent{
+            .{ .name = "animation.Animator", .fields = &animator_fields },
+        };
+        try runtime.state.addNode(runtime.state.document.nodes.items.len, .{
+            .id = animated_id,
+            .parent = root_id,
+            .name = "Animated Crate",
+            .kind = .group,
+            .components = &animator_components,
+        });
+        try smokeExpect(runtime.debugComponentSchemaIndex("animation.Animator") >= 0, "smoke: animation.Animator schema is inspectable");
+        runtime.ui_model_dirty = true;
+        runtime.redraw_requested = true;
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-play");
+        var animation_frames: usize = 0;
+        while (animation_frames < 10) : (animation_frames += 1) _ = runtime.frame(0.05);
+        try smokeExpect(@abs(runtime.debugPlayEntityY("Animated Crate") - 1.0) < 0.05, "smoke: animation clip drives authored node position during play");
+        var finish_frames: usize = 0;
+        while (finish_frames < 10) : (finish_frames += 1) _ = runtime.frame(0.05);
+        try smokeExpect(@abs(runtime.debugPlayEntityY("Animated Crate") - 2.0) < 0.05, "smoke: non-looping animation reaches its final keyframe");
+        _ = runtime.frame(0.05);
+        try smokeExpect(@abs(runtime.debugPlayEntityY("Animated Crate") - 2.0) < 0.05, "smoke: finished animation holds its end pose");
+        try smokeClickId(runtime, "btn-play");
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-save");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: animation temp project reopens after save");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.state.document.findNodeComponentConst(animated_id, "animation.Animator") != null, "smoke: animation.Animator round-trips through scene save");
+        try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: animation scenario restores original project");
+        _ = runtime.frame(0);
+    }
+
     if (!gpu) return;
+
+    // Optional world geometry: terrain only exists once an entity has render.Terrain3D.    if (!gpu) return;
 
     // Optional world geometry: terrain only exists once an entity has render.Terrain3D.
     try smokeExpect(runtime.debugTerrainChunksResident() == 0, "smoke: no terrain geometry before component exists");

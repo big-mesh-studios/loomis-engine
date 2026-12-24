@@ -18,6 +18,7 @@ const model_definition = @import("model_definition.zig");
 const tile_assets = @import("tile_assets.zig");
 const data_assets = @import("data_assets.zig");
 const snapshot = @import("ecs/snapshot.zig");
+const animation = @import("animation.zig");
 const World = @import("ecs/world.zig").World;
 
 const testing = std.testing;
@@ -53,6 +54,8 @@ test "version registry matches parser constants and policy spans" {
     try testing.expectEqualStrings("loomis_data_schema = 1", data_assets.schema_header);
     try testing.expectEqualStrings("loomis_data = 1", data_assets.data_header);
     try testing.expectEqualStrings("loomis_scenario = 1", scenario.header);
+    try testing.expectEqual(versioning.animation_clip.current, 1);
+    try testing.expectEqualStrings("loomis_animation = 1", animation.header);
     try testing.expectEqual(versioning.ecs_snapshot.current, snapshot.format_version);
 }
 
@@ -284,6 +287,41 @@ test "released text fixtures parse, upgrade, and reject unknown versions" {
         \\name = old_box
         \\node = @root mesh=1
     ));
+}
+
+test "released animation clip fixture parses, round-trips, and rejects unknown versions" {
+    const bytes = try readFixture(testing.allocator, "animation_v1.lanim");
+    defer testing.allocator.free(bytes);
+    var clip = try animation.parse(testing.allocator, bytes);
+    defer clip.deinit();
+    try testing.expectEqualStrings("legacy_bob", clip.name);
+    try testing.expectEqual(@as(f32, 2), clip.duration);
+    try testing.expectEqual(@as(usize, 1), clip.tracks.len);
+    try testing.expectEqual(animation.Property.position, clip.tracks[0].property);
+    try testing.expectEqualStrings("@self", clip.tracks[0].target);
+
+    const encoded = try clip.encode(testing.allocator);
+    defer testing.allocator.free(encoded);
+    var reparsed = try animation.parse(testing.allocator, encoded);
+    defer reparsed.deinit();
+    try testing.expectEqualStrings("legacy_bob", reparsed.name);
+    try testing.expectError(error.UnsupportedAnimationVersion, animation.parse(testing.allocator,
+        \\loomis_animation = 2
+        \\name = future_clip
+        \\duration = 1
+        \\track = position | @self | linear
+        \\key = 0 | 0, 0, 0
+    ));
+    try testing.expectError(error.UnsupportedAnimationVersion, animation.parse(testing.allocator,
+        \\loomis_animation = 0
+        \\name = old_clip
+        \\duration = 1
+        \\track = position | @self | linear
+        \\key = 0 | 0, 0, 0
+    ));
+    var asset = try animation.ClipAsset.init(testing.allocator, "legacy_bob", "animations/legacy_bob.lanim", bytes);
+    defer asset.deinit();
+    try testing.expectEqual(animation.AssetStatus.ok, asset.status);
 }
 
 test "internal snapshot version rejects unknown layouts" {

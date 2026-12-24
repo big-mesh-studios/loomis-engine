@@ -2089,6 +2089,7 @@
     const dataSchemas = [];
     const dataTables = [];
     const scenarios = [];
+    const animations = [];
     const meshes = [];
     const tilesets = [];
     const tilemaps = [];
@@ -2137,7 +2138,7 @@
           const path = value.slice(inner + 1).trim();
           if (name && path) prefabs.push({ name, path });
         }
-      } else if (key === "dataschema" || key === "data" || key === "scenario") {
+      } else if (key === "dataschema" || key === "data" || key === "scenario" || key === "animation") {
         const inner = value.indexOf("=");
         if (inner >= 0) {
           const name = value.slice(0, inner).trim();
@@ -2145,7 +2146,8 @@
           if (name && path) {
             if (key === "dataschema") dataSchemas.push({ name, path });
             else if (key === "data") dataTables.push({ name, path });
-            else scenarios.push({ name, path });
+            else if (key === "scenario") scenarios.push({ name, path });
+            else animations.push({ name, path });
           }
         }
       } else if (key === "tileset") {
@@ -2187,7 +2189,7 @@
         }
       }
     }
-    return { scenes, scripts, textures, models, prefabs, dataSchemas, dataTables, scenarios, meshes, tilesets, tilemaps };
+    return { scenes, scripts, textures, models, prefabs, dataSchemas, dataTables, scenarios, animations, meshes, tilesets, tilemaps };
   }
 
   function notifyHostStatus(message) {
@@ -2514,6 +2516,7 @@
       ...(project.dataSchemas || []).map((entry) => ({ kind: 0, name: entry.name, path: entry.path, bytes: bytesFor(entry.path) })),
       ...(project.dataTables || []).map((entry) => ({ kind: 1, name: entry.name, path: entry.path, bytes: bytesFor(entry.path) })),
       ...(project.scenarios || []).map((entry) => ({ kind: 2, name: entry.name, path: entry.path, bytes: bytesFor(entry.path) })),
+      ...(project.animations || []).map((entry) => ({ kind: 3, name: entry.name, path: entry.path, bytes: bytesFor(entry.path) })),
     ];
     const meshEntries = (project.meshes || []).map((mesh) => ({
       name: mesh.name,
@@ -2574,6 +2577,7 @@
     for (const entry of project.dataSchemas || []) map.set(entry.path, await readOrEmpty(entry.path));
     for (const entry of project.dataTables || []) map.set(entry.path, await readOrEmpty(entry.path));
     for (const scenario of project.scenarios || []) map.set(scenario.path, await readOrEmpty(scenario.path));
+    for (const animation of project.animations || []) map.set(animation.path, await readOrEmpty(animation.path));
     for (const mesh of project.meshes || []) map.set(mesh.path, await readOrEmpty(mesh.path));
     for (const tile of (project.tilesets || []).concat(project.tilemaps || [])) map.set(tile.path, await readOrEmpty(tile.path));
     const data = projectDataFromFileMap(map);
@@ -3270,6 +3274,15 @@
           bytes = new Uint8Array(0);
         }
         dataEntries.push({ kind: 2, name: entry.name, path: entry.path, bytes });
+      }
+      for (const entry of project.animations || []) {
+        let bytes = new Uint8Array(0);
+        try {
+          bytes = await fetchProjectFile(entry.path);
+        } catch {
+          bytes = new Uint8Array(0);
+        }
+        dataEntries.push({ kind: 3, name: entry.name, path: entry.path, bytes });
       }
       projectDataEntries = dataEntries;
       const meshEntries = [];

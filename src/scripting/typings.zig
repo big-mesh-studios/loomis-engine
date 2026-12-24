@@ -354,6 +354,11 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\---enabled lights shade 3D meshes and world geometry; scenes without a light keep the
         \\---default directional light.
         \\
+        \\---Animation: animation.Animator { clip, time, speed, loop, playing } samples a project
+        \\---.lanim clip with position/rotation/scale tracks. Control it with get_field/set_field
+        \\---and get_text/set_text (for example set_text(entity, "animation.Animator", "clip",
+        \\---"bob")). Tracks target @self or a node by SceneName.
+        \\
         \\---Shared ECS UI components usable by game HUDs:
         \\---  ui.Root { enabled }, ui.Layout { width, height, min/max, position, insets, anchor,
         \\---  offset, flex_direction, justify_content, align_items, align_self, flex_grow,

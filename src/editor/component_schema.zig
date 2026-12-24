@@ -12,6 +12,7 @@ const model = @import("../model.zig");
 const scene_document = @import("../scene_document.zig");
 const render = @import("../render/components.zig");
 const collision = @import("../collision.zig");
+const animation = @import("../animation.zig");
 const ui_components = @import("../ui/components.zig");
 const ui_layout = @import("../ui/layout.zig");
 
@@ -273,6 +274,18 @@ pub const components = [_]ComponentSpec{
             .{ .name = "grounded", .label = "Grounded", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 1, .step = 1 },
             .{ .name = "collision_mask", .label = "Collision mask", .kind = .unsigned_integer, .default_unsigned = 4294967295, .min = 0, .step = 1 },
             .{ .name = "enabled", .label = "Enabled", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1, .step = 1 },
+        },
+    },
+    .{
+        .name = "animation.Animator",
+        .label = "Animator",
+        .category = "Animation",
+        .fields = &.{
+            .{ .name = "clip", .label = "Clip asset name", .kind = .text, .fixed_size = ui_components.text_capacity },
+            .{ .name = "time", .label = "Time (s)", .kind = .number, .default_number = 0, .min = 0, .step = 0.05 },
+            .{ .name = "speed", .label = "Speed", .kind = .number, .default_number = 1, .step = 0.05 },
+            .{ .name = "loop", .label = "Loop", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1, .step = 1 },
+            .{ .name = "playing", .label = "Playing", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1, .step = 1 },
         },
     },
     .{
@@ -884,6 +897,7 @@ test "component catalogue matches runtime reflection field names and storage" {
         .{ .spec = "collision.Sphere3D", .T = collision.SphereCollider3D },
         .{ .spec = "collision.Box2D", .T = collision.BoxCollider2D },
         .{ .spec = "collision.Character3D", .T = collision.CharacterController3D },
+        .{ .spec = "animation.Animator", .T = animation.Animator },
         .{ .spec = "data.RecordRef", .T = render.DataRecordRef },
         .{ .spec = "ui.Root", .T = ui_components.Root },
         .{ .spec = "ui.Style", .T = ui_components.Style },

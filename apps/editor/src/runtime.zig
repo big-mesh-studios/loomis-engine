@@ -12,6 +12,7 @@ const model_io = loomis.model_io;
 const scene_document = loomis.scene_document;
 const prefab_mod = loomis.prefab;
 const collision_mod = loomis.collision;
+const animation_mod = loomis.animation;
 const data_assets_mod = loomis.data_assets;
 const scenario_mod = project.scenario;
 const tile_assets = loomis.tile_assets;
@@ -260,7 +261,7 @@ pub const PrefabFile = struct {
     bytes: []const u8,
 };
 
-pub const DataFileKind = enum(u8) { schema = 0, table = 1, scenario = 2 };
+pub const DataFileKind = enum(u8) { schema = 0, table = 1, scenario = 2, animation = 3 };
 
 pub const DataFile = struct {
     kind: DataFileKind,
@@ -365,7 +366,7 @@ pub fn readProjectFiles(backing: Allocator, io: std.Io, project_dir: []const u8)
         };
     }
 
-    const data_count = parsed.data_schemas.items.len + parsed.data_tables.items.len + parsed.scenarios.items.len;
+    const data_count = parsed.data_schemas.items.len + parsed.data_tables.items.len + parsed.scenarios.items.len + parsed.animations.items.len;
     const data_files = try allocator.alloc(DataFile, data_count);
     var data_index: usize = 0;
     for (parsed.data_schemas.items) |asset| {
@@ -384,6 +385,12 @@ pub fn readProjectFiles(backing: Allocator, io: std.Io, project_dir: []const u8)
         const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
         const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(16 * 1024 * 1024)) catch try allocator.dupe(u8, "");
         data_files[data_index] = .{ .kind = .scenario, .name = asset.name, .path = asset.path, .bytes = bytes };
+        data_index += 1;
+    }
+    for (parsed.animations.items) |asset| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(16 * 1024 * 1024)) catch try allocator.dupe(u8, "");
+        data_files[data_index] = .{ .kind = .animation, .name = asset.name, .path = asset.path, .bytes = bytes };
         data_index += 1;
     }
 
@@ -1320,6 +1327,11 @@ pub const Runtime = struct {
                         _ = try self.project.addScenarioSource(file.name, file.path, file.bytes);
                     }
                 },
+                .animation => {
+                    if (self.project.findAnimationIndex(file.name) == null) {
+                        _ = try self.project.addAnimationSource(file.name, file.path, file.bytes);
+                    }
+                },
             }
         }
         for (self.project.manifest.data_schemas.items) |asset| {
@@ -1335,6 +1347,11 @@ pub const Runtime = struct {
         for (self.project.manifest.scenarios.items) |asset| {
             if (self.project.findScenarioIndex(asset.name) == null) {
                 _ = try self.project.addScenarioSource(asset.name, asset.path, "");
+            }
+        }
+        for (self.project.manifest.animations.items) |asset| {
+            if (self.project.findAnimationIndex(asset.name) == null) {
+                _ = try self.project.addAnimationSource(asset.name, asset.path, "");
             }
         }
     }
@@ -2077,6 +2094,7 @@ pub const Runtime = struct {
             .prefabs = self.project.prefabs.items,
             .data = &self.project.data,
             .scenarios = self.project.scenarios.items,
+            .animations = self.project.animations.items,
         }) catch |err| {
             if (announce) self.setStatusFmt("Validation failed: {s}", .{@errorName(err)});
             return 0;
@@ -2805,6 +2823,7 @@ pub const Runtime = struct {
                 while (step_index < count) : (step_index += 1) {
                     self.play.stepOnce();
                     self.play.resumeRun();
+                    _ = animation_mod.stepWorld(world, self.project.animations.items, project.session.PlaySession.fixed_step) catch {};
                     self.scripts.frame(project.session.PlaySession.fixed_step);
                 }
                 if (self.scripts.errorCount() > errors_before) {
@@ -8204,6 +8223,7 @@ pub const Runtime = struct {
             const sim_dt = clamped_dt * self.play.timeScale();
             if (self.play.world()) |play_world| self.dispatchUiEvents(play_world);
             self.play.advance(sim_dt);
+            self.stepAnimations(sim_dt);
             _ = self.runPlayScripts(sim_dt);
         }
         self.reconcilePlaySelection();
@@ -9035,6 +9055,7 @@ pub const Runtime = struct {
                 self.setStatusFmt("play script setup failed: {s}", .{@errorName(err)});
                 return false;
             };
+            _ = animation_mod.stepWorld(world, self.project.animations.items, 0) catch {};
         }
         self.applyAuthoredTilemapsToSession(&self.play);
         self.ui_input.clearEvents();
@@ -9125,12 +9146,18 @@ pub const Runtime = struct {
         if (!self.state.playing or !self.play.isPlaying()) return;
         self.play.stepOnce();
         const sim_dt = project.session.PlaySession.fixed_step * self.play.timeScale();
+        self.stepAnimations(sim_dt);
         const paused_for_error = self.runPlayScripts(sim_dt);
         self.scripts.clearInput();
         self.reconcilePlaySelection();
         if (!paused_for_error) self.setStatus("Stepped: one simulation step applied; paused");
         self.ui_model_dirty = true;
         self.redraw_requested = true;
+    }
+
+    fn stepAnimations(self: *Runtime, dt: f32) void {
+        const world = self.play.world() orelse return;
+        _ = animation_mod.stepWorld(world, self.project.animations.items, dt) catch {};
     }
 
     fn runPlayScripts(self: *Runtime, dt: f32) bool {
