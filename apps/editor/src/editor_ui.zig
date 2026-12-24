@@ -104,6 +104,8 @@ pub const TileAuthoringView = struct {
     layers: []const TileLayerRow = &.{},
     tile_preview_ids: []const u32 = &.{},
     mask_preview_ids: [16]u32 = @splat(0),
+    mask_tile_preview_ids: [16]u32 = @splat(0),
+    auto_set_preview_ids: []const u32 = &.{},
 };
 
 pub const ModelParamRow = struct {
@@ -1056,7 +1058,49 @@ pub const Shell = struct {
             for (tile.auto_set_names, 0..) |name, set_index| {
                 var key_buffer: [48]u8 = undefined;
                 const key = std.fmt.bufPrint(&key_buffer, "auto-set-btn-{d}", .{set_index}) catch continue;
-                _ = try self.button(key, parent, name, .{ .set_auto_tile_set = makeFixedText(name) }, std.mem.eql(u8, tile.active_auto_set, name), false, .button, true);
+                const entity = try self.ensureEntity(key);
+                setParentIfNeeded(&self.world, entity, parent);
+                try self.world.set(entity, components.Layout{
+                    .height = .{ .px = 28 },
+                    .padding = .{
+                        .left = .{ .px = 4 },
+                        .right = .{ .px = 6 },
+                    },
+                    .flex_direction = .row,
+                    .align_items = .center,
+                    .justify_content = .flex_start,
+                    .gap = 4,
+                    .flex_shrink = 0,
+                });
+                _ = self.world.remove(entity, components.Style) catch false;
+                try self.world.set(entity, components.Button{
+                    .kind = .button,
+                    .disabled = false,
+                    .selected = std.mem.eql(u8, tile.active_auto_set, name),
+                    .toggle = true,
+                });
+                try self.button_actions.put(self.allocator, entity.toBits(), .{ .set_auto_tile_set = makeFixedText(name) });
+
+                var preview_key_buffer: [48]u8 = undefined;
+                const preview_key = std.fmt.bufPrint(&preview_key_buffer, "auto-set-preview-{d}", .{set_index}) catch continue;
+                const preview_entity = try self.ensureEntity(preview_key);
+                setParentIfNeeded(&self.world, preview_entity, entity);
+                try self.world.set(preview_entity, components.Layout{
+                    .width = .{ .px = 20 },
+                    .height = .{ .px = 20 },
+                    .flex_shrink = 0,
+                });
+                try self.world.set(preview_entity, components.Image{
+                    .texture = if (set_index < tile.auto_set_preview_ids.len) tile.auto_set_preview_ids[set_index] else 0,
+                    .fit = .contain,
+                });
+
+                var label_key_buffer: [48]u8 = undefined;
+                const label_key = std.fmt.bufPrint(&label_key_buffer, "{s}-label", .{key}) catch continue;
+                _ = try self.text(label_key, entity, name, 12.5, palette.text, .{
+                    .width = .auto,
+                    .height = .auto,
+                }, null);
             }
         }
         try self.fieldRow("tile-new-auto-set", parent, "New auto set", "Auto", .new_auto_set_name, 90);
@@ -1100,6 +1144,19 @@ pub const Shell = struct {
                     });
                     try self.world.set(image_entity, components.Image{
                         .texture = tile.mask_preview_ids[mask_index],
+                        .fit = .contain,
+                    });
+                    var tile_image_key_buffer: [48]u8 = undefined;
+                    const tile_image_key = std.fmt.bufPrint(&tile_image_key_buffer, "mask-tile-{d}", .{mask_index}) catch continue;
+                    const tile_image_entity = try self.ensureEntity(tile_image_key);
+                    setParentIfNeeded(&self.world, tile_image_entity, slot_container);
+                    try self.world.set(tile_image_entity, components.Layout{
+                        .width = .{ .px = 18 },
+                        .height = .{ .px = 18 },
+                        .flex_shrink = 0,
+                    });
+                    try self.world.set(tile_image_entity, components.Image{
+                        .texture = tile.mask_tile_preview_ids[mask_index],
                         .fit = .contain,
                     });
                     var mask_label_buffer: [16]u8 = undefined;
@@ -2394,6 +2451,7 @@ test "editor shell 6c tile authoring previews, layer controls, and reference act
     var shell = try Shell.init(testing.allocator);
     defer shell.deinit();
     const preview_ids = [_]u32{ 101, 102, 103, 104, 105 };
+    const auto_set_preview_ids = [_]u32{ 301, 302 };
     const auto_sets = [_][]const u8{ "Ground", "Rock" };
     const layers = [_]TileLayerRow{
         .{ .index = 0, .name = "Grass", .kind = "plain", .visible = true, .locked = false, .active = true },
@@ -2419,14 +2477,22 @@ test "editor shell 6c tile authoring previews, layer controls, and reference act
             .layers = &layers,
             .tile_preview_ids = &preview_ids,
             .mask_preview_ids = .{ 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216 },
+            .mask_tile_preview_ids = .{ 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316 },
+            .auto_set_preview_ids = &auto_set_preview_ids,
         },
     };
     try shell.sync(view);
     expectLayout(&shell, .{ .width = 1100, .height = 700 });
     try testing.expect(shell.debugRect("palette-tile-1") != null);
     try testing.expect(shell.debugRect("mask-image-0") != null);
+    try testing.expect(shell.debugRect("mask-tile-0") != null);
+    try testing.expect(shell.debugRect("auto-set-preview-0") != null);
     try testing.expect(shell.debugRect("tile-layer-1") != null);
     try testing.expect(shell.debugRect("tile-slice-0") != null);
+    try testing.expectEqual(@as(u32, 301), shell.world.get(shell.keys.get("mask-tile-0").?, components.Image).?.texture);
+    try testing.expectEqual(@as(u32, 302), shell.world.get(shell.keys.get("mask-tile-1").?, components.Image).?.texture);
+    try testing.expectEqual(@as(u32, 301), shell.world.get(shell.keys.get("auto-set-preview-0").?, components.Image).?.texture);
+    try testing.expectEqual(@as(u32, 302), shell.world.get(shell.keys.get("auto-set-preview-1").?, components.Image).?.texture);
 
     shell.clearActions();
     const palette_rect = shell.debugRect("palette-tile-2").?;

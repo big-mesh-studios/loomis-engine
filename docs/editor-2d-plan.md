@@ -2,9 +2,10 @@
 
 Status: active implementation plan. The tileset/tilemap data model, binary formats,
 manifest v2 compatibility, session asset loading, runtime preload wiring, editor camera,
-Camera2D node support, and basic command plumbing are in place.
-Authoring UI, layered rendering, undo patches, painting tools, dual-grid mask editing,
-touch input, and Play Here validation are still open.
+Camera2D node support, authoring UI, layered rendering, undo patches, painting tools,
+dual-grid mask editing, touch input handling, and Play Here validation are in place.
+Remaining release validation is Android device interaction verification and native/browser
+smoke parity.
 
 ## Goals and non-goals
 
@@ -138,12 +139,13 @@ sparse sample patches (one brush stroke, rectangle, or fill per history entry).
   auto-tile slot editing are wired to authored tilemap data.
 - [x] Slice 3a viewport aids: active-map grid and brush/eraser hover ghost are drawn in the 2D viewport
 - [x] Slice 3a touch gesture: one finger paints; two fingers pan/zoom the 2D editor camera when the gesture starts in the viewport
-- [ ] Slice 3a finish: visual atlas palette and Android interaction check
+- [x] Slice 3a finish: visual atlas palette with checkerboard-backed tile thumbnails
+- [ ] Slice 3a finish: Android device interaction check (headless touch pan/pinch coverage added)
 - [x] Slice 3b mask selection: mobile-friendly 4x4 corner-mask picker selects a mask for numeric tile assignment
 - [x] Slice 3b sample aids: active auto-tile layer shows the sample lattice and a hovered sample marker
-- [ ] Slice 3b finish: visual tile/material mapping palette and composited material ghost preview
+- [x] Slice 3b finish: visual tile/material mapping palette with assigned tile previews per mask and auto-set material thumbnails, plus composited material ghost previews (lower visible layers under the resolved paint/erase tile)
 - [x] Slice 4 core: New 2D Scene, New Script, and authored tilemap validation before Play Here
-- [ ] Slice 4 finish: end-to-end save/reopen and Play Here verification
+- [x] Slice 4 finish: end-to-end save/reopen and Play Here verification in the headless smoke test (temp project copy, disk save, reopen, restored layers/paint/auto mappings, Play Here fork)
 
 Mobile web input is canvas-based because the shared UI shell is rendered into the canvas rather than DOM
 elements. The editor canvas disables browser touch gestures, captures active pointers, closes

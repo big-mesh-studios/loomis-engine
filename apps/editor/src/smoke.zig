@@ -36,6 +36,37 @@ fn smokeRectOnScreen(rect: [4]i32) bool {
     return rect[1] >= 0 and rect[1] + rect[3] <= 800 and rect[0] >= 0 and rect[0] + rect[2] <= 1280;
 }
 
+fn smokeStroke(runtime: *runtime_mod.Runtime, from: [2]f32, to: [2]f32) void {
+    runtime.pointerMove(from[0], from[1]);
+    _ = runtime.frame(0);
+    runtime.pointerDown(from[0], from[1], 0);
+    _ = runtime.frame(0);
+    runtime.pointerMove(to[0], to[1]);
+    _ = runtime.frame(0);
+    runtime.pointerUp(to[0], to[1], 0);
+    _ = runtime.frame(0);
+    _ = runtime.frame(0);
+}
+
+fn smokeCopyTree(io: std.Io, allocator: std.mem.Allocator, source: []const u8, dest: []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    cwd.deleteTree(io, dest) catch {};
+    try cwd.createDirPath(io, dest);
+    var src = try cwd.openDir(io, source, .{ .iterate = true });
+    defer src.close(io);
+    var walker = try src.walk(allocator);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        const out_path = try std.fs.path.join(allocator, &.{ dest, entry.path });
+        defer allocator.free(out_path);
+        switch (entry.kind) {
+            .directory => try cwd.createDirPath(io, out_path),
+            .file => try src.copyFile(entry.path, cwd, out_path, io, .{ .make_path = true, .replace = true }),
+            else => {},
+        }
+    }
+}
+
 fn smokeClickId(runtime: *runtime_mod.Runtime, id: []const u8) !void {
     var rect = runtime.debugUiRect(id) orelse {
         std.debug.print("FAIL  smoke: missing UI element {s}\n", .{id});
@@ -593,6 +624,126 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeExpect(runtime.debugNodeCount() == 8, "smoke: reopened project restores authored scene data");
     try smokeExpect(runtime.debugSceneCount() == 3, "smoke: reopened project restores project scenes");
     try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Opened project from folder"), "smoke: reopened project reports status");
+
+    // 2D authoring end-to-end: work on a temporary project copy so save/reopen exercises disk
+    // persistence without modifying apps/editor/project.
+    {
+        const io = runtime.process_io orelse return error.SmokeMissingIo;
+        const allocator = std.heap.page_allocator;
+        const original_project_dir = try allocator.dupe(u8, runtime.project.project_dir orelse return error.SmokeMissingProjectDir);
+        defer allocator.free(original_project_dir);
+        const temp_project_dir = ".zig-cache/tmp/loomis-editor-smoke-2d";
+        defer std.Io.Dir.cwd().deleteTree(io, temp_project_dir) catch {};
+        const saved_io = runtime.io;
+        defer runtime.setDiskIo(saved_io);
+        try smokeCopyTree(io, allocator, original_project_dir, temp_project_dir);
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: 2D temp project copy opens");
+        _ = runtime.frame(0);
+        runtime.setDiskIo(io);
+
+        try smokeClickId(runtime, "btn-new-scene-2d");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Created 2D scene"), "smoke: New 2D creates a 2D scene");
+        try smokeExpect(runtime.debugSceneCount() == 4 and runtime.debugActiveScene() == 3, "smoke: 2D scene added and activated");
+        try smokeExpect(runtime.debugNodeCount() == 3, "smoke: 2D scene contains Camera2D and tilemap nodes");
+
+        try smokeClickId(runtime, "tab-tools");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugUiRect("palette-tile-1") != null, "smoke: 2D palette exposes visual atlas thumbnails");
+        try smokeExpect(runtime.debugUiRect("mask-image-0") != null and runtime.debugUiRect("mask-tile-0") != null, "smoke: auto-tile mask slots show mask and assigned tile previews");
+        try smokeExpect(runtime.debugUiRect("auto-set-preview-0") != null, "smoke: auto-tile set buttons show material thumbnails");
+        try smokeExpect(runtime.debugAutoSlot(13) == 3, "smoke: active auto-tile mapping resolves sand mask 13");
+
+        try smokeClickId(runtime, "palette-tile-5");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPaletteTile() == 5, "smoke: palette click selects tile 5");
+
+        try smokeClickId(runtime, "tile-add-plain");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Added plain layer"), "smoke: tile panel adds a plain layer");
+        try smokeExpect(runtime.debugActiveTilemapLayerCount() == 4 and runtime.debugActiveTileLayer() == 3 and runtime.debugTileLayerKind(3) == 0, "smoke: plain layer becomes active");
+
+        try smokeClickId(runtime, "tool-brush");
+        _ = runtime.frame(0);
+        const plain_from = runtime.debugTileScreenPoint(4, 4, false);
+        const plain_to = runtime.debugTileScreenPoint(6, 4, false);
+        smokeStroke(runtime, plain_from, plain_to);
+        try smokeExpect(runtime.debugTileSourceValue(3, 4, 4) == 5 and runtime.debugTileSourceValue(3, 5, 4) == 5 and runtime.debugTileSourceValue(3, 6, 4) == 5, "smoke: plain brush stroke paints tiles");
+        try smokeExpect(runtime.debugDirty(), "smoke: tile stroke marks the project dirty");
+        try smokeClickId(runtime, "btn-undo");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugTileSourceValue(3, 4, 4) == 0 and runtime.debugTileSourceValue(3, 5, 4) == 0, "smoke: undo reverts plain tile stroke");
+        try smokeClickId(runtime, "btn-redo");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugTileSourceValue(3, 4, 4) == 5 and runtime.debugTileSourceValue(3, 6, 4) == 5, "smoke: redo reapplies plain tile stroke");
+
+        try smokeClickId(runtime, "tile-add-auto");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugActiveTilemapLayerCount() == 5 and runtime.debugActiveTileLayer() == 4 and runtime.debugTileLayerKind(4) == 1, "smoke: dual-grid layer added and active");
+        const sample_a = runtime.debugTileScreenPoint(4, 4, true);
+        const sample_b = runtime.debugTileScreenPoint(4, 5, true);
+        const sample_c = runtime.debugTileScreenPoint(5, 4, true);
+        smokeStroke(runtime, sample_a, sample_b);
+        smokeClick(runtime, sample_c[0], sample_c[1]);
+        try smokeExpect(runtime.debugTileSourceValue(4, 4, 4) == 1 and runtime.debugTileSourceValue(4, 4, 5) == 1 and runtime.debugTileSourceValue(4, 5, 4) == 1, "smoke: dual-grid brush paints occupancy samples");
+        try smokeExpect(runtime.debugTileResolvedValue(4, 4, 4) == 3, "smoke: dual-grid mask 13 resolves to the sand mapping");
+        try smokeExpect(runtime.debugTileResolvedValue(3, 4, 4) == 5 and runtime.debugTileCompositedValue(4, 4) == 3, "smoke: auto-tile layer composites above plain layer");
+
+        const hover_sample = runtime.debugTileScreenPoint(6, 5, true);
+        runtime.pointerMove(hover_sample[0], hover_sample[1]);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugAutoGhostTile(5, 4) == 39, "smoke: composited auto-tile ghost resolves the next paint mask");
+        try smokeClickId(runtime, "tool-eraser");
+        _ = runtime.frame(0);
+        runtime.pointerMove(hover_sample[0], hover_sample[1]);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugAutoGhostTile(5, 4) == 1, "smoke: eraser ghost previews the mask after clearing a bit");
+
+        try smokeClickId(runtime, "tool-select");
+        _ = runtime.frame(0);
+        const viewport = runtime.debugUiRect("viewport") orelse return error.SmokeMissingElement;
+        const mid_x = @as(f32, @floatFromInt(viewport[0])) + @as(f32, @floatFromInt(viewport[2])) * 0.5;
+        const mid_y = @as(f32, @floatFromInt(viewport[1])) + @as(f32, @floatFromInt(viewport[3])) * 0.5;
+        const cam_before_pinch = runtime.debugEditorCamera2D();
+        runtime.touchPinch(mid_x, mid_y, mid_x + 24, mid_y, 40, 80);
+        _ = runtime.frame(0);
+        const cam_after_pinch = runtime.debugEditorCamera2D();
+        try smokeExpect(cam_after_pinch[2] < cam_before_pinch[2] * 0.65, "smoke: two-finger pinch zooms the 2D editor camera");
+        try smokeExpect(runtime.canStartTouchPan(mid_x, mid_y) and runtime.beginTouchPan(mid_x, mid_y), "smoke: one-finger Select touch pan starts");
+        runtime.updateTouchPan(mid_x + 30, mid_y + 12);
+        runtime.endTouchPan();
+        _ = runtime.frame(0);
+        const cam_after_pan = runtime.debugEditorCamera2D();
+        try smokeExpect(@abs(cam_after_pan[0] - cam_after_pinch[0]) > 0.001 or @abs(cam_after_pan[1] - cam_after_pinch[1]) > 0.001, "smoke: touch drag pans the 2D editor camera");
+
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "btn-save");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Saved scene and tile assets"), "smoke: 2D save writes scene and tile assets to disk");
+        try smokeExpect(!runtime.debugDirty(), "smoke: 2D save clears dirty state");
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: saved 2D project reopens from disk");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugSceneCount() == 4, "smoke: reopened project restores added 2D scene");
+        try smokeClickId(runtime, "tab-file");
+        try smokeClickId(runtime, "scene-row-3");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugActiveScene() == 3, "smoke: reopened 2D scene can be activated");
+        try smokeExpect(runtime.debugActiveTilemapLayerCount() == 5 and runtime.debugTileLayerKind(3) == 0 and runtime.debugTileLayerKind(4) == 1, "smoke: reopened tilemap restores added layers");
+        try smokeExpect(runtime.debugTileSourceValue(3, 4, 4) == 5 and runtime.debugTileSourceValue(3, 6, 4) == 5, "smoke: reopened tilemap restores plain paint");
+        try smokeExpect(runtime.debugTileSourceValue(4, 4, 4) == 1 and runtime.debugTileSourceValue(4, 4, 5) == 1 and runtime.debugTileSourceValue(4, 5, 4) == 1, "smoke: reopened tilemap restores dual-grid samples");
+        try smokeExpect(runtime.debugTileResolvedValue(4, 4, 4) == 3 and runtime.debugTileCompositedValue(4, 4) == 3, "smoke: reopened auto-tile mapping resolves painted cells");
+        try smokeExpect(runtime.debugAutoSlot(13) == 3, "smoke: reopened tileset restores auto-tile mask mapping");
+
+        try smokeClickId(runtime, "btn-play-here");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPlaying() and std.mem.startsWith(u8, runtime.debugStatus(), "Play Here:"), "smoke: Play Here starts from the reopened 2D scene");
+        try smokeClickId(runtime, "btn-play");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugPlaying(), "smoke: stopping 2D Play Here discards the fork");
+
+        try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: 2D scenario restores the original project");
+        _ = runtime.frame(0);
+    }
 
     if (!gpu) return;
 
