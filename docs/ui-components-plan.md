@@ -520,3 +520,11 @@ dependency.
   attached to the HUD panel, updating text/toggle/range/input components through ECS
   commands. Added play fork/snapshot/restore/rebuild coverage for the HUD scene with derived
   layout/input state excluded from snapshots.
+- 2026-12-24: Milestone 6 started (6a shell behind `-Dzig-editor-ui`): added
+  `apps/editor/src/editor_ui.zig` with a transient keyed editor UI world and view model for
+  top bar, status/profiler strip, scene/side panels, panel tabs, resizable splitters,
+  desktop side docking, mobile drawer/bottom tabs, play/play-here controls, and disabled/
+  selected toolbar states. The editor runtime now has a compile-time backend switch, renders
+  the Zig shell through the shared RHI/theme/input path, takes viewport bounds from the shell
+  layout, routes shell widget/splitter actions through the existing command path, and keeps
+  RmlUi as the default until the remaining 6b-6d slices reach parity.

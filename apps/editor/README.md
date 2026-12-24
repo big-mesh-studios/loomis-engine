@@ -132,6 +132,15 @@ facade on both native and browser targets.
   reopen it on reload, `Import Files` loads a project folder through a hidden nonvisual directory
   input, and `Download ZIP` exports a standard stored ZIP archive of the current project.
 
+## Zig editor shell switch (Milestone 6)
+
+The shared UI components now have a first Zig-built editor shell behind the opt-in build flag
+`-Dzig-editor-ui=true` (for example `./build.sh web -Dzig-editor-ui=true`). It currently
+builds the 6a shell (top bar, status/profiler strip, panel tabs, resizable panels, desktop side
+docking, mobile drawer/tabs, play controls) from a transient keyed UI world and routes
+widget/splitter actions through the existing editor command path. RmlUi remains the default
+shell until the lists/inspector/2D authoring/input slices reach parity.
+
 ## Build and run
 
 Run from the repository root. Dependencies are pinned and cached under

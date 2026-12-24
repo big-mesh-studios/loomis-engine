@@ -5,6 +5,10 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const deps_prefix = b.option([]const u8, "deps-prefix", "Dependency cache prefix (default: $LOOMIS_DEPS_PREFIX or ~/.local/share/loomis)") orelse defaultDepsPrefix(b);
     const cxx = b.option([]const u8, "cxx", "C++ compiler for native objects and C++ runtime lookup") orelse getEnv(b, "CXX") orelse "g++";
+    const zig_editor_ui = b.option(bool, "zig-editor-ui", "Use the new Zig editor shell (Milestone 6 vertical slice)") orelse false;
+    const editor_options = b.addOptions();
+    editor_options.addOption(bool, "zig_editor_ui", zig_editor_ui);
+    const editor_options_module = editor_options.createModule();
 
     const loomis = b.addModule("loomis", .{
         .root_source_file = b.path("src/loomis.zig"),
@@ -27,9 +31,21 @@ pub fn build(b: *std.Build) void {
     });
     const run_spike_tests = b.addRunArtifact(spike_tests);
 
+    const editor_ui_test_module = b.createModule(.{
+        .root_source_file = b.path("apps/editor/src/editor_ui.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    editor_ui_test_module.addImport("loomis", loomis);
+    const editor_ui_tests = b.addTest(.{
+        .root_module = editor_ui_test_module,
+    });
+    const run_editor_ui_tests = b.addRunArtifact(editor_ui_tests);
+
     const test_step = b.step("test", "Run the Loomis core and Phase 0 tests");
     test_step.dependOn(&run_tests.step);
     test_step.dependOn(&run_spike_tests.step);
+    test_step.dependOn(&run_editor_ui_tests.step);
 
     // Browser host: a freestanding wasm module with no entry point. The checked-in JS host
     // supplies WebGL2 and canvas input. Node is not part of this build.
@@ -316,6 +332,7 @@ pub fn build(b: *std.Build) void {
         .optimize = .ReleaseSmall,
     });
     editor_web_module.addImport("loomis", engine_web);
+    editor_web_module.addImport("editor_options", editor_options_module);
     const editor_web_exe = b.addExecutable(.{
         .name = "loomis_editor",
         .root_module = editor_web_module,
@@ -575,6 +592,7 @@ pub fn build(b: *std.Build) void {
                     .optimize = optimize,
                 });
                 editor_native_module.addImport("loomis", loomis);
+                editor_native_module.addImport("editor_options", editor_options_module);
                 editor_native_module.addImport("sdl3", sdl3_module);
                 editor_native_module.addImport("native_platform", native_platform_module);
                 editor_native_module.link_libc = true;
@@ -670,6 +688,7 @@ pub fn build(b: *std.Build) void {
                 .optimize = optimize,
             });
             smoke_module.addImport("loomis", loomis);
+            smoke_module.addImport("editor_options", editor_options_module);
             smoke_module.link_libc = true;
             smoke_module.addObjectFile(smoke_facade_object);
             smoke_module.addObjectFile(smoke_stubs_object);
@@ -745,6 +764,7 @@ pub fn build(b: *std.Build) void {
         .pic = true,
     });
     android_editor_runtime.addImport("loomis", android_engine_loomis);
+    android_editor_runtime.addImport("editor_options", editor_options_module);
     const android_editor_module = b.createModule(.{
         .root_source_file = b.path("platform/android/editor_main.zig"),
         .target = android_target,

@@ -3,6 +3,8 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const editor_options = @import("editor_options");
+const editor_ui_mod = @import("editor_ui.zig");
 const loomis = @import("loomis");
 const project = loomis.project;
 const model = loomis.model;
@@ -557,6 +559,11 @@ const SideDock = enum(c_int) {
     left = 1,
 };
 
+const UiBackend = enum {
+    rmlui,
+    zig,
+};
+
 const PanelSplitter = enum {
     scene,
     side,
@@ -890,6 +897,8 @@ pub const Runtime = struct {
     ui_textures: loomis.ui.texture.TextureProvider = undefined,
     ui_previews: ?loomis.ui.texture.PreviewCache = null,
     ui_input: loomis.ui.input.InputState = undefined,
+    editor_ui_backend: UiBackend = if (editor_options.zig_editor_ui) .zig else .rmlui,
+    editor_shell: ?editor_ui_mod.Shell = null,
     assets: scene_renderer.RenderAssets,
     scene_renderer: scene_renderer.SceneRenderer = undefined,
     gpu: bool = true,
@@ -1289,6 +1298,9 @@ pub const Runtime = struct {
         self.ui_input.fonts = &self.ui_fonts;
         self.ui_input.clipboard_write = uiClipboardWrite;
         self.ui_input.clipboard_read = uiClipboardRead;
+        if (self.editor_ui_backend == .zig) {
+            self.editor_shell = try editor_ui_mod.Shell.init(allocator);
+        }
 
         if (gpu) {
             try self.renderer.init();
@@ -1424,6 +1436,8 @@ pub const Runtime = struct {
             self.assets.deinit();
             if (self.ui_previews) |*previews| previews.deinit();
             self.ui_previews = null;
+            if (self.editor_shell) |*shell| shell.deinit();
+            self.editor_shell = null;
             self.ui_input.deinit();
             self.ui_textures.deinit();
             self.ui_fonts.deinit();
@@ -1485,7 +1499,141 @@ pub const Runtime = struct {
 
     fn syncPanelLayoutToUi(self: *Runtime) void {
         if (!self.initialized) return;
+        if (self.zigShellActive()) return;
         loomis_ui_set_panel_layout(self.left_panel_width, self.right_panel_width, @backingInt(self.side_dock));
+    }
+
+    fn zigShellActive(self: *const Runtime) bool {
+        return self.editor_ui_backend == .zig and self.editor_shell != null;
+    }
+
+    fn editorShellView(self: *Runtime) editor_ui_mod.View {
+        const scene_path = if (self.project.activeEntry()) |entry| entry.path else "";
+        const selected_name = if (self.state.selectedNode()) |node| node.name else "";
+        return .{
+            .project_name = self.project.manifest.name,
+            .scene_path = scene_path,
+            .status = self.statusSlice(),
+            .profiler = self.profile_text[0..self.profile_len],
+            .selection_name = selected_name,
+            .playing = self.state.playing,
+            .paused = self.state.playing and self.play.isPaused(),
+            .play_speed = self.play.timeScale(),
+            .dirty = self.state.isDirty(),
+            .can_undo = self.state.canUndo(),
+            .can_redo = self.state.canRedo(),
+            .active_panel = self.state.active_panel,
+            .mobile_panel = self.state.mobile_panel,
+            .drawer_open = self.state.drawer_open,
+            .mobile = self.state.layout == .mobile,
+            .side_dock = if (self.side_dock == .left) .left else .right,
+            .left_panel_width = self.left_panel_width,
+            .right_panel_width = self.right_panel_width,
+            .tool = self.state.tool,
+            .gizmo = self.state.gizmo,
+            .node_count = self.state.document.nodes.items.len,
+            .script_count = self.scripts.definitions.items.len,
+        };
+    }
+
+    fn syncEditorShell(self: *Runtime) void {
+        if (self.editor_shell) |*shell| {
+            shell.sync(self.editorShellView()) catch return;
+            self.updateEditorShellLayout();
+        }
+    }
+
+    fn updateEditorShellLayout(self: *Runtime) void {
+        if (self.editor_ui_backend != .zig) return;
+        if (self.editor_shell) |*shell| {
+            const logical = self.logicalViewportSize();
+            shell.updateLayout(.{
+                .width = @floatFromInt(logical[0]),
+                .height = @floatFromInt(logical[1]),
+            }, &self.ui_fonts, &self.ui_textures);
+        }
+    }
+
+    fn applyShellCommand(self: *Runtime, kind: CommandKind, index: i32) void {
+        const values: [8]f64 = @splat(0);
+        self.applyCommand(kind, index, 0, values, "");
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn applyShellResize(self: *Runtime, panel: editor_ui_mod.SplitPanel, delta: f32) void {
+        const logical = self.logicalViewportSize();
+        const logical_width: f32 = @floatFromInt(logical[0]);
+        const min_scene: f32 = 160.0;
+        const min_side: f32 = 220.0;
+        const min_viewport: f32 = 120.0;
+        switch (panel) {
+            .scene => {
+                const max_scene = @max(min_scene, logical_width - self.right_panel_width - min_viewport);
+                self.left_panel_width = std.math.clamp(self.left_panel_width + delta, min_scene, max_scene);
+            },
+            .side => {
+                const signed_delta = if (self.side_dock == .right) -delta else delta;
+                const max_side = @max(min_side, logical_width - self.left_panel_width - min_viewport);
+                self.right_panel_width = std.math.clamp(self.right_panel_width + signed_delta, min_side, max_side);
+            },
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn applyShellAction(self: *Runtime, action: editor_ui_mod.Action) void {
+        switch (action) {
+            .undo => self.applyShellCommand(.undo, 0),
+            .redo => self.applyShellCommand(.redo, 0),
+            .save => self.applyShellCommand(.save, 0),
+            .save_all => self.applyShellCommand(.save_all, 0),
+            .toggle_play => self.applyShellCommand(.toggle_play, 0),
+            .play_here => self.applyShellCommand(.play_here, 0),
+            .toggle_pause => self.applyShellCommand(.play_pause, 0),
+            .step_play => self.applyShellCommand(.play_step, 0),
+            .cycle_speed => self.applyShellCommand(.play_slow, 0),
+            .restart_play => self.applyShellCommand(.play_restart, 0),
+            .select_panel => |panel| self.applyShellCommand(.set_panel, @backingInt(panel)),
+            .select_mobile_panel => |panel| self.applyShellCommand(.set_mobile_panel, @backingInt(panel)),
+            .toggle_drawer => self.applyShellCommand(.toggle_drawer, 0),
+            .dock_side => self.applyShellCommand(.dock_side, 0),
+            .reset_panels => self.applyShellCommand(.reset_panel_layout, 0),
+            .resize_panel => |resize_action| self.applyShellResize(resize_action.panel, resize_action.delta),
+        }
+    }
+
+    fn processShellActions(self: *Runtime) void {
+        if (self.editor_shell) |*shell| {
+            if (shell.actions.items.len == 0) return;
+            for (shell.actions.items) |action| self.applyShellAction(action);
+            shell.clearActions();
+        }
+    }
+
+    fn drawEditorShell(self: *Runtime) void {
+        if (!self.gpu or !self.zigShellActive()) return;
+        if (self.editor_shell) |*shell| {
+            self.updateEditorShellLayout();
+            const viewport = loomis.ui.renderer.Viewport{
+                .x = 0,
+                .y = 0,
+                .width = self.width,
+                .height = self.height,
+                .frame_width = self.width,
+                .frame_height = self.height,
+                .dp_ratio = self.dp_ratio,
+            };
+            loomis.ui.renderer.draw(
+                self.allocator,
+                &self.renderer,
+                &shell.world,
+                viewport,
+                &self.ui_fonts,
+                &self.ui_textures,
+                &shell.input,
+            ) catch return;
+        }
     }
 
     fn resetPanelLayout(self: *Runtime) void {
@@ -1541,7 +1689,31 @@ pub const Runtime = struct {
         var ry: i32 = 0;
         var rw: i32 = 0;
         var rh: i32 = 0;
-        loomis_ui_viewport_rect(&rx, &ry, &rw, &rh);
+        if (self.editor_ui_backend == .zig) {
+            self.updateEditorShellLayout();
+            if (self.editor_shell) |*shell| {
+                const rect = shell.viewportRect();
+                if (rect.width > 0 and rect.height > 0) {
+                    const scale = @max(self.dp_ratio, 0.001);
+                    rx = @intFromFloat(@round(rect.x * scale));
+                    ry = @intFromFloat(@round(rect.y * scale));
+                    rw = @intFromFloat(@round(rect.width * scale));
+                    rh = @intFromFloat(@round(rect.height * scale));
+                } else {
+                    rx = 0;
+                    ry = 0;
+                    rw = self.width;
+                    rh = self.height;
+                }
+            } else {
+                rx = 0;
+                ry = 0;
+                rw = self.width;
+                rh = self.height;
+            }
+        } else {
+            loomis_ui_viewport_rect(&rx, &ry, &rw, &rh);
+        }
         rx = std.math.clamp(rx, 0, @max(self.width - 1, 0));
         ry = std.math.clamp(ry, 0, @max(self.height - 1, 0));
         rw = std.math.clamp(rw, 1, @max(self.width - rx, 1));
@@ -1933,6 +2105,17 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.editor_shell) |*shell| {
+            if (self.editor_ui_backend == .zig) {
+                const point = self.shellPointerCoords(x, y);
+                const consumed = shell.pointerMove(point[0], point[1]);
+                self.processShellActions();
+                if (consumed) {
+                    self.redraw_requested = true;
+                    return;
+                }
+            }
+        }
         if (self.activeUiWorld()) |world| {
             const point = self.uiPointerCoords(x, y);
             _ = self.ui_input.pointerMove(world, point[0], point[1]);
@@ -1959,7 +2142,7 @@ pub const Runtime = struct {
                 }
             }
         }
-        if (self.panel_drag != null) {
+        if (!self.zigShellActive() and self.panel_drag != null) {
             self.updatePanelDrag(x);
             return;
         }
@@ -1979,13 +2162,24 @@ pub const Runtime = struct {
                 self.applyCameraDrag(x, y);
             }
         }
-        loomis_ui_pointer_move(x, y);
+        if (!self.zigShellActive()) loomis_ui_pointer_move(x, y);
     }
 
     pub fn pointerDown(self: *Runtime, x: f32, y: f32, button: c_int) void {
         if (!self.initialized) return;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.editor_shell) |*shell| {
+            if (self.editor_ui_backend == .zig) {
+                const point = self.shellPointerCoords(x, y);
+                const consumed = shell.pointerDown(point[0], point[1], button);
+                self.processShellActions();
+                if (consumed) {
+                    self.redraw_requested = true;
+                    return;
+                }
+            }
+        }
         if (self.activeUiWorld()) |world| {
             const point = self.uiPointerCoords(x, y);
             if (self.ui_input.pointerDown(world, point[0], point[1], button)) {
@@ -1993,7 +2187,7 @@ pub const Runtime = struct {
                 return;
             }
         }
-        if (button == 0 and !self.state.playing) {
+        if (button == 0 and !self.state.playing and !self.zigShellActive()) {
             if (self.splitterUnderPointer(x, y)) |splitter| {
                 self.panel_drag = .{
                     .splitter = splitter,
@@ -2011,16 +2205,16 @@ pub const Runtime = struct {
                     if (button == 1 or button == 2) {
                         self.camera_2d_pan = .{ .button = button, .last_x = x, .last_y = y };
                         self.redraw_requested = true;
-                        loomis_ui_pointer_down(x, y, button);
+                        if (!self.zigShellActive()) loomis_ui_pointer_down(x, y, button);
                         return;
                     }
                     if (button == 0) {
                         if (self.handleTilePointerDown(local, x, y)) {
-                            loomis_ui_pointer_down(x, y, button);
+                            if (!self.zigShellActive()) loomis_ui_pointer_down(x, y, button);
                             return;
                         }
                     }
-                    loomis_ui_pointer_down(x, y, button);
+                    if (!self.zigShellActive()) loomis_ui_pointer_down(x, y, button);
                     return;
                 }
                 if (button == 0) {
@@ -2054,7 +2248,7 @@ pub const Runtime = struct {
                                         };
                                         self.active_gizmo_axis = hit_axis;
                                         self.redraw_requested = true;
-                                        loomis_ui_pointer_down(x, y, button);
+                                        if (!self.zigShellActive()) loomis_ui_pointer_down(x, y, button);
                                         return;
                                     }
                                 }
@@ -2082,13 +2276,24 @@ pub const Runtime = struct {
                 }
             }
         }
-        loomis_ui_pointer_down(x, y, button);
+        if (!self.zigShellActive()) loomis_ui_pointer_down(x, y, button);
     }
 
     pub fn pointerUp(self: *Runtime, x: f32, y: f32, button: c_int) void {
         if (!self.initialized) return;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.editor_shell) |*shell| {
+            if (self.editor_ui_backend == .zig) {
+                const point = self.shellPointerCoords(x, y);
+                const consumed = shell.pointerUp(point[0], point[1], button);
+                self.processShellActions();
+                if (consumed) {
+                    self.redraw_requested = true;
+                    return;
+                }
+            }
+        }
         if (self.activeUiWorld()) |world| {
             const point = self.uiPointerCoords(x, y);
             if (self.ui_input.pointerUp(world, point[0], point[1], button)) {
@@ -2115,18 +2320,22 @@ pub const Runtime = struct {
         if (self.camera_drag) |drag| {
             if (drag.button == button) self.camera_drag = null;
         }
-        loomis_ui_pointer_up(x, y, button);
+        if (!self.zigShellActive()) loomis_ui_pointer_up(x, y, button);
     }
 
     pub fn pointerLeave(self: *Runtime) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.zigShellActive()) {
+            if (self.editor_shell) |*shell| shell.pointerLeave();
+        }
         if (self.activeUiWorld()) |world| self.ui_input.pointerLeave(world);
-        loomis_ui_pointer_leave();
+        if (!self.zigShellActive()) loomis_ui_pointer_leave();
     }
 
     pub fn beginUiTouchScroll(self: *Runtime, x: f32, y: f32) bool {
         if (!self.initialized) return false;
+        if (self.zigShellActive()) return false;
         return loomis_ui_touch_scroll_begin(x, y) != 0;
     }
 
@@ -2141,17 +2350,28 @@ pub const Runtime = struct {
                 return;
             }
         }
-        loomis_ui_touch_scroll_by(delta_y);
+        if (!self.zigShellActive()) loomis_ui_touch_scroll_by(delta_y);
     }
 
     pub fn endUiTouchScroll(self: *Runtime) void {
-        _ = self;
-        loomis_ui_touch_scroll_end();
+        if (!self.initialized) return;
+        if (!self.zigShellActive()) loomis_ui_touch_scroll_end();
     }
 
     pub fn wheel(self: *Runtime, dx: f32, dy: f32) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.editor_shell) |*shell| {
+            if (self.editor_ui_backend == .zig) {
+                const point = self.shellPointerCoords(self.last_pointer[0], self.last_pointer[1]);
+                const scale = @max(self.dp_ratio, 0.001);
+                if (shell.wheel(point[0], point[1], dx / scale, dy / scale)) {
+                    self.processShellActions();
+                    self.redraw_requested = true;
+                    return;
+                }
+            }
+        }
         if (self.activeUiWorld()) |world| {
             const point = self.uiPointerCoords(self.last_pointer[0], self.last_pointer[1]);
             const scale = @max(self.dp_ratio, 0.001);
@@ -2173,7 +2393,7 @@ pub const Runtime = struct {
                 return;
             }
         }
-        loomis_ui_wheel(dx, dy);
+        if (!self.zigShellActive()) loomis_ui_wheel(dx, dy);
     }
 
     pub fn canStartTouchGesture(self: *Runtime, x: f32, y: f32) bool {
@@ -2287,6 +2507,15 @@ pub const Runtime = struct {
     pub fn keyDown(self: *Runtime, key: c_int, modifiers: c_int) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.editor_shell) |*shell| {
+            if (self.editor_ui_backend == .zig) {
+                if (shell.keyDown(key, modifiers)) {
+                    self.processShellActions();
+                    self.redraw_requested = true;
+                    return;
+                }
+            }
+        }
         if (self.ui_input.focus != null or self.ui_input.edit != null) {
             if (self.activeUiWorld()) |world| {
                 if (self.ui_input.keyDown(world, key, modifiers)) {
@@ -2296,12 +2525,21 @@ pub const Runtime = struct {
             }
         }
         scriptKey(key, true, self);
-        loomis_ui_key_down(key, modifiers);
+        if (!self.zigShellActive()) loomis_ui_key_down(key, modifiers);
     }
 
     pub fn keyUp(self: *Runtime, key: c_int, modifiers: c_int) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.editor_shell) |*shell| {
+            if (self.editor_ui_backend == .zig) {
+                if (shell.keyUp(key, modifiers)) {
+                    self.processShellActions();
+                    self.redraw_requested = true;
+                    return;
+                }
+            }
+        }
         if (self.ui_input.focus != null or self.ui_input.edit != null) {
             if (self.activeUiWorld()) |world| {
                 if (self.ui_input.keyUp(world, key, modifiers)) {
@@ -2311,7 +2549,7 @@ pub const Runtime = struct {
             }
         }
         scriptKey(key, false, self);
-        loomis_ui_key_up(key, modifiers);
+        if (!self.zigShellActive()) loomis_ui_key_up(key, modifiers);
     }
 
     pub fn textInputCodepoint(self: *Runtime, codepoint: u32) void {
@@ -2325,7 +2563,7 @@ pub const Runtime = struct {
                 }
             }
         }
-        loomis_ui_text_input_codepoint(codepoint);
+        if (!self.zigShellActive()) loomis_ui_text_input_codepoint(codepoint);
     }
 
     fn inputBytes(text: []const u8) struct { pointer: [*]const u8, length: c_int } {
@@ -2345,7 +2583,7 @@ pub const Runtime = struct {
             self.redraw_requested = true;
             return;
         }
-        loomis_ui_ime_begin();
+        if (!self.zigShellActive()) loomis_ui_ime_begin();
     }
 
     pub fn imeUpdateUtf8(self: *Runtime, text: []const u8) void {
@@ -2356,6 +2594,7 @@ pub const Runtime = struct {
             self.redraw_requested = true;
             return;
         }
+        if (self.zigShellActive()) return;
         const input = inputBytes(text);
         loomis_ui_ime_update(input.pointer, input.length);
     }
@@ -2370,6 +2609,7 @@ pub const Runtime = struct {
                 return;
             }
         }
+        if (self.zigShellActive()) return;
         const input = inputBytes(text);
         loomis_ui_ime_commit(input.pointer, input.length);
     }
@@ -2382,7 +2622,7 @@ pub const Runtime = struct {
             self.redraw_requested = true;
             return;
         }
-        loomis_ui_ime_cancel();
+        if (!self.zigShellActive()) loomis_ui_ime_cancel();
     }
 
     pub fn textEditingUtf8(self: *Runtime, text: []const u8, cursor_start: i32, cursor_length: i32) void {
@@ -2393,6 +2633,7 @@ pub const Runtime = struct {
             self.redraw_requested = true;
             return;
         }
+        if (self.zigShellActive()) return;
         const input = inputBytes(text);
         loomis_ui_text_editing_utf8(input.pointer, input.length, cursor_start, cursor_length);
     }
@@ -2463,9 +2704,10 @@ pub const Runtime = struct {
         const geometry_busy = self.gpu and (self.scene_renderer.terrainBusy() or self.scene_renderer.sdfBusy() or self.scene_renderer.voxelBusy());
         // Continuous redraw follows the run only while the play is running; a paused
         // play still redraws when UI/input work requests it.
+        const rmlui_dirty = !self.zigShellActive() and loomis_ui_is_dirty() != 0;
         return self.redraw_requested or
             (self.state.playing and self.play.isRunning()) or
-            self.ui_model_dirty or self.preview_dirty or geometry_busy or loomis_ui_is_dirty() != 0;
+            self.ui_model_dirty or self.preview_dirty or geometry_busy or rmlui_dirty;
     }
 
     /// True while the play is started and running (not paused).
@@ -2500,8 +2742,10 @@ pub const Runtime = struct {
         }
         if (self.gpu) self.renderViewport() else self.syncHeadlessViewport();
         self.updateProfiler(frame_start_ns, clamped_dt);
-        loomis_ui_invalidate();
-        _ = loomis_ui_frame();
+        if (!self.zigShellActive()) {
+            loomis_ui_invalidate();
+            _ = loomis_ui_frame();
+        }
         self.redraw_requested = false;
         return self.playRunning();
     }
@@ -2563,6 +2807,10 @@ pub const Runtime = struct {
     }
 
     fn processUiCommands(self: *Runtime) void {
+        if (self.zigShellActive()) {
+            self.processShellActions();
+            return;
+        }
         var text_buffer: [512]u8 = undefined;
         while (true) {
             const raw_kind = loomis_ui_poll_command();
@@ -5929,6 +6177,10 @@ pub const Runtime = struct {
     }
 
     fn syncUi(self: *Runtime) void {
+        if (self.zigShellActive()) {
+            self.syncEditorShell();
+            return;
+        }
         const project_name = self.project.manifest.name;
         const scene_path = if (self.project.activeEntry()) |entry| entry.path else "";
         loomis_ui_set_header(
@@ -6821,6 +7073,11 @@ pub const Runtime = struct {
         };
     }
 
+    fn shellPointerCoords(self: *const Runtime, x: f32, y: f32) [2]f32 {
+        const scale = @max(self.dp_ratio, 0.001);
+        return .{ x / scale, y / scale };
+    }
+
     fn dispatchUiEvents(self: *Runtime, play_world: *ecs.World) void {
         if (self.ui_input.events.items.len == 0) return;
         for (self.ui_input.events.items) |event| {
@@ -6914,6 +7171,7 @@ pub const Runtime = struct {
             }
             self.drawUiHud(world);
         }
+        self.drawEditorShell();
     }
 
     fn drawTileGhostQuad(
@@ -7409,6 +7667,19 @@ pub const Runtime = struct {
 
     pub fn debugUiRect(self: *const Runtime, id: []const u8) ?[4]i32 {
         if (!self.initialized) return null;
+        if (self.zigShellActive()) {
+            if (self.editor_shell) |*shell| {
+                const rect = shell.debugRect(id) orelse return null;
+                const scale = @max(self.dp_ratio, 0.001);
+                return .{
+                    @intFromFloat(@round(rect.x * scale)),
+                    @intFromFloat(@round(rect.y * scale)),
+                    @intFromFloat(@round(rect.width * scale)),
+                    @intFromFloat(@round(rect.height * scale)),
+                };
+            }
+            return null;
+        }
         var x: i32 = 0;
         var y: i32 = 0;
         var w: i32 = 0;
@@ -7419,11 +7690,13 @@ pub const Runtime = struct {
 
     pub fn debugUiChildCount(self: *const Runtime, id: []const u8) i32 {
         if (!self.initialized) return 0;
+        if (self.zigShellActive()) return 0;
         return loomis_ui_element_child_count(id.ptr, @intCast(id.len));
     }
 
     pub fn scrollUiElementIntoView(self: *Runtime, id: []const u8) void {
         if (!self.initialized) return;
+        if (self.zigShellActive()) return;
         _ = loomis_ui_scroll_element_into_view(id.ptr, @intCast(id.len));
     }
 
