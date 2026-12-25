@@ -16,6 +16,8 @@ assert_field = Touch Joystick | ui.Joystick | y | 0
 # One fixed step runs the main script on_start and settles the player on the level floor.
 advance = 1
 assert_field = Player | collision.Character3D | grounded | 1
+assert_field = Player | collision.Character3D | eye_offset | 0.6
+assert_position_y = Player | 0.5
 assert_field = HUD Computer Label | ui.Text | text | RECEPTION COMPUTER: WAITING FOR FORMS
 assert_field = HUD Prompt | ui.Text | text | E / CLICK: USE PRINTER
 # The receptionist starts behind the reception counter in front of the PC.

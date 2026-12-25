@@ -74,6 +74,9 @@ extern fn loomis_gl_texture_nearest_clamp() void;
 extern fn loomis_gl_active_texture_zero() void;
 
 extern fn loomis_gl_enable_blend() void;
+extern fn loomis_gl_disable_blend() void;
+extern fn loomis_gl_enable_cull() void;
+extern fn loomis_gl_disable_cull() void;
 extern fn loomis_gl_enable_depth() void;
 extern fn loomis_gl_disable_depth() void;
 extern fn loomis_gl_clear_depth() void;
@@ -238,6 +241,18 @@ pub fn activeTextureZero() void {
 
 pub fn enableBlend() void {
     loomis_gl_enable_blend();
+}
+
+pub fn disableBlend() void {
+    loomis_gl_disable_blend();
+}
+
+pub fn enableCull() void {
+    loomis_gl_enable_cull();
+}
+
+pub fn disableCull() void {
+    loomis_gl_disable_cull();
 }
 
 pub fn enableDepth() void {

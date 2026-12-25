@@ -216,6 +216,7 @@ pub const components = [_]ComponentSpec{
             .{ .name = "metallic", .label = "Metallic", .kind = .number, .default_number = 0, .min = 0, .max = 1, .step = 0.01 },
             .{ .name = "emissive", .label = "Emissive RGBA", .kind = .color, .default_vector = &.{ 0, 0, 0, 1 }, .min = 0, .max = 1, .step = 0.01 },
             .{ .name = "unlit", .label = "Unlit", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 1, .step = 1 },
+            .{ .name = "simple", .label = "Simple directional shading", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 1, .step = 1 },
         },
     },
     .{
@@ -274,6 +275,7 @@ pub const components = [_]ComponentSpec{
             .{ .name = "grounded", .label = "Grounded", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 1, .step = 1 },
             .{ .name = "collision_mask", .label = "Collision mask", .kind = .unsigned_integer, .default_unsigned = 4294967295, .min = 0, .step = 1 },
             .{ .name = "enabled", .label = "Enabled", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1, .step = 1 },
+            .{ .name = "eye_offset", .label = "Eye offset above center", .kind = .number, .default_number = 0.75, .min = 0, .step = 0.05 },
         },
     },
     .{
@@ -993,8 +995,8 @@ test "component schema formats, parses, validates, and round-trips defaults" {
 
 test "ui components are registered in the authoring catalogue" {
     const ui_names = [_][]const u8{
-        "ui.Root",   "ui.Style",    "ui.Text",   "ui.Image",
-        "ui.Button", "ui.Toggle",   "ui.Range",  "ui.TextInput",
+        "ui.Root",   "ui.Style",    "ui.Text",     "ui.Image",
+        "ui.Button", "ui.Toggle",   "ui.Range",    "ui.TextInput",
         "ui.Scroll", "ui.Splitter", "ui.Joystick", "ui.Layout",
     };
     for (ui_names) |name| {

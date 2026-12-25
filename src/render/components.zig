@@ -132,13 +132,16 @@ pub const MeshInstance3D = struct {
 /// Optional material override for any 3D renderable (mesh, terrain, SDF, or voxel entity).
 /// Tint multiplies the renderable's existing tint. Lower roughness adds sharper highlights;
 /// metallic tints specular toward the base colour and removes diffuse; emissive adds unlit
-/// colour; unlit bypasses scene lights entirely.
+/// colour; unlit bypasses scene lights entirely; simple uses a fixed directional key/fill and
+/// ambient term on the surface normal instead of the scene's light loop (authored lights are
+/// ignored, but form shading and emissive stay).
 pub const Material3D = struct {
     tint: Color = .{},
     roughness: f32 = 0.85,
     metallic: f32 = 0.0,
     emissive: Color = .{ .r = 0, .g = 0, .b = 0, .a = 1 },
     unlit: u32 = 0,
+    simple: u32 = 0,
 };
 
 pub const LightKind = enum {

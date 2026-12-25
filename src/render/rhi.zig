@@ -61,6 +61,7 @@ const fragment_body_template =
     \\uniform float u_metallic;
     \\uniform vec3 u_emissive;
     \\uniform int u_unlit;
+    \\uniform int u_simple;
     \\uniform int u_light_count;
     \\uniform int u_light_kind[__MAX_LIGHTS__];
     \\uniform vec3 u_light_position[__MAX_LIGHTS__];
@@ -75,53 +76,62 @@ const fragment_body_template =
     \\        vec3 normal_raw = v_world_normal;
     \\        float normal_length = length(normal_raw);
     \\        vec3 normal = normal_length > 0.00001 ? normal_raw / normal_length : vec3(0.0, 1.0, 0.0);
-    \\        vec3 view_raw = u_camera_position - v_world_position;
-    \\        float view_length = length(view_raw);
-    \\        vec3 view_direction = view_length > 0.00001 ? view_raw / view_length : vec3(0.0, 0.0, 1.0);
-    \\        vec3 diffuse_color = base.rgb * (1.0 - u_metallic);
-    \\        vec3 specular_color = mix(vec3(0.04), base.rgb, u_metallic);
-    \\        float roughness = clamp(u_roughness, 0.0, 1.0);
-    \\        float shininess = mix(128.0, 4.0, roughness);
-    \\        float specular_strength = 1.0 - roughness;
-    \\        vec3 lit = base.rgb * u_ambient;
-    \\        for (int index = 0; index < __MAX_LIGHTS__; ++index) {
-    \\            if (index >= u_light_count) break;
-    \\            vec3 light_direction;
-    \\            float attenuation = 1.0;
-    \\            int kind = u_light_kind[index];
-    \\            if (kind == 0) {
-    \\                vec3 direction_raw = u_light_direction[index];
-    \\                float direction_length = length(direction_raw);
-    \\                light_direction = direction_length > 0.00001 ? direction_raw / direction_length : vec3(0.0, 1.0, 0.0);
-    \\            } else {
-    \\                vec3 to_light = u_light_position[index] - v_world_position;
-    \\                float distance = length(to_light);
-    \\                light_direction = distance > 0.00001 ? to_light / distance : vec3(0.0, 1.0, 0.0);
-    \\                float range = max(u_light_params[index].x, 0.001);
-    \\                float falloff = clamp(1.0 - pow(distance / range, 4.0), 0.0, 1.0);
-    \\                attenuation = (falloff * falloff) / (1.0 + 0.1 * distance + 0.01 * distance * distance);
-    \\                if (kind == 2) {
-    \\                    vec3 spot_raw = u_light_direction[index];
-    \\                    float spot_length = length(spot_raw);
-    \\                    vec3 spot_direction = spot_length > 0.00001 ? spot_raw / spot_length : vec3(0.0, -1.0, 0.0);
-    \\                    float cone = dot(-light_direction, spot_direction);
-    \\                    float outer_cos = u_light_params[index].z;
-    \\                    float inner_cos = u_light_params[index].y;
-    \\                    float cone_factor = inner_cos > outer_cos + 0.0001
-    \\                        ? smoothstep(outer_cos, inner_cos, cone)
-    \\                        : (cone >= inner_cos ? 1.0 : 0.0);
-    \\                    attenuation *= cone_factor;
+    \\        if (u_simple != 0) {
+    \\            float simple_key = max(dot(normal, vec3(-0.351, 0.803, 0.482)), 0.0);
+    \\            float simple_fill = max(dot(normal, vec3(0.551, 0.150, -0.821)), 0.0);
+    \\            float simple_up = normal.y * 0.5 + 0.5;
+    \\            float simple_level = 0.62 + 0.36 * simple_key + 0.10 * simple_fill + 0.08 * simple_up;
+    \\            vec3 simple_tint = mix(vec3(0.90, 0.93, 0.99), vec3(1.0, 0.98, 0.93), simple_up);
+    \\            result = clamp(base.rgb * simple_tint * simple_level + u_emissive, 0.0, 1.0);
+    \\        } else {
+    \\            vec3 view_raw = u_camera_position - v_world_position;
+    \\            float view_length = length(view_raw);
+    \\            vec3 view_direction = view_length > 0.00001 ? view_raw / view_length : vec3(0.0, 0.0, 1.0);
+    \\            vec3 diffuse_color = base.rgb * (1.0 - u_metallic);
+    \\            vec3 specular_color = mix(vec3(0.04), base.rgb, u_metallic);
+    \\            float roughness = clamp(u_roughness, 0.0, 1.0);
+    \\            float shininess = mix(128.0, 4.0, roughness);
+    \\            float specular_strength = 1.0 - roughness;
+    \\            vec3 lit = base.rgb * u_ambient;
+    \\            for (int index = 0; index < __MAX_LIGHTS__; ++index) {
+    \\                if (index >= u_light_count) break;
+    \\                vec3 light_direction;
+    \\                float attenuation = 1.0;
+    \\                int kind = u_light_kind[index];
+    \\                if (kind == 0) {
+    \\                    vec3 direction_raw = u_light_direction[index];
+    \\                    float direction_length = length(direction_raw);
+    \\                    light_direction = direction_length > 0.00001 ? direction_raw / direction_length : vec3(0.0, 1.0, 0.0);
+    \\                } else {
+    \\                    vec3 to_light = u_light_position[index] - v_world_position;
+    \\                    float distance = length(to_light);
+    \\                    light_direction = distance > 0.00001 ? to_light / distance : vec3(0.0, 1.0, 0.0);
+    \\                    float range = max(u_light_params[index].x, 0.001);
+    \\                    float falloff = clamp(1.0 - pow(distance / range, 4.0), 0.0, 1.0);
+    \\                    attenuation = (falloff * falloff) / (1.0 + 0.1 * distance + 0.01 * distance * distance);
+    \\                    if (kind == 2) {
+    \\                        vec3 spot_raw = u_light_direction[index];
+    \\                        float spot_length = length(spot_raw);
+    \\                        vec3 spot_direction = spot_length > 0.00001 ? spot_raw / spot_length : vec3(0.0, -1.0, 0.0);
+    \\                        float cone = dot(-light_direction, spot_direction);
+    \\                        float outer_cos = u_light_params[index].z;
+    \\                        float inner_cos = u_light_params[index].y;
+    \\                        float cone_factor = inner_cos > outer_cos + 0.0001
+    \\                            ? smoothstep(outer_cos, inner_cos, cone)
+    \\                            : (cone >= inner_cos ? 1.0 : 0.0);
+    \\                        attenuation *= cone_factor;
+    \\                    }
     \\                }
+    \\                float diffuse_amount = max(dot(normal, light_direction), 0.0);
+    \\                vec3 halfway_raw = light_direction + view_direction;
+    \\                float halfway_length = length(halfway_raw);
+    \\                vec3 halfway = halfway_length > 0.00001 ? halfway_raw / halfway_length : normal;
+    \\                float specular_amount = pow(max(dot(normal, halfway), 0.0), shininess) * specular_strength;
+    \\                vec3 radiance = u_light_color[index] * attenuation;
+    \\                lit += (diffuse_color * diffuse_amount + specular_color * specular_amount * diffuse_amount) * radiance;
     \\            }
-    \\            float diffuse_amount = max(dot(normal, light_direction), 0.0);
-    \\            vec3 halfway_raw = light_direction + view_direction;
-    \\            float halfway_length = length(halfway_raw);
-    \\            vec3 halfway = halfway_length > 0.00001 ? halfway_raw / halfway_length : normal;
-    \\            float specular_amount = pow(max(dot(normal, halfway), 0.0), shininess) * specular_strength;
-    \\            vec3 radiance = u_light_color[index] * attenuation;
-    \\            lit += (diffuse_color * diffuse_amount + specular_color * specular_amount * diffuse_amount) * radiance;
+    \\            result = clamp(lit + u_emissive, 0.0, 1.0);
     \\        }
-    \\        result = clamp(lit + u_emissive, 0.0, 1.0);
     \\    }
     \\    frag_color = vec4(result, base.a);
     \\}
@@ -319,6 +329,7 @@ pub const Renderer = struct {
     metallic_uniform: i32 = -1,
     emissive_uniform: i32 = -1,
     unlit_uniform: i32 = -1,
+    simple_uniform: i32 = -1,
     light_count_uniform: i32 = -1,
     light_kind_uniforms: [types.max_lights]i32 = @splat(-1),
     light_position_uniforms: [types.max_lights]i32 = @splat(-1),
@@ -326,6 +337,8 @@ pub const Renderer = struct {
     light_color_uniforms: [types.max_lights]i32 = @splat(-1),
     light_params_uniforms: [types.max_lights]i32 = @splat(-1),
     depth_enabled: bool = false,
+    blend_enabled: bool = false,
+    cull_enabled: bool = false,
     frame_width: i32 = 1,
     frame_height: i32 = 1,
     shape_program: u32 = 0,
@@ -374,6 +387,7 @@ pub const Renderer = struct {
         self.metallic_uniform = gl.getUniform(self.program, "u_metallic");
         self.emissive_uniform = gl.getUniform(self.program, "u_emissive");
         self.unlit_uniform = gl.getUniform(self.program, "u_unlit");
+        self.simple_uniform = gl.getUniform(self.program, "u_simple");
         self.light_count_uniform = gl.getUniform(self.program, "u_light_count");
         var uniform_name_buffer: [64]u8 = undefined;
         for (0..@as(usize, self.backend.max_lights)) |index| {
@@ -420,6 +434,7 @@ pub const Renderer = struct {
         configureShapeVertexAttributes();
 
         gl.enableBlend();
+        self.blend_enabled = true;
         const white = [4]u8{ 255, 255, 255, 255 };
         self.solid_texture = try self.createTextureRgba(1, 1, &white);
         self.initialized = true;
@@ -535,6 +550,8 @@ pub const Renderer = struct {
     ) void {
         if (!self.initialized or vertices.len == 0) return;
         self.setDepth(use_depth);
+        self.setBlend(true);
+        self.setCull(false);
         gl.useProgram(self.program);
         gl.uniformMat4(self.view_projection_uniform, &view_projection);
         gl.uniformMat4(self.model_uniform, &math.identity);
@@ -562,6 +579,8 @@ pub const Renderer = struct {
     ) void {
         if (!self.initialized or mesh.index_count == 0) return;
         self.setDepth(true);
+        self.setBlend(false);
+        self.setCull(true);
         gl.useProgram(self.program);
         gl.uniformMat4(self.view_projection_uniform, &view_projection);
         gl.uniformMat4(self.model_uniform, &model);
@@ -589,6 +608,7 @@ pub const Renderer = struct {
             clampFinite(material.emissive.b, 0, 1, 0),
         );
         gl.uniform1i(self.unlit_uniform, if (material.unlit) 1 else 0);
+        gl.uniform1i(self.simple_uniform, if (material.simple) 1 else 0);
         const backend_light_limit: usize = @min(@as(usize, types.max_lights), @as(usize, self.backend.max_lights));
         const light_count: usize = if (lighting.enabled) @min(@as(usize, lighting.light_count), backend_light_limit) else 0;
         gl.uniform1i(self.light_count_uniform, @intCast(light_count));
@@ -646,6 +666,8 @@ pub const Renderer = struct {
     ) void {
         if (!self.initialized or vertices.len == 0) return;
         self.setDepth(false);
+        self.setBlend(true);
+        self.setCull(false);
         gl.useProgram(self.shape_program);
         gl.uniformMat4(self.shape_view_projection_uniform, &view_projection);
         gl.bindVertexArray(self.shape_vertex_array);
@@ -675,6 +697,18 @@ pub const Renderer = struct {
         if (use_depth == self.depth_enabled) return;
         if (use_depth) gl.enableDepth() else gl.disableDepth();
         self.depth_enabled = use_depth;
+    }
+
+    fn setBlend(self: *Renderer, use_blend: bool) void {
+        if (use_blend == self.blend_enabled) return;
+        if (use_blend) gl.enableBlend() else gl.disableBlend();
+        self.blend_enabled = use_blend;
+    }
+
+    fn setCull(self: *Renderer, use_cull: bool) void {
+        if (use_cull == self.cull_enabled) return;
+        if (use_cull) gl.enableCull() else gl.disableCull();
+        self.cull_enabled = use_cull;
     }
 
     fn bindTextures(self: *Renderer, texture: TextureHandle) void {
@@ -729,6 +763,9 @@ test "engine vertex layout is tightly packed for the shader attribute offsets" {
     try std.testing.expect(std.mem.indexOf(u8, vertex_source, "u_view_projection") != null);
     try std.testing.expect(std.mem.indexOf(u8, fragment_source, "u_light_count") != null);
     try std.testing.expect(std.mem.indexOf(u8, fragment_source, "u_roughness") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fragment_source, "u_simple") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fragment_source, "simple_key") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fragment_source, "simple_level") != null);
     try std.testing.expect(std.mem.indexOf(u8, fragment_source, "u_light_kind[8]") != null);
     try std.testing.expect(std.mem.indexOf(u8, fragment_source, "__MAX_LIGHTS__") == null);
     try std.testing.expect(std.mem.indexOf(u8, shape_fragment_source, "v_border_width") != null);

@@ -638,6 +638,18 @@
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     },
 
+    loomis_gl_disable_blend() {
+      gl.disable(gl.BLEND);
+    },
+
+    loomis_gl_enable_cull() {
+      gl.enable(gl.CULL_FACE);
+    },
+
+    loomis_gl_disable_cull() {
+      gl.disable(gl.CULL_FACE);
+    },
+
     loomis_gl_enable_depth() {
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);

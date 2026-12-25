@@ -47,6 +47,7 @@ pub const Material = struct {
     metallic: f32 = 0.0,
     emissive: Color = .{ .r = 0, .g = 0, .b = 0, .a = 1 },
     unlit: bool = false,
+    simple: bool = false,
 };
 
 pub const max_lights: u32 = 8;

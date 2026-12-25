@@ -58,6 +58,9 @@ local function spawn_mesh(mesh_name, x, y, z, scale, yaw)
   if not loomis.insert(entity, "render.Transform3D") then error("insert Transform3D failed") end
   if not loomis.insert(entity, "render.Scale3D") then error("insert Scale3D failed") end
   if not loomis.insert(entity, "render.MeshInstance3D") then error("insert MeshInstance3D failed") end
+  if not loomis.insert(entity, "render.Material3D") then error("insert Material3D failed") end
+  loomis.set_vector(entity, "render.Material3D", "tint", WHITE_TINT)
+  loomis.set_field(entity, "render.Material3D", "simple", 1)
   loomis.set_position3d(entity, x, y, z)
   loomis.set_vector(entity, "render.Transform3D", "rotation", yaw_quat(yaw or 0))
   loomis.set_vector(entity, "render.Scale3D", "scale", { scale, scale, scale })

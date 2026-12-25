@@ -279,11 +279,20 @@ pub fn camera2DBounds(camera: components.Camera2D, aspect: f32) Camera2DBounds {
     };
 }
 
+const MeshDraw = struct {
+    entity: Entity,
+    instance: components.MeshInstance3D,
+    render_mesh: RenderMesh,
+    model: math.Mat4,
+    depth_sq: f32,
+};
+
 pub const SceneRenderer = struct {
     allocator: Allocator,
     renderer: *rhi.Renderer,
     assets: *const RenderAssets,
     scratch: ArrayList(Vertex) = .empty,
+    mesh_draws: ArrayList(MeshDraw) = .empty,
     stats: RenderStats = .{},
     terrain: terrain_renderer.TerrainRenderer,
     sdf: sdf_renderer.SdfRenderer,
@@ -304,6 +313,7 @@ pub const SceneRenderer = struct {
         self.voxel.deinit();
         self.sdf.deinit();
         self.terrain.deinit();
+        self.mesh_draws.deinit(self.allocator);
         self.scratch.deinit(self.allocator);
         self.* = undefined;
     }
@@ -547,6 +557,7 @@ pub const SceneRenderer = struct {
         const view_projection = camera3DViewProjection(camera, aspect);
         const frustum = Frustum.fromViewProjection(view_projection);
         const lighting = try shading.buildLighting(world, camera.eye);
+        self.mesh_draws.clearRetainingCapacity();
         var meshes = try world.query(.{ components.Transform3D, components.MeshInstance3D }, .{});
         while (meshes.next()) |item| {
             const transform = item.values[0];
@@ -562,15 +573,41 @@ pub const SceneRenderer = struct {
                 self.stats.meshes_culled += 1;
                 continue;
             }
-            const material = shading.resolveMaterial(world, item.entity, .{
-                .tint = instance.tint,
-                .texture = instance.texture,
+            const model = transform.modelMatrixWithShear(scale, shear);
+            const local_center = [3]f32{
+                (render_mesh.bounds_min[0] + render_mesh.bounds_max[0]) * 0.5,
+                (render_mesh.bounds_min[1] + render_mesh.bounds_max[1]) * 0.5,
+                (render_mesh.bounds_min[2] + render_mesh.bounds_max[2]) * 0.5,
+            };
+            const world_center = math.transformPoint(model, local_center);
+            const dx = world_center[0] - camera.eye[0];
+            const dy = world_center[1] - camera.eye[1];
+            const dz = world_center[2] - camera.eye[2];
+            try self.mesh_draws.append(self.allocator, .{
+                .entity = item.entity,
+                .instance = instance.*,
+                .render_mesh = render_mesh,
+                .model = model,
+                .depth_sq = dx * dx + dy * dy + dz * dz,
+            });
+        }
+        // Opaque geometry sheds hidden fragments fastest when drawn nearest-first: early depth
+        // rejection then skips the shaded fragments of surfaces behind it.
+        std.mem.sort(MeshDraw, self.mesh_draws.items, {}, struct {
+            fn lessThan(_: void, a: MeshDraw, b: MeshDraw) bool {
+                return a.depth_sq < b.depth_sq;
+            }
+        }.lessThan);
+        for (self.mesh_draws.items) |draw| {
+            const material = shading.resolveMaterial(world, draw.entity, .{
+                .tint = draw.instance.tint,
+                .texture = draw.instance.texture,
             });
             self.renderer.drawMesh(
-                render_mesh.gpu,
+                draw.render_mesh.gpu,
                 material,
                 view_projection,
-                transform.modelMatrixWithShear(scale, shear),
+                draw.model,
                 lighting,
             );
             self.stats.meshes_drawn += 1;

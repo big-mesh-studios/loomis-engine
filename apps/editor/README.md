@@ -322,9 +322,12 @@ specular shading, emissive surfaces, and an unlit override. Existing scenes with
   `range`, spot inner/outer cone angles, and `enabled`. Directional/spot lights use the entity's
   `Transform3D` rotation (local -Y is the light ray); point and spot lights use its position.
 - `render.Material3D` component: multiplies the renderable's `tint`, sets `roughness` and
-  `metallic`, adds `emissive` colour, and optionally marks the surface `unlit`. It applies to
-  mesh instances, terrain, SDF, and voxel entities; `render.MeshInstance3D.tint` and texture
-  remain the base material inputs.
+  `metallic`, adds `emissive` colour, and optionally marks the surface `unlit` (base colour
+  only) or `simple` (fixed normal-based key/fill/ambient shading that bypasses scene lights,
+  giving top/front/side faces distinct shades without the light loop). It applies to mesh
+  instances, terrain, SDF, and voxel entities; `render.MeshInstance3D.tint` and texture remain
+  the base material inputs. Opaque 3D meshes are drawn front-to-back with backface culling and
+  blending disabled; 2D batches and UI keep blending and no culling.
 - Both components are authorable from the generic Add Component inspector and round-trip through
   scene saves.
 - Older-hardware compatibility: the RHI queries GL/GLES3/WebGL2 capabilities at startup
@@ -379,8 +382,11 @@ local moved = loomis.move_and_slide(entity, dx, dy, dz)
 
 `move_and_slide` uses `collision.Character3D.half_extents` and `collision_mask` when present,
 queues the new `Transform3D` position through the normal command path, and updates the
-component's `grounded` field. This is intentionally a query/controller layer rather than a
-general rigid-body physics engine.
+component's `grounded` field. `collision.Character3D.eye_offset` configures the shared
+first-person camera's eye height above the character centre (default `0.75`; the Animal
+Hospital project uses `0.6` with `{ 0.32, 0.5, 0.32 }` half extents for a 1.1 m eye height).
+This is intentionally a query/controller layer rather than a general rigid-body physics
+engine.
 
 ## UI components
 

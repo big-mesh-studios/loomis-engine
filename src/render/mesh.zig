@@ -96,7 +96,7 @@ const plane_vertices = [_]Vertex{
     v(.{ 5, 0, 5 }, .{ 0, 1, 0 }),
     v(.{ -5, 0, 5 }, .{ 0, 1, 0 }),
 };
-const plane_indices = [_]u32{ 0, 1, 2, 0, 2, 3 };
+const plane_indices = [_]u32{ 0, 2, 1, 0, 3, 2 };
 
 const pyramid_vertices = [_]Vertex{
     // +Z
@@ -138,6 +138,27 @@ pub fn pyramid() MeshData {
 }
 
 const testing = std.testing;
+
+test "built-in mesh triangle winding faces along authored normals" {
+    const meshes = [_]MeshData{ cube(), plane(), pyramid() };
+    for (meshes) |data| {
+        var triangle: usize = 0;
+        while (triangle + 2 < data.indices.len) : (triangle += 3) {
+            const a = data.vertices[data.indices[triangle]].position;
+            const b = data.vertices[data.indices[triangle + 1]].position;
+            const c = data.vertices[data.indices[triangle + 2]].position;
+            const ab = [3]f32{ b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+            const ac = [3]f32{ c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+            const face = [3]f32{
+                ab[1] * ac[2] - ab[2] * ac[1],
+                ab[2] * ac[0] - ab[0] * ac[2],
+                ab[0] * ac[1] - ab[1] * ac[0],
+            };
+            const normal = data.vertices[data.indices[triangle]].normal;
+            try testing.expect(face[0] * normal[0] + face[1] * normal[1] + face[2] * normal[2] > 0);
+        }
+    }
+}
 
 test "mesh bounds and uniform import scaling" {
     var vertices = [_]Vertex{

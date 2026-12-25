@@ -42,6 +42,7 @@ pub fn resolveMaterial(world: *const World, entity: Entity, base: types.Material
     material.metallic = clamp01(override.metallic);
     material.emissive = clampColor(override.emissive);
     material.unlit = override.unlit != 0;
+    material.simple = override.simple != 0;
     return material;
 }
 
@@ -121,6 +122,7 @@ test "material overrides multiply tint and clamp surface parameters" {
         .metallic = -1.0,
         .emissive = .{ .r = 1.0, .g = 0.25, .b = 0.0, .a = 1.0 },
         .unlit = 1,
+        .simple = 1,
     });
     const base = types.Material{ .tint = .{ .r = 0.8, .g = 0.8, .b = 0.8, .a = 1.0 } };
     const resolved = resolveMaterial(&world, entity, base);
@@ -130,12 +132,14 @@ test "material overrides multiply tint and clamp surface parameters" {
     try testing.expectApproxEqAbs(@as(f32, 1.0), resolved.roughness, 0.0001);
     try testing.expectApproxEqAbs(@as(f32, 0.0), resolved.metallic, 0.0001);
     try testing.expect(resolved.unlit);
+    try testing.expect(resolved.simple);
     try testing.expectApproxEqAbs(@as(f32, 0.25), resolved.emissive.g, 0.0001);
 
     const untouched_entity = try world.spawn();
     const untouched = resolveMaterial(&world, untouched_entity, base);
     try testing.expectApproxEqAbs(@as(f32, 0.8), untouched.tint.r, 0.0001);
     try testing.expectApproxEqAbs(@as(f32, 1.0), untouched.roughness, 0.0001);
+    try testing.expect(!untouched.simple);
 
     const sanitized_base = resolveMaterial(&world, untouched_entity, .{
         .tint = .{ .r = std.math.nan(f32), .g = 2.0, .b = -1.0, .a = 1.0 },

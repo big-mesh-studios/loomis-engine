@@ -354,14 +354,17 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\function loomis.move_and_slide(entity, dx, dy, dz) end
         \\
         \\---Collision components: collision.Box3D, collision.Sphere3D, collision.Box2D, and
-        \\---collision.Character3D. Queries also evaluate terrain/SDF/voxel generator data and
-        \\---mesh bounds directly; colliders use conservative world-space AABBs.
+        \\---collision.Character3D { half_extents, grounded, collision_mask, enabled, eye_offset }.
+        \\---Queries also evaluate terrain/SDF/voxel generator data and mesh bounds directly;
+        \\---colliders use conservative world-space AABBs. `eye_offset` configures the shared
+        \\---first-person camera height above the player's centre.
         \\
         \\---Lighting and materials: render.Light3D { kind (directional|point|spot), color,
         \\---intensity, range, inner_angle_degrees, outer_angle_degrees, enabled } and
-        \\---render.Material3D { tint, roughness, metallic, emissive, unlit }. Up to eight
+        \\---render.Material3D { tint, roughness, metallic, emissive, unlit, simple }. Up to eight
         \\---enabled lights shade 3D meshes and world geometry; scenes without a light keep the
-        \\---default directional light.
+        \\---default directional light. `simple` bypasses scene lights with cheap fixed
+        \\---normal-based directional/ambient shading, and `unlit` uses the base colour alone.
         \\
         \\---Animation: animation.Animator { clip, time, speed, loop, playing } samples a project
         \\---.lanim clip with position/rotation/scale tracks. Control it with get_field/set_field

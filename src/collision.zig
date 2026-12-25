@@ -45,6 +45,9 @@ pub const CharacterController3D = struct {
     grounded: u32 = 0,
     collision_mask: u32 = 0xffffffff,
     enabled: u32 = 1,
+    /// First-person camera eye height above the character's centre, in world units. The
+    /// shared controller falls back to its default when no controller component is present.
+    eye_offset: f32 = 0.75,
 };
 
 pub const Aabb = struct {

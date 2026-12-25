@@ -79,10 +79,12 @@ pub const Controller = struct {
 
         var half_extents = default_half_extents;
         var collision_mask: u32 = 0xffffffff;
+        var eye_offset = default_eye_offset;
         if (world.get(entity, collision_mod.CharacterController3D)) |controller| {
             if (controller.enabled == 0) return;
             half_extents = controller.half_extents;
             collision_mask = controller.collision_mask;
+            eye_offset = if (std.math.isFinite(controller.eye_offset) and controller.eye_offset >= 0) controller.eye_offset else default_eye_offset;
         }
 
         const forward_axis = if (std.math.isFinite(forward_axis_in)) std.math.clamp(forward_axis_in, -1, 1) else 0;
@@ -144,7 +146,7 @@ pub const Controller = struct {
         }
         const camera = camera_entity orelse return;
         if (world.getMut(camera, render.Camera3D) catch null) |camera_comp| {
-            const eye = [3]f32{ result.position[0], result.position[1] + default_eye_offset, result.position[2] };
+            const eye = [3]f32{ result.position[0], result.position[1] + eye_offset, result.position[2] };
             const cos_pitch = @cos(self.pitch);
             camera_comp.eye = eye;
             camera_comp.target = .{
@@ -212,9 +214,26 @@ test "first person controller binds authored nodes and moves with collision" {
     try testing.expect(transform.position[2] < -1.0);
     const camera = world.get(camera_entity, render.Camera3D).?;
     try testing.expectApproxEqAbs(transform.position[0], camera.eye[0], 0.001);
-    try testing.expect(camera.eye[1] > transform.position[1]);
+    try testing.expectApproxEqAbs(transform.position[1] + default_eye_offset, camera.eye[1], 0.001);
     const yaw_before = controller.yaw;
     controller.look(100, -50);
     try testing.expect(controller.yaw < yaw_before);
     try testing.expect(controller.pitch > 0);
+
+    // Per-character eye offset and half height let projects configure a shorter first-person
+    // view (matching the reference 1.1 m eye above a 1 m capsule) without changing defaults.
+    const player_entity = controller.entity.?;
+    try world.set(player_entity, collision_mod.CharacterController3D{
+        .half_extents = .{ 0.32, 0.5, 0.32 },
+        .eye_offset = 0.6,
+    });
+    const reset_transform = (try world.getMut(player_entity, render.Transform3D)).?;
+    reset_transform.position[1] = 0.5;
+    controller.pitch = 0;
+    controller.grounded = true;
+    controller.update(&world, 0, 0, false, camera_entity, 1.0 / 60.0);
+    const grounded_transform = world.get(player_entity, render.Transform3D).?;
+    const configured_camera = world.get(camera_entity, render.Camera3D).?;
+    try testing.expectApproxEqAbs(0.5, grounded_transform.position[1], 0.001);
+    try testing.expectApproxEqAbs(1.1, configured_camera.eye[1], 0.001);
 }

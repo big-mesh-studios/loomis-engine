@@ -30,6 +30,7 @@ const gl_src_alpha: u32 = 0x0302;
 const gl_one_minus_src_alpha: u32 = 0x0303;
 const gl_triangles: u32 = 0x0004;
 const gl_depth_test: u32 = 0x0B71;
+const gl_cull_face: u32 = 0x0B44;
 const gl_depth_buffer_bit: u32 = 0x0100;
 const gl_lequal: u32 = 0x0203;
 const gl_element_array_buffer: u32 = 0x8893;
@@ -409,6 +410,18 @@ export fn loomis_gl_active_texture_zero() callconv(.c) void {
 export fn loomis_gl_enable_blend() callconv(.c) void {
     functions.enable(gl_blend);
     functions.blend_func(gl_src_alpha, gl_one_minus_src_alpha);
+}
+
+export fn loomis_gl_disable_blend() callconv(.c) void {
+    functions.disable(gl_blend);
+}
+
+export fn loomis_gl_enable_cull() callconv(.c) void {
+    functions.enable(gl_cull_face);
+}
+
+export fn loomis_gl_disable_cull() callconv(.c) void {
+    functions.disable(gl_cull_face);
 }
 
 export fn loomis_gl_enable_depth() callconv(.c) void {

@@ -26,10 +26,12 @@ web hosts remain thin consumers of the same project.
    source of truth. The dedicated animal-hospital native/web apps load the same project/assets and
    share gameplay/controller code where practical instead of maintaining a separate hard-coded
    scene builder.
-4. **Resolution.** Convert models at the finest sdf-modeller viewport slider resolution
-   (`0.0625`), using marching cubes. Where spacescape Animal Hospital uses a finer per-instance
-   resolution (computer/camera `0.01`, Melty `0.02`), evaluate and keep the finer result if needed.
-   Report triangle counts/file sizes to catch unexpectedly heavy assets.
+4. **Resolution.** Match the geometry spacescape Animal Hospital actually renders at runtime:
+   marching cubes with its `FIGURE_MESH_BUDGET` (max 48 samples on the longest axis, min 6),
+   per-instance resolutions where set (chair `0.12`, bed `0.1`, computer/camera `0.01`, Melty
+   `0.02`) and the derived default (`min(1.0, longest/16)`) for printer/forms/label. This keeps
+   visual parity while avoiding the 5–7× heavier sdf-modeller print resolutions. Report triangle
+   counts/file sizes to catch unexpectedly heavy assets.
 
 ## Work plan
 
@@ -96,11 +98,14 @@ web hosts remain thin consumers of the same project.
 
 Phases 1–5 are implemented. Later follow-up work is also included in the current `wip` branch:
 
-- **Assets and project**: `.sdfmod` props were converted once to checked-in `.3mf` meshes;
-  `hospital.llevel` holds the structural walls/openings/floor/ceiling/reception desk; the
-  editor-openable `hospital.scene` project is the source of truth for the editor and the thin
-  native/web standalone hosts. The converted meshes use neutral white tint so vertex colours
-  are preserved.
+- **Assets and project**: `.sdfmod` props were converted once to checked-in `.3mf` meshes at
+  spacescape's runtime `FIGURE_MESH_BUDGET` resolutions (52,260 model triangles, ~506 KB of
+  `.3mf` files, ~8.2 MB cooked pack); `hospital.llevel` holds the structural
+  walls/openings/floor/ceiling/reception desk; the editor-openable `hospital.scene` project is
+  the source of truth for the editor and the thin native/web standalone hosts. The converted
+  meshes use neutral white tint so vertex colours are preserved. Static and script-spawned
+  meshes use `render.Material3D.simple` cheap normal-based directional/ambient shading instead
+  of the full scene light loop.
 - **Editor and runtime**: `src/level_geometry.zig` provides versioned deterministic `.llevel`
   encode/decode, meshing, colliders, and editor structural authoring (Walls tool, boxes/slabs,
   polygon prisms, inspector fields, undo/redo, save/reload). Scene document v6 `.level` nodes
@@ -108,14 +113,17 @@ Phases 1–5 are implemented. Later follow-up work is also included in the curre
   the shared runtime.
 - **Gameplay and controls**: the shared `src/first_person.zig` controller provides
   spacescape-style acceleration, collision sliding, jumping, mouse look, and pointer lock.
+  `collision.Character3D` carries a per-player `eye_offset`; the hospital authors half extents
+  `{ 0.32, 0.5, 0.32 }` and `eye_offset` `0.6` (1.1 m eye height, matching spacescape), while
+  the shared default remains 0.75. Opaque 3D meshes draw front-to-back with backface culling
+  and blending disabled; 2D and UI batches remain blended and unculled.
   Play-mode HUD uses authored shared `ui.*` entities; scripts update them through normal ECS
   commands. Touch controls use the standard `ui.Joystick` component plus round `ui.Button`
   entities for Use/Jump, with touch drag-look and an analog `ui.joystick` script event.
 - **Mobile web**: clicking Play locks the pointer on desktop; touch drag looks around; the
   standalone page includes a round fullscreen-landscape toggle matching spacescape's behavior.
 - **Helpers**: `serve-animal-hospital-web.sh`, `run-animal-hospital-native.sh`, and
-  `run-editor-native.sh` launch the built web/native targets. The native standalone pack read
-  limit was raised for the ~47 MB cooked hospital pack.
+  `run-editor-native.sh` launch the built web/native targets.
 
 ### Verification completed in this workspace (Termux)
 
