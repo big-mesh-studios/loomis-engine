@@ -93,7 +93,8 @@ pub const Camera3D = struct {
 
 pub const Sprite = struct {
     size: [2]f32 = .{ 1, 1 },
-    /// u0, v0, u1, v1 in a texture atlas. Use 0,0,1,1 for a solid or whole texture.
+    /// Source rectangle `u0, v_top, u1, v_bottom` in a top-left-origin texture atlas (v=0 is
+    /// the image's top edge, matching `ui.Image.uv`). Use 0,0,1,1 for a solid or whole texture.
     uv: [4]f32 = .{ 0, 0, 1, 1 },
     color: Color = .{},
     texture: TextureHandle = .{},

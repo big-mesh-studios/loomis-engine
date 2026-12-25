@@ -590,7 +590,7 @@ pub const SceneRenderer = struct {
                 &self.scratch,
                 self.allocator,
                 corners,
-                .{ sprite.uv[0], sprite.uv[1], sprite.uv[2], sprite.uv[3] },
+                spriteQuadUv(sprite.uv),
                 sprite.color,
             );
         }
@@ -723,6 +723,15 @@ fn appendQuad2D(
     );
 }
 
+/// Convert a top-left-origin sprite source rectangle (`u0, v_top, u1, v_bottom`, like
+/// `ui.Image.uv`) into the bottom-origin quad order used by `appendQuadCorners`, whose first
+/// corners are the world-space bottom edge (+Y is up). Decoded images are uploaded top-down
+/// (v=0 is the image's top edge), so mapping the quad's bottom edge to `v_bottom` and its top
+/// edge to `v_top` keeps sprites upright, matching tilemaps and UI images.
+fn spriteQuadUv(sprite_uv: [4]f32) [4]f32 {
+    return .{ sprite_uv[0], sprite_uv[3], sprite_uv[2], sprite_uv[1] };
+}
+
 fn appendQuadCorners(
     scratch: *ArrayList(Vertex),
     allocator: Allocator,
@@ -780,6 +789,24 @@ test "dual-grid tilemaps derive 16-tile corner masks and skip empty cells" {
     const edge = [_]u32{ 0, 1, 0, 0 };
     try testing.expectEqual(@as(u8, 8), dualGridMask(&edge, 2, 2, 0, 0));
     try testing.expectEqual(@as(u8, 0), dualGridMask(&edge, 2, 2, 1, 1));
+}
+
+test "sprite source rectangles use top-left UVs and render upright" {
+    // A full-texture sprite (v_top=0, v_bottom=1) must sample the image top at the quad's
+    // top edge (+Y) and the image bottom at the quad's bottom edge (-Y).
+    const quad_uv = spriteQuadUv(.{ 0, 0, 1, 1 });
+    var scratch: ArrayList(Vertex) = .empty;
+    defer scratch.deinit(testing.allocator);
+    try appendQuadCorners(&scratch, testing.allocator, .{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }, quad_uv, types.white);
+    // Triangulated order: BL, BR, TR, BL, TR, TL.
+    try testing.expectEqual(@as(f32, 1), scratch.items[0].uv[1]); // bottom-left: v_bottom
+    try testing.expectEqual(@as(f32, 1), scratch.items[1].uv[1]); // bottom-right: v_bottom
+    try testing.expectEqual(@as(f32, 0), scratch.items[2].uv[1]); // top-right: v_top
+    try testing.expectEqual(@as(f32, 0), scratch.items[5].uv[1]); // top-left: v_top
+    try testing.expectEqual(@as(f32, 0), scratch.items[5].uv[0]);
+    try testing.expectEqual(@as(f32, 1), scratch.items[2].uv[0]);
+    // Sub-rectangles preserve their top/bottom edges instead of flipping them.
+    try testing.expectEqual([4]f32{ 0.25, 0.75, 0.5, 0.25 }, spriteQuadUv(.{ 0.25, 0.25, 0.5, 0.75 }));
 }
 
 test "render assets assign one-based tilemap handles" {
