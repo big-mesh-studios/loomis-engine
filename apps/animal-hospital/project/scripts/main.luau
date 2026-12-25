@@ -65,7 +65,8 @@ local function spawn_mesh(mesh_name, x, y, z, scale, yaw)
   loomis.set_vector(entity, "render.Transform3D", "rotation", yaw_quat(yaw or 0))
   loomis.set_vector(entity, "render.Scale3D", "scale", { scale, scale, scale })
   loomis.set_field(entity, "render.MeshInstance3D", "mesh", mesh(mesh_name))
-  loomis.set_field(entity, "render.MeshInstance3D", "layer_mask", 2)
+  -- Layer 2 is rendered; layer 4 marks interactive props/characters for the crosshair ray.
+  loomis.set_field(entity, "render.MeshInstance3D", "layer_mask", 6)
   loomis.set_vector(entity, "render.MeshInstance3D", "tint", WHITE_TINT)
   return entity
 end
@@ -78,8 +79,10 @@ local hud_toast = 0
 local hud_photo = 0
 local hud_panel_label = 0
 local hud_panel_progress = 0
+local camera_entity = 0
 
 local function bind_hud()
+  camera_entity = loomis.find("Player Camera")
   hud_prompt = loomis.find("HUD Prompt")
   hud_narration = loomis.find("HUD Narration")
   hud_toast = loomis.find("HUD Toast")
@@ -164,6 +167,7 @@ end
 
 local player_entity = nil
 local props = {}
+local prop_by_entity = {}
 local current_target = nil
 local patients = {}
 local next_patient_id = 0
@@ -183,20 +187,20 @@ local PATIENT_MESH = "patient"
 local COMPUTER_PANEL_PERIOD_MS = 8000
 local PHOTO_LABEL = "RECEPTION PHOTO"
 
-local function add_prop(id, label, entity, x, z, range)
-  props[id] = {
+local function add_prop(id, label, entity)
+  local prop = {
     id = id,
     label = label,
     entity = entity,
-    x = x,
-    z = z,
-    range = range or 2.5,
   }
+  props[id] = prop
+  prop_by_entity[entity] = prop
 end
 
 local function remove_prop(id)
   local prop = props[id]
   if prop ~= nil then
+    prop_by_entity[prop.entity] = nil
     if loomis.is_alive(prop.entity) then loomis.despawn(prop.entity) end
     props[id] = nil
   end
@@ -220,7 +224,7 @@ local function bind_fixed_props()
     if entity ~= nil and entity ~= 0 and loomis.is_alive(entity) then
       local x, _, z = loomis.get_position3d(entity)
       if x ~= nil then
-        add_prop(entry.id, entry.label, entity, x, z, 2.5)
+        add_prop(entry.id, entry.label, entity)
       end
     end
   end
@@ -273,7 +277,7 @@ local function show_forms()
   if forms_shown then return end
   local x, y, z = wx(FORMS_LOCATION[1]), wy(FORMS_LOCATION[2]), wz(FORMS_LOCATION[3])
   local entity = spawn_mesh("forms", x, y, z, FORMS_SCALE, FORMS_YAW)
-  add_prop("forms", "FILL OUT FORMS", entity, x, z, 2.5)
+  add_prop("forms", "FILL OUT FORMS", entity)
   forms_shown = true
 end
 
@@ -308,7 +312,7 @@ local function print_label()
   if label_printed or not computer_processed_forms then return end
   local x, y, z = wx(LABEL_LOCATION[1]), wy(LABEL_LOCATION[2]), wz(LABEL_LOCATION[3])
   local entity = spawn_mesh("label", x, y, z, LABEL_SCALE, LABEL_YAW)
-  add_prop("label", "PICK UP LABEL", entity, x, z, 2.5)
+  add_prop("label", "PICK UP LABEL", entity)
   label_printed = true
   toast("LABEL PRINTED FOR " .. patient_name_for_label())
   loomis.play_sound(0, 0.3, false)
@@ -373,28 +377,43 @@ local function interact_patient(patient)
   end
 end
 
-local function update_interaction()
-  local px, _, pz = loomis.get_position3d(player_entity)
-  if px == nil then return end
-  local target = nil
-  local best_distance = math.huge
-  for id, prop in pairs(props) do
-    local dx, dz = prop.x - px, prop.z - pz
-    local distance = dx * dx + dz * dz
-    if distance <= prop.range * prop.range and distance < best_distance then
-      best_distance = distance
-      target = { kind = "prop", id = id, label = prop.label }
-    end
+local INTERACT_LAYER = 4
+local INTERACT_REACH = 4.0
+
+local function camera_ray()
+  if camera_entity == 0 or not loomis.is_alive(camera_entity) then
+    camera_entity = loomis.find("Player Camera")
   end
-  for _, patient in ipairs(patients) do
-    if patient.running ~= nil and patient.running.type == "waitAtCounter" then
-      local gx, gz = wx(patient.at[1]), wz(patient.at[3])
-      local dx, dz = gx - px, gz - pz
-      local distance = dx * dx + dz * dz
-      if distance <= 2.6 * 2.6 and distance < best_distance then
-        best_distance = distance
-        local label = if holding_label then "GIVE LABEL TO " .. patient.name else "TALK TO " .. patient.name
-        target = { kind = "patient", patient = patient, label = label }
+  if camera_entity == 0 or not loomis.is_alive(camera_entity) then return nil end
+  local eye = loomis.get_vector(camera_entity, "render.Camera3D", "eye")
+  local target = loomis.get_vector(camera_entity, "render.Camera3D", "target")
+  if eye == nil or target == nil then return nil end
+  local dx = target[1] - eye[1]
+  local dy = target[2] - eye[2]
+  local dz = target[3] - eye[3]
+  local length = math.sqrt(dx * dx + dy * dy + dz * dz)
+  if length <= 0.0001 then return nil end
+  return { eye[1], eye[2], eye[3], dx / length, dy / length, dz / length }
+end
+
+local function update_interaction()
+  local target = nil
+  local ray = camera_ray()
+  if ray ~= nil then
+    local hit = loomis.raycast3d(ray[1], ray[2], ray[3], ray[4], ray[5], ray[6], INTERACT_REACH, INTERACT_LAYER)
+    if hit ~= nil then
+      local entity = hit.entity
+      local prop = prop_by_entity[entity]
+      if prop ~= nil and loomis.is_alive(entity) then
+        target = { kind = "prop", id = prop.id, label = prop.label }
+      else
+        for _, patient in ipairs(patients) do
+          if patient.entity == entity and patient.running ~= nil and patient.running.type == "waitAtCounter" then
+            local label = if holding_label then "GIVE LABEL TO " .. patient.name else "TALK TO " .. patient.name
+            target = { kind = "patient", patient = patient, label = label }
+            break
+          end
+        end
       end
     end
   end
@@ -605,7 +624,12 @@ function M.on_load_state(state, entity)
     return
   end
   player_entity = entity
+  camera_entity = loomis.find("Player Camera")
   props = state.props or {}
+  prop_by_entity = {}
+  for _, prop in pairs(props) do
+    if prop.entity ~= nil then prop_by_entity[prop.entity] = prop end
+  end
   current_target = state.current_target
   patients = state.patients or {}
   next_patient_id = state.next_patient_id or 0
@@ -644,6 +668,7 @@ function M.on_start(entity)
   bind_hud()
   bind_touch_controls()
   props = {}
+  prop_by_entity = {}
   touch_use = false
   set_joystick_axis(touch_joystick, 0, 0)
   set_hud(0, "")

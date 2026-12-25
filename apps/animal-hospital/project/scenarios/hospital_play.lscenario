@@ -6,23 +6,34 @@ assert_entity = Player
 assert_entity = Player Camera
 assert_entity = Hospital Structure
 assert_entity = HUD Prompt
+assert_entity = HUD Crosshair
 assert_entity = HUD Computer Label
 assert_entity = Reception Camera Prop
 assert_entity = Touch Joystick
 assert_entity = Touch Use
 assert_entity = Touch Jump
+assert_field = HUD Crosshair | ui.Layout | anchor | 0.5, 0.5
 assert_field = Touch Joystick | ui.Joystick | x | 0
 assert_field = Touch Joystick | ui.Joystick | y | 0
+assert_field = Touch Use | ui.Layout | bottom | 104px
+assert_field = Touch Jump | ui.Layout | bottom | 28px
+assert_field = Reception Computer | render.MeshInstance3D | layer_mask | 6
 # One fixed step runs the main script on_start and settles the player on the level floor.
 advance = 1
 assert_field = Player | collision.Character3D | grounded | 1
 assert_field = Player | collision.Character3D | eye_offset | 0.6
 assert_position_y = Player | 0.5
 assert_field = HUD Computer Label | ui.Text | text | RECEPTION COMPUTER: WAITING FOR FORMS
-assert_field = HUD Prompt | ui.Text | text | E / CLICK: USE PRINTER
+assert_field = HUD Prompt | ui.Text | text |
 # The receptionist starts behind the reception counter in front of the PC.
 assert_position_x = Player | -1.90
 assert_position_z = Player | 1.80
+# Using with the crosshair on empty space does nothing.
+key = F | down
+advance = 1
+key = F | up
+advance = 1
+assert_field = HUD Toast | ui.Text | text |
 # Walk forward into the counter with W: the desk collider stops the player.
 key = W | down
 advance = 10

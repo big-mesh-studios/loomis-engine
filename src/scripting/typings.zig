@@ -321,7 +321,8 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\
         \\---Raycast the 3D collision world. Returns nil or a hit table with `entity`,
         \\---`distance`, `point` {x,y,z}, `normal` {x,y,z}, and `kind` ("box", "sphere",
-        \\---"terrain", "sdf", "voxel", or "mesh").
+        \\---"terrain", "sdf", "voxel", or "mesh"). Mesh hits use an AABB broad phase and
+        \\---triangle-precise fine phase when the host provides pickable mesh geometry.
         \\---@param ox number
         \\---@param oy number
         \\---@param oz number

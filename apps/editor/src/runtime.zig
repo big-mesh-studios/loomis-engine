@@ -1270,7 +1270,7 @@ pub const Runtime = struct {
         self.updateStateViewport();
         self.selectInitialCamera();
 
-        self.assets.meshes.clearRetainingCapacity();
+        self.assets.clearMeshes();
         self.assets.clearTilemaps();
         _ = try self.assets.addTilemap(.{ .width = 8, .height = 8, .tiles = builtin_tilemap_tiles[0..] });
         for (self.tilemaps.items) |*tilemap| {
@@ -1530,7 +1530,7 @@ pub const Runtime = struct {
         self.model_definitions.clearRetainingCapacity();
         if (self.definitions.len != 0) self.allocator.free(self.definitions);
         self.definitions = &.{};
-        self.assets.meshes.clearRetainingCapacity();
+        self.assets.clearMeshes();
         self.assets.clearTilemaps();
         if (self.cooked_pack) |*pack| {
             pack.deinit();
@@ -3374,6 +3374,7 @@ pub const Runtime = struct {
         }
 
         self.scripts.setCollisionMeshProvider(self, scriptMeshBounds);
+        self.scripts.setCollisionMeshRayProvider(self, scriptMeshRay);
         if (gpu) {
             try self.renderer.init();
             self.scene_renderer = scene_renderer.SceneRenderer.init(allocator, &self.renderer, &self.assets);
@@ -16233,6 +16234,12 @@ pub const Runtime = struct {
         const runtime: *Runtime = @ptrCast(@alignCast(userdata orelse return null));
         const mesh = runtime.assets.getMesh(handle) orelse return null;
         return .{ .min = mesh.bounds_min, .max = mesh.bounds_max };
+    }
+
+    fn scriptMeshRay(userdata: ?*anyopaque, handle: u32, origin: [3]f32, direction: [3]f32, max_distance: f32) ?collision_mod.RayHitData {
+        const runtime: *Runtime = @ptrCast(@alignCast(userdata orelse return null));
+        const hit = runtime.assets.raycastMesh(handle, origin, direction, max_distance) orelse return null;
+        return .{ .distance = hit.distance, .point = hit.point, .normal = hit.normal };
     }
 
     pub fn debugCookedPackLoaded(self: *const Runtime) bool {

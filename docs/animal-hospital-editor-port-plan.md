@@ -118,8 +118,12 @@ Phases 1–5 are implemented. Later follow-up work is also included in the curre
   the shared default remains 0.75. Opaque 3D meshes draw front-to-back with backface culling
   and blending disabled; 2D and UI batches remain blended and unculled.
   Play-mode HUD uses authored shared `ui.*` entities; scripts update them through normal ECS
-  commands. Touch controls use the standard `ui.Joystick` component plus round `ui.Button`
-  entities for Use/Jump, with touch drag-look and an analog `ui.joystick` script event.
+  commands. A centred `HUD Crosshair` targets interactive props/characters through
+  `loomis.raycast3d` on a dedicated interaction layer, using an AABB broad phase and
+  triangle-precise mesh fine phase; use input only acts on the object actually under the
+  crosshair. Touch controls use the standard `ui.Joystick` component plus round `ui.Button`
+  entities for Use/Jump (Use above Jump in the bottom-right stack), with touch drag-look and
+  an analog `ui.joystick` script event.
 - **Mobile web**: clicking Play locks the pointer on desktop; touch drag looks around; the
   standalone page includes a round fullscreen-landscape toggle matching spacescape's behavior.
 - **Helpers**: `serve-animal-hospital-web.sh`, `run-animal-hospital-native.sh`, and

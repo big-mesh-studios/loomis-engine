@@ -370,7 +370,8 @@ work.
   `collision.Character3D` authoring/runtime components (with conservative world-space AABBs
   derived from transforms and optional `render.Scale3D`);
 - ray and overlap queries against colliders, terrain heightfields, SDF fields, voxel
-  occupancy, and mesh bounds directly (never display meshes);
+  occupancy, and mesh bounds; `loomis.raycast3d` mesh hits use an AABB broad phase followed
+  by a triangle-precise fine phase when the host provides pickable mesh geometry;
 - axis-separated character movement with wall sliding and grounded checks.
 
 Project scripts can use:

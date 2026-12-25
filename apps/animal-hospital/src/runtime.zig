@@ -118,6 +118,8 @@ pub const Runtime = struct {
             _ = try self.assets.addMesh(&self.renderer, self.level_mesh.meshData());
         }
 
+        self.scripts.setCollisionMeshProvider(self, scriptMeshBounds);
+        self.scripts.setCollisionMeshRayProvider(self, scriptMeshRay);
         self.scripts.beginPlay();
         try self.play.start(&self.document, &.{}, &.{}, self.scripts.binder());
         if (self.play.world()) |world| {
@@ -183,6 +185,18 @@ pub const Runtime = struct {
                 }
             }
         }
+    }
+
+    fn scriptMeshBounds(userdata: ?*anyopaque, handle: u32) ?collision_mod.Aabb {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return null));
+        const mesh = self.assets.getMesh(handle) orelse return null;
+        return .{ .min = mesh.bounds_min, .max = mesh.bounds_max };
+    }
+
+    fn scriptMeshRay(userdata: ?*anyopaque, handle: u32, origin: [3]f32, direction: [3]f32, max_distance: f32) ?collision_mod.RayHitData {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return null));
+        const hit = self.assets.raycastMesh(handle, origin, direction, max_distance) orelse return null;
+        return .{ .distance = hit.distance, .point = hit.point, .normal = hit.normal };
     }
 
     pub fn deinit(self: *Runtime) void {
@@ -559,7 +573,7 @@ pub const Runtime = struct {
         out_values[4] = hit.normal[0];
         out_values[5] = hit.normal[1];
         out_values[6] = hit.normal[2];
-        out_values[7] = @floatFromInt(@intFromEnum(hit.kind));
+        out_values[7] = @floatFromInt(@backingInt(hit.kind));
         return if (hit.entity) |entity| @floatFromInt(entity.toBits()) else 0;
     }
 

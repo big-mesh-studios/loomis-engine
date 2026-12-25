@@ -21,11 +21,12 @@ this slice ports its existing intake loop:
 - `W` / `S` or `Up` / `Down` — move forward / back
 - `A` / `D` or `Left` / `Right` — strafe left / right
 - Mouse — click the game screen to lock the pointer, then move the mouse to look around
-- `E`, `F`, or left click — interact with the nearest prompt target
+- `E`, `F`, or left click — interact with the interactive object under the centre crosshair
 - `Space` — jump
 - Touch — the on-screen `ui.Joystick` moves/strafes, drag the game view to look around, the
-  round `USE` button interacts, and the round `JUMP` button jumps. A round button at the top
-  right requests fullscreen and locks the screen to landscape; tap it again to leave fullscreen.
+  round `USE` button (above) interacts, and the round `JUMP` button (bottom-right) jumps. A
+  round button at the top right requests fullscreen and locks the screen to landscape; tap it
+  again to leave fullscreen.
 - Hot reload: save `project/scripts/main.luau` or any required module (`actions.luau`,
   `navigation.luau`, `level_data.luau`). Native polls the project `scripts/` directory; browser
   polls the served `scripts/` folder (or point `?scriptBase=...` at the project scripts folder).
@@ -88,6 +89,11 @@ uses for preview and Play mode.
   full 8-light loop; authored `render.Light3D` entities remain in the scene for lighting
   detail but are bypassed by the simple path. Opaque 3D draws are sorted front-to-back,
   backface-culled, and drawn without blending.
+- A centre-screen crosshair (`HUD Crosshair`) targets interactive objects through a
+  camera-ray `loomis.raycast3d` on layer 4: an AABB broad phase followed by triangle-precise
+  mesh picking, so thin props like the printed label are chosen over an enclosing printer AABB
+  only where the rendered surface is actually under the crosshair. Using with the crosshair on
+  empty space does nothing. Touch `USE` sits above `JUMP` in the bottom-right stack.
 - The hospital player uses `collision.Character3D.half_extents` `{ 0.32, 0.5, 0.32 }` and
   `eye_offset` `0.6` (authored at `y=0.5`), giving the reference 1.1 m first-person eye height.
   Projects can adjust `collision.Character3D.eye_offset` per player; the shared controller

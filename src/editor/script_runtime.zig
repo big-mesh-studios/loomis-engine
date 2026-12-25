@@ -307,6 +307,7 @@ pub const ScriptRuntime = struct {
     data_store: ?*const data_assets.Store = null,
     collision_mesh_context: ?*anyopaque = null,
     collision_mesh_bounds: ?collision_mod.MeshBoundsFn = null,
+    collision_mesh_ray: ?collision_mod.MeshRayFn = null,
     record_events: bool = false,
     event_log: ArrayList(ScriptEventLogEntry) = .empty,
     commands: ArrayList(ScriptCommand) = .empty,
@@ -357,9 +358,15 @@ pub const ScriptRuntime = struct {
         self.collision_mesh_bounds = bounds;
     }
 
+    pub fn setCollisionMeshRayProvider(self: *ScriptRuntime, context: ?*anyopaque, ray: ?collision_mod.MeshRayFn) void {
+        self.collision_mesh_context = context;
+        self.collision_mesh_ray = ray;
+    }
+
     fn collisionQueryOptions(self: *const ScriptRuntime) collision_mod.QueryOptions {
         return .{
             .mesh_bounds = self.collision_mesh_bounds,
+            .mesh_ray = self.collision_mesh_ray,
             .mesh_context = self.collision_mesh_context,
         };
     }

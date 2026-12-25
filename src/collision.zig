@@ -2,9 +2,9 @@
 //!
 //! This is intentionally a query layer, not a rigid-body physics engine. Collider components
 //! use conservative world-space AABBs derived from transforms and scale; rays and overlap
-//! queries also evaluate voxel/SDF/terrain data directly (never display meshes), plus mesh
-//! bounds supplied by the caller. Character movement resolves X/Z then Y independently for
-//! wall sliding and grounded checks.
+//! queries also evaluate voxel/SDF/terrain data directly, plus mesh bounds (and optional
+//! triangle-precise mesh ray hits) supplied by the caller. Character movement resolves X/Z
+//! then Y independently for wall sliding and grounded checks.
 
 const std = @import("std");
 const world_mod = @import("ecs/world.zig");
@@ -99,6 +99,9 @@ pub const RayHit2D = struct {
 };
 
 pub const MeshBoundsFn = *const fn (context: ?*anyopaque, handle: u32) ?Aabb;
+/// Fine-phase mesh pick callback. Receives a ray in mesh-local space and returns a local hit
+/// (distance is the ray parameter; `point`/`normal` are in local space).
+pub const MeshRayFn = *const fn (context: ?*anyopaque, handle: u32, origin: Vec3, direction: Vec3, max_distance: f32) ?RayHitData;
 
 pub const QueryOptions = struct {
     include_colliders: bool = true,
@@ -107,6 +110,9 @@ pub const QueryOptions = struct {
     include_voxel: bool = true,
     include_meshes: bool = true,
     mesh_bounds: ?MeshBoundsFn = null,
+    /// When provided, mesh raycasts use an AABB broad phase followed by this triangle-precise
+    /// fine phase. Without it, mesh hits remain bounded by the local AABB.
+    mesh_ray: ?MeshRayFn = null,
     mesh_context: ?*anyopaque = null,
 };
 
@@ -169,6 +175,14 @@ fn inverseTransformDir(transform: render_components.Transform3D, scale: Vec3, di
     const inverse_rotation = math.Quat{ .x = -rotation.x, .y = -rotation.y, .z = -rotation.z, .w = rotation.w };
     const local = inverse_rotation.rotate(direction);
     return .{ local[0] / scale[0], local[1] / scale[1], local[2] / scale[2] };
+}
+
+fn transformLocalNormal(transform: render_components.Transform3D, scale: Vec3, normal: Vec3) Vec3 {
+    const adjusted = Vec3{ normal[0] / scale[0], normal[1] / scale[1], normal[2] / scale[2] };
+    const rotated = transform.rotation.normalized().rotate(adjusted);
+    const length = @sqrt(rotated[0] * rotated[0] + rotated[1] * rotated[1] + rotated[2] * rotated[2]);
+    if (!(length > 0.000001) or !std.math.isFinite(length)) return .{ 0, 1, 0 };
+    return .{ rotated[0] / length, rotated[1] / length, rotated[2] / length };
 }
 
 fn transformLocalAabb(transform: render_components.Transform3D, scale: Vec3, min: Vec3, max: Vec3) Aabb {
@@ -644,8 +658,27 @@ pub fn raycast3D(world: *const World, origin: Vec3, direction_in: Vec3, max_dist
                     const transform = transformForEntity(world, item.entity);
                     const scale = entityScale3D(world, item.entity);
                     const world_box = transformLocalAabb(transform, scale, local.min, local.max);
-                    if (rayAabb(origin, direction, world_box, max_dist)) |hit| {
-                        considerHit(&best, .{ .entity = item.entity, .distance = hit.distance, .point = hit.point, .normal = hit.normal, .kind = .mesh });
+                    const broad = rayAabb(origin, direction, world_box, max_dist) orelse continue;
+                    if (options.mesh_ray) |mesh_ray| {
+                        const local_origin = inverseTransformPoint(transform, scale, origin);
+                        const local_direction = inverseTransformDir(transform, scale, direction);
+                        const local_hit = mesh_ray(options.mesh_context, instance.mesh, local_origin, local_direction, max_dist) orelse continue;
+                        const distance = local_hit.distance;
+                        if (!(distance >= 0) or distance > max_dist) continue;
+                        const world_point = Vec3{
+                            origin[0] + direction[0] * distance,
+                            origin[1] + direction[1] * distance,
+                            origin[2] + direction[2] * distance,
+                        };
+                        considerHit(&best, .{
+                            .entity = item.entity,
+                            .distance = distance,
+                            .point = world_point,
+                            .normal = transformLocalNormal(transform, scale, local_hit.normal),
+                            .kind = .mesh,
+                        });
+                    } else {
+                        considerHit(&best, .{ .entity = item.entity, .distance = broad.distance, .point = broad.point, .normal = broad.normal, .kind = .mesh });
                     }
                 }
             }
@@ -1021,6 +1054,71 @@ test "collision queries use ECS colliders, characters, and world geometry" {
     const voxel_hit = raycast3D(&world, .{ 20, 2, 5 }, .{ 0, 0, -1 }, 20, 1, .{ .include_colliders = false, .include_terrain = false, .include_sdf = false }).?;
     try testing.expectEqual(HitKind.voxel, voxel_hit.kind);
     try testing.expect(voxel_hit.distance > 3.5 and voxel_hit.distance < 4.2);
+}
+
+const MeshRayTestState = struct {
+    bounds_calls: usize = 0,
+    ray_calls: usize = 0,
+    emit_hit: bool = true,
+    local_origin: Vec3 = .{ 0, 0, 0 },
+    local_direction: Vec3 = .{ 0, 0, 0 },
+};
+
+fn meshRayTestBounds(context: ?*anyopaque, handle: u32) ?Aabb {
+    _ = handle;
+    const state: *MeshRayTestState = @ptrCast(@alignCast(context orelse return null));
+    state.bounds_calls += 1;
+    return .{ .min = .{ -1, -1, -1 }, .max = .{ 1, 1, 1 } };
+}
+
+fn meshRayTestRay(context: ?*anyopaque, handle: u32, origin: Vec3, direction: Vec3, max_distance: f32) ?RayHitData {
+    _ = handle;
+    _ = max_distance;
+    const state: *MeshRayTestState = @ptrCast(@alignCast(context orelse return null));
+    state.ray_calls += 1;
+    state.local_origin = origin;
+    state.local_direction = direction;
+    if (!state.emit_hit) return null;
+    return .{ .distance = 7.0, .point = .{ 0, 1, 0 }, .normal = .{ 0, 1, 0 } };
+}
+
+test "mesh raycasts use an AABB broad phase followed by triangle fine hits" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    _ = try world.registerComponent(render_components.Transform3D, "render.Transform3D");
+    _ = try world.registerComponent(render_components.Scale3D, "render.Scale3D");
+    _ = try world.registerComponent(render_components.MeshInstance3D, "render.MeshInstance3D");
+    const mesh_entity = try world.spawn();
+    try world.set(mesh_entity, render_components.Transform3D{ .position = .{ 0, 1, 0 } });
+    try world.set(mesh_entity, render_components.Scale3D{ .scale = .{ 2, 2, 2 } });
+    try world.set(mesh_entity, render_components.MeshInstance3D{ .mesh = 7, .layer_mask = 4 });
+
+    var state = MeshRayTestState{};
+    const options = QueryOptions{
+        .include_colliders = false,
+        .include_terrain = false,
+        .include_sdf = false,
+        .include_voxel = false,
+        .mesh_bounds = meshRayTestBounds,
+        .mesh_ray = meshRayTestRay,
+        .mesh_context = &state,
+    };
+    const hit = raycast3D(&world, .{ 0, 10, 0 }, .{ 0, -1, 0 }, 100, 4, options).?;
+    try testing.expect(hit.entity != null and hit.entity.?.eql(mesh_entity));
+    try testing.expectEqual(HitKind.mesh, hit.kind);
+    try testing.expectApproxEqAbs(@as(f32, 7.0), hit.distance, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 3.0), hit.point[1], 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 1.0), hit.normal[1], 0.001);
+    try testing.expectEqual(@as(usize, 1), state.bounds_calls);
+    try testing.expectEqual(@as(usize, 1), state.ray_calls);
+    try testing.expectApproxEqAbs(@as(f32, 4.5), state.local_origin[1], 0.001);
+    try testing.expectApproxEqAbs(@as(f32, -0.5), state.local_direction[1], 0.001);
+
+    // A broad AABB hit with no fine triangle hit is rejected.
+    state.emit_hit = false;
+    try testing.expect(raycast3D(&world, .{ 0, 10, 0 }, .{ 0, -1, 0 }, 100, 4, options) == null);
+    try testing.expectEqual(@as(usize, 2), state.bounds_calls);
+    try testing.expectEqual(@as(usize, 2), state.ray_calls);
 }
 
 const undefined_entity = Entity{ .index = std.math.maxInt(u32), .generation = 0 };

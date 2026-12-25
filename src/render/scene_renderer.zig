@@ -56,6 +56,9 @@ pub const RenderMesh = struct {
     bounds_radius: f32,
     bounds_min: [3]f32 = .{ -0.5, -0.5, -0.5 },
     bounds_max: [3]f32 = .{ 0.5, 0.5, 0.5 },
+    /// Compact CPU copy used by fine-phase mesh picking. Empty for synthetic headless assets.
+    pick_positions: [][3]f32 = &.{},
+    pick_indices: []u32 = &.{},
 };
 
 pub const RenderAssets = struct {
@@ -67,6 +70,13 @@ pub const RenderAssets = struct {
         return .{ .allocator = allocator };
     }
 
+    fn freeMeshPickData(self: *RenderAssets, mesh: *RenderMesh) void {
+        if (mesh.pick_positions.len != 0) self.allocator.free(mesh.pick_positions);
+        if (mesh.pick_indices.len != 0) self.allocator.free(mesh.pick_indices);
+        mesh.pick_positions = &.{};
+        mesh.pick_indices = &.{};
+    }
+
     pub fn deinit(self: *RenderAssets) void {
         for (self.tilemaps.items) |*tilemap| {
             if (tilemap.authored) |authored| {
@@ -74,9 +84,15 @@ pub const RenderAssets = struct {
                 tilemap.authored = null;
             }
         }
+        for (self.meshes.items) |*mesh| self.freeMeshPickData(mesh);
         self.tilemaps.deinit(self.allocator);
         self.meshes.deinit(self.allocator);
         self.* = undefined;
+    }
+
+    pub fn clearMeshes(self: *RenderAssets) void {
+        for (self.meshes.items) |*mesh| self.freeMeshPickData(mesh);
+        self.meshes.clearRetainingCapacity();
     }
 
     pub fn clearTilemaps(self: *RenderAssets) void {
@@ -115,25 +131,43 @@ pub const RenderAssets = struct {
         return &self.tilemaps.items[handle - 1];
     }
 
-    fn createRenderMesh(renderer: *rhi.Renderer, data: MeshData) !RenderMesh {
+    fn createRenderMesh(allocator: Allocator, renderer: *rhi.Renderer, data: MeshData) !RenderMesh {
         const gpu = try renderer.createMesh(&data);
+        errdefer renderer.deleteMesh(gpu);
+        const pick_positions = try allocator.alloc([3]f32, data.vertices.len);
+        errdefer allocator.free(pick_positions);
+        const pick_indices = try allocator.dupe(u32, data.indices);
+        errdefer allocator.free(pick_indices);
         var radius: f32 = 0;
         var bounds_min: [3]f32 = .{ std.math.inf(f32), std.math.inf(f32), std.math.inf(f32) };
         var bounds_max: [3]f32 = .{ -std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32) };
-        for (data.vertices) |vertex| {
+        for (data.vertices, 0..) |vertex, index| {
             const p = vertex.position;
+            pick_positions[index] = p;
             radius = @max(radius, @sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]));
             for (0..3) |axis| {
                 bounds_min[axis] = @min(bounds_min[axis], p[axis]);
                 bounds_max[axis] = @max(bounds_max[axis], p[axis]);
             }
         }
-        return .{ .gpu = gpu, .bounds_radius = radius, .bounds_min = bounds_min, .bounds_max = bounds_max };
+        return .{
+            .gpu = gpu,
+            .bounds_radius = radius,
+            .bounds_min = bounds_min,
+            .bounds_max = bounds_max,
+            .pick_positions = pick_positions,
+            .pick_indices = pick_indices,
+        };
     }
 
     /// Upload a CPU mesh to the GPU and return its one-based RenderAssets handle.
     pub fn addMesh(self: *RenderAssets, renderer: *rhi.Renderer, data: MeshData) !u32 {
-        const render_mesh = try createRenderMesh(renderer, data);
+        const render_mesh = try createRenderMesh(self.allocator, renderer, data);
+        errdefer {
+            if (render_mesh.pick_positions.len != 0) self.allocator.free(render_mesh.pick_positions);
+            if (render_mesh.pick_indices.len != 0) self.allocator.free(render_mesh.pick_indices);
+            renderer.deleteMesh(render_mesh.gpu);
+        }
         try self.meshes.append(self.allocator, render_mesh);
         return @intCast(self.meshes.items.len);
     }
@@ -142,12 +176,22 @@ pub const RenderAssets = struct {
     /// numeric handles stable while rebinding GPU buffers and bounds.
     pub fn replaceMesh(self: *RenderAssets, renderer: *rhi.Renderer, handle: u32, data: MeshData) !void {
         if (handle == 0 or handle > self.meshes.items.len) return error.InvalidMeshHandle;
-        self.meshes.items[handle - 1] = try createRenderMesh(renderer, data);
+        const replacement = try createRenderMesh(self.allocator, renderer, data);
+        const old = &self.meshes.items[handle - 1];
+        self.freeMeshPickData(old);
+        old.* = replacement;
     }
 
     pub fn getMesh(self: *const RenderAssets, handle: u32) ?RenderMesh {
         if (handle == 0 or handle > self.meshes.items.len) return null;
         return self.meshes.items[handle - 1];
+    }
+
+    /// Fine-phase mesh raycast against the stored CPU triangles. `origin`, `direction`, and
+    /// `max_distance` are in mesh-local space; `distance` is the ray parameter.
+    pub fn raycastMesh(self: *const RenderAssets, handle: u32, origin: [3]f32, direction: [3]f32, max_distance: f32) ?mesh_data.RayHit {
+        const mesh = self.getMesh(handle) orelse return null;
+        return mesh_data.raycastTriangles(mesh.pick_positions, mesh.pick_indices, origin, direction, max_distance);
     }
 };
 
