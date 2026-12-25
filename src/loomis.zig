@@ -70,6 +70,7 @@ pub const editor = struct {
     pub const script_runtime = @import("editor/script_runtime.zig");
     pub const component_schema = @import("editor/component_schema.zig");
     pub const project_validation = @import("editor/project_validation.zig");
+    pub const code_editor = @import("editor/code_editor.zig");
 };
 pub const history = @import("history.zig");
 pub const edits = @import("edits.zig");
@@ -165,6 +166,7 @@ test {
     _ = @import("editor/script_runtime.zig");
     _ = @import("editor/project_validation.zig");
     _ = @import("editor/component_schema.zig");
+    _ = @import("editor/code_editor.zig");
     _ = @import("history.zig");
     _ = @import("edits.zig");
     _ = @import("audio.zig");

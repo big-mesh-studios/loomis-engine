@@ -943,6 +943,55 @@ const DataPickerTarget = struct {
     }
 };
 
+const CodeEditorState = struct {
+    open: bool = false,
+    script_index: usize = 0,
+    script_name: [96]u8 = @splat(0),
+    script_name_len: usize = 0,
+    script_path: [256]u8 = @splat(0),
+    script_path_len: usize = 0,
+    buffer: editor.code_editor.CodeBuffer,
+    saved_snapshot: []u8 = &.{},
+    status: [160]u8 = @splat(0),
+    status_len: usize = 0,
+    visible_lines: usize = 20,
+    follow_caret: bool = true,
+    pointer_down: bool = false,
+    pointer_dragging: bool = false,
+    pointer_start_x: f32 = 0,
+    pointer_start_y: f32 = 0,
+    pointer_last_y: f32 = 0,
+    scroll_start_line: usize = 0,
+
+    fn deinit(self: *CodeEditorState, allocator: Allocator) void {
+        self.buffer.deinit();
+        if (self.saved_snapshot.len != 0) allocator.free(self.saved_snapshot);
+        self.* = undefined;
+    }
+
+    fn name(self: *const CodeEditorState) []const u8 {
+        return self.script_name[0..self.script_name_len];
+    }
+
+    fn path(self: *const CodeEditorState) []const u8 {
+        return self.script_path[0..self.script_path_len];
+    }
+
+    fn statusText(self: *const CodeEditorState) []const u8 {
+        return self.status[0..self.status_len];
+    }
+
+    fn setStatus(self: *CodeEditorState, text: []const u8) void {
+        const length = @min(text.len, self.status.len);
+        @memcpy(self.status[0..length], text[0..length]);
+        self.status_len = length;
+    }
+
+    fn isDirty(self: *const CodeEditorState) bool {
+        return !std.mem.eql(u8, self.buffer.slice(), self.saved_snapshot);
+    }
+};
+
 const PlayEdit = struct {
     authored_id: Id,
     kind: PlayEditKind,
@@ -1135,6 +1184,7 @@ pub const Runtime = struct {
     authored_camera_near: f32 = 0.05,
     authored_camera_far: f32 = 200,
     selected_script: usize = 0,
+    code_editor: ?CodeEditorState = null,
     scene_counter: u64 = 2,
     typing_status: [160]u8 = @splat(0),
     typing_status_len: usize = 0,
@@ -1501,6 +1551,8 @@ pub const Runtime = struct {
             if (texture.rgba.len != 0) self.allocator.free(texture.rgba);
         }
         self.textures.clearRetainingCapacity();
+        if (self.code_editor) |*code_editor| code_editor.deinit(self.allocator);
+        self.code_editor = null;
         if (self.ui_previews) |*previews| previews.deinit();
         self.ui_previews = null;
         self.ui_input.reset();
@@ -4974,6 +5026,95 @@ pub const Runtime = struct {
             validation_rows = rows;
         }
 
+        var code_editor_view: editor_ui_mod.CodeEditorView = .{};
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open) {
+                code_editor.visible_lines = self.codeEditorVisibleLineCount();
+                code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                const total_lines = code_editor.buffer.lineCount();
+                const first_line = @min(code_editor.buffer.scroll_line, if (total_lines == 0) 0 else total_lines - 1);
+                const available = if (total_lines > first_line) total_lines - first_line else 0;
+                const visible = @min(code_editor.visible_lines, available);
+                const line_rows = try arena.alloc(editor_ui_mod.CodeLineView, visible);
+                var token_scratch: std.ArrayList(editor.code_editor.Token) = .empty;
+                for (0..visible) |row| {
+                    const line_index = first_line + row;
+                    const line_text = code_editor.buffer.lineSlice(line_index);
+                    token_scratch.clearRetainingCapacity();
+                    editor.code_editor.tokenizeLine(arena, line_text, &token_scratch) catch {};
+                    const spans = try arena.alloc(editor_ui_mod.CodeSpan, token_scratch.items.len);
+                    for (token_scratch.items, 0..) |token, token_index| {
+                        const end = @min(token.end, line_text.len);
+                        const start = @min(token.start, end);
+                        spans[token_index] = .{
+                            .text = line_text[start..end],
+                            .kind = switch (token.kind) {
+                                .plain => .plain,
+                                .keyword => .keyword,
+                                .builtin => .builtin,
+                                .comment => .comment,
+                                .string => .string,
+                                .number => .number,
+                                .operator => .operator,
+                            },
+                        };
+                    }
+                    line_rows[row] = .{ .spans = spans };
+                }
+
+                const caret = code_editor.buffer.caretPosition();
+                const caret_line = caret.line;
+                const line_text = code_editor.buffer.lineSlice(caret_line);
+                const caret_col = @min(caret.column, line_text.len);
+                // Align to UTF-8 boundary for measurement.
+                var safe_col = caret_col;
+                while (safe_col > 0 and safe_col < line_text.len and (line_text[safe_col] & 0xC0) == 0x80) safe_col -= 1;
+                const caret_x = self.ui_fonts.rangeWidth(0, 13.0, line_text[0..safe_col]);
+
+                var diag_lines: []const []const u8 = &.{};
+                var has_error = false;
+                var error_line: usize = 0;
+                if (self.scripts.definitionAt(code_editor.script_index)) |definition| {
+                    if (definition.diagnostic.len > 0) {
+                        has_error = true;
+                        if (editor.code_editor.diagnosticLine(definition.diagnostic)) |line| error_line = line;
+                        // Split diagnostic into a few display lines.
+                        var diag_list: std.ArrayList([]const u8) = .empty;
+                        var it = std.mem.splitScalar(u8, definition.diagnostic, '\n');
+                        while (it.next()) |line| {
+                            const trimmed = std.mem.trimEnd(u8, line, " \t\r");
+                            if (trimmed.len == 0) continue;
+                            diag_list.append(arena, trimmed) catch break;
+                            if (diag_list.items.len >= 4) break;
+                        }
+                        if (diag_list.items.len == 0) {
+                            diag_list.append(arena, definition.diagnostic) catch {};
+                        }
+                        diag_lines = diag_list.items;
+                    }
+                }
+
+                code_editor_view = .{
+                    .open = true,
+                    .script_name = code_editor.name(),
+                    .script_path = code_editor.path(),
+                    .dirty = code_editor.isDirty(),
+                    .lines = line_rows,
+                    .first_line = first_line,
+                    .caret_line = caret_line,
+                    .caret_x = caret_x,
+                    .line_height = 20,
+                    .gutter_width = 46,
+                    .area_height = @as(f32, @floatFromInt(@max(code_editor.visible_lines, 6))) * 20.0 + 8.0,
+                    .error_line = error_line,
+                    .diagnostic_lines = diag_lines,
+                    .has_error = has_error,
+                    .status = code_editor.statusText(),
+                    .visible_lines = code_editor.visible_lines,
+                };
+            }
+        }
+
         const active_recovery = self.activeRecovery();
         const safe_scale = @max(self.dp_ratio, 0.001);
         const safe_area = [4]f32{
@@ -5057,6 +5198,7 @@ pub const Runtime = struct {
             .scene_files = scene_rows,
             .selected_script_name = selected_script_name,
             .selected_script_path = selected_script_path,
+            .code_editor = code_editor_view,
             .selected_script_diagnostic = selected_diagnostic,
             .selected_script_source = selected_source,
             .typing_status = self.typing_status[0..self.typing_status_len],
@@ -6610,6 +6752,11 @@ pub const Runtime = struct {
             .open_script_ide => self.applyShellCommand(.open_script_ide, 0),
             .generate_typings => self.applyShellCommand(.generate_typings, 0),
             .copy_script_path => self.applyShellCommand(.copy_script_path, 0),
+            .open_script_editor => self.openSelectedScriptInCodeEditor(),
+            .close_script_editor => self.closeCodeEditor(false),
+            .save_script_editor => self.saveCodeEditor(),
+            .revert_script_editor => self.revertCodeEditor(),
+            .code_editor_goto_error => self.codeEditorGotoError(),
             .connect_folder => self.applyShellCommand(.connect_folder, 0),
             .import_project => self.applyShellCommand(.import_project, 0),
             .download_project => self.applyShellCommand(.download_project, 0),
@@ -7599,6 +7746,12 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open) {
+                _ = self.codeEditorHandlePointerMove(x, y);
+                return;
+            }
+        }
         if (self.tree_drag) |*drag| {
             const threshold = @max(6.0 * self.dp_ratio, 4.0);
             if (!drag.active and (@abs(x - drag.start_x) > threshold or @abs(y - drag.start_y) > threshold)) {
@@ -7709,6 +7862,12 @@ pub const Runtime = struct {
         self.pointer_modifiers = modifiers;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open) {
+                _ = self.codeEditorHandlePointerDown(x, y, button);
+                return;
+            }
+        }
         if (!self.state.playing and button == 0 and !self.command_palette_open and !self.shortcuts_open and self.asset_picker == null) {
             if (self.editor_shell) |*shell| {
                 const point = self.shellPointerCoords(x, y);
@@ -7871,6 +8030,12 @@ pub const Runtime = struct {
         defer self.pointer_modifiers = 0;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open) {
+                _ = self.codeEditorHandlePointerUp(x, y, button);
+                return;
+            }
+        }
         if (self.tree_drag) |drag| {
             self.tree_drag = null;
             if (drag.active) {
@@ -7984,6 +8149,24 @@ pub const Runtime = struct {
     pub fn wheel(self: *Runtime, dx: f32, dy: f32) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open) {
+                // Scroll the code buffer; one wheel notch ~= 3 lines.
+                const lines: isize = if (dy < 0)
+                    @as(isize, @intFromFloat(@ceil(@abs(dy) / 40.0))) * 3
+                else if (dy > 0)
+                    -(@as(isize, @intFromFloat(@ceil(@abs(dy) / 40.0))) * 3)
+                else
+                    0;
+                if (lines != 0) {
+                    code_editor.visible_lines = self.codeEditorVisibleLineCount();
+                    code_editor.buffer.scrollBy(lines, code_editor.visible_lines);
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                }
+                return;
+            }
+        }
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(self.last_pointer[0], self.last_pointer[1]);
             const scale = @max(self.dp_ratio, 0.001);
@@ -8167,6 +8350,105 @@ pub const Runtime = struct {
     pub fn keyDown(self: *Runtime, key: c_int, modifiers: c_int) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open) {
+                const primary = (modifiers & (loomis.ui.input.modifier_ctrl | loomis.ui.input.modifier_gui)) != 0;
+                if (primary and key == loomis.ui.input.key_letter_base + 18) { // Ctrl/Cmd+S
+                    self.saveCodeEditor();
+                    return;
+                }
+                if (key == loomis.ui.input.key_escape) {
+                    self.closeCodeEditor(false);
+                    return;
+                }
+                if (key == loomis.ui.input.key_tab) {
+                    code_editor.buffer.insertText("  ") catch {};
+                    code_editor.visible_lines = self.codeEditorVisibleLineCount();
+                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    code_editor.follow_caret = true;
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    return;
+                }
+                if (key == loomis.ui.input.key_enter) {
+                    code_editor.buffer.insertText("\n") catch {};
+                    code_editor.visible_lines = self.codeEditorVisibleLineCount();
+                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    return;
+                }
+                if (key == loomis.ui.input.key_backspace) {
+                    _ = code_editor.buffer.backspace();
+                    code_editor.visible_lines = self.codeEditorVisibleLineCount();
+                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    return;
+                }
+                if (key == loomis.ui.input.key_delete) {
+                    _ = code_editor.buffer.delete();
+                    code_editor.visible_lines = self.codeEditorVisibleLineCount();
+                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    return;
+                }
+                if (key == loomis.ui.input.key_left) {
+                    code_editor.buffer.moveLeft();
+                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    return;
+                }
+                if (key == loomis.ui.input.key_right) {
+                    code_editor.buffer.moveRight();
+                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    return;
+                }
+                if (key == loomis.ui.input.key_up) {
+                    code_editor.buffer.moveUp();
+                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    return;
+                }
+                if (key == loomis.ui.input.key_down) {
+                    code_editor.buffer.moveDown();
+                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    return;
+                }
+                if (key == loomis.ui.input.key_home) {
+                    if (primary) {
+                        code_editor.buffer.setCaret(0);
+                    } else {
+                        code_editor.buffer.moveHome();
+                    }
+                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    return;
+                }
+                if (key == loomis.ui.input.key_end) {
+                    if (primary) {
+                        code_editor.buffer.setCaret(code_editor.buffer.slice().len);
+                    } else {
+                        code_editor.buffer.moveEnd();
+                    }
+                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    return;
+                }
+                // PageUp/PageDown keys are not mapped in the shared UI key set yet.
+                // Swallow other keys while the modal editor is open so they don't trigger editor shortcuts.
+                return;
+            }
+        }
         if (self.command_palette_open or self.shortcuts_open) {
             if (key == loomis.ui.input.key_escape) {
                 if (self.command_palette_open) {
@@ -8273,6 +8555,19 @@ pub const Runtime = struct {
     pub fn textInputCodepoint(self: *Runtime, codepoint: u32) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open) {
+                // Control chars are handled by keyDown; ignore DEL/control.
+                if (codepoint >= 0x20 and codepoint != 0x7f) {
+                    code_editor.buffer.insertCodepoint(@intCast(codepoint & 0x10FFFF)) catch {};
+                    code_editor.visible_lines = self.codeEditorVisibleLineCount();
+                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                }
+                return;
+            }
+        }
         if (self.state.playing and self.play.isRunning() and self.activeTextInput() == null and codepoint == ' ') {
             self.scripts.requestJump();
             return;
@@ -8300,6 +8595,12 @@ pub const Runtime = struct {
     pub fn imeBegin(self: *Runtime) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open) {
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 shell.imeBegin();
@@ -8316,6 +8617,13 @@ pub const Runtime = struct {
     pub fn imeUpdateUtf8(self: *Runtime, text: []const u8) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open) {
+                // Preedit not rendered in custom overlay; ignore updates.
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 shell.imeUpdate(text);
@@ -8333,6 +8641,16 @@ pub const Runtime = struct {
     pub fn imeCommitUtf8(self: *Runtime, text: []const u8) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open) {
+                code_editor.buffer.insertText(text) catch {};
+                code_editor.visible_lines = self.codeEditorVisibleLineCount();
+                code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 shell.imeCommit(text);
@@ -8353,6 +8671,12 @@ pub const Runtime = struct {
     pub fn imeCancel(self: *Runtime) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open) {
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 shell.imeCancel();
@@ -8371,6 +8695,12 @@ pub const Runtime = struct {
         _ = cursor_length;
         if (!self.initialized) return;
         self.markInput();
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open) {
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 if (text.len > 0) shell.imeUpdate(text) else shell.imeCancel();
@@ -8386,6 +8716,17 @@ pub const Runtime = struct {
 
     pub fn textInputUtf8(self: *Runtime, text: []const u8) void {
         if (!self.initialized) return;
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open) {
+                code_editor.buffer.insertText(text) catch {};
+                code_editor.visible_lines = self.codeEditorVisibleLineCount();
+                code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                self.markInput();
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+                return;
+            }
+        }
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 if (shell.textInputUtf8(text)) {
@@ -13366,6 +13707,17 @@ pub const Runtime = struct {
     fn selectScript(self: *Runtime, index: i32) void {
         const count: i32 = @intCast(self.scripts.definitionCount());
         if (index < 0 or index >= count) return;
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open and code_editor.isDirty() and @as(usize, @intCast(index)) != code_editor.script_index) {
+                self.setStatus("Code editor has unsaved changes (Save or Revert first)");
+                return;
+            }
+            if (code_editor.open and @as(usize, @intCast(index)) != code_editor.script_index) {
+                // Close stale editor when switching scripts.
+                code_editor.deinit(self.allocator);
+                self.code_editor = null;
+            }
+        }
         self.selected_script = @intCast(index);
         self.ui_model_dirty = true;
         if (self.scripts.definitionAt(self.selected_script)) |definition| {
@@ -13491,6 +13843,359 @@ pub const Runtime = struct {
         } else {
             self.setStatusFmt("Script path: {s}", .{definition.path});
         }
+    }
+
+    fn codeEditorVisibleLineCount(self: *const Runtime) usize {
+        // Rough fit: overlay reserves header/meta/diagnostics and platform chrome.
+        const logical_h: f32 = @floatFromInt(self.logicalViewportSize()[1]);
+        const reserved: f32 = if (self.state.layout == .mobile) 210 else 250;
+        const area_h = @max(160.0, logical_h - reserved);
+        const line_h: f32 = 20.0;
+        return @max(@as(usize, 6), @as(usize, @intFromFloat(@floor(area_h / line_h))));
+    }
+
+    fn codeEditorSetBuffer(self: *Runtime, state: *CodeEditorState, source: []const u8) void {
+        state.buffer.setText(source) catch {
+            state.setStatus("Failed to load script into editor");
+            return;
+        };
+        if (state.saved_snapshot.len != 0) self.allocator.free(state.saved_snapshot);
+        state.saved_snapshot = self.allocator.dupe(u8, state.buffer.slice()) catch &.{};
+        state.visible_lines = self.codeEditorVisibleLineCount();
+        state.follow_caret = true;
+        state.buffer.ensureCaretVisible(state.visible_lines);
+    }
+
+    fn openSelectedScriptInCodeEditor(self: *Runtime) void {
+        const definition = self.scripts.definitionAt(self.selected_script) orelse {
+            self.setStatus("No script selected");
+            return;
+        };
+        if (self.code_editor) |*existing| {
+            if (existing.open and existing.script_index == self.selected_script and std.mem.eql(u8, existing.name(), definition.name)) {
+                // Already open on this script; just refresh status.
+                existing.setStatus("Script editor already open");
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+                return;
+            }
+            if (existing.isDirty()) {
+                self.setStatus("Code editor has unsaved changes (Save or Revert first)");
+                return;
+            }
+            existing.deinit(self.allocator);
+            self.code_editor = null;
+        }
+
+        var state = CodeEditorState{
+            .open = true,
+            .script_index = self.selected_script,
+            .buffer = editor.code_editor.CodeBuffer.init(self.allocator),
+        };
+        const name_len = @min(definition.name.len, state.script_name.len);
+        @memcpy(state.script_name[0..name_len], definition.name[0..name_len]);
+        state.script_name_len = name_len;
+        const path_len = @min(definition.path.len, state.script_path.len);
+        @memcpy(state.script_path[0..path_len], definition.path[0..path_len]);
+        state.script_path_len = path_len;
+
+        // Prefer the live in-memory source (includes unsaved reloads); on native also try disk.
+        var loaded_from_disk = false;
+        if (builtin.target.os.tag != .freestanding) {
+            if (self.io) |io| {
+                if (self.project.project_dir) |project_dir| {
+                    const full_path = std.fs.path.join(self.allocator, &.{ project_dir, definition.path }) catch null;
+                    if (full_path) |full| {
+                        defer self.allocator.free(full);
+                        if (std.Io.Dir.cwd().readFileAlloc(io, full, self.allocator, .limited(4 * 1024 * 1024)) catch null) |source| {
+                            defer self.allocator.free(source);
+                            self.codeEditorSetBuffer(&state, source);
+                            loaded_from_disk = true;
+                        }
+                    }
+                }
+            }
+        }
+        if (!loaded_from_disk) {
+            const source = self.scripts.scriptSource(definition.name) orelse definition.source;
+            self.codeEditorSetBuffer(&state, source);
+        }
+        state.setStatus(if (loaded_from_disk) "Loaded from disk" else "Loaded script");
+        self.code_editor = state;
+        self.closeCommandPalette();
+        self.closeShortcuts();
+        self.closeAssetPicker();
+        self.closeDataPicker();
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Editing script {s}", .{definition.name});
+    }
+
+    fn closeCodeEditor(self: *Runtime, force: bool) void {
+        if (self.code_editor) |*state| {
+            if (!force and state.isDirty()) {
+                state.setStatus("Unsaved changes: Save or Revert before closing");
+                self.setStatus("Code editor has unsaved changes");
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+                return;
+            }
+            state.deinit(self.allocator);
+            self.code_editor = null;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            self.setStatus("Code editor closed");
+        }
+    }
+
+    fn revertCodeEditor(self: *Runtime) void {
+        var state = if (self.code_editor) |*value| value else {
+            self.setStatus("No code editor open");
+            return;
+        };
+        const snapshot = self.allocator.dupe(u8, state.saved_snapshot) catch return;
+        defer self.allocator.free(snapshot);
+        state.buffer.setText(snapshot) catch return;
+        state.buffer.ensureCaretVisible(self.codeEditorVisibleLineCount());
+        state.follow_caret = true;
+        state.setStatus("Reverted changes");
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatus("Reverted script edits");
+    }
+
+    fn syncCodeEditorAfterReload(self: *Runtime, script_name: []const u8) void {
+        const state = if (self.code_editor) |*value| value else return;
+        if (!state.open) return;
+        if (!std.mem.eql(u8, state.name(), script_name)) return;
+        // If the editor was saved (clean), keep buffer in sync with the latest definition source.
+        if (state.isDirty()) return;
+        if (self.scripts.scriptSource(script_name)) |source| {
+            if (!std.mem.eql(u8, source, state.buffer.slice())) {
+                state.buffer.setText(source) catch return;
+                if (state.saved_snapshot.len != 0) self.allocator.free(state.saved_snapshot);
+                state.saved_snapshot = self.allocator.dupe(u8, state.buffer.slice()) catch &.{};
+            }
+        }
+    }
+
+    fn saveCodeEditor(self: *Runtime) void {
+        var state = if (self.code_editor) |*value| value else {
+            self.setStatus("No code editor open");
+            return;
+        };
+        const definition = self.scripts.definitionAt(state.script_index) orelse {
+            state.setStatus("Script no longer exists");
+            self.setStatus("Script no longer exists");
+            return;
+        };
+        if (!std.mem.eql(u8, definition.name, state.name())) {
+            // Script list changed; try to re-resolve by name.
+            if (self.scripts.definitionIndex(state.name())) |index| {
+                state.script_index = index;
+            } else {
+                state.setStatus("Script no longer exists");
+                self.setStatus("Script no longer exists");
+                return;
+            }
+        }
+        const name = self.allocator.dupe(u8, state.name()) catch return;
+        defer self.allocator.free(name);
+        const source = self.allocator.dupe(u8, state.buffer.slice()) catch return;
+        defer self.allocator.free(source);
+        const path = self.allocator.dupe(u8, state.path()) catch return;
+        defer self.allocator.free(path);
+
+        var wrote_file = false;
+        if (comptime builtin.target.os.tag == .freestanding) {
+            wrote_file = loomis_host_write_file(path.ptr, path.len, source.ptr, source.len) != 0;
+        } else if (self.io) |io| {
+            if (self.project.project_dir) |project_dir| {
+                const full_path = std.fs.path.join(self.allocator, &.{ project_dir, path }) catch return;
+                defer self.allocator.free(full_path);
+                if (std.fs.path.dirname(full_path)) |directory| {
+                    std.Io.Dir.cwd().createDirPath(io, directory) catch {};
+                }
+                std.Io.Dir.cwd().writeFile(io, .{ .sub_path = full_path, .data = source }) catch |err| {
+                    state.setStatus("File write failed");
+                    self.setStatusFmt("Script save failed: {s}", .{@errorName(err)});
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    return;
+                };
+                wrote_file = true;
+            }
+        }
+
+        const ok = self.reloadScriptSource(name, source);
+        // reloadScriptSource sets status; refine it for the editor.
+        if (state.saved_snapshot.len != 0) self.allocator.free(state.saved_snapshot);
+        state.saved_snapshot = self.allocator.dupe(u8, state.buffer.slice()) catch &.{};
+        if (ok) {
+            state.setStatus(if (wrote_file) "Saved and reloaded" else "Reloaded (file not written)");
+            if (wrote_file) {
+                // Persist manifest changes? script source is file-based; no manifest change needed.
+            }
+        } else {
+            const def = self.scripts.definitionAt(state.script_index);
+            const diag = if (def) |d| (if (d.diagnostic.len > 0) d.diagnostic else "compile error") else "compile error";
+            state.setStatus(if (wrote_file) "Saved file, but Luau compile failed" else "Luau compile failed");
+            self.setStatusFmt("Script {s}: {s}", .{ name, diag });
+        }
+        self.syncCodeEditorAfterReload(name);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn codeEditorGotoError(self: *Runtime) void {
+        const state = if (self.code_editor) |*value| value else return;
+        const def = self.scripts.definitionAt(state.script_index) orelse return;
+        const line = editor.code_editor.diagnosticLine(def.diagnostic) orelse return;
+        if (line == 0) return;
+        state.buffer.setCaretLineColumn(line - 1, 0);
+        state.visible_lines = self.codeEditorVisibleLineCount();
+        state.buffer.ensureCaretVisible(state.visible_lines);
+        state.follow_caret = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn codeEditorPointToLineCol(self: *Runtime, state: *CodeEditorState, x: f32, y: f32) ?struct { line: usize, column: usize } {
+        const rect = self.debugUiRect("code-editor-area") orelse return null;
+        const rx: f32 = @floatFromInt(rect[0]);
+        const ry: f32 = @floatFromInt(rect[1]);
+        const rw: f32 = @floatFromInt(rect[2]);
+        const rh: f32 = @floatFromInt(rect[3]);
+        if (x < rx or x > rx + rw or y < ry or y > ry + rh) return null;
+        const scale = @max(self.dp_ratio, 0.001);
+        const line_h = 20.0 * scale;
+        const gutter_w = 46.0 * scale;
+        const top_pad = 4.0 * scale;
+        const local_y = y - ry - top_pad;
+        const local_x = x - rx - gutter_w;
+        var row: usize = 0;
+        if (local_y > 0 and line_h > 0) {
+            row = @intFromFloat(@floor(local_y / line_h));
+        }
+        const total = state.buffer.lineCount();
+        const line_index = @min(state.buffer.scroll_line + row, if (total == 0) 0 else total - 1);
+        const line_text = state.buffer.lineSlice(line_index);
+        const target_x = @max(local_x, 0);
+        // Find byte column whose rendered width is closest to target_x.
+        var best_col: usize = 0;
+        var best_dist: f32 = std.math.inf(f32);
+        var index: usize = 0;
+        while (index <= line_text.len) {
+            // advance to a UTF-8 boundary
+            var boundary = index;
+            while (boundary < line_text.len and (line_text[boundary] & 0xC0) == 0x80) boundary += 1;
+            const width = self.ui_fonts.rangeWidth(0, 13.0, line_text[0..boundary]);
+            const dist = @abs(width - target_x);
+            if (dist < best_dist) {
+                best_dist = dist;
+                best_col = boundary;
+            }
+            if (boundary >= line_text.len) break;
+            // next boundary
+            var next = boundary + 1;
+            while (next < line_text.len and (line_text[next] & 0xC0) == 0x80) next += 1;
+            index = next;
+        }
+        return .{ .line = line_index, .column = best_col };
+    }
+
+    fn codeEditorHandlePointerDown(self: *Runtime, x: f32, y: f32, button: c_int) bool {
+        const state = if (self.code_editor) |*value| value else return false;
+        if (!state.open) return false;
+        // Let shell handle buttons (Save/Revert/Close/Go to line).
+        if (self.editor_shell) |*shell| {
+            const point = self.shellPointerCoords(x, y);
+            const consumed = shell.pointerDown(point[0], point[1], button);
+            self.processShellActions();
+            if (consumed) {
+                // A UI control was clicked.
+                state.pointer_down = false;
+                state.pointer_dragging = false;
+                self.redraw_requested = true;
+                return true;
+            }
+        }
+        // If tap is inside code area, start potential tap/drag.
+        if (self.debugUiRect("code-editor-area")) |rect| {
+            const rx: f32 = @floatFromInt(rect[0]);
+            const ry: f32 = @floatFromInt(rect[1]);
+            const rw: f32 = @floatFromInt(rect[2]);
+            const rh: f32 = @floatFromInt(rect[3]);
+            if (x >= rx and x <= rx + rw and y >= ry and y <= ry + rh) {
+                state.pointer_down = true;
+                state.pointer_dragging = false;
+                state.pointer_start_x = x;
+                state.pointer_start_y = y;
+                state.pointer_last_y = y;
+                state.scroll_start_line = state.buffer.scroll_line;
+                self.redraw_requested = true;
+                return true;
+            }
+        }
+        // Click outside code area but inside overlay: consume to keep modal.
+        state.pointer_down = false;
+        state.pointer_dragging = false;
+        self.redraw_requested = true;
+        return true;
+    }
+
+    fn codeEditorHandlePointerMove(self: *Runtime, x: f32, y: f32) bool {
+        const state = if (self.code_editor) |*value| value else return false;
+        if (!state.open) return false;
+        if (self.editor_shell) |*shell| {
+            const point = self.shellPointerCoords(x, y);
+            _ = shell.pointerMove(point[0], point[1]);
+            self.processShellActions();
+        }
+        if (!state.pointer_down) return true;
+        const dy = y - state.pointer_start_y;
+        const threshold = @max(6.0 * self.dp_ratio, 4.0);
+        if (!state.pointer_dragging and @abs(dy) > threshold) {
+            state.pointer_dragging = true;
+        }
+        if (state.pointer_dragging) {
+            const scale = @max(self.dp_ratio, 0.001);
+            const line_h = 20.0 * scale;
+            const delta_lines: isize = @intFromFloat(@round(-dy / line_h));
+            const total = state.buffer.lineCount();
+            const max_scroll = if (total > state.visible_lines) total - state.visible_lines else 0;
+            var next: isize = @as(isize, @intCast(state.scroll_start_line)) + delta_lines;
+            if (next < 0) next = 0;
+            const max_i: isize = @intCast(max_scroll);
+            if (next > max_i) next = max_i;
+            state.buffer.scroll_line = @intCast(next);
+            state.pointer_last_y = y;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+        }
+        return true;
+    }
+
+    fn codeEditorHandlePointerUp(self: *Runtime, x: f32, y: f32, button: c_int) bool {
+        const state = if (self.code_editor) |*value| value else return false;
+        if (!state.open) return false;
+        if (self.editor_shell) |*shell| {
+            const point = self.shellPointerCoords(x, y);
+            _ = shell.pointerUp(point[0], point[1], button);
+            self.processShellActions();
+        }
+        if (state.pointer_down and !state.pointer_dragging) {
+            // Tap: place caret.
+            if (self.codeEditorPointToLineCol(state, x, y)) |pos| {
+                state.buffer.setCaretLineColumn(pos.line, pos.column);
+                state.buffer.ensureCaretVisible(state.visible_lines);
+                self.ui_model_dirty = true;
+            }
+        }
+        state.pointer_down = false;
+        state.pointer_dragging = false;
+        self.redraw_requested = true;
+        return true;
     }
 
     fn launchExternalEditor(self: *Runtime, io: std.Io, full_path: []const u8, relative_path: []const u8) void {
@@ -16646,6 +17351,9 @@ pub const Runtime = struct {
 
     pub fn debugTextInputActive(self: *Runtime) bool {
         if (!self.initialized) return false;
+        if (self.code_editor) |*state| {
+            if (state.open) return true;
+        }
         return self.activeTextInput() != null;
     }
 
@@ -16675,27 +17383,39 @@ pub const Runtime = struct {
     }
 
     pub fn textInputRect(self: *Runtime) ?[4]i32 {
-        const state = self.activeTextInput() orelse return null;
-        const edit = if (state.input.edit) |*value| value else return null;
-        const bounds = state.world.get(edit.entity, loomis.ui.components.Bounds) orelse return null;
-        if (!bounds.laid_out or !bounds.visible) return null;
-        const rect = bounds.rect;
-        if (rect.width <= 0 or rect.height <= 0) return null;
-        const scale = @max(self.dp_ratio, 0.001);
-        var offset_x: f32 = 0;
-        var offset_y: f32 = 0;
-        if (self.editor_shell) |*shell| {
-            if (state.world != &shell.world) {
-                offset_x = @floatFromInt(self.viewport_rect[0]);
-                offset_y = @floatFromInt(self.viewport_rect[1]);
+        if (self.activeTextInput()) |state| {
+            const edit = if (state.input.edit) |*value| value else return self.codeEditorTextInputRect();
+            const bounds = state.world.get(edit.entity, loomis.ui.components.Bounds) orelse return self.codeEditorTextInputRect();
+            if (!bounds.laid_out or !bounds.visible) return self.codeEditorTextInputRect();
+            const rect = bounds.rect;
+            if (rect.width <= 0 or rect.height <= 0) return self.codeEditorTextInputRect();
+            const scale = @max(self.dp_ratio, 0.001);
+            var offset_x: f32 = 0;
+            var offset_y: f32 = 0;
+            if (self.editor_shell) |*shell| {
+                if (state.world != &shell.world) {
+                    offset_x = @floatFromInt(self.viewport_rect[0]);
+                    offset_y = @floatFromInt(self.viewport_rect[1]);
+                }
             }
+            return .{
+                @intFromFloat(@round(offset_x + rect.x * scale)),
+                @intFromFloat(@round(offset_y + rect.y * scale)),
+                @intFromFloat(@round(rect.width * scale)),
+                @intFromFloat(@round(rect.height * scale)),
+            };
         }
-        return .{
-            @intFromFloat(@round(offset_x + rect.x * scale)),
-            @intFromFloat(@round(offset_y + rect.y * scale)),
-            @intFromFloat(@round(rect.width * scale)),
-            @intFromFloat(@round(rect.height * scale)),
-        };
+        return self.codeEditorTextInputRect();
+    }
+
+    fn codeEditorTextInputRect(self: *Runtime) ?[4]i32 {
+        const state = if (self.code_editor) |*value| value else return null;
+        if (!state.open) return null;
+        if (self.debugUiRect("code-editor-area")) |rect| return rect;
+        // Fallback: center of screen so mobile IME focuses.
+        const w = @max(self.width, 1);
+        const h = @max(self.height, 1);
+        return .{ @divTrunc(w, 4), @divTrunc(h, 4), @divTrunc(w, 2), @divTrunc(h, 2) };
     }
 
     pub fn debugTerrainChunksDrawn(self: *const Runtime) i32 {

@@ -305,6 +305,44 @@ pub const InspectorView = struct {
     tilemap: LegacyComponentView = .{},
 };
 
+pub const CodeSpanKind = enum(u8) {
+    plain,
+    keyword,
+    builtin,
+    comment,
+    string,
+    number,
+    operator,
+};
+
+pub const CodeSpan = struct {
+    text: []const u8,
+    kind: CodeSpanKind = .plain,
+};
+
+pub const CodeLineView = struct {
+    spans: []const CodeSpan = &.{},
+};
+
+pub const CodeEditorView = struct {
+    open: bool = false,
+    script_name: []const u8 = "",
+    script_path: []const u8 = "",
+    dirty: bool = false,
+    lines: []const CodeLineView = &.{},
+    first_line: usize = 0,
+    caret_line: usize = 0,
+    caret_x: f32 = 0,
+    line_height: f32 = 20,
+    gutter_width: f32 = 46,
+    area_height: f32 = 420,
+    error_line: usize = 0,
+    diagnostic_lines: []const []const u8 = &.{},
+    has_error: bool = false,
+    status: []const u8 = "",
+    visible_lines: usize = 20,
+};
+
 pub const View = struct {
     project_name: []const u8 = "",
     scene_path: []const u8 = "",
@@ -390,6 +428,7 @@ pub const View = struct {
     reference_opacity: f32 = 0.5,
     tile_authoring: TileAuthoringView = .{},
     level_authoring: LevelAuthoringView = .{},
+    code_editor: CodeEditorView = .{},
 };
 
 pub const NodeRowHit = struct {
@@ -649,6 +688,11 @@ pub const Action = union(enum) {
     open_script_ide,
     generate_typings,
     copy_script_path,
+    open_script_editor,
+    close_script_editor,
+    save_script_editor,
+    revert_script_editor,
+    code_editor_goto_error,
     connect_folder,
     import_project,
     download_project,
@@ -1093,6 +1137,249 @@ pub const Shell = struct {
             .flex_basis = .{ .px = 0 },
             .min_width = .{ .px = 50 },
         });
+    }
+
+    fn codeSpanColor(kind: CodeSpanKind, palette: *const ui.theme.Theme) types.Color {
+        return switch (kind) {
+            .plain => palette.text,
+            .keyword => types.Color{ .r = 0.80, .g = 0.62, .b = 1.0, .a = 1 },
+            .builtin => types.Color{ .r = 0.48, .g = 0.82, .b = 1.0, .a = 1 },
+            .comment => types.Color{ .r = 0.56, .g = 0.64, .b = 0.74, .a = 1 },
+            .string => types.Color{ .r = 0.96, .g = 0.79, .b = 0.48, .a = 1 },
+            .number => types.Color{ .r = 0.96, .g = 0.62, .b = 0.48, .a = 1 },
+            .operator => types.Color{ .r = 0.84, .g = 0.90, .b = 0.98, .a = 1 },
+        };
+    }
+
+    /// Built-in Luau code editor overlay. The runtime owns the text buffer, caret and Luau
+    /// diagnostics; this builder renders visible token spans, line numbers, error highlight,
+    /// and Save/Revert/Close controls using the shared ECS UI components.
+    fn buildCodeEditorOverlay(self: *Shell, root: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        const code = view.code_editor;
+        const backdrop = try self.container("code-editor-backdrop", root, .{
+            .position = .absolute,
+            .left = .{ .px = 0 },
+            .top = .{ .px = 0 },
+            .width = .{ .percent = 100 },
+            .height = .{ .percent = 100 },
+            .flex_direction = .column,
+            .align_items = .center,
+            .padding = .{
+                .left = .{ .px = 8 },
+                .right = .{ .px = 8 },
+                .top = .{ .px = if (view.mobile) 10 else 28 },
+                .bottom = .{ .px = 8 },
+            },
+        }, .{
+            .background = ui.theme.withAlpha(types.Color{ .r = 0.02, .g = 0.03, .b = 0.05, .a = 1 }, 0.72),
+            .border_width = 0,
+            .corner_radius = 0,
+        });
+        const panel = try self.container("code-editor-panel", backdrop, .{
+            .width = .{ .px = 880 },
+            .max_width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .column,
+            .padding = .{
+                .left = .{ .px = 10 },
+                .right = .{ .px = 10 },
+                .top = .{ .px = 8 },
+                .bottom = .{ .px = 8 },
+            },
+            .gap = 5,
+            .flex_shrink = 0,
+        }, stylePanel(palette));
+        const header = try self.container("code-editor-header", panel, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 28 },
+            .flex_direction = .row,
+            .align_items = .center,
+            .gap = 5,
+            .flex_shrink = 0,
+        }, null);
+        var title_buffer: [192]u8 = undefined;
+        const title = std.fmt.bufPrint(&title_buffer, "CODE  {s}{s}", .{
+            if (code.script_name.len > 0) code.script_name else "(no script)",
+            if (code.dirty) " *" else "",
+        }) catch "CODE";
+        _ = try self.text("code-editor-title", header, title, 13, palette.text, .{
+            .width = .auto,
+            .height = .{ .px = 20 },
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+        }, null);
+        _ = try self.button("btn-code-save", header, "Save", .save_script_editor, false, false, .button, true);
+        _ = try self.button("btn-code-revert", header, "Revert", .revert_script_editor, false, !code.dirty, .button, true);
+        _ = try self.button("btn-code-close", header, "Close", .close_script_editor, false, false, .button, true);
+        var meta_buffer: [320]u8 = undefined;
+        const meta = std.fmt.bufPrint(&meta_buffer, "{s}   {s}", .{ code.script_path, code.status }) catch code.script_path;
+        _ = try self.text("code-editor-meta", panel, meta, 11, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+
+        const area = try self.container("code-editor-area", panel, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = code.area_height },
+            .flex_direction = .column,
+            .padding = .{
+                .left = .{ .px = 0 },
+                .right = .{ .px = 0 },
+                .top = .{ .px = 4 },
+                .bottom = .{ .px = 4 },
+            },
+            .overflow = .hidden,
+            .flex_shrink = 0,
+        }, .{
+            .background = palette.input_background,
+            .border = palette.input_border,
+            .border_width = 1,
+            .corner_radius = palette.radius_small,
+        });
+        for (code.lines, 0..) |line_view, row_index| {
+            const absolute_line = code.first_line + row_index;
+            var row_key_buffer: [40]u8 = undefined;
+            const row_key = std.fmt.bufPrint(&row_key_buffer, "code-line-{d}", .{row_index}) catch continue;
+            const is_error = code.error_line > 0 and absolute_line + 1 == code.error_line;
+            const row_style: ?components.Style = if (is_error) .{
+                .background = types.Color{ .r = 0.78, .g = 0.16, .b = 0.16, .a = 0.25 },
+                .border_width = 0,
+                .corner_radius = 0,
+            } else null;
+            const row = try self.container(row_key, area, .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = code.line_height },
+                .flex_direction = .row,
+                .align_items = .center,
+                .overflow = .hidden,
+                .flex_shrink = 0,
+            }, row_style);
+            var number_key_buffer: [56]u8 = undefined;
+            const number_key = std.fmt.bufPrint(&number_key_buffer, "{s}-num", .{row_key}) catch continue;
+            var number_buffer: [24]u8 = undefined;
+            const number_text = std.fmt.bufPrint(&number_buffer, "{d}", .{absolute_line + 1}) catch "";
+            const number_entity = try self.text(
+                number_key,
+                row,
+                number_text,
+                11.5,
+                if (is_error) types.Color{ .r = 1.0, .g = 0.55, .b = 0.55, .a = 1 } else palette.muted_text,
+                .{
+                    .width = .{ .px = code.gutter_width },
+                    .height = .auto,
+                    .padding = .{ .right = .{ .px = 8 } },
+                    .flex_shrink = 0,
+                },
+                null,
+            );
+            if (self.world.getMut(number_entity, components.Text) catch null) |label| label.alignment = .right;
+            var code_key_buffer: [56]u8 = undefined;
+            const code_key = std.fmt.bufPrint(&code_key_buffer, "{s}-code", .{row_key}) catch continue;
+            const code_row = try self.container(code_key, row, .{
+                .height = .{ .px = code.line_height },
+                .flex_direction = .row,
+                .align_items = .center,
+                .flex_grow = 1,
+                .flex_basis = .{ .px = 0 },
+                .overflow = .hidden,
+                .flex_shrink = 1,
+            }, null);
+            for (line_view.spans, 0..) |span, span_index| {
+                if (span.text.len == 0) continue;
+                var span_key_buffer: [72]u8 = undefined;
+                const span_key = std.fmt.bufPrint(&span_key_buffer, "{s}-s{d}", .{ code_key, span_index }) catch continue;
+                const span_entity = try self.text(span_key, code_row, span.text, 13, codeSpanColor(span.kind, palette), .{
+                    .width = .auto,
+                    .height = .auto,
+                    .flex_shrink = 0,
+                }, null);
+                if (self.world.getMut(span_entity, components.Text) catch null) |label| {
+                    label.wrap = false;
+                    label.overflow = .clip;
+                }
+            }
+        }
+        if (code.caret_line >= code.first_line and code.caret_line < code.first_line + code.lines.len) {
+            const relative_row: f32 = @floatFromInt(code.caret_line - code.first_line);
+            _ = try self.container("code-editor-caret", area, .{
+                .position = .absolute,
+                .left = .{ .px = code.gutter_width + code.caret_x },
+                .top = .{ .px = 4 + relative_row * code.line_height + 2 },
+                .width = .{ .px = 2 },
+                .height = .{ .px = @max(code.line_height - 4, 4) },
+            }, .{
+                .background = palette.caret,
+                .border_width = 0,
+                .corner_radius = 1,
+            });
+        }
+
+        const diagnostic_border = if (code.has_error)
+            types.Color{ .r = 0.85, .g = 0.35, .b = 0.35, .a = 0.78 }
+        else
+            types.Color{ .r = 0.35, .g = 0.68, .b = 0.48, .a = 0.6 };
+        const diagnostic_background = if (code.has_error)
+            types.Color{ .r = 0.22, .g = 0.08, .b = 0.08, .a = 0.55 }
+        else
+            types.Color{ .r = 0.05, .g = 0.10, .b = 0.08, .a = 0.5 };
+        const diagnostics = try self.container("code-editor-diagnostics", panel, .{
+            .width = .{ .percent = 100 },
+            .min_height = .{ .px = 38 },
+            .height = .auto,
+            .flex_direction = .column,
+            .gap = 2,
+            .padding = .{
+                .left = .{ .px = 8 },
+                .right = .{ .px = 8 },
+                .top = .{ .px = 6 },
+                .bottom = .{ .px = 6 },
+            },
+            .flex_shrink = 0,
+        }, .{
+            .background = diagnostic_background,
+            .border = diagnostic_border,
+            .border_width = 1,
+            .corner_radius = palette.radius_small,
+        });
+        if (code.has_error) {
+            const diagnostic_header = try self.container("code-editor-diagnostics-header", diagnostics, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .align_items = .center,
+                .gap = 6,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.text("code-editor-diagnostics-title", diagnostic_header, "LUAU COMPILER ERROR", 11.5, types.Color{ .r = 1.0, .g = 0.62, .b = 0.62, .a = 1 }, .{
+                .width = .auto,
+                .height = .auto,
+                .flex_grow = 1,
+                .flex_basis = .{ .px = 0 },
+            }, null);
+            if (code.error_line > 0) {
+                var jump_buffer: [48]u8 = undefined;
+                const jump = std.fmt.bufPrint(&jump_buffer, "Go to Line {d}", .{code.error_line}) catch "Go to Error";
+                _ = try self.button("btn-code-goto-error", diagnostic_header, jump, .code_editor_goto_error, false, false, .button, true);
+            }
+            for (code.diagnostic_lines, 0..) |line, line_index| {
+                var diagnostic_key_buffer: [48]u8 = undefined;
+                const diagnostic_key = std.fmt.bufPrint(&diagnostic_key_buffer, "code-diagnostic-{d}", .{line_index}) catch continue;
+                const diagnostic_entity = try self.text(diagnostic_key, diagnostics, line, 11.5, types.Color{ .r = 1.0, .g = 0.78, .b = 0.78, .a = 1 }, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                }, null);
+                if (self.world.getMut(diagnostic_entity, components.Text) catch null) |label| {
+                    label.wrap = true;
+                    label.overflow = .clip;
+                }
+            }
+        } else {
+            _ = try self.text("code-diagnostic-ok", diagnostics, "LUAU SYNTAX: OK", 11.5, types.Color{ .r = 0.62, .g = 0.92, .b = 0.70, .a = 1 }, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        }
     }
 
     fn stylePanel(palette: *const ui.theme.Theme) components.Style {
@@ -1868,7 +2155,8 @@ pub const Shell = struct {
                 .width = .{ .percent = 100 },
                 .height = .auto,
             }, null);
-            _ = try self.button("btn-play-script-ide", parent, "Open Script in IDE", .open_play_script, false, false, .button, true);
+            _ = try self.button("btn-play-script-code", parent, "Code", .open_script_editor, false, false, .button, true);
+            _ = try self.button("btn-play-script-ide", parent, "Open in IDE", .open_play_script, false, false, .button, true);
         }
         if (inspector.script_diagnostic.len > 0) {
             var diagnostic_buffer: [384]u8 = undefined;
@@ -3547,10 +3835,18 @@ pub const Shell = struct {
             .gap = 4,
             .flex_shrink = 0,
         }, null);
+        _ = try self.button("btn-script-code", actions, "Code", .open_script_editor, false, false, .button, true);
         _ = try self.button("btn-script-reload", actions, "Reload", .reload_script, false, false, .button, true);
-        _ = try self.button("btn-script-ide", actions, "Open in IDE", .open_script_ide, false, false, .button, true);
-        _ = try self.button("btn-script-copy-path", actions, "Copy Path", .copy_script_path, false, false, .button, true);
         _ = try self.button("btn-generate-typings", actions, "Typings", .generate_typings, false, false, .button, true);
+        const actions_secondary = try self.container("script-actions-secondary", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("btn-script-ide", actions_secondary, "Open in IDE", .open_script_ide, false, false, .button, true);
+        _ = try self.button("btn-script-copy-path", actions_secondary, "Copy Path", .copy_script_path, false, false, .button, true);
         var info_buffer: [300]u8 = undefined;
         const info = std.fmt.bufPrint(&info_buffer, "Script: {s}  ({s})\nPath: {s}\nDiagnostic: {s}\nTyping: {s}\nSource: {s}", .{
             if (view.selected_script_name.len > 0) view.selected_script_name else "(none)",
@@ -4105,7 +4401,8 @@ pub const Shell = struct {
         if (view.shortcuts_open) try self.buildShortcutsOverlay(root, view);
         if (view.asset_picker_open) try self.buildAssetPickerOverlay(root, view);
         if (view.data_picker_open) try self.buildDataPickerOverlay(root, view);
-        var root_children: [8]Entity = undefined;
+        if (view.code_editor.open) try self.buildCodeEditorOverlay(root, view);
+        var root_children: [10]Entity = undefined;
         root_children[0] = self.keys.get("topbar").?;
         root_children[1] = body;
         root_children[2] = mobile_tabs;
@@ -4131,6 +4428,12 @@ pub const Shell = struct {
         }
         if (view.data_picker_open) {
             if (self.keys.get("data-picker-backdrop")) |overlay| {
+                root_children[root_child_count] = overlay;
+                root_child_count += 1;
+            }
+        }
+        if (view.code_editor.open) {
+            if (self.keys.get("code-editor-backdrop")) |overlay| {
                 root_children[root_child_count] = overlay;
                 root_child_count += 1;
             }
