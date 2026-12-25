@@ -39,7 +39,7 @@ Native editor:
 ```sh
 ./bootstrap.sh
 ./build.sh
-./zig-out/loomis_editor_native
+./run-editor-native.sh          # wraps ./zig-out/loomis_editor_native [project] [font_path]
 ```
 
 Headless editor smoke (no SDL/GL; runs in console/Termux):

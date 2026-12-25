@@ -101,7 +101,7 @@ zig build animal-hospital-cook
 # Native
 ./bootstrap.sh
 ./build.sh animal-hospital-native
-./zig-out/loomis_animal_hospital_native
+./run-animal-hospital-native.sh
 
 # Browser
 ./bootstrap.sh web

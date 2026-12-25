@@ -43,7 +43,7 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     const pack_path: []const u8 = if (args.len >= 2) args[1] else "zig-out/animal-hospital-project/animal_hospital.pack";
-    const pack_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, pack_path, arena, .limited(16 * 1024 * 1024));
+    const pack_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, pack_path, arena, .limited(256 * 1024 * 1024));
     const script_path: []const u8 = if (args.len >= 3) args[2] else "apps/animal-hospital/project/scripts/main.luau";
     const scene_path: []const u8 = if (args.len >= 4) args[3] else "apps/animal-hospital/project/scenes/hospital.scene";
     const level_path: []const u8 = if (args.len >= 5) args[4] else "apps/animal-hospital/project/levels/hospital.llevel";

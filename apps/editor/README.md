@@ -204,7 +204,7 @@ cache overrides). `./build.sh` runs the matching bootstrap automatically if a pr
 # Native
 ./bootstrap.sh
 ./build.sh
-./zig-out/loomis_editor_native [project_dir] [font_path]
+./run-editor-native.sh [project_dir] [font_path]
 
 # Browser
 ./bootstrap.sh web
