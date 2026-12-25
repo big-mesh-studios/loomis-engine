@@ -58,6 +58,11 @@ const OwnedTileAsset = struct {
     path: []u8,
     bytes: []u8,
 };
+const OwnedLevelAsset = struct {
+    name: []u8,
+    path: []u8,
+    bytes: []u8,
+};
 const OwnedPrefabAsset = struct {
     name: []u8,
     path: []u8,
@@ -77,6 +82,7 @@ var textures: std.ArrayList(OwnedTexture) = .empty;
 var models: std.ArrayList(OwnedModel) = .empty;
 var meshes: std.ArrayList(OwnedMesh) = .empty;
 var tile_assets: std.ArrayList(OwnedTileAsset) = .empty;
+var level_assets: std.ArrayList(OwnedLevelAsset) = .empty;
 var prefab_assets: std.ArrayList(OwnedPrefabAsset) = .empty;
 var data_files: std.ArrayList(OwnedDataFile) = .empty;
 var font_bytes: []u8 = &.{};
@@ -127,6 +133,12 @@ fn clearLoadedProject(allocator: Allocator) void {
         allocator.free(entry.bytes);
     }
     tile_assets.clearRetainingCapacity();
+    for (level_assets.items) |entry| {
+        allocator.free(entry.name);
+        allocator.free(entry.path);
+        allocator.free(entry.bytes);
+    }
+    level_assets.clearRetainingCapacity();
     for (prefab_assets.items) |entry| {
         allocator.free(entry.name);
         allocator.free(entry.path);
@@ -214,6 +226,15 @@ fn loadProject(allocator: Allocator, io: std.Io, project_dir: []const u8, font_p
             .bytes = bytes,
         });
     }
+    for (project.levels.items) |level_file| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, level_file.path });
+        const bytes = try readFile(allocator, io, full_path, 16 * 1024 * 1024);
+        try level_assets.append(allocator, .{
+            .name = try dupe(allocator, level_file.name),
+            .path = try dupe(allocator, level_file.path),
+            .bytes = bytes,
+        });
+    }
     for (project.prefabs.items) |prefab_file| {
         const full_path = try std.fs.path.join(allocator, &.{ project_dir, prefab_file.path });
         const bytes = readFile(allocator, io, full_path, 32 * 1024 * 1024) catch try dupe(allocator, "");
@@ -292,6 +313,16 @@ fn tileSlices(allocator: Allocator) ![]runtime_mod.TileFile {
     return result;
 }
 
+fn levelSlices(allocator: Allocator) ![]runtime_mod.LevelFile {
+    const result = try allocator.alloc(runtime_mod.LevelFile, level_assets.items.len);
+    for (level_assets.items, 0..) |entry, index| result[index] = .{
+        .name = entry.name,
+        .path = entry.path,
+        .bytes = entry.bytes,
+    };
+    return result;
+}
+
 fn prefabSlices(allocator: Allocator) ![]runtime_mod.PrefabFile {
     const result = try allocator.alloc(runtime_mod.PrefabFile, prefab_assets.items.len);
     for (prefab_assets.items, 0..) |entry, index| result[index] = .{
@@ -343,6 +374,7 @@ export fn loomis_android_editor_init(
     const model_files = modelSlices(allocator) catch return 0;
     const mesh_files = meshSlices(allocator) catch return 0;
     const tile_files = tileSlices(allocator) catch return 0;
+    const level_files = levelSlices(allocator) catch return 0;
     const prefab_files = prefabSlices(allocator) catch return 0;
     const data_file_slices = dataFileSlices(allocator) catch return 0;
     runtime.init(
@@ -358,6 +390,7 @@ export fn loomis_android_editor_init(
         model_files,
         mesh_files,
         tile_files,
+        level_files,
         prefab_files,
         data_file_slices,
         &.{},
