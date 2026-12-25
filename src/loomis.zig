@@ -3,6 +3,30 @@
 //! The core is deliberately independent of the windowing, rendering, asset, and scripting
 //! layers. Those layers consume this API rather than owning parallel scene representations.
 
+const std = @import("std");
+
+const font_allocator_header_size = 16;
+
+/// C-side stb_truetype allocator bridge. These exports live in the module root so every
+/// consumer that links `src/ui/font_stb.c` provides them, even when it never references the
+/// UI text module (for example the offline asset cooker). The header stores the full
+/// allocation length so the page allocator can free temporary glyph rasterisation scratch safely.
+export fn loomis_stbtt_malloc(size: usize) callconv(.c) ?*anyopaque {
+    const total = @max(size, 1) + font_allocator_header_size;
+    const memory = std.heap.page_allocator.alloc(u8, total) catch return null;
+    const header: *usize = @ptrCast(@alignCast(memory.ptr));
+    header.* = total;
+    return @ptrCast(memory.ptr + font_allocator_header_size);
+}
+
+export fn loomis_stbtt_free(pointer: ?*anyopaque) callconv(.c) void {
+    const raw = pointer orelse return;
+    const bytes: [*]u8 = @ptrCast(raw);
+    const base = bytes - font_allocator_header_size;
+    const total = @as(*align(1) const usize, @ptrCast(base)).*;
+    std.heap.page_allocator.free(base[0..total]);
+}
+
 pub const core = @import("core/id.zig");
 pub const versioning = @import("versioning.zig");
 pub const ecs = struct {

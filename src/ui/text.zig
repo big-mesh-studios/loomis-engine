@@ -32,26 +32,6 @@ extern fn loomis_font_glyph_metrics(
 extern fn loomis_font_kerning(font: *FontHandle, pixel_height: f32, first: c_uint, second: c_uint) f32;
 extern fn loomis_font_render_glyph(font: *FontHandle, pixel_height: f32, codepoint: c_uint, output: [*]u8, stride: c_int) c_int;
 
-const allocator_header_size = 16;
-
-/// C-side stb_truetype allocator bridge. The header stores the full allocation length so the
-/// page allocator can free temporary glyph rasterisation scratch safely.
-export fn loomis_stbtt_malloc(size: usize) callconv(.c) ?*anyopaque {
-    const total = @max(size, 1) + allocator_header_size;
-    const memory = std.heap.page_allocator.alloc(u8, total) catch return null;
-    const header: *usize = @ptrCast(@alignCast(memory.ptr));
-    header.* = total;
-    return @ptrCast(memory.ptr + allocator_header_size);
-}
-
-export fn loomis_stbtt_free(pointer: ?*anyopaque) callconv(.c) void {
-    const raw = pointer orelse return;
-    const bytes: [*]u8 = @ptrCast(raw);
-    const base = bytes - allocator_header_size;
-    const total = @as(*align(1) const usize, @ptrCast(base)).*;
-    std.heap.page_allocator.free(base[0..total]);
-}
-
 pub const atlas_page_size: u32 = 1024;
 const atlas_padding: u32 = 1;
 

@@ -164,7 +164,7 @@ pub fn main(init: std.process.Init) !void {
                 },
                 sdl.SDL_EVENT_MOUSE_MOTION => {
                     if (pointer_captured) {
-                        runtime.pointerLook(@floatFromInt(event.motion.xrel), @floatFromInt(event.motion.yrel));
+                        runtime.pointerLook(event.motion.xrel, event.motion.yrel);
                     }
                 },
                 sdl.SDL_EVENT_MOUSE_BUTTON_DOWN => {

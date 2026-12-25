@@ -159,7 +159,7 @@ fn dispatchEvent(
         },
         sdl.SDL_EVENT_MOUSE_MOTION => {
             if (pointer_captured.*) {
-                runtime.pointerLook(@floatFromInt(event.motion.xrel), @floatFromInt(event.motion.yrel));
+                runtime.pointerLook(event.motion.xrel, event.motion.yrel);
             } else {
                 const point = scaledPointer(window, runtime, event.motion.x, event.motion.y, pixel_width.*, pixel_height.*);
                 runtime.pointerMove(point.x, point.y);
