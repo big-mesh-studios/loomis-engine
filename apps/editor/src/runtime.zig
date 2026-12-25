@@ -1025,6 +1025,7 @@ pub const Runtime = struct {
     width: i32 = 1100,
     height: i32 = 700,
     dp_ratio: f32 = 1.0,
+    safe_area_insets: [4]i32 = .{ 0, 0, 0, 0 },
     profile_text: [768]u8 = undefined,
     profile_len: usize = 0,
     profile_frame_ms: f32 = 0,
@@ -3471,6 +3472,25 @@ pub const Runtime = struct {
         self.redraw_requested = true;
     }
 
+    pub fn setSafeAreaInsets(self: *Runtime, left: i32, top: i32, right: i32, bottom: i32) void {
+        const max_horizontal = @max(self.width - 1, 0);
+        const max_vertical = @max(self.height - 1, 0);
+        const clamped_left = std.math.clamp(left, 0, max_horizontal);
+        const clamped_right = std.math.clamp(right, 0, @max(max_horizontal - clamped_left, 0));
+        const clamped_top = std.math.clamp(top, 0, max_vertical);
+        const clamped_bottom = std.math.clamp(bottom, 0, @max(max_vertical - clamped_top, 0));
+        const next: [4]i32 = .{ clamped_left, clamped_top, clamped_right, clamped_bottom };
+        if (std.mem.eql(i32, &self.safe_area_insets, &next)) return;
+        self.safe_area_insets = next;
+        if (!self.initialized) return;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    pub fn debugSafeAreaInsets(self: *const Runtime) [4]i32 {
+        return self.safe_area_insets;
+    }
+
     pub fn setCoarsePointer(self: *Runtime, coarse: bool) void {
         if (!self.initialized) return;
         self.state.setCoarsePointer(coarse);
@@ -4814,6 +4834,13 @@ pub const Runtime = struct {
         }
 
         const active_recovery = self.activeRecovery();
+        const safe_scale = @max(self.dp_ratio, 0.001);
+        const safe_area = [4]f32{
+            @max(@as(f32, @floatFromInt(self.safe_area_insets[0])) / safe_scale, 0),
+            @max(@as(f32, @floatFromInt(self.safe_area_insets[1])) / safe_scale, 0),
+            @max(@as(f32, @floatFromInt(self.safe_area_insets[2])) / safe_scale, 0),
+            @max(@as(f32, @floatFromInt(self.safe_area_insets[3])) / safe_scale, 0),
+        };
         return .{
             .project_name = self.project.manifest.name,
             .scene_path = scene_path,
@@ -4831,6 +4858,7 @@ pub const Runtime = struct {
             .mobile_panel = self.state.mobile_panel,
             .drawer_open = self.state.drawer_open,
             .mobile = self.state.layout == .mobile,
+            .safe_area = safe_area,
             .side_dock = if (self.side_dock == .left) .left else .right,
             .left_panel_width = self.left_panel_width,
             .right_panel_width = self.right_panel_width,

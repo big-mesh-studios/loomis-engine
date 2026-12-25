@@ -458,4 +458,7 @@ entry/deletion, panel drag scrolling, and an in-memory clipboard. Open Folder us
 Storage Access Framework tree picker, copies the selected project into app-private storage as
 `opened_project`, and reopens that copy on the next launch; saves stay in the Android copy and
 are not written back to the original folder. It follows the device orientation and supports
-portrait and landscape. Richer IME composition and viewport touch gestures remain future polish.
+portrait and landscape. Android system-bar/display-cutout insets are forwarded from the
+activity to the shared editor layout, keeping the top bar and bottom tabs/status controls above
+3-button navigation bars and cutouts in both orientations. Richer IME composition and viewport
+touch gestures remain future polish.

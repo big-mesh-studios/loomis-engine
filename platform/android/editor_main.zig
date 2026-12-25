@@ -238,6 +238,11 @@ fn loadProject(allocator: Allocator, io: std.Io, project_dir: []const u8, font_p
         const bytes = readFile(allocator, io, full_path, 16 * 1024 * 1024) catch try dupe(allocator, "");
         try data_files.append(allocator, .{ .kind = .scenario, .name = try dupe(allocator, asset.name), .path = try dupe(allocator, asset.path), .bytes = bytes });
     }
+    for (project.animations.items) |asset| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
+        const bytes = readFile(allocator, io, full_path, 16 * 1024 * 1024) catch try dupe(allocator, "");
+        try data_files.append(allocator, .{ .kind = .animation, .name = try dupe(allocator, asset.name), .path = try dupe(allocator, asset.path), .bytes = bytes });
+    }
     font_bytes = try readFile(allocator, io, font_path, 8 * 1024 * 1024);
 }
 
@@ -386,6 +391,11 @@ export fn loomis_android_editor_resize(width: i32, height: i32) callconv(.c) voi
 export fn loomis_android_editor_set_dp_ratio(ratio: f32) callconv(.c) void {
     if (!initialized) return;
     runtime.setDpRatio(ratio);
+}
+
+export fn loomis_android_editor_set_safe_area(left: i32, top: i32, right: i32, bottom: i32) callconv(.c) void {
+    if (!initialized) return;
+    runtime.setSafeAreaInsets(left, top, right, bottom);
 }
 
 /// Poll host folder-picker requests and results. Called by the NativeActivity loop even while

@@ -346,6 +346,8 @@ pub const View = struct {
     mobile_panel: Panel = .scene,
     drawer_open: bool = false,
     mobile: bool = false,
+    /// Physical-frame insets converted to logical pixels: left, top, right, bottom.
+    safe_area: [4]f32 = .{ 0, 0, 0, 0 },
     side_dock: SideDock = .right,
     left_panel_width: f32 = 240,
     right_panel_width: f32 = 340,
@@ -3881,6 +3883,12 @@ pub const Shell = struct {
             .width = .{ .percent = 100 },
             .height = .{ .percent = 100 },
             .flex_direction = .column,
+            .padding = .{
+                .left = .{ .px = view.safe_area[0] },
+                .top = .{ .px = view.safe_area[1] },
+                .right = .{ .px = view.safe_area[2] },
+                .bottom = .{ .px = view.safe_area[3] },
+            },
             .overflow = .hidden,
         }, null);
         try self.world.set(root, components.Root{ .enabled = true });
@@ -4841,4 +4849,29 @@ test "editor shell 6a mobile layout uses viewport-first tabs and drawer" {
         .select_mobile_panel => |selected| try testing.expectEqual(Panel.tools, selected),
         else => return error.ExpectedMobilePanelAction,
     }
+}
+
+test "editor shell mobile safe-area padding keeps bottom controls above system navigation" {
+    var shell = try Shell.init(testing.allocator);
+    defer shell.deinit();
+    const view = View{
+        .project_name = "Edge to edge",
+        .scene_path = "scenes/main.scene",
+        .status = "Ready",
+        .mobile = true,
+        .mobile_panel = .scene,
+        .active_panel = .scene,
+        .safe_area = .{ 4, 20, 0, 48 },
+    };
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 420, .height = 760 });
+    const topbar = shell.debugRect("topbar").?;
+    try testing.expect(topbar.y >= 19.5);
+    const tabs = shell.debugRect("mobile-tabs").?;
+    const statusbar = shell.debugRect("statusbar").?;
+    try testing.expect(statusbar.y + statusbar.height <= 760.0 - 48.0 + 0.1);
+    try testing.expect(tabs.y + tabs.height <= statusbar.y + 0.1);
+    const viewport = shell.viewportRect();
+    try testing.expect(viewport.x >= 3.5);
+    try testing.expect(viewport.y >= 63.0);
 }

@@ -33,6 +33,7 @@ extern void loomis_android_editor_shutdown(void);
 extern void loomis_android_editor_poll(void);
 extern void loomis_android_editor_resize(int width, int height);
 extern void loomis_android_editor_set_dp_ratio(float ratio);
+extern void loomis_android_editor_set_safe_area(int left, int top, int right, int bottom);
 extern void loomis_android_editor_render(float dt);
 extern int loomis_android_editor_needs_redraw(void);
 extern void loomis_android_editor_pointer_move(float x, float y);
@@ -81,12 +82,58 @@ struct engine_state {
     char font_path[1024];
     JNIEnv *jni_env;
     pthread_mutex_t input_mutex;
+    pthread_mutex_t inset_mutex;
+    int pending_inset_left;
+    int pending_inset_top;
+    int pending_inset_right;
+    int pending_inset_bottom;
+    int pending_inset_dirty;
+    int applied_inset_left;
+    int applied_inset_top;
+    int applied_inset_right;
+    int applied_inset_bottom;
     char pending_text[1024];
     size_t pending_text_len;
     int pending_delete;
 };
 
 static struct engine_state *g_state = NULL;
+
+JNIEXPORT void JNICALL Java_dev_loomis_android_EditorActivity_nativeSystemInsets(
+        JNIEnv *env, jclass clazz, jint left, jint top, jint right, jint bottom) {
+    (void)env;
+    (void)clazz;
+    if (!g_state) return;
+    pthread_mutex_lock(&g_state->inset_mutex);
+    g_state->pending_inset_left = left > 0 ? (int)left : 0;
+    g_state->pending_inset_top = top > 0 ? (int)top : 0;
+    g_state->pending_inset_right = right > 0 ? (int)right : 0;
+    g_state->pending_inset_bottom = bottom > 0 ? (int)bottom : 0;
+    g_state->pending_inset_dirty = 1;
+    pthread_mutex_unlock(&g_state->inset_mutex);
+}
+
+static void apply_pending_insets(struct engine_state *state) {
+    int left, top, right, bottom, dirty;
+    pthread_mutex_lock(&state->inset_mutex);
+    dirty = state->pending_inset_dirty;
+    left = state->pending_inset_left;
+    top = state->pending_inset_top;
+    right = state->pending_inset_right;
+    bottom = state->pending_inset_bottom;
+    state->pending_inset_dirty = 0;
+    pthread_mutex_unlock(&state->inset_mutex);
+    if (!dirty) return;
+    if (left == state->applied_inset_left && top == state->applied_inset_top &&
+        right == state->applied_inset_right && bottom == state->applied_inset_bottom) return;
+    state->applied_inset_left = left;
+    state->applied_inset_top = top;
+    state->applied_inset_right = right;
+    state->applied_inset_bottom = bottom;
+    if (state->engine_initialized) {
+        loomis_android_editor_set_safe_area(left, top, right, bottom);
+    }
+}
 
 static double now_seconds(void) {
     struct timespec ts;
@@ -432,8 +479,11 @@ static int create_egl(struct engine_state *state) {
         return 0;
     }
     state->engine_initialized = 1;
+    apply_pending_insets(state);
     state->last_time = now_seconds();
-    LOGI("EGL/GLES3 editor context ready (%dx%d, dpr=%.2f), GL=%s", state->width, state->height, state->dp_ratio, (const char *)glGetString(GL_VERSION));
+    LOGI("EGL/GLES3 editor context ready (%dx%d, dpr=%.2f, insets=%d,%d,%d,%d), GL=%s", state->width, state->height, state->dp_ratio,
+        state->applied_inset_left, state->applied_inset_top, state->applied_inset_right, state->applied_inset_bottom,
+        (const char *)glGetString(GL_VERSION));
     return 1;
 }
 
@@ -726,6 +776,11 @@ void android_main(struct android_app *app) {
     state.context = EGL_NO_CONTEXT;
     state.app = app;
     pthread_mutex_init(&state.input_mutex, NULL);
+    pthread_mutex_init(&state.inset_mutex, NULL);
+    state.applied_inset_left = -1;
+    state.applied_inset_top = -1;
+    state.applied_inset_right = -1;
+    state.applied_inset_bottom = -1;
     JavaVM *jvm = app->activity ? app->activity->vm : NULL;
     if (jvm) {
         if ((*jvm)->GetEnv(jvm, (void **)&state.jni_env, JNI_VERSION_1_6) != JNI_OK) {
@@ -748,6 +803,7 @@ void android_main(struct android_app *app) {
             if (source != NULL) source->process(app, source);
             if (app->destroyRequested != 0) break;
         }
+        apply_pending_insets(&state);
         flush_native_input(&state);
         if (state.engine_initialized) loomis_android_editor_poll();
         if (state.animating && state.surface != EGL_NO_SURFACE && state.engine_initialized) {
@@ -768,4 +824,5 @@ void android_main(struct android_app *app) {
         (*jvm)->DetachCurrentThread(jvm);
     }
     pthread_mutex_destroy(&state.input_mutex);
+    pthread_mutex_destroy(&state.inset_mutex);
 }
