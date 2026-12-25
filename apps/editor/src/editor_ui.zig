@@ -331,6 +331,7 @@ pub const CodeEditorView = struct {
     dirty: bool = false,
     lines: []const CodeLineView = &.{},
     first_line: usize = 0,
+    total_lines: usize = 0,
     caret_line: usize = 0,
     caret_x: f32 = 0,
     line_height: f32 = 20,
@@ -1255,16 +1256,17 @@ pub const Shell = struct {
                 .overflow = .hidden,
                 .flex_shrink = 0,
             }, row_style);
+            const past_eof = absolute_line >= code.total_lines;
             var number_key_buffer: [56]u8 = undefined;
             const number_key = std.fmt.bufPrint(&number_key_buffer, "{s}-num", .{row_key}) catch continue;
             var number_buffer: [24]u8 = undefined;
-            const number_text = std.fmt.bufPrint(&number_buffer, "{d}", .{absolute_line + 1}) catch "";
+            const number_text = if (past_eof) "~" else std.fmt.bufPrint(&number_buffer, "{d}", .{absolute_line + 1}) catch "";
             const number_entity = try self.text(
                 number_key,
                 row,
                 number_text,
                 11.5,
-                if (is_error) types.Color{ .r = 1.0, .g = 0.55, .b = 0.55, .a = 1 } else palette.muted_text,
+                if (is_error) types.Color{ .r = 1.0, .g = 0.55, .b = 0.55, .a = 1 } else if (past_eof) types.Color{ .r = 0.42, .g = 0.50, .b = 0.60, .a = 0.8 } else palette.muted_text,
                 .{
                     .width = .{ .px = code.gutter_width },
                     .height = .auto,

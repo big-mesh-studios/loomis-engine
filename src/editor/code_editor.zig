@@ -384,24 +384,41 @@ pub const CodeBuffer = struct {
         self.preferred_column = null;
     }
 
+    pub fn maxScroll(self: *const CodeBuffer, visible_lines: usize) usize {
+        const total = self.lineCount();
+        if (total == 0) return 0;
+        // Allow scrolling until the last real line can sit near the top of the viewport.
+        // This keeps bottom-of-file code editable when a mobile virtual keyboard covers
+        // the lower part of the screen.
+        const min_visible: usize = @max(@min(@max(visible_lines / 4, 3), visible_lines), 1);
+        const limit = if (total > min_visible) total - min_visible else 0;
+        const page_limit = if (total > visible_lines) total - visible_lines else 0;
+        return @max(limit, page_limit);
+    }
+
     /// Keep the caret line inside a viewport of `visible_lines` rows by adjusting `scroll_line`.
     pub fn ensureCaretVisible(self: *CodeBuffer, visible_lines: usize) void {
         if (visible_lines == 0) return;
-        const total = self.lineCount();
-        const max_scroll = if (total > visible_lines) total - visible_lines else 0;
+        const max_scroll = self.maxScroll(visible_lines);
         if (self.scroll_line > max_scroll) self.scroll_line = max_scroll;
         const caret_line = self.caretPosition().line;
+        // Keep a small bottom margin so the caret isn't hidden behind a mobile virtual keyboard.
+        const bottom_margin: usize = @min(@max(visible_lines / 4, 2), if (visible_lines > 2) visible_lines - 2 else 0);
         if (caret_line < self.scroll_line) {
             self.scroll_line = caret_line;
-        } else if (caret_line >= self.scroll_line + visible_lines) {
-            self.scroll_line = caret_line - visible_lines + 1;
+        } else {
+            const visible_bottom = self.scroll_line + visible_lines;
+            const caret_row_from_top = caret_line - self.scroll_line;
+            const max_row = if (visible_lines > bottom_margin + 1) visible_lines - bottom_margin - 1 else 0;
+            if (caret_line >= visible_bottom or caret_row_from_top > max_row) {
+                self.scroll_line = if (caret_line > max_row) caret_line - max_row else 0;
+            }
         }
         if (self.scroll_line > max_scroll) self.scroll_line = max_scroll;
     }
 
     pub fn scrollBy(self: *CodeBuffer, delta_lines: isize, visible_lines: usize) void {
-        const total = self.lineCount();
-        const max_scroll = if (total > visible_lines) total - visible_lines else 0;
+        const max_scroll = self.maxScroll(visible_lines);
         const current: isize = @intCast(self.scroll_line);
         var next = current + delta_lines;
         if (next < 0) next = 0;

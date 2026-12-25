@@ -5032,13 +5032,18 @@ pub const Runtime = struct {
                 code_editor.visible_lines = self.codeEditorVisibleLineCount();
                 code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
                 const total_lines = code_editor.buffer.lineCount();
-                const first_line = @min(code_editor.buffer.scroll_line, if (total_lines == 0) 0 else total_lines - 1);
-                const available = if (total_lines > first_line) total_lines - first_line else 0;
-                const visible = @min(code_editor.visible_lines, available);
+                const first_line = code_editor.buffer.scroll_line;
+                const visible = code_editor.visible_lines;
                 const line_rows = try arena.alloc(editor_ui_mod.CodeLineView, visible);
                 var token_scratch: std.ArrayList(editor.code_editor.Token) = .empty;
                 for (0..visible) |row| {
                     const line_index = first_line + row;
+                    if (line_index >= total_lines) {
+                        const spans = try arena.alloc(editor_ui_mod.CodeSpan, 1);
+                        spans[0] = .{ .text = "~  (end of file)", .kind = .comment };
+                        line_rows[row] = .{ .spans = spans };
+                        continue;
+                    }
                     const line_text = code_editor.buffer.lineSlice(line_index);
                     token_scratch.clearRetainingCapacity();
                     editor.code_editor.tokenizeLine(arena, line_text, &token_scratch) catch {};
@@ -5101,6 +5106,7 @@ pub const Runtime = struct {
                     .dirty = code_editor.isDirty(),
                     .lines = line_rows,
                     .first_line = first_line,
+                    .total_lines = total_lines,
                     .caret_line = caret_line,
                     .caret_x = caret_x,
                     .line_height = 20,
@@ -14078,7 +14084,11 @@ pub const Runtime = struct {
             row = @intFromFloat(@floor(local_y / line_h));
         }
         const total = state.buffer.lineCount();
-        const line_index = @min(state.buffer.scroll_line + row, if (total == 0) 0 else total - 1);
+        const raw_line = state.buffer.scroll_line + row;
+        if (raw_line >= total) {
+            return .{ .line = if (total == 0) 0 else total - 1, .column = state.buffer.lineSlice(if (total == 0) 0 else total - 1).len };
+        }
+        const line_index = raw_line;
         const line_text = state.buffer.lineSlice(line_index);
         const target_x = @max(local_x, 0);
         // Find byte column whose rendered width is closest to target_x.
@@ -14162,13 +14172,12 @@ pub const Runtime = struct {
             const scale = @max(self.dp_ratio, 0.001);
             const line_h = 20.0 * scale;
             const delta_lines: isize = @intFromFloat(@round(-dy / line_h));
-            const total = state.buffer.lineCount();
-            const max_scroll = if (total > state.visible_lines) total - state.visible_lines else 0;
-            var next: isize = @as(isize, @intCast(state.scroll_start_line)) + delta_lines;
-            if (next < 0) next = 0;
+            const max_scroll = state.buffer.maxScroll(state.visible_lines);
+            var next_line: isize = @as(isize, @intCast(state.scroll_start_line)) + delta_lines;
+            if (next_line < 0) next_line = 0;
             const max_i: isize = @intCast(max_scroll);
-            if (next > max_i) next = max_i;
-            state.buffer.scroll_line = @intCast(next);
+            if (next_line > max_i) next_line = max_i;
+            state.buffer.scroll_line = @intCast(next_line);
             state.pointer_last_y = y;
             self.ui_model_dirty = true;
             self.redraw_requested = true;
