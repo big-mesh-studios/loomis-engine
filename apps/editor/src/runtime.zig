@@ -14584,6 +14584,12 @@ pub const Runtime = struct {
         if (query3d.next()) |item| return item.entity;
         var query2d = try world.query(.{comp.Camera2D}, .{});
         if (query2d.next()) |item| return item.entity;
+        return createEditorFreeCamera(world, fallback);
+    }
+
+    /// Dedicated runtime-only editor camera used when a scene has no sole authored camera to
+    /// adopt. It is never added to the scene document, so it cannot become a node or be saved.
+    fn createEditorFreeCamera(world: *ecs.World, fallback: *?ecs.Entity) !ecs.Entity {
         if (fallback.*) |entity| {
             if (world.isAlive(entity)) return entity;
         }
@@ -15366,11 +15372,16 @@ pub const Runtime = struct {
 
     fn previewCameraEntity(self: *Runtime) ?ecs.Entity {
         if (self.resolveActiveCameraNode()) |node| {
-            return cameraEntityInSession(&self.preview, node.id);
+            if (cameraEntityInSession(&self.preview, node.id)) |entity| return entity;
         }
-        if (self.cameraNodeCount() != 0) return null;
         const preview_world = self.preview.world() orelse return null;
-        return findOrCreateCamera(preview_world, &self.preview_camera) catch null;
+        if (self.cameraNodeCount() == 0) {
+            return findOrCreateCamera(preview_world, &self.preview_camera) catch null;
+        }
+        // Multiple authored cameras with none explicitly activated: use the editor's own free
+        // camera rather than implicitly picking one for preview (Play still uses the authored
+        // active/player camera). The camera is runtime-only and never enters the document.
+        return createEditorFreeCamera(preview_world, &self.preview_camera) catch null;
     }
 
     fn playCameraEntity(self: *Runtime) ?ecs.Entity {
@@ -15637,31 +15648,36 @@ pub const Runtime = struct {
         const rh = self.viewport_rect[3];
         if (!is_play_world) {
             // Preview path: sync camera state, render the scene region, chrome overlays,
-            // then the UI HUD.
-            const camera_entity = self.previewCameraEntity() orelse return;
-            self.syncPreviewCamera(world, camera_entity);
-            if (self.camera_matches_2d) {
-                var override_camera = comp.Camera2D{};
-                if (world.get(camera_entity, comp.Camera2D)) |camera| {
-                    override_camera = camera.*;
+            // then the UI HUD. A missing preview camera or scene render error must still leave
+            // the editor shell visible and interactive.
+            if (self.previewCameraEntity()) |camera_entity| {
+                self.syncPreviewCamera(world, camera_entity);
+                if (self.camera_matches_2d) {
+                    var override_camera = comp.Camera2D{};
+                    if (world.get(camera_entity, comp.Camera2D)) |camera| {
+                        override_camera = camera.*;
+                    }
+                    override_camera.center = self.editor_camera_2d.center;
+                    override_camera.half_height = self.editor_camera_2d.half_height;
+                    self.scene_renderer.renderCameraRegionWith2DOverride(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null, override_camera) catch {};
+                } else {
+                    self.scene_renderer.renderCameraRegion(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null) catch {};
                 }
-                override_camera.center = self.editor_camera_2d.center;
-                override_camera.half_height = self.editor_camera_2d.half_height;
-                self.scene_renderer.renderCameraRegionWith2DOverride(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null, override_camera) catch return;
+                self.drawReferenceOverlay(rx, ry, rw, rh);
+                self.drawEditorGridOverlay(rx, ry, rw, rh);
+                self.drawLevelAuthoringOverlay(rx, ry, rw, rh);
+                self.drawGizmoOverlay(rx, ry, rw, rh);
+                self.drawBoxSelectionOverlay();
+                self.drawTilemapOverlay(rx, ry, rw, rh);
+                self.drawUiHud(world);
             } else {
-                self.scene_renderer.renderCameraRegion(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null) catch return;
+                self.renderer.beginFrame(self.width, self.height, .{ .r = 0.045, .g = 0.07, .b = 0.11, .a = 1 });
+                self.drawUiHud(world);
             }
-            self.drawReferenceOverlay(rx, ry, rw, rh);
-            self.drawEditorGridOverlay(rx, ry, rw, rh);
-            self.drawLevelAuthoringOverlay(rx, ry, rw, rh);
-            self.drawGizmoOverlay(rx, ry, rw, rh);
-            self.drawBoxSelectionOverlay();
-            self.drawTilemapOverlay(rx, ry, rw, rh);
-            self.drawUiHud(world);
         } else {
             // Play world: render the scene with the play camera when available, then draw the HUD.
             if (self.playCameraEntity()) |camera_entity| {
-                self.scene_renderer.renderCameraRegion(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null) catch return;
+                self.scene_renderer.renderCameraRegion(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null) catch {};
             }
             self.drawUiHud(world);
         }

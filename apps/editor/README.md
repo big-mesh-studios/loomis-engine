@@ -22,7 +22,10 @@ UI shell on both native and browser targets.
     the authored camera; touch follows three.js OrbitControls conventions with one-finger orbit
     and two-finger pan/zoom in 3D;
   - camera management: camera nodes are scene entities, `+ Camera` adds and activates one,
-    `Use Selected` makes a selected camera node the active viewport camera.
+    `Use Selected` makes a selected camera node the active viewport camera. When a scene
+    contains multiple cameras and none is active, preview uses a runtime-only free editor
+    camera (never written to the scene) so the viewport and editor shell stay usable; the
+    renderer still draws the shell if a scene render fails.
 - **Reference tracing**: the scene's editor-only reference annotation renders the real project
   PPM/PGM texture as an RHI viewport overlay with visibility/opacity, and never enters play mode.
   The demo scene ships with the reference overlay hidden so first-time Play/Edit exploration is

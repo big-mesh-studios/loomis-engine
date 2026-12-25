@@ -118,6 +118,10 @@ zig build animal-hospital-cook
 ./build.sh animal-hospital-native
 ./run-animal-hospital-native.sh
 
+# Open the editable project in the Loomis editor (also works via editor-native [project])
+./build.sh native
+./run-editor-native.sh apps/animal-hospital/project
+
 # Browser
 ./bootstrap.sh web
 ./build.sh animal-hospital-web
