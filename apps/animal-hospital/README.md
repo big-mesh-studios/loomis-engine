@@ -1,7 +1,10 @@
 # Loomis Animal Hospital proof slice
 
 A hand-editable Loomis project recreating the current `spacescape-places/animal-hospital`
-demo flow on Loomis's own ECS/Luau API. The reference project is itself a work in progress;
+demo flow on Loomis's own ECS/Luau API. It is editor-openable and playable from editor Play
+mode as well as the thin standalone hosts; see
+[`docs/animal-hospital-editor-port-plan.md`](../../docs/animal-hospital-editor-port-plan.md)
+for the port plan, verification status, and remaining desktop/mobile checks. The reference project is itself a work in progress;
 this slice ports its existing intake loop:
 
 1. Melty arrives at the front door, walks to the reception counter, waits, and nags on the

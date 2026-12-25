@@ -132,6 +132,10 @@ components hold state and semantics, not embedded content.
 - `ui.Scroll` — axis/configuration for overflow scrolling. Scroll offsets are transient
   presentation state; a game that needs persistent scroll state owns that in its own
   component/script.
+- `ui.Splitter` — draggable horizontal/vertical splitter marker emitting drag deltas.
+- `ui.Joystick` — two-axis analog stick (`x`, `y`, `dead_zone`, `disabled`) with circular
+  base/knob rendering and `ui.joystick` play-mode events; added after the initial UI migration
+  for the Animal Hospital touch controls.
 
 Inline text capacity is selected from the longest editor labels/status states and a small HUD
 allowance. It must be verified at authoring/load time; it never turns into hidden heap data

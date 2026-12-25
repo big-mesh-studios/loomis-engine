@@ -94,12 +94,51 @@ web hosts remain thin consumers of the same project.
 
 ## Implementation status (2026-12-25)
 
-Phases 1–5 are implemented: `.sdfmod` props were converted once to `.3mf`; `src/level_geometry.zig`
-provides the versioned `.llevel` asset, meshing, colliders, and editor authoring; the hospital
-scene/level/project run in editor preview/Play and in the thin native/web standalone hosts;
-`src/first_person.zig` provides spacescape-style accelerated movement, jumping, collision, and
-mouse look; Play-mode HUD uses shared `ui.*` components, including the new `ui.Joystick` control
-for touch movement and round `ui.Button` controls for Use/Jump. Web Play locks the pointer on
-click, supports touch drag-look, and the standalone mobile page includes a fullscreen-landscape
-button. `serve-animal-hospital-web.sh` launches the browser build. Further polish: reusable
-joystick prefab packaging and replacing the reception photo overlay with a render-target capture.
+Phases 1–5 are implemented. Later follow-up work is also included in the current `wip` branch:
+
+- **Assets and project**: `.sdfmod` props were converted once to checked-in `.3mf` meshes;
+  `hospital.llevel` holds the structural walls/openings/floor/ceiling/reception desk; the
+  editor-openable `hospital.scene` project is the source of truth for the editor and the thin
+  native/web standalone hosts. The converted meshes use neutral white tint so vertex colours
+  are preserved.
+- **Editor and runtime**: `src/level_geometry.zig` provides versioned deterministic `.llevel`
+  encode/decode, meshing, colliders, and editor structural authoring (Walls tool, boxes/slabs,
+  polygon prisms, inspector fields, undo/redo, save/reload). Scene document v6 `.level` nodes
+  reference level assets; native, web, headless, and Android editor hosts pass level files into
+  the shared runtime.
+- **Gameplay and controls**: the shared `src/first_person.zig` controller provides
+  spacescape-style acceleration, collision sliding, jumping, mouse look, and pointer lock.
+  Play-mode HUD uses authored shared `ui.*` entities; scripts update them through normal ECS
+  commands. Touch controls use the standard `ui.Joystick` component plus round `ui.Button`
+  entities for Use/Jump, with touch drag-look and an analog `ui.joystick` script event.
+- **Mobile web**: clicking Play locks the pointer on desktop; touch drag looks around; the
+  standalone page includes a round fullscreen-landscape toggle matching spacescape's behavior.
+- **Helpers**: `serve-animal-hospital-web.sh`, `run-animal-hospital-native.sh`, and
+  `run-editor-native.sh` launch the built web/native targets. The native standalone pack read
+  limit was raised for the ~47 MB cooked hospital pack.
+
+### Verification completed in this workspace (Termux)
+
+- `zig build test`
+- `./build.sh test` and full headless smoke (518 PASS)
+- `hospital_play.lscenario` (`[PASS] hospital_play`, including HUD prompt/touch-entity assertions)
+- `./build.sh editor-web` and `zig build android-editor-core`
+- Playwright checks against the standalone web build for pointer lock/non-locking HUD clicks,
+  touch joystick movement, touch drag-look, Use interaction, Jump, and fullscreen/landscape
+  toggle calls
+
+### Remaining verification and follow-ups
+
+- **Desktop PC**: build/run `editor-native` and `animal-hospital-native` and verify SDL
+  relative-mouse/pointer lock, rendering, gameplay, and game pack loading:
+  `./build.sh native && ./run-editor-native.sh`;
+  `./build.sh animal-hospital-native && ./run-animal-hospital-native.sh`.
+- **Real mobile device**: test the served web build for touch controls, safe-area layout,
+  fullscreen-landscape behavior, and hot reload. Headless Chromium on Termux crashes SwiftShader
+  on any WebGL triangle draw (including a minimal triangle test), so browser screenshots could
+  not be validated locally; logic/state was verified through the wasm exports and pointer events.
+- **Android**: build/install the editor APK (`./build.sh android`) on a device. The Android editor
+  core compiles and now loads `.llevel` assets, but APK/device verification was not possible here.
+- **Optional polish**: package the touch joystick/buttons as a reusable prefab; replace the
+  reception-photo overlay card with a render-target capture; optionally expose fullscreen in
+  editor mobile Play as well.

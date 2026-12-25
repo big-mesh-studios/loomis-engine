@@ -494,14 +494,16 @@ all live script instances so their fresh require caches pick it up. The browser 
 packed script/module file (`scripts/<name>.luau`, optionally redirected with `?scriptBase=` and
 disabled with `?hot=0`) and the native host polls the same names under the project scripts
 directory; failures keep the previous callbacks and module source active. The Phase 4 proof
-target is now running in `apps/animal-hospital/`: a hand-editable Loomis project split across
-`main.luau` and required `actions`, `navigation`, and `level_data` modules, with the reference
-wall centerlines, chairs/beds/counter placement, first-person movement/collision, and the intake
-flow (patient journey coroutine, camera→forms→computer→printer→label handoff, room walk,
-HUD prompts/panels/photo card). Its state hooks preserve the round state, HUD, and existing
-level/patient entities across native and browser hot reload, including module edits. Its SDF
-shapes and `.sdfmod` models are placeholder OBJ/boxes pending Phase 5 editor polish and Phase 6
-SDF loading. Each VM has an optional memory budget (default 16 MiB), configurable from the host
+target is now running in `apps/animal-hospital/` as an editor-openable Loomis project: authored
+`hospital.scene` and versioned `hospital.llevel` structural geometry, one-time-converted `.3mf`
+props/patient, lights/cameras, and scripts split across `main.luau` plus required `actions`,
+`navigation`, and `level_data` modules. It has first-person movement/collision/jump/mouse look,
+shared ECS UI HUD/touch controls, and the intake flow (patient journey coroutine,
+camera→forms→computer→printer→label handoff, room walk, HUD prompts/panels/photo card). Its
+state hooks preserve round state, HUD, and existing level/patient entities across native and
+browser hot reload, including module edits. The editor and thin native/web standalone hosts load
+the same project assets and runtime; see `docs/animal-hospital-editor-port-plan.md` for the
+port status and remaining desktop/mobile verification notes. Each VM has an optional memory budget (default 16 MiB), configurable from the host
 runtime and reported as `script memory budget exceeded` on allocation failure. The fixed-step
 gate is demonstrated by `tests/luau/fixed_step_parity.luau`: with 120 frames at
 `dt=0.0166666667`, native and browser both produce
@@ -660,9 +662,10 @@ uploads the APK + `.so` artifacts, and publishes the APK as the public `android-
 prerelease asset. The editor Android port now builds the shared Loomis editor
 runtime (`platform/android/editor_main.zig` + `apps/editor/src/runtime.zig`) into a
 NativeActivity with EGL/GLES3, the shared ECS UI shell, Luau scripts, touch/DPR input, and
-bundled project/font assets (`zig-out/android/loomis-editor-android-debug.apk`). The root
-`./bootstrap.sh android` and `./build.sh android` wrappers (with `tools/deps.env` for pinned
-versions) reproduce that build.
+bundled project/font assets (`zig-out/android/loomis-editor-android-debug.apk`). The Android
+editor host also loads manifest `.llevel` assets (added with the Animal Hospital port). The
+root `./bootstrap.sh android` and `./build.sh android` wrappers (with `tools/deps.env` for
+pinned versions) reproduce that build.
 Second Phase 7 slice (2026-12-19):
 added `src/assets/png.zig` (8-bit grayscale/RGB/RGBA non-interlaced PNG with zlib IDAT and all
 five scanline filters, CRC validation), `src/assets/wav.zig` (uncompressed PCM16 mono/stereo

@@ -151,7 +151,7 @@ optional browser interaction smoke test.
 - `tools/luau_types.zig` — generates LuaLS/Luau-LSP definitions for `.loomis/generated/loomis.d.luau`.
 - `apps/sandbox/project/` — checked-in sample project with manifest, scripts directory, and PPM/PGM/OBJ sources.
 - `apps/sandbox/` — Phase 3 running world: 2D collectible tile mini-game, 3D orbitable lit scene, web/native hosts.
-- `apps/animal-hospital/` — Phase 4 proof slice: hand-editable Loomis project recreating the `animal-hospital` intake loop (wall lines, props, patient journey, HUD, hot reload).
+- `apps/animal-hospital/` — editor-openable Loomis project port of `animal-hospital`: `.llevel` structural geometry, converted `.3mf` props, authored scene and gameplay/HUD scripts, first-person + touch controls, intake flow, and thin native/web hosts (see `docs/animal-hospital-editor-port-plan.md`).
 - `apps/editor/` — Phase 5 editor shell: shared Zig runtime over `EditorState`/`ProjectSession`/`PlaySession`, real RHI viewport, shared ECS UI shell, native SDL3/OpenGL and browser WebGL2 hosts, folder-backed browser projects via File System Access API, and a headless UI smoke test.
 - `platform/` — shared web and native host bindings (WebGL2/WebAudio host script, SDL3/OpenGL/audio wrappers), plus the `android/` EGL/GLES3 NativeActivity host.
 - Android: `platform/android/` hosts the compiled editor (`editor_main.zig` + the shared
