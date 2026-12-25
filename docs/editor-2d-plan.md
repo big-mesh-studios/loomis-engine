@@ -158,3 +158,10 @@ is still required.
 Android build follow-up: the Android entry point now loads manifest tileset/tilemap assets and
 passes them through the shared runtime initializer. This keeps the native Android build aligned
 with the web and desktop project-loading paths.
+
+Phase 8 companion slice (2026-12-25): `apps/slime-slasher/` exercises the 2D workflow end to
+end as an authored tilemap + sprites game. It added stable `render.Sprite.texture_asset` IDs
+resolved by the editor/standalone hosts, texture picker/placement support for sprite nodes,
+sprite texture validation, scenario `press`/`release` directives for authored touch buttons,
+and a shared web host path for scene + tileset + tilemap payloads. Future sprite-sheet/pixel
+authoring ideas are recorded in [`sprite-authoring-plan.md`](sprite-authoring-plan.md).

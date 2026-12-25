@@ -1,0 +1,79 @@
+# Headless smoke scenario for the Slime Slasher 2D example.
+loomis_scenario = 1
+name = slime_slasher
+scene = scenes/slime_glade.scene
+assert_entity = Main Camera 2D
+assert_entity = Glade Tilemap
+assert_entity = Player
+assert_entity = Sword
+assert_entity = Slime 0
+assert_entity = Slime 11
+assert_entity = HUD Health
+assert_entity = HUD Score
+assert_entity = HUD Wave
+assert_entity = HUD Message Panel
+assert_entity = HUD Message
+assert_entity = Touch Joystick
+assert_entity = Touch Attack
+assert_field = Touch Joystick | ui.Joystick | x | 0
+assert_field = Touch Joystick | ui.Joystick | y | 0
+assert_field = HUD Message Panel | ui.Layout | visible | false
+
+# First fixed step runs game.on_start and queues the initial HUD/sprite state.
+advance = 1
+assert_field = HUD Health | ui.Text | text | HP 5/5
+assert_field = HUD Score | ui.Text | text | SCORE 0
+assert_field = HUD Wave | ui.Text | text | WAVE 1/3
+assert_position_x = Player | 14
+assert_position_y = Player | 9
+assert_field = Sword | render.Sprite | layer_mask | 0
+
+# Keyboard movement: D for 15 frames at 4.2 units/s moves +1.05 world units.
+key = D | down
+advance = 15
+key = D | up
+advance = 1
+assert_position_x = Player | 15.05
+assert_position_y = Player | 9
+
+# Walk back to the starting spot.
+key = A | down
+advance = 15
+key = A | up
+advance = 1
+assert_position_x = Player | 14
+assert_position_y = Player | 9
+
+# Face right again (a single D step) so the slash arc covers the incoming slime.
+key = D | down
+advance = 1
+key = D | up
+advance = 1
+assert_position_x = Player | 14.07
+
+# Let the first slime approach, then slash it with F.
+advance = 27
+key = F | down
+advance = 1
+key = F | up
+assert_field = Sword | render.Sprite | layer_mask | 1
+advance = 20
+assert_field = HUD Score | ui.Text | text | SCORE 10
+assert_field = Sword | render.Sprite | layer_mask | 0
+
+# Touch joystick events use the same input_axis path as keyboard/joystick widgets.
+event = ui.joystick | string | 0.000,1.000
+advance = 10
+event = ui.joystick | string | 0.000,0.000
+advance = 1
+assert_field = Touch Joystick | ui.Joystick | x | 0
+assert_field = Touch Joystick | ui.Joystick | y | 0
+assert_position_y = Player | 9.7
+
+# The on-screen touch Attack button emits ui.press/ui.release and starts the same slash.
+press = Touch Attack
+advance = 2
+assert_field = Sword | render.Sprite | layer_mask | 1
+release = Touch Attack
+advance = 18
+assert_field = Sword | render.Sprite | layer_mask | 0

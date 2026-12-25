@@ -169,6 +169,29 @@ pub fn build(b: *std.Build) void {
     animal_hospital_cook_step.dependOn(&run_cook_animal_hospital.step);
     animal_hospital_cook_step.dependOn(&b.addInstallFileWithDir(cooked_animal_hospital_pack, .prefix, "animal-hospital-project/animal_hospital.pack").step);
 
+    // Cook the Slime Slasher 2D example project.
+    const run_cook_slime_slasher = b.addRunArtifact(assetc_exe);
+    run_cook_slime_slasher.addArg("cook");
+    run_cook_slime_slasher.addDirectoryArg(b.path("apps/slime-slasher/project"));
+    for ([_][]const u8{
+        "loomis.project",
+        "scripts/rules.luau",
+        "scripts/game.luau",
+        "assets/tiles.png",
+        "assets/hero.png",
+        "assets/slime.png",
+        "assets/sword.png",
+        "assets/font.pgm",
+        "assets/glade.tileset",
+        "assets/glade.tilemap",
+        "scenes/slime_glade.scene",
+        "scenarios/slime_slasher.lscenario",
+    }) |file| run_cook_slime_slasher.addFileInput(b.path(b.fmt("apps/slime-slasher/project/{s}", .{file})));
+    const cooked_slime_slasher_pack = run_cook_slime_slasher.addOutputFileArg("slime_slasher.pack");
+    const slime_slasher_cook_step = b.step("slime-slasher-cook", "Cook apps/slime-slasher/project into a runtime pack");
+    slime_slasher_cook_step.dependOn(&run_cook_slime_slasher.step);
+    slime_slasher_cook_step.dependOn(&b.addInstallFileWithDir(cooked_slime_slasher_pack, .prefix, "slime-slasher-project/slime_slasher.pack").step);
+
     // Phase 3 sandbox: the engine world runs in wasm, with the host supplying WebGL2.
     const engine_web = b.createModule(.{
         .root_source_file = b.path("src/loomis.zig"),
@@ -228,6 +251,37 @@ pub fn build(b: *std.Build) void {
         ).step);
     }
 
+    // Slime Slasher 2D example: a script-driven top-down hack-and-slash scene.
+    const slime_slasher_web_module = b.createModule(.{
+        .root_source_file = b.path("apps/slime-slasher/src/main_web.zig"),
+        .target = wasm_target,
+        .optimize = .ReleaseSmall,
+    });
+    slime_slasher_web_module.addImport("loomis", engine_web);
+    const slime_slasher_web_exe = b.addExecutable(.{
+        .name = "loomis_slime_slasher",
+        .root_module = slime_slasher_web_module,
+    });
+    slime_slasher_web_exe.entry = .disabled;
+    slime_slasher_web_exe.export_memory = true;
+    slime_slasher_web_exe.rdynamic = true;
+    const slime_slasher_web_step = b.step("slime-slasher-web", "Build the Slime Slasher 2D example for the browser");
+    slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(slime_slasher_web_exe.getEmittedBin(), .prefix, "slime-slasher-web/loomis_slime_slasher.wasm").step);
+    slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/slime-slasher/web/index.html"), .prefix, "slime-slasher-web/index.html").step);
+    slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(b.path("platform/web/host.js"), .prefix, "slime-slasher-web/host.js").step);
+    slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(cooked_slime_slasher_pack, .prefix, "slime-slasher-web/slime_slasher.pack").step);
+    slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/slime-slasher/project/scenes/slime_glade.scene"), .prefix, "slime-slasher-web/scenes/slime_glade.scene").step);
+    slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/slime-slasher/project/assets/glade.tileset"), .prefix, "slime-slasher-web/assets/glade.tileset").step);
+    slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/slime-slasher/project/assets/glade.tilemap"), .prefix, "slime-slasher-web/assets/glade.tilemap").step);
+    slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/editor/assets/LatoLatin-Regular.ttf"), .prefix, "slime-slasher-web/LatoLatin-Regular.ttf").step);
+    for ([_][]const u8{ "rules.luau", "game.luau" }) |script_file| {
+        slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(
+            b.path(b.fmt("apps/slime-slasher/project/scripts/{s}", .{script_file})),
+            .prefix,
+            b.fmt("slime-slasher-web/scripts/{s}", .{script_file}),
+        ).step);
+    }
+
     // Optional browser Luau VM module (Emscripten). Without the options the host uses its
     // no-op stub and the shared runtime falls back to built-in player/camera systems.
     var luau_web_output: ?std.Build.LazyPath = null;
@@ -263,6 +317,8 @@ pub fn build(b: *std.Build) void {
         sandbox_web_step.dependOn(&b.addInstallFileWithDir(luau_web_module, .prefix, "sandbox-web/luau_web.mjs").step);
         animal_hospital_web_step.dependOn(&web_luau.step);
         animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(luau_web_module, .prefix, "animal-hospital-web/luau_web.mjs").step);
+        slime_slasher_web_step.dependOn(&web_luau.step);
+        slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(luau_web_module, .prefix, "slime-slasher-web/luau_web.mjs").step);
     }
 
     const editor_web_step = b.step("editor-web", "Build the Loomis editor for the browser");

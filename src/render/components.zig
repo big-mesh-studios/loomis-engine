@@ -98,6 +98,10 @@ pub const Sprite = struct {
     color: Color = .{},
     texture: TextureHandle = .{},
     layer_mask: u32 = 1,
+    /// Stable application texture ID (`ui.texture.idFromName` of the manifest texture name).
+    /// Hosts resolve it to the runtime GPU handle in `texture` before rendering, so authored
+    /// scenes and scripts never depend on transient GL object IDs.
+    texture_asset: u32 = 0,
 };
 
 pub const TilemapRenderer = struct {

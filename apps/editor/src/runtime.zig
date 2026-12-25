@@ -2298,6 +2298,7 @@ pub const Runtime = struct {
 
     fn componentFieldAssetKind(component_name: []const u8, field_name: []const u8) ?validation_mod.AssetKind {
         if (std.mem.eql(u8, component_name, "render.MeshInstance3D") and std.mem.eql(u8, field_name, "mesh")) return .mesh;
+        if (std.mem.eql(u8, component_name, "render.Sprite") and std.mem.eql(u8, field_name, "texture_asset")) return .texture;
         if (std.mem.eql(u8, component_name, "ui.Image") and std.mem.eql(u8, field_name, "texture")) return .texture;
         if (std.mem.eql(u8, component_name, "ui.Text") and std.mem.eql(u8, field_name, "font")) return .texture;
         return null;
@@ -2357,6 +2358,10 @@ pub const Runtime = struct {
                     return;
                 };
                 const text = std.fmt.bufPrint(&value_buffer, "{d}", .{handle}) catch return;
+                self.setSelectedComponentField(schema_index, field_index, text);
+            } else if (std.mem.eql(u8, spec.name, "render.Sprite") and std.mem.eql(u8, field.name, "texture_asset")) {
+                const texture_id = loomis.ui.texture.idFromName(entry.name);
+                const text = std.fmt.bufPrint(&value_buffer, "{d}", .{texture_id}) catch return;
                 self.setSelectedComponentField(schema_index, field_index, text);
             } else if (std.mem.eql(u8, spec.name, "ui.Image") and std.mem.eql(u8, field.name, "texture")) {
                 const texture_id = loomis.ui.texture.idFromName(entry.name);
@@ -2991,6 +2996,20 @@ pub const Runtime = struct {
                     break :blk std.ascii.toUpper(action.key[0]);
                 };
                 self.scripts.keyEvent(code, action.down);
+                return null;
+            },
+            .press => |node_name| {
+                const entity = scenarioEntityByName(world, node_name) orelse
+                    return try std.fmt.allocPrint(arena, "entity '{s}' was not found for press", .{node_name});
+                if (!self.scripts.emitEvent("ui.press", 1, @floatFromInt(entity.toBits()), false, ""))
+                    return try std.fmt.allocPrint(arena, "could not emit ui.press for '{s}'", .{node_name});
+                return null;
+            },
+            .release => |node_name| {
+                const entity = scenarioEntityByName(world, node_name) orelse
+                    return try std.fmt.allocPrint(arena, "entity '{s}' was not found for release", .{node_name});
+                if (!self.scripts.emitEvent("ui.release", 1, @floatFromInt(entity.toBits()), false, ""))
+                    return try std.fmt.allocPrint(arena, "could not emit ui.release for '{s}'", .{node_name});
                 return null;
             },
             .event => |action| {
@@ -12779,6 +12798,19 @@ pub const Runtime = struct {
         }
     }
 
+    /// Resolve every sprite's stable `texture_asset` ID through the shared UI texture registry
+    /// into the transient GPU handle used by the scene renderer. Authored sprites and
+    /// script-spawned sprites both go through this path, so game scripts never see GL handles.
+    fn resolveSpriteTextures(self: *const Runtime, world: *ecs.World) void {
+        var sprites = world.query(.{comp.Sprite}, .{}) catch return;
+        while (sprites.next()) |item| {
+            const sprite = (world.getMut(item.entity, comp.Sprite) catch null) orelse continue;
+            if (sprite.texture_asset != 0) {
+                sprite.texture = self.ui_textures.handle(sprite.texture_asset);
+            }
+        }
+    }
+
     /// Point scene `Tilemap` entities at their authored tilemap render entries, atlas texture,
     /// slicing columns/rows, and tile size. Nodes with missing/malformed assets are skipped
     /// safely by zeroing their render layer mask so preview/play cannot crash.
@@ -13992,28 +14024,63 @@ pub const Runtime = struct {
                 self.setStatusFmt("Placed level {s}", .{entry.name});
             },
             .texture => {
-                const node = self.selectedNode() orelse {
-                    self.setStatus("Select a node with ui.Image or use Pick on a texture field");
+                const texture_id: u64 = loomis.ui.texture.idFromName(entry.name);
+                if (self.selectedNode()) |node| {
+                    if (node.locked) {
+                        self.setStatus("Node is locked");
+                        return;
+                    }
+                    const ui_image = self.state.document.findNodeComponentConst(node.id, "ui.Image") != null;
+                    const sprite = node.kind == .sprite or self.state.document.findNodeComponentConst(node.id, "render.Sprite") != null;
+                    if (ui_image or sprite) {
+                        const component_name: []const u8 = if (ui_image) "ui.Image" else "render.Sprite";
+                        const field_name: []const u8 = if (ui_image) "texture" else "texture_asset";
+                        const changed = self.state.setNodeField(node.id, component_name, field_name, .{ .u64 = texture_id }) catch |err| {
+                            self.setStatusFmt("Assign texture failed: {s}", .{@errorName(err)});
+                            return;
+                        };
+                        if (changed) {
+                            self.ui_model_dirty = true;
+                            self.redraw_requested = true;
+                            self.setStatusFmt("Assigned texture {s} to {s}", .{ entry.name, node.name });
+                        }
+                        return;
+                    }
+                }
+                // No image or sprite selected: create a new sprite node at the drop/default position.
+                const node_id = self.allocateNodeId(0xED170010);
+                const serial = self.next_node_id;
+                const node_name = std.fmt.allocPrint(self.allocator, "{s} {d}", .{ entry.name, serial }) catch return;
+                defer self.allocator.free(node_name);
+                const size = [2]f32{ 1, 1 };
+                const uv = [4]f32{ 0, 0, 1, 1 };
+                const color = [4]f32{ 1, 1, 1, 1 };
+                var fields = [_]model.FieldValue{
+                    .{ .name = "size", .value = .{ .bytes = std.mem.sliceAsBytes(&size) } },
+                    .{ .name = "uv", .value = .{ .bytes = std.mem.sliceAsBytes(&uv) } },
+                    .{ .name = "color", .value = .{ .bytes = std.mem.sliceAsBytes(&color) } },
+                    .{ .name = "layer_mask", .value = .{ .u64 = 1 } },
+                    .{ .name = "texture_asset", .value = .{ .u64 = texture_id } },
+                };
+                var components = [_]model.GeneratedComponent{
+                    .{ .name = "render.Sprite", .fields = &fields },
+                };
+                const node = scene_document.SceneNode{
+                    .id = node_id,
+                    .parent = parent orelse self.defaultParentId(),
+                    .name = node_name,
+                    .kind = .sprite,
+                    .transform = .{ .position = position },
+                    .components = &components,
+                };
+                self.state.addNode(self.state.document.nodes.items.len, node) catch |err| {
+                    self.setStatusFmt("Place sprite failed: {s}", .{@errorName(err)});
                     return;
                 };
-                if (node.locked) {
-                    self.setStatus("Node is locked");
-                    return;
-                }
-                if (self.state.document.findNodeComponentConst(node.id, "ui.Image") == null) {
-                    self.setStatus("Select a node with ui.Image or use Pick on a texture field");
-                    return;
-                }
-                const texture_id = loomis.ui.texture.idFromName(entry.name);
-                const changed = self.state.setNodeField(node.id, "ui.Image", "texture", .{ .u64 = texture_id }) catch |err| {
-                    self.setStatusFmt("Assign texture failed: {s}", .{@errorName(err)});
-                    return;
-                };
-                if (changed) {
-                    self.ui_model_dirty = true;
-                    self.redraw_requested = true;
-                    self.setStatusFmt("Assigned texture {s} to {s}", .{ entry.name, node.name });
-                }
+                self.preview_dirty = true;
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+                self.setStatusFmt("Placed sprite {s}", .{entry.name});
             },
             .prefab => {
                 self.placePrefabAsset(entry.name, parent, position);
@@ -15620,6 +15687,7 @@ pub const Runtime = struct {
         } else return;
 
         self.updateViewportRect();
+        self.resolveSpriteTextures(world);
         // Lay out UI trees in the selected world (play world or preview world), so the
         // HUD is updated in non-playing mode as well.
         self.updateUiLayout(world);
@@ -15640,6 +15708,7 @@ pub const Runtime = struct {
         } else return;
 
         self.updateViewportRect();
+        self.resolveSpriteTextures(world);
         // Lay out UI trees in the selected world (play world or preview world), so the
         // HUD is updated in non-playing mode as well.
         self.updateUiLayout(world);

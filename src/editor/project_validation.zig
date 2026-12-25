@@ -15,6 +15,7 @@ const prefab = @import("../prefab.zig");
 const data_assets = @import("../data_assets.zig");
 const scenario_mod = @import("../project/scenario.zig");
 const animation_mod = @import("../animation.zig");
+const ui_texture = @import("../ui/texture.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -356,6 +357,27 @@ fn validateScene(
                 }
             } else {
                 try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, "render.MeshInstance3D.mesh", "mesh node '{s}' references unknown mesh handle {d}", .{ node.name, handle.? });
+            }
+        }
+
+        if (node.kind == .sprite) {
+            const texture_id = componentU64(node, "render.Sprite", "texture_asset");
+            if (texture_id == null or texture_id.? == 0) {
+                try appendNodeIssue(list, arena, .warning, scene_index, scene_path, node_index, node, "render.Sprite.texture_asset", "sprite node '{s}' has no texture asset", .{node.name});
+            } else {
+                var matched = false;
+                for (ctx.assets) |asset| {
+                    if (asset.kind != .texture or asset.status != .ok) continue;
+                    if (ui_texture.idFromName(asset.name) == @as(u32, @truncate(texture_id.?)) or
+                        ui_texture.idFromName(asset.path) == @as(u32, @truncate(texture_id.?)))
+                    {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    try appendNodeIssue(list, arena, .warning, scene_index, scene_path, node_index, node, "render.Sprite.texture_asset", "sprite node '{s}' references an unknown texture asset ID {d}", .{ node.name, texture_id.? });
+                }
             }
         }
 

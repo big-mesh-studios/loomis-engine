@@ -1377,7 +1377,32 @@
       if (!packResponse.ok) throw new Error(`pack request failed: ${packResponse.status}`);
       const packBytes = new Uint8Array(await packResponse.arrayBuffer());
       let projectPayload = null;
-      if (canvas.dataset.scene && canvas.dataset.level && canvas.dataset.font) {
+      if (canvas.dataset.scene && canvas.dataset.tileset && canvas.dataset.tilemap && canvas.dataset.font) {
+        const sceneUrl = new URL(canvas.dataset.scene, window.location.href);
+        sceneUrl.searchParams.set("v", loadToken);
+        const tilesetUrl = new URL(canvas.dataset.tileset, window.location.href);
+        tilesetUrl.searchParams.set("v", loadToken);
+        const tilemapUrl = new URL(canvas.dataset.tilemap, window.location.href);
+        tilemapUrl.searchParams.set("v", loadToken);
+        const fontUrl = new URL(canvas.dataset.font, window.location.href);
+        fontUrl.searchParams.set("v", loadToken);
+        const [sceneResponse, tilesetResponse, tilemapResponse, fontResponse] = await Promise.all([
+          fetch(sceneUrl, { cache: "no-store" }),
+          fetch(tilesetUrl, { cache: "no-store" }),
+          fetch(tilemapUrl, { cache: "no-store" }),
+          fetch(fontUrl, { cache: "no-store" }),
+        ]);
+        if (!sceneResponse.ok) throw new Error(`scene request failed: ${sceneResponse.status}`);
+        if (!tilesetResponse.ok) throw new Error(`tileset request failed: ${tilesetResponse.status}`);
+        if (!tilemapResponse.ok) throw new Error(`tilemap request failed: ${tilemapResponse.status}`);
+        if (!fontResponse.ok) throw new Error(`font request failed: ${fontResponse.status}`);
+        projectPayload = {
+          scene: new Uint8Array(await sceneResponse.arrayBuffer()),
+          tileset: new Uint8Array(await tilesetResponse.arrayBuffer()),
+          tilemap: new Uint8Array(await tilemapResponse.arrayBuffer()),
+          font: new Uint8Array(await fontResponse.arrayBuffer()),
+        };
+      } else if (canvas.dataset.scene && canvas.dataset.level && canvas.dataset.font) {
         const sceneUrl = new URL(canvas.dataset.scene, window.location.href);
         sceneUrl.searchParams.set("v", loadToken);
         const levelUrl = new URL(canvas.dataset.level, window.location.href);
@@ -1422,7 +1447,38 @@
       const packPointer = wasm.loomis_alloc(packBytes.length);
       if (!packPointer) throw new Error("could not allocate wasm asset buffer");
       new Uint8Array(memory.buffer, packPointer, packBytes.length).set(packBytes);
-      if (projectPayload) {
+      if (projectPayload && projectPayload.tileset && projectPayload.tilemap) {
+        const scenePointer = wasm.loomis_alloc(projectPayload.scene.length);
+        const tilesetPointer = wasm.loomis_alloc(projectPayload.tileset.length);
+        const tilemapPointer = wasm.loomis_alloc(projectPayload.tilemap.length);
+        const fontPointer = wasm.loomis_alloc(projectPayload.font.length);
+        if (!scenePointer || !tilesetPointer || !tilemapPointer || !fontPointer) throw new Error("could not allocate project payload buffer");
+        new Uint8Array(memory.buffer, scenePointer, projectPayload.scene.length).set(projectPayload.scene);
+        new Uint8Array(memory.buffer, tilesetPointer, projectPayload.tileset.length).set(projectPayload.tileset);
+        new Uint8Array(memory.buffer, tilemapPointer, projectPayload.tilemap.length).set(projectPayload.tilemap);
+        new Uint8Array(memory.buffer, fontPointer, projectPayload.font.length).set(projectPayload.font);
+        if (typeof wasm.loomis_init_with_2d_project !== "function") {
+          throw new Error("wasm module does not export loomis_init_with_2d_project");
+        }
+        wasm.loomis_init_with_2d_project(
+          canvas.width,
+          canvas.height,
+          packPointer,
+          packBytes.length,
+          scenePointer,
+          projectPayload.scene.length,
+          tilesetPointer,
+          projectPayload.tileset.length,
+          tilemapPointer,
+          projectPayload.tilemap.length,
+          fontPointer,
+          projectPayload.font.length,
+        );
+        wasm.loomis_free(scenePointer, projectPayload.scene.length);
+        wasm.loomis_free(tilesetPointer, projectPayload.tileset.length);
+        wasm.loomis_free(tilemapPointer, projectPayload.tilemap.length);
+        wasm.loomis_free(fontPointer, projectPayload.font.length);
+      } else if (projectPayload) {
         const scenePointer = wasm.loomis_alloc(projectPayload.scene.length);
         const levelPointer = wasm.loomis_alloc(projectPayload.level.length);
         const fontPointer = wasm.loomis_alloc(projectPayload.font.length);

@@ -750,6 +750,24 @@ Complete two substantial sample games: one 2D tile-based and one 3D using mesh p
 voxel/SDF content. Fix API and file-format issues revealed by building them, then document
 and freeze extension surfaces.
 
+Phase 8 progress (2026-12-25): added the first 2D sample-game slice,
+`apps/slime-slasher/` — a generic top-down hack-and-slash example built as an editor-openable
+Loomis project with a thin standalone browser host. It ships a layered authored tilemap
+(short grass, long grass, flowers, stone path/plaza from CC0 Kenney art), a `Camera2D` follow
+setup, a `Player`/`Sword`/12-pooled-slime scene, authored `ui.*` HUD and touch controls
+(reusing the shared `ui.Joystick` and `ui.Button` bridge from Animal Hospital), and Luau
+gameplay (`game.luau` + required `rules.luau`) for live real-time movement, arc sword swings,
+slime chase/contact damage, three waves, scoring, invulnerability flashes, game over/victory,
+restart, and hot-reload state preservation. Building it added stable
+`render.Sprite.texture_asset` IDs resolved to GPU handles by the editor/standalone hosts,
+texture asset-picker/placement support for sprite nodes, sprite texture validation, shared
+`platform/web/host.js` support for scene+tileset+tilemap payloads, and deterministic scenario
+`press`/`release` directives for authored touch buttons; `slime_slasher.lscenario` exercises
+keyboard movement, slash hits, scoring, joystick events, and the touch Attack button. The
+remaining 2D work is visual/mobile device verification and optional sprite/pixel authoring
+exploration (see [`sprite-authoring-plan.md`](sprite-authoring-plan.md)). The 3D sample
+continues in `apps/animal-hospital/`.
+
 **Gate:** both games ship from the editor without engine-side patches, and supported
 format, scripting, and plugin contracts are clear.
 

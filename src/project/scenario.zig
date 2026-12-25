@@ -65,6 +65,10 @@ pub const Step = union(enum) {
     set_component_field: SetComponentField,
     key: KeyAction,
     event: EventAction,
+    /// Emit the shared play-mode `ui.press` / `ui.release` script event for a named node
+    /// (used to exercise authored touch buttons in deterministic scenarios).
+    press: []const u8,
+    release: []const u8,
     advance: u32,
     assert_entity: []const u8,
     assert_no_entity: []const u8,
@@ -171,6 +175,12 @@ fn parseScenarioArena(arena: Allocator, source: []const u8) !Scenario {
                 .kind = if (parts.len >= 2) parts[1] else "none",
                 .value = if (parts.len >= 3) parts[2] else "",
             } });
+        } else if (std.mem.eql(u8, key, "press") or std.mem.eql(u8, key, "ui_press")) {
+            if (value.len == 0) return error.InvalidScenarioAction;
+            try steps.append(arena, .{ .press = try arena.dupe(u8, value) });
+        } else if (std.mem.eql(u8, key, "release") or std.mem.eql(u8, key, "ui_release")) {
+            if (value.len == 0) return error.InvalidScenarioAction;
+            try steps.append(arena, .{ .release = try arena.dupe(u8, value) });
         } else if (std.mem.eql(u8, key, "assert_entity")) {
             if (value.len == 0) return error.InvalidScenarioAssertion;
             try steps.append(arena, .{ .assert_entity = try arena.dupe(u8, value) });
@@ -356,12 +366,16 @@ test "scenario parser reads actions, steps, and assertions" {
         \\assert_param = Coin | Pickup | amount | 3
         \\assert_log = Pickup start amount=3
         \\assert_event = ui.click
+        \\press = Touch Attack
+        \\release = Touch Attack
     );
     try testing.expectEqualStrings("pickup_flow", parsed.name);
     try testing.expectEqualStrings("scenes/main.scene", parsed.scene);
-    try testing.expectEqual(@as(usize, 13), parsed.steps.len);
+    try testing.expectEqual(@as(usize, 15), parsed.steps.len);
     try testing.expectEqual(Step{ .advance = 4 }, parsed.steps[4]);
     try testing.expectEqualStrings("Coin", parsed.steps[5].assert_entity);
+    try testing.expectEqualStrings("Touch Attack", parsed.steps[13].press);
+    try testing.expectEqualStrings("Touch Attack", parsed.steps[14].release);
     switch (parsed.steps[9]) {
         .assert_position => |assertion| {
             try testing.expectEqual(@as(u8, 1), assertion.axis);

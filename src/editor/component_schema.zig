@@ -98,6 +98,7 @@ pub const components = [_]ComponentSpec{
             .{ .name = "uv", .label = "UV u0, v0, u1, v1", .kind = .vector, .default_vector = &.{ 0, 0, 1, 1 }, .step = 0.01 },
             .{ .name = "color", .label = "Color RGBA", .kind = .color, .default_vector = &.{ 1, 1, 1, 1 }, .min = 0, .max = 1, .step = 0.01 },
             .{ .name = "layer_mask", .label = "Layer mask", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .step = 1 },
+            .{ .name = "texture_asset", .label = "Texture asset ID", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .step = 1 },
         },
     },
     .{
