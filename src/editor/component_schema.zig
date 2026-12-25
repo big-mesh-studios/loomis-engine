@@ -405,6 +405,17 @@ pub const components = [_]ComponentSpec{
         },
     },
     .{
+        .name = "ui.Joystick",
+        .label = "UI Joystick",
+        .category = "UI",
+        .fields = &.{
+            .{ .name = "x", .label = "X axis (-1 left, +1 right)", .kind = .number, .default_number = 0, .min = -1, .max = 1, .step = 0.01 },
+            .{ .name = "y", .label = "Y axis (-1 down, +1 up)", .kind = .number, .default_number = 0, .min = -1, .max = 1, .step = 0.01 },
+            .{ .name = "dead_zone", .label = "Dead zone (0..1)", .kind = .number, .default_number = 0.15, .min = 0, .max = 0.95, .step = 0.01 },
+            .{ .name = "disabled", .label = "Disabled", .kind = .boolean, .default_boolean = false },
+        },
+    },
+    .{
         .name = "ui.Layout",
         .label = "UI Layout",
         .category = "UI",
@@ -449,7 +460,7 @@ pub fn componentIndex(name: []const u8) ?usize {
 /// authored document has no explicit field overrides for them; they can still be removed.
 pub fn providedByKind(kind: NodeKind, component_name: []const u8) bool {
     return switch (kind) {
-        .mesh, .prop => std.mem.eql(u8, component_name, "render.MeshInstance3D"),
+        .mesh, .prop, .level => std.mem.eql(u8, component_name, "render.MeshInstance3D"),
         .sprite => std.mem.eql(u8, component_name, "render.Sprite"),
         .camera3d => std.mem.eql(u8, component_name, "render.Camera3D"),
         .camera2d => std.mem.eql(u8, component_name, "render.Camera2D"),
@@ -909,6 +920,7 @@ test "component catalogue matches runtime reflection field names and storage" {
         .{ .spec = "ui.TextInput", .T = ui_components.TextInput },
         .{ .spec = "ui.Scroll", .T = ui_components.Scroll },
         .{ .spec = "ui.Splitter", .T = ui_components.Splitter },
+        .{ .spec = "ui.Joystick", .T = ui_components.Joystick },
         .{ .spec = "ui.Layout", .T = ui_components.Layout },
     };
     inline for (checks) |check| {
@@ -983,7 +995,7 @@ test "ui components are registered in the authoring catalogue" {
     const ui_names = [_][]const u8{
         "ui.Root",   "ui.Style",    "ui.Text",   "ui.Image",
         "ui.Button", "ui.Toggle",   "ui.Range",  "ui.TextInput",
-        "ui.Scroll", "ui.Splitter", "ui.Layout",
+        "ui.Scroll", "ui.Splitter", "ui.Joystick", "ui.Layout",
     };
     for (ui_names) |name| {
         if (componentIndex(name) == null) {
@@ -1007,6 +1019,7 @@ test "ui components are registered in the authoring catalogue" {
     try testing.expectEqual(@as(usize, 5), components[componentIndex("ui.TextInput").?].fields.len);
     try testing.expectEqual(@as(usize, 2), components[componentIndex("ui.Scroll").?].fields.len);
     try testing.expectEqual(@as(usize, 2), components[componentIndex("ui.Splitter").?].fields.len);
+    try testing.expectEqual(@as(usize, 4), components[componentIndex("ui.Joystick").?].fields.len);
     const layout_index = componentIndex("ui.Layout").?;
     try testing.expectEqual(@as(usize, 25), components[layout_index].fields.len);
 

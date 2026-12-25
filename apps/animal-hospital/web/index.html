@@ -2,22 +2,44 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <title>Loomis Animal Hospital</title>
     <link rel="icon" href="data:," />
     <style>
-      html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0b121c; }
-      #canvas { display: block; width: 100vw; height: 100vh; outline: none; }
+      html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0b121c;
+        overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none; }
+      #canvas { display: block; width: 100vw; height: 100vh; outline: none; touch-action: none; }
       #status { position: fixed; inset: 16px; margin: 0; color: #ffb4b4;
         font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         white-space: pre-wrap; pointer-events: none; }
       #status:empty { display: none; }
+      #fullscreen-button { position: fixed; z-index: 10; display: flex; align-items: center;
+        justify-content: center; width: 36px; height: 36px; padding: 0; border-radius: 50%;
+        border: 1px solid rgba(255, 255, 255, 0.45); background: rgba(0, 0, 0, 0.5);
+        color: #fff; cursor: pointer; touch-action: none; -webkit-tap-highlight-color: transparent;
+        user-select: none; top: calc(12px + env(safe-area-inset-top, 0px));
+        right: calc(12px + env(safe-area-inset-right, 0px)); }
+      #fullscreen-button:active { background: rgba(255, 255, 255, 0.3); }
+      #fullscreen-button svg { width: 16px; height: 16px; }
     </style>
   </head>
   <body>
     <canvas id="canvas" tabindex="0" aria-label="Loomis Animal Hospital"
       data-wasm="./loomis_animal_hospital.wasm"
-      data-pack="./animal_hospital.pack"></canvas>
+      data-pack="./animal_hospital.pack"
+      data-scene="./scenes/hospital.scene"
+      data-level="./levels/hospital.llevel"
+      data-font="./LatoLatin-Regular.ttf"></canvas>
+    <button id="fullscreen-button" type="button" aria-label="Enter fullscreen in landscape"
+      title="Enter fullscreen in landscape">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+        <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+        <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+        <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+      </svg>
+    </button>
     <pre id="status" role="alert"></pre>
     <script src="./host.js"></script>
   </body>

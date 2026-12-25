@@ -23,7 +23,7 @@ const Value = component.Value;
 
 pub const magic = "LMSCENE1";
 pub const format_version: u32 = versioning.scene_document.current;
-pub const previous_format_version: u32 = 4;
+pub const previous_format_version: u32 = 5;
 pub const v3_format_version: u32 = 3;
 pub const v2_format_version: u32 = 2;
 pub const legacy_format_version: u32 = versioning.scene_document.min_supported;
@@ -43,6 +43,7 @@ pub const NodeKind = enum(u8) {
     sdf = 11,
     voxel = 12,
     prefab_instance = 13,
+    level = 14,
 };
 
 /// One stored behavior parameter, either an explicit parameter override or behavior-owned
@@ -80,6 +81,8 @@ pub const SceneNode = struct {
     tilemap_asset: ?[]const u8 = null,
     /// For `.prefab_instance` nodes: the project prefab asset name.
     prefab_asset: ?[]const u8 = null,
+    /// For `.level` nodes: the project structural level asset (`.llevel`) name.
+    level_asset: ?[]const u8 = null,
     /// Script-declared behavior attachments in authored order.
     behaviors: []const BehaviorAttachment = &.{},
     components: []const model.GeneratedComponent = &.{},
@@ -180,6 +183,10 @@ pub const SceneDocument = struct {
             if (prefab_asset.len == 0) return error.InvalidNode;
             copy.prefab_asset = try allocator.dupe(u8, prefab_asset);
         }
+        if (node.level_asset) |level_asset| {
+            if (level_asset.len == 0) return error.InvalidNode;
+            copy.level_asset = try allocator.dupe(u8, level_asset);
+        }
         if (node.kind == .prefab_instance and (node.prefab_asset == null or node.prefab_asset.?.len == 0)) {
             return error.InvalidNode;
         }
@@ -264,6 +271,17 @@ pub const SceneDocument = struct {
             node.tilemap_asset = try self.arena.allocator().dupe(u8, name);
         } else {
             node.tilemap_asset = null;
+        }
+    }
+
+    pub fn setNodeLevelAsset(self: *SceneDocument, id: Id, level_asset: ?[]const u8) Error!void {
+        const node = self.findNode(id) orelse return error.NodeNotFound;
+        if (node.kind != .level) return error.InvalidNode;
+        if (level_asset) |name| {
+            if (name.len == 0) return error.InvalidNode;
+            node.level_asset = try self.arena.allocator().dupe(u8, name);
+        } else {
+            node.level_asset = null;
         }
     }
 
@@ -799,11 +817,15 @@ pub const SceneDocument = struct {
             }
             if (node.kind == .model_instance and node.model_instance == null) return error.InvalidNode;
             if (node.kind == .tilemap and node.tilemap_asset == null) return error.InvalidNode;
+            if (node.kind == .level and (node.level_asset == null or node.level_asset.?.len == 0)) return error.InvalidNode;
             if (node.kind == .prefab_instance and (node.prefab_asset == null or node.prefab_asset.?.len == 0)) return error.InvalidNode;
             if (node.tilemap_asset) |asset| {
                 if (asset.len == 0) return error.InvalidNode;
             }
             if (node.prefab_asset) |asset| {
+                if (asset.len == 0) return error.InvalidNode;
+            }
+            if (node.level_asset) |asset| {
                 if (asset.len == 0) return error.InvalidNode;
             }
             if (node.model_instance) |instance_id| {
@@ -861,6 +883,7 @@ pub fn copyNode(allocator: Allocator, source: SceneNode) !SceneNode {
     if (source.script) |script_name| copy.script = try allocator.dupe(u8, script_name);
     if (source.tilemap_asset) |tilemap_asset| copy.tilemap_asset = try allocator.dupe(u8, tilemap_asset);
     if (source.prefab_asset) |prefab_asset| copy.prefab_asset = try allocator.dupe(u8, prefab_asset);
+    if (source.level_asset) |level_asset| copy.level_asset = try allocator.dupe(u8, level_asset);
     copy.components = try copyComponents(allocator, source.components);
     copy.behaviors = try copyBehaviors(allocator, source.behaviors);
     return copy;
@@ -1198,6 +1221,12 @@ pub fn encode(allocator: Allocator, document: *const SceneDocument, definitions:
         } else {
             try writer.writeU8(0);
         }
+        if (node.level_asset) |level_asset| {
+            try writer.writeU8(1);
+            try writer.writeString(level_asset);
+        } else {
+            try writer.writeU8(0);
+        }
         try writer.writeComponents(node.components);
         try writer.writeBehaviors(node.behaviors);
     }
@@ -1279,6 +1308,14 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
                     prefab_asset = try reader.readString();
                 }
             }
+            var level_asset: ?[]const u8 = null;
+            if (encoded_version >= 6) {
+                const has_level_asset = try reader.readU8();
+                if (has_level_asset > 1) return error.CorruptSceneDocument;
+                if (has_level_asset == 1) {
+                    level_asset = try reader.readString();
+                }
+            }
             _ = scratch.reset(.retain_capacity);
             const components = try reader.readComponents(temp);
             // Components and behaviors share the per-node scratch arena; resetting between
@@ -1296,6 +1333,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8, definitions: []const mode
                 .model_instance = model_instance,
                 .tilemap_asset = tilemap_asset,
                 .prefab_asset = prefab_asset,
+                .level_asset = level_asset,
                 .behaviors = behaviors,
                 .components = components,
             });
@@ -1544,7 +1582,7 @@ test "scene document v4 round-trips behavior attachments, edit lock, and preserv
 
     const encoded = try encode(testing.allocator, &document, &.{});
     defer testing.allocator.free(encoded);
-    try testing.expectEqual(@as(u32, 5), std.mem.readInt(u32, encoded[magic.len .. magic.len + 4][0..4], .little));
+    try testing.expectEqual(format_version, std.mem.readInt(u32, encoded[magic.len .. magic.len + 4][0..4], .little));
 
     var restored = try decode(testing.allocator, encoded, &.{});
     defer restored.deinit();
@@ -1750,7 +1788,7 @@ test "scene document v5 round-trips prefab instance data and v4 still decodes" {
 
     const encoded = try encode(testing.allocator, &document, &.{});
     defer testing.allocator.free(encoded);
-    try testing.expectEqual(@as(u32, 5), std.mem.readInt(u32, encoded[magic.len .. magic.len + 4][0..4], .little));
+    try testing.expectEqual(format_version, std.mem.readInt(u32, encoded[magic.len .. magic.len + 4][0..4], .little));
     var restored = try decode(testing.allocator, encoded, &.{});
     defer restored.deinit();
     const restored_instance = restored.findNodeConst(instance_id).?;
@@ -1765,7 +1803,7 @@ test "scene document v5 round-trips prefab instance data and v4 still decodes" {
     var writer: Writer = .{ .allocator = testing.allocator };
     defer writer.deinit();
     try writer.raw(magic);
-    try writer.writeU32(previous_format_version);
+    try writer.writeU32(4);
     try writer.writeString("legacy-v4");
     try writer.writeU32(1);
     const v4_id = Id.fromWords(0xC001, 20);

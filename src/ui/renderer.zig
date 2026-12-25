@@ -553,6 +553,47 @@ fn emitScrollVisuals(
     }
 }
 
+fn emitJoystickVisuals(
+    allocator: Allocator,
+    world: *const World,
+    entity: Entity,
+    bounds: *const components.Bounds,
+    input: ?*const input_mod.InputState,
+    palette: *const theme_mod.Theme,
+    list: *DrawList,
+) !void {
+    const joystick = world.get(entity, components.Joystick) orelse return;
+    const rect = if (bounds.content_rect.width > 0 and bounds.content_rect.height > 0) bounds.content_rect else bounds.rect;
+    if (rect.width <= 0 or rect.height <= 0) return;
+    const clip = Rect.intersect(bounds.clip, bounds.rect);
+    const radius = @min(rect.width, rect.height) * 0.5;
+    const active = widgetActive(input, entity);
+    const hovered = widgetHovered(input, entity);
+    const axis = if (joystick.disabled) [2]f32{ 0, 0 } else joystick.axis();
+    const knob_radius = radius * 0.38;
+    const travel = @max(radius - knob_radius, 0);
+    const center_x = rect.x + rect.width * 0.5;
+    const center_y = rect.y + rect.height * 0.5;
+    var knob_color = palette.range_knob;
+    if (active) knob_color = theme_mod.mix(knob_color, palette.accent_active, 0.25) else if (hovered) knob_color = theme_mod.mix(knob_color, palette.accent_hover, 0.25);
+    if (joystick.disabled) knob_color = theme_mod.mix(knob_color, palette.control_disabled, 0.7);
+    try appendShape(
+        list,
+        allocator,
+        .{
+            .x = center_x + axis[0] * travel - knob_radius,
+            .y = center_y - axis[1] * travel - knob_radius,
+            .width = knob_radius * 2,
+            .height = knob_radius * 2,
+        },
+        clip,
+        knob_color,
+        if (active and !joystick.disabled) palette.focus_ring else transparent,
+        if (active and !joystick.disabled) 1.5 else 0,
+        knob_radius,
+    );
+}
+
 fn emitNode(
     allocator: Allocator,
     world: *const World,
@@ -573,6 +614,7 @@ fn emitNode(
     const range_comp = world.get(entity, components.Range);
     const text_input_comp = world.get(entity, components.TextInput);
     const splitter_comp = world.get(entity, components.Splitter);
+    const joystick_comp = world.get(entity, components.Joystick);
 
     if (button_comp) |button| {
         const fallback: types.Color = if (button.selected)
@@ -652,6 +694,12 @@ fn emitNode(
             const border_width = if (s.border_width > 0) s.border_width else palette.border_width;
             try appendShape(list, allocator, bounds.rect, clip, fill, border_color, border_width, radius);
         }
+    } else if (joystick_comp) |joystick| {
+        const radius = @min(bounds.rect.width, bounds.rect.height) * 0.5;
+        const fill = stateColor(style, palette.control, palette, hovered, active, false, joystick.disabled);
+        const border_color = stateBorder(style, palette.control_border, palette, joystick.disabled);
+        const border_width = if (style) |s| (if (s.border_width > 0) s.border_width else palette.border_width) else palette.border_width;
+        try appendShape(list, allocator, bounds.rect, clip, fill, border_color, border_width, radius);
     } else if (world.get(entity, components.Scroll) != null) {
         if (style) |s| {
             const radius = if (s.corner_radius > 0) s.corner_radius else 0;
@@ -661,6 +709,9 @@ fn emitNode(
         try appendShape(list, allocator, bounds.rect, clip, s.background, s.border, s.border_width, s.corner_radius);
     }
 
+    if (joystick_comp != null) {
+        try emitJoystickVisuals(allocator, world, entity, bounds, options.input, palette, list);
+    }
     if (range_comp) |range| {
         try emitRangeVisuals(allocator, world, entity, bounds, options.input, palette, list);
         if (focused and !range.disabled) {
@@ -955,6 +1006,7 @@ fn registerUiComponents(world: *World) !void {
     _ = try world.registerComponent(components.TextInput, "ui.TextInput");
     _ = try world.registerComponent(components.Scroll, "ui.Scroll");
     _ = try world.registerComponent(components.Splitter, "ui.Splitter");
+    _ = try world.registerComponent(components.Joystick, "ui.Joystick");
     _ = try world.registerRuntimeComponent(components.Bounds, "ui.Bounds");
 }
 

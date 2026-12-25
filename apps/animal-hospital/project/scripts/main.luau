@@ -4,7 +4,6 @@
 
 local Actions = require("actions")
 local Navigation = require("navigation")
-local LevelData = require("level_data")
 
 local WORLD_SCALE = 0.1
 local ORIGIN_X, ORIGIN_Y, ORIGIN_Z = -290.9141, -56.4033, -25.3969
@@ -12,21 +11,13 @@ local TICKS_PER_SECOND = 30
 local TICK = 1 / TICKS_PER_SECOND
 
 local function wx(rx) return (rx - ORIGIN_X) * WORLD_SCALE end
+local function wy(ry) return (ry - ORIGIN_Y) * WORLD_SCALE end
 local function wz(rz) return (rz - ORIGIN_Z) * WORLD_SCALE end
 local function yaw_quat(yaw)
   local h = yaw * 0.5
   return { 0, math.sin(h), 0, math.cos(h) }
 end
--- Wall centerlines copied from animal-hospital.json (`walls-107--291--36--25`).
-local WALL_LINES = LevelData.WALL_LINES
-local WALL_HEIGHT = 30 * WORLD_SCALE
-local WALL_THICKNESS = 7 * WORLD_SCALE
 
--- Furniture placements from animal-hospital.json, in reference coordinates.
-local CHAIRS = LevelData.CHAIRS
-local BEDS = LevelData.BEDS
-local LAMPS = LevelData.LAMPS
-local COLORS = LevelData.COLORS
 local WAYPOINTS = Navigation.WAYPOINTS
 local ROOM_PATHS = Navigation.ROOM_PATHS
 
@@ -48,8 +39,8 @@ local NAG_LINES = {
   [1500] = "Hello Hello Hello!!! Does anybody work here!!!",
 }
 
-
 local MESH_CACHE = {}
+local WHITE_TINT = { 1, 1, 1, 1 }
 
 local function mesh(name)
   local handle = MESH_CACHE[name]
@@ -61,7 +52,7 @@ local function mesh(name)
   return handle
 end
 
-local function spawn_mesh(mesh_name, x, y, z, sx, sy, sz, yaw, color, collider_half)
+local function spawn_mesh(mesh_name, x, y, z, scale, yaw)
   local entity = loomis.spawn()
   if entity == 0 then error("entity spawn failed") end
   if not loomis.insert(entity, "render.Transform3D") then error("insert Transform3D failed") end
@@ -69,67 +60,102 @@ local function spawn_mesh(mesh_name, x, y, z, sx, sy, sz, yaw, color, collider_h
   if not loomis.insert(entity, "render.MeshInstance3D") then error("insert MeshInstance3D failed") end
   loomis.set_position3d(entity, x, y, z)
   loomis.set_vector(entity, "render.Transform3D", "rotation", yaw_quat(yaw or 0))
-  loomis.set_vector(entity, "render.Scale3D", "scale", { sx, sy, sz })
+  loomis.set_vector(entity, "render.Scale3D", "scale", { scale, scale, scale })
   loomis.set_field(entity, "render.MeshInstance3D", "mesh", mesh(mesh_name))
   loomis.set_field(entity, "render.MeshInstance3D", "layer_mask", 2)
-  loomis.set_vector(entity, "render.MeshInstance3D", "tint", { color[1], color[2], color[3], 1 })
-  if collider_half ~= nil then
-    if not loomis.insert(entity, "game.Collider3D") then error("insert Collider3D failed") end
-    loomis.set_vector(entity, "game.Collider3D", "half_extents", collider_half)
-  end
+  loomis.set_vector(entity, "render.MeshInstance3D", "tint", WHITE_TINT)
   return entity
 end
 
-local function add_box(x, y, z, hx, hy, hz, color, yaw, collider_half)
-  return spawn_mesh("cube", x, y, z, hx, hy, hz, yaw or 0, color, collider_half)
+-- Shared UI HUD entities authored in the scene. Scripts update these through the normal
+-- ui.Text / ui.Range components so the HUD is visible in editor Play and in standalone hosts.
+local hud_prompt = 0
+local hud_narration = 0
+local hud_toast = 0
+local hud_photo = 0
+local hud_panel_label = 0
+local hud_panel_progress = 0
+
+local function bind_hud()
+  hud_prompt = loomis.find("HUD Prompt")
+  hud_narration = loomis.find("HUD Narration")
+  hud_toast = loomis.find("HUD Toast")
+  hud_photo = loomis.find("HUD Photo Label")
+  hud_panel_label = loomis.find("HUD Computer Label")
+  hud_panel_progress = loomis.find("HUD Computer Progress")
 end
 
-local function build_level()
-  add_box(0, -0.05, 0, 28.2, 0.05, 12.0, COLORS.floor, 0, nil)
+-- Touch controls are authored HUD entities: a shared ui.Joystick and two round ui.Button
+-- entities. All game-specific meaning lives here: the joystick feeds movement axes, Use
+-- pulses the interaction edge, and Jump requests an edge-triggered hop. The joystick's
+-- authoritative x/y fields are updated so the shared renderer moves the knob.
+local touch_use = false
+local touch_jump_entity = 0
+local touch_joystick = 0
 
-  for _, line in ipairs(WALL_LINES) do
-    for index = 1, #line - 1 do
-      local pa, pb = line[index], line[index + 1]
-      local open_reception_side = math.abs(pa[1] + 293) < 0.5 and math.abs(pb[1] + 293) < 0.5
-      if not open_reception_side then
-      local ax, az = wx(pa[1]), wz(pa[2])
-      local bx, bz = wx(pb[1]), wz(pb[2])
-      local dx, dz = bx - ax, bz - az
-      local length = math.sqrt(dx * dx + dz * dz)
-      if length > 0.01 then
-        local yaw = math.atan2(dx, dz)
-        local half_len = length * 0.5
-        local abs_cos, abs_sin = math.abs(math.cos(yaw)), math.abs(math.sin(yaw))
-        local hx = abs_cos * WALL_THICKNESS * 0.5 + abs_sin * half_len
-        local hz = abs_sin * WALL_THICKNESS * 0.5 + abs_cos * half_len
-        add_box(
-          (ax + bx) * 0.5,
-          WALL_HEIGHT * 0.5,
-          (az + bz) * 0.5,
-          WALL_THICKNESS * 0.5,
-          WALL_HEIGHT * 0.5,
-          half_len,
-          COLORS.plaster,
-          yaw,
-          { hx, WALL_HEIGHT * 0.5, hz }
-        )
-      end
-      end
+local function set_joystick_axis(entity, x, y)
+  if entity == nil or entity == 0 or not loomis.is_alive(entity) then return end
+  loomis.set_field(entity, "ui.Joystick", "x", x)
+  loomis.set_field(entity, "ui.Joystick", "y", y)
+  loomis.set_move_input(x, y)
+end
+
+local function parse_axis_payload(payload)
+  if type(payload) ~= "string" then return 0, 0 end
+  local sx, sy = string.match(payload, "^([%-%d%.]+),([%-%d%.]+)$")
+  local x = tonumber(sx)
+  local y = tonumber(sy)
+  if x == nil or y == nil then return 0, 0 end
+  return math.max(-1, math.min(1, x)), math.max(-1, math.min(1, y))
+end
+
+local function bind_touch_controls()
+  local use_entity = loomis.find("Touch Use")
+  touch_jump_entity = loomis.find("Touch Jump")
+  touch_joystick = loomis.find("Touch Joystick")
+
+  loomis.on("ui.joystick", function(payload)
+    local x, y = parse_axis_payload(payload)
+    set_joystick_axis(touch_joystick, x, y)
+  end)
+
+  loomis.on("ui.press", function(entity)
+    if entity == use_entity then
+      touch_use = true
+    elseif entity == touch_jump_entity then
+      loomis.jump()
     end
-  end
+  end)
 
-  -- Reception counter under the camera, computer, and printer props.
-  add_box(-1.13, 0.55, 1.55, 0.62, 0.55, 1.45, COLORS.timber, 0, { 0.62, 0.55, 1.45 })
+  loomis.on("ui.release", function(entity)
+    if entity == use_entity then
+      touch_use = false
+    end
+  end)
+end
 
-  for _, chair in ipairs(CHAIRS) do
-    spawn_mesh("chair", wx(chair.x), 0.0, wz(chair.z), 0.95, 0.95, 0.95, chair.yaw, COLORS.chair, nil)
+local function set_text(entity, slot, text)
+  if entity ~= nil and entity ~= 0 and loomis.is_alive(entity) then
+    loomis.set_text(entity, slot, "text", text or "")
   end
-  for _, bed in ipairs(BEDS) do
-    spawn_mesh("bed", wx(bed.x), 0.0, wz(bed.z), 0.92, 0.92, 0.92, 0.0, COLORS.bed, { 0.45, 0.45, 0.9 })
-  end
+end
 
-  for _, lamp in ipairs(LAMPS) do
-    add_box(wx(lamp[1]), 2.85, wz(lamp[2]), 0.22, 0.06, 0.22, COLORS.lamp, 0, nil)
+local function set_hud(slot, text)
+  if slot == 0 then
+    set_text(hud_prompt, "ui.Text", text)
+  elseif slot == 1 then
+    set_text(hud_narration, "ui.Text", text)
+  elseif slot == 2 then
+    set_text(hud_toast, "ui.Text", text)
+  elseif slot == 3 then
+    set_text(hud_photo, "ui.Text", text)
+  end
+end
+
+local function set_hud_panel(label, value, max)
+  set_text(hud_panel_label, "ui.Text", label)
+  if hud_panel_progress ~= nil and hud_panel_progress ~= 0 and loomis.is_alive(hud_panel_progress) then
+    loomis.set_field(hud_panel_progress, "ui.Range", "value", value)
   end
 end
 
@@ -173,18 +199,28 @@ local function remove_prop(id)
   end
 end
 
--- The reference props cluster within 0.2m at 0.1x scale; spread them along the counter so
--- each is individually reachable and selectable.
-local PROP_X = -1.05
-local PROP_Z = { camera = 0.75, forms = 1.25, computer = 1.80, printer = 2.35, label = 2.90 }
+local FORMS_LOCATION = { -301.29, -48.54, -14.02 }
+local FORMS_YAW = 1.6
+local FORMS_SCALE = 0.355
+local LABEL_LOCATION = { -304.0, -48.8, -3.0 }
+local LABEL_YAW = 0.4
+local LABEL_SCALE = 0.175
 
-local function create_fixed_props()
-  local camera = spawn_mesh("camera", PROP_X, 1.12, PROP_Z.camera, 0.95, 0.95, 0.95, 1.2, COLORS.camera, nil)
-  add_prop("camera", "USE CAMERA", camera, PROP_X, PROP_Z.camera, 2.5)
-  local computer = spawn_mesh("computer", PROP_X, 1.12, PROP_Z.computer, 0.95, 0.95, 0.95, -1.7, COLORS.computer, nil)
-  add_prop("computer", "USE COMPUTER", computer, PROP_X, PROP_Z.computer, 2.5)
-  local printer = spawn_mesh("printer", PROP_X, 1.12, PROP_Z.printer, 0.95, 0.95, 0.95, 3.6, COLORS.printer, nil)
-  add_prop("printer", "USE PRINTER", printer, PROP_X, PROP_Z.printer, 2.5)
+local function bind_fixed_props()
+  local fixed = {
+    { id = "camera", label = "USE CAMERA", node = "Reception Camera Prop" },
+    { id = "computer", label = "USE COMPUTER", node = "Reception Computer" },
+    { id = "printer", label = "USE PRINTER", node = "Reception Printer" },
+  }
+  for _, entry in ipairs(fixed) do
+    local entity = loomis.find(entry.node)
+    if entity ~= nil and entity ~= 0 and loomis.is_alive(entity) then
+      local x, _, z = loomis.get_position3d(entity)
+      if x ~= nil then
+        add_prop(entry.id, entry.label, entity, x, z, 2.5)
+      end
+    end
+  end
 end
 
 local function patient_name_for_label()
@@ -200,24 +236,24 @@ end
 
 local function narrate(name, text)
   if text == nil or text == "" then
-    loomis.set_hud(1, "")
+    set_hud(1, "")
   else
-    loomis.set_hud(1, name .. ": " .. text)
+    set_hud(1, name .. ": " .. text)
   end
 end
 
 local function toast(text)
-  loomis.set_hud(2, text)
+  set_hud(2, text)
 end
 
 local function photograph_reception()
   photo_shown = true
   current_photo_timeout_ticks = 0
-  loomis.set_hud(3, PHOTO_LABEL)
+  set_hud(3, PHOTO_LABEL)
 end
 
 local function clear_photo()
-  loomis.set_hud(3, "")
+  set_hud(3, "")
   photo_shown = false
   current_photo_timeout_ticks = 0
 end
@@ -232,8 +268,9 @@ end
 
 local function show_forms()
   if forms_shown then return end
-  local entity = spawn_mesh("forms", PROP_X, 1.15, PROP_Z.forms, 0.9, 0.9, 0.9, 1.6, COLORS.forms, nil)
-  add_prop("forms", "FILL OUT FORMS", entity, PROP_X, PROP_Z.forms, 2.5)
+  local x, y, z = wx(FORMS_LOCATION[1]), wy(FORMS_LOCATION[2]), wz(FORMS_LOCATION[3])
+  local entity = spawn_mesh("forms", x, y, z, FORMS_SCALE, FORMS_YAW)
+  add_prop("forms", "FILL OUT FORMS", entity, x, z, 2.5)
   forms_shown = true
 end
 
@@ -266,8 +303,9 @@ end
 
 local function print_label()
   if label_printed or not computer_processed_forms then return end
-  local entity = spawn_mesh("label", PROP_X, 1.15, PROP_Z.label, 0.9, 0.9, 0.9, 0.4, COLORS.label, nil)
-  add_prop("label", "PICK UP LABEL", entity, PROP_X, PROP_Z.label, 2.5)
+  local x, y, z = wx(LABEL_LOCATION[1]), wy(LABEL_LOCATION[2]), wz(LABEL_LOCATION[3])
+  local entity = spawn_mesh("label", x, y, z, LABEL_SCALE, LABEL_YAW)
+  add_prop("label", "PICK UP LABEL", entity, x, z, 2.5)
   label_printed = true
   toast("LABEL PRINTED FOR " .. patient_name_for_label())
   loomis.play_sound(0, 0.3, false)
@@ -359,9 +397,9 @@ local function update_interaction()
   end
   current_target = target
   if target ~= nil then
-    loomis.set_hud(0, "E / CLICK: " .. target.label)
+    set_hud(0, "E / CLICK: " .. target.label)
   else
-    loomis.set_hud(0, "")
+    set_hud(0, "")
   end
 end
 
@@ -370,7 +408,7 @@ local function update_computer_panel()
   local phase = (now_ms % COMPUTER_PANEL_PERIOD_MS) / COMPUTER_PANEL_PERIOD_MS
   local value = math.floor(phase * 100)
   local label = if value < 15 then "WAITING FOR FORMS" elseif value < 95 then "PROCESSING FORMS" else "FORMS READY"
-  loomis.set_hud_panel("RECEPTION COMPUTER: " .. label, value, 100)
+  set_hud_panel("RECEPTION COMPUTER: " .. label, value, 100)
 end
 
 local function stepOf(ok, first, ...)
@@ -389,9 +427,11 @@ local function patient_world_position(patient)
   return wx(patient.at[1]), wz(patient.at[3])
 end
 
+local PATIENT_Y = 0.39
+
 local function move_patient(patient)
   local gx, gz = patient_world_position(patient)
-  loomis.set_position3d(patient.entity, gx, 0.02, gz)
+  loomis.set_position3d(patient.entity, gx, PATIENT_Y, gz)
   loomis.set_vector(patient.entity, "render.Transform3D", "rotation", yaw_quat(patient.yaw))
 end
 
@@ -483,7 +523,7 @@ local function spawn_patient()
   next_patient_id += 1
   local at = { PATIENT_ENTRY[1], PATIENT_ENTRY[2], PATIENT_ENTRY[3] }
   local gx, gz = wx(at[1]), wz(at[3])
-  local entity = spawn_mesh(PATIENT_MESH, gx, 0.02, gz, 1.0, 1.0, 1.0, math.pi, COLORS.patient, nil)
+  local entity = spawn_mesh(PATIENT_MESH, gx, PATIENT_Y, gz, 0.35, math.pi)
   local co = coroutine.create(patientJourney)
   local patient = {
     id = id,
@@ -598,20 +638,25 @@ function M.on_start(entity)
   computer_processed_forms = false
   label_printed = false
   holding_label = false
-  loomis.set_hud(0, "")
-  loomis.set_hud(1, "")
-  loomis.set_hud(3, "")
-  loomis.set_hud_panel("RECEPTION COMPUTER: WAITING FOR FORMS", 0, 100)
+  bind_hud()
+  bind_touch_controls()
+  props = {}
+  touch_use = false
+  set_joystick_axis(touch_joystick, 0, 0)
+  set_hud(0, "")
+  set_hud(1, "")
+  set_hud(2, "")
+  set_hud(3, "")
+  set_hud_panel("RECEPTION COMPUTER: WAITING FOR FORMS", 0, 100)
 
-  build_level()
-  create_fixed_props()
+  bind_fixed_props()
   spawn_patient()
   update_interaction()
   update_computer_panel()
 end
 
 function M.on_frame(dt)
-  local use_now = loomis.input_axis(4) > 0.5
+  local use_now = loomis.input_axis(4) > 0.5 or touch_use
   if use_now and not last_use_frame then pending_use = true end
   last_use_frame = use_now
 

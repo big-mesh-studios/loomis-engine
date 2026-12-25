@@ -21,7 +21,7 @@ extern "C" {
 
 // Increment when the host<->Luau C ABI structs or semantics change. The browser host checks
 // this before parsing behavior declarations so a stale cached luau_web.mjs fails clearly.
-int loomis_luau_bridge_abi_version(void) { return 3; }
+int loomis_luau_bridge_abi_version(void) { return 4; }
 
 typedef struct LoomisScriptHost {
     void* userdata;
@@ -58,6 +58,8 @@ typedef struct LoomisScriptHost {
     double (*raycast3d)(void* userdata, double ox, double oy, double oz, double dx, double dy, double dz, double max_distance, unsigned int layer_mask, double* out_values, int max_values);
     int (*overlap_sphere3d)(void* userdata, double x, double y, double z, double radius, unsigned int layer_mask, double* out_entities, int max_count);
     int (*move_and_slide3d)(void* userdata, double entity, double dx, double dy, double dz, double* out_values, int max_values);
+    void (*set_move_input)(void* userdata, double x, double y);
+    void (*request_jump)(void* userdata);
 } LoomisScriptHost;
 
 typedef struct LoomisBehaviorParamMeta {
@@ -676,6 +678,24 @@ static int script_move_and_slide3d(lua_State* state) {
     lua_pushnumber(state, values[5]);
     lua_setfield(state, -2, "hits");
     return 1;
+}
+
+static int script_set_move_input(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    if (context && context->host.set_move_input) {
+        const double x = lua_tonumber(state, 1);
+        const double y = lua_tonumber(state, 2);
+        context->host.set_move_input(context->host.userdata, x, y);
+    }
+    return 0;
+}
+
+static int script_request_jump(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    if (context && context->host.request_jump) {
+        context->host.request_jump(context->host.userdata);
+    }
+    return 0;
 }
 
 static int script_query(lua_State* state) {
@@ -1365,6 +1385,8 @@ void* loomis_luau_context_create(
     register_function(state, context, "log", script_log);
     register_function(state, context, "_traceback", script_traceback);
     register_function(state, context, "input_axis", script_input_axis);
+    register_function(state, context, "set_move_input", script_set_move_input);
+    register_function(state, context, "jump", script_request_jump);
     register_function(state, context, "move_player", script_move_player);
     register_function(state, context, "orbit_camera", script_orbit_camera);
     register_function(state, context, "find", script_find);

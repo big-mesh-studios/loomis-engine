@@ -99,6 +99,12 @@ pub fn main(init: std.process.Init) !void {
         tile_files[tile_index] = .{ .name = tile.name, .path = tile.path, .bytes = tile_bytes };
         tile_index += 1;
     }
+    var level_files = try arena.alloc(runtime_mod.LevelFile, parsed_project.levels.items.len);
+    for (parsed_project.levels.items, 0..) |level, index| {
+        const level_full_path = try std.fs.path.join(arena, &.{ project_dir, level.path });
+        const level_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, level_full_path, arena, .limited(16 * 1024 * 1024));
+        level_files[index] = .{ .name = level.name, .path = level.path, .bytes = level_bytes };
+    }
     var mesh_files = try arena.alloc(runtime_mod.MeshFile, parsed_project.meshes.items.len);
     for (parsed_project.meshes.items, 0..) |mesh_file, index| {
         const mesh_full_path = try std.fs.path.join(arena, &.{ project_dir, mesh_file.path });
@@ -158,6 +164,7 @@ pub fn main(init: std.process.Init) !void {
         model_files,
         mesh_files,
         tile_files,
+        level_files,
         prefab_files,
         data_files,
         pack_data,

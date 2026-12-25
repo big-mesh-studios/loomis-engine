@@ -383,12 +383,11 @@ component's `grounded` field. This is intentionally a query/controller layer rat
 general rigid-body physics engine.
 
 ## UI components
-## UI components
 
 The editor authoring catalogue (`src/editor/component_schema.zig`) includes the shared UI
 components: `ui.Root`, `ui.Layout`, `ui.Style`, `ui.Text`, `ui.Image`, `ui.Button`,
-`ui.Toggle`, `ui.Range`, `ui.TextInput`, `ui.Scroll`, and `ui.Splitter` (under the `UI`
-category). To add one to an entity, select a node in the scene graph/inspector, open the
+`ui.Toggle`, `ui.Range`, `ui.TextInput`, `ui.Scroll`, `ui.Splitter`, and `ui.Joystick`
+(under the `UI` category). To add one to an entity, select a node in the scene graph/inspector, open the
 authoring components list, and click the matching available entry. The component is added to
 the node's authored components; use the node's parent/child relationships (as with any other
 component) to compose UI trees. `ui.Bounds` is derived runtime state and is intentionally not
@@ -402,7 +401,11 @@ radius. `ui.Text` exposes fixed-capacity UTF-8 text, font asset ID, pixel size, 
 color, alignment, wrapping, and clip/ellipsis overflow. `ui.Image` exposes a stable texture
 asset ID, tint, source UV rectangle, and stretch/contain/cover fit. Widget components expose
 button/tab state, toggle checked/disabled, range value/min/max/step, text input
-value/placeholder/kind/read-only state, scroll axes, and splitter drag axis.
+value/placeholder/kind/read-only state, scroll axes, splitter drag axis, and joystick
+x/y/dead-zone/disabled state. `ui.Joystick` draws a circular base and knob; pointer drags emit
+`ui.press`/`ui.release` plus `ui.joystick` events whose payload is `"x,y"` in `[-1, 1]` with
+y up. Button labels become round when authored with a square size and a half-size corner
+radius.
 
 The engine UI pipeline measures text and images during layout, rasterises TrueType glyphs
 through the self-contained `src/ui/text.zig` font provider, resolves project textures and
@@ -421,7 +424,8 @@ the shared UI components. Widget hover/active/focus/disabled/selected visuals co
 `src/ui/theme.zig` dark theme; text inputs render their transient edit buffer, selection,
 caret, and IME preedit from the UI controller. Pressing Play/Play Here on the UI demo scene
 runs `scripts/hud_demo.luau`: play-mode HUD input is delivered as named script events
-(`ui.click`, `ui.toggle`, `ui.range`, `ui.commit`, `ui.scroll`, `ui.drag`, ...) and the script
+(`ui.click`, `ui.toggle`, `ui.range`, `ui.commit`, `ui.scroll`, `ui.drag`, `ui.press`,
+`ui.release`, `ui.joystick`, ...) and the script
 updates authoritative UI components through `loomis.set_field`/`loomis.set_text`, including
 `ui.Text.text` and `ui.TextInput.value` fixed-capacity text fields. Engine-level HUD layout,
 text/image draw-list, widget-state rendering, input interaction, play fork/snapshot/restore,

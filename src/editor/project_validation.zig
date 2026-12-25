@@ -26,6 +26,7 @@ pub const AssetKind = enum {
     sound,
     tileset,
     tilemap,
+    level,
     script,
     prefab,
 
@@ -37,6 +38,7 @@ pub const AssetKind = enum {
             .sound => "sound",
             .tileset => "tileset",
             .tilemap => "tilemap",
+            .level => "level",
             .script => "script",
             .prefab => "prefab",
         };
@@ -50,6 +52,7 @@ pub const AssetKind = enum {
             .sound => "Sounds",
             .tileset => "Tilesets",
             .tilemap => "Tilemaps",
+            .level => "Levels",
             .script => "Scripts",
             .prefab => "Prefabs",
         };
@@ -62,6 +65,7 @@ pub const AssetKind = enum {
         if (std.ascii.eqlIgnoreCase(text, "sound")) return .sound;
         if (std.ascii.eqlIgnoreCase(text, "tileset")) return .tileset;
         if (std.ascii.eqlIgnoreCase(text, "tilemap")) return .tilemap;
+        if (std.ascii.eqlIgnoreCase(text, "level")) return .level;
         if (std.ascii.eqlIgnoreCase(text, "script")) return .script;
         if (std.ascii.eqlIgnoreCase(text, "prefab")) return .prefab;
         return null;
@@ -372,6 +376,26 @@ fn validateScene(
                 }
             } else {
                 try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, "tilemap_asset", "tilemap node '{s}' has no tilemap asset reference", .{node.name});
+            }
+        }
+
+        if (node.kind == .level) {
+            if (node.level_asset) |asset_name| {
+                if (asset_name.len == 0) {
+                    try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, "level_asset", "level node '{s}' has an empty level reference", .{node.name});
+                } else if (findAsset(ctx.assets, .level, asset_name)) |asset| {
+                    if (asset.status != .ok) {
+                        try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, "level_asset", "level node '{s}' references {s} level asset '{s}'", .{
+                            node.name,
+                            if (asset.status == .missing) "missing" else "invalid",
+                            asset_name,
+                        });
+                    }
+                } else {
+                    try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, "level_asset", "level node '{s}' references missing level asset '{s}'", .{ node.name, asset_name });
+                }
+            } else {
+                try appendNodeIssue(list, arena, .error_issue, scene_index, scene_path, node_index, node, "level_asset", "level node '{s}' has no level asset reference", .{node.name});
             }
         }
 

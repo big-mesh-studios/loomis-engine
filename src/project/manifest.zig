@@ -37,6 +37,7 @@ pub const Project = struct {
     fonts: ArrayList(SourceAsset) = .empty,
     tilesets: ArrayList(SourceAsset) = .empty,
     tilemaps: ArrayList(SourceAsset) = .empty,
+    levels: ArrayList(SourceAsset) = .empty,
     prefabs: ArrayList(SourceAsset) = .empty,
     animations: ArrayList(SourceAsset) = .empty,
     data_schemas: ArrayList(SourceAsset) = .empty,
@@ -118,6 +119,18 @@ pub const Project = struct {
                 }
                 const list = if (std.mem.eql(u8, key, "tileset")) &project.tilesets else &project.tilemaps;
                 try list.append(project.arena.allocator(), .{
+                    .name = try project.arena.allocator().dupe(u8, name),
+                    .path = try project.arena.allocator().dupe(u8, path),
+                });
+            } else if (std.mem.eql(u8, key, "level")) {
+                const inner_equals = std.mem.indexOfScalar(u8, value, '=') orelse return error.InvalidAssetEntry;
+                const name = std.mem.trim(u8, value[0..inner_equals], " \t");
+                const path = std.mem.trim(u8, value[inner_equals + 1 ..], " \t");
+                if (name.len == 0 or path.len == 0) return error.InvalidAssetEntry;
+                for (project.levels.items) |existing| {
+                    if (std.mem.eql(u8, existing.name, name)) return error.DuplicateAssetName;
+                }
+                try project.levels.append(project.arena.allocator(), .{
                     .name = try project.arena.allocator().dupe(u8, name),
                     .path = try project.arena.allocator().dupe(u8, path),
                 });
@@ -228,6 +241,7 @@ pub const Project = struct {
         for (self.textures.items) |asset| try output.print(allocator, "texture = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.tilesets.items) |asset| try output.print(allocator, "tileset = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.tilemaps.items) |asset| try output.print(allocator, "tilemap = {s} = {s}\n", .{ asset.name, asset.path });
+        for (self.levels.items) |asset| try output.print(allocator, "level = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.meshes.items) |asset| {
             try output.print(allocator, "mesh = {s} = {s}", .{ asset.name, asset.path });
             if (asset.import.fit) |fit| {
@@ -287,6 +301,26 @@ pub const Project = struct {
         return null;
     }
 
+    pub fn findLevel(self: *const Project, name: []const u8) ?*const SourceAsset {
+        for (self.levels.items) |*asset| if (std.mem.eql(u8, asset.name, name)) return asset;
+        return null;
+    }
+
+    /// Register a level asset entry if the manifest does not already declare it. Returns true
+    /// when the manifest changed.
+    pub fn ensureLevelAsset(self: *Project, name: []const u8, path: []const u8) !bool {
+        if (name.len == 0 or path.len == 0) return error.InvalidAssetEntry;
+        for (self.levels.items) |existing| {
+            if (std.mem.eql(u8, existing.name, name)) return !std.mem.eql(u8, existing.path, path);
+        }
+        const allocator = self.arena.allocator();
+        try self.levels.append(allocator, .{
+            .name = try allocator.dupe(u8, name),
+            .path = try allocator.dupe(u8, path),
+        });
+        return true;
+    }
+
     /// Register a tileset or tilemap asset entry if the manifest does not already declare it.
     /// Returns true when the manifest changed.
     pub fn ensureTileAsset(self: *Project, kind: TileAssetKind, name: []const u8, path: []const u8) !bool {
@@ -342,6 +376,7 @@ test "project manifest parses, encodes, and finds assets" {
         \\font = ui = assets/ui.ttf
         \\tileset = tiles = assets/tiles.png
         \\tilemap = map = scenes/map.tm
+        \\level = hospital = levels/hospital.llevel
     ;
     var project = try Project.parse(testing.allocator, source);
     defer project.deinit();
@@ -356,6 +391,7 @@ test "project manifest parses, encodes, and finds assets" {
     try testing.expectEqualStrings("assets/blip.ogg", project.findSound("blip").?.path);
     try testing.expectEqualStrings("assets/tiles.png", project.findTileset("tiles").?.path);
     try testing.expectEqualStrings("scenes/map.tm", project.findTilemap("map").?.path);
+    try testing.expectEqualStrings("levels/hospital.llevel", project.findLevel("hospital").?.path);
     try testing.expectEqualStrings("prefabs/door.lprefab", project.findPrefab("door").?.path);
     try testing.expectEqualStrings("animations/bob.lanim", project.findAnimation("bob").?.path);
     try testing.expectEqualStrings("assets/ui.ttf", project.findFont("ui").?.path);
@@ -370,6 +406,7 @@ test "project manifest parses, encodes, and finds assets" {
     defer reparsed.deinit();
     try testing.expectEqualStrings("assets/tiles.png", reparsed.findTileset("tiles").?.path);
     try testing.expectEqualStrings("scenes/map.tm", reparsed.findTilemap("map").?.path);
+    try testing.expectEqualStrings("levels/hospital.llevel", reparsed.findLevel("hospital").?.path);
     try testing.expectEqualStrings("prefabs/door.lprefab", reparsed.findPrefab("door").?.path);
     try testing.expectEqualStrings("animations/bob.lanim", reparsed.findAnimation("bob").?.path);
     try testing.expectEqualStrings("assets/ui.ttf", reparsed.findFont("ui").?.path);

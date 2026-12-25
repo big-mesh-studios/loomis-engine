@@ -182,6 +182,32 @@ pub const Splitter = struct {
     disabled: bool = false,
 };
 
+/// Two-axis analog input stick. `x` is +1 right and `y` is +1 up; pointer drags update the
+/// authoritative fields through script events while the renderer draws a circular base and
+/// knob from the current values. The dead zone zeroes small offsets near the centre.
+pub const Joystick = struct {
+    x: f32 = 0,
+    y: f32 = 0,
+    dead_zone: f32 = 0.15,
+    disabled: bool = false,
+
+    pub fn axis(self: Joystick) [2]f32 {
+        return .{ std.math.clamp(self.x, -1, 1), std.math.clamp(self.y, -1, 1) };
+    }
+
+    pub fn filter(self: Joystick, raw_x: f32, raw_y: f32) [2]f32 {
+        if (self.disabled) return .{ 0, 0 };
+        const length = @sqrt(raw_x * raw_x + raw_y * raw_y);
+        if (!std.math.isFinite(length) or length <= 0) return .{ 0, 0 };
+        const scale = if (length > 1) 1 / length else 1;
+        const x = raw_x * scale;
+        const y = raw_y * scale;
+        const dead = std.math.clamp(if (std.math.isFinite(self.dead_zone)) self.dead_zone else 0, 0, 0.95);
+        if (@sqrt(x * x + y * y) < dead) return .{ 0, 0 };
+        return .{ x, y };
+    }
+};
+
 /// Derived layout output. Runtime-only: snapshots omit this component and restore/fork
 /// rebuilds it deterministically from `ui.Root`/`ui.Layout` and the hierarchy.
 pub const Bounds = struct {
@@ -207,6 +233,7 @@ test "ui text is fixed-capacity plain data with bounded UTF-8 writes" {
     try testing.expect(comptime ecs.isPlainData(TextInput));
     try testing.expect(comptime ecs.isPlainData(Scroll));
     try testing.expect(comptime ecs.isPlainData(Splitter));
+    try testing.expect(comptime ecs.isPlainData(Joystick));
     var label: Text = .{};
     label.set("Hello HUD");
     try testing.expectEqualStrings("Hello HUD", label.asSlice());

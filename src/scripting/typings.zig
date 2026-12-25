@@ -227,6 +227,15 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\---@return number
         \\function loomis.input_axis(axis) end
         \\
+        \\---Add a script-owned move input in [-1, 1] to the player controller axes. Touch
+        \\---HUD controls use this; release by passing 0, 0.
+        \\---@param strafe number -1 left, +1 right
+        \\---@param forward number -1 back, +1 forward
+        \\function loomis.set_move_input(strafe, forward) end
+        \\
+        \\---Request an edge-triggered player jump (Space key or touch Jump button).
+        \\function loomis.jump() end
+        \\
         \\---Move the controlled 2D player with collision-aware world-space displacement.
         \\---@param dx number
         \\---@param dy number
@@ -372,10 +381,12 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\---  ui.TextInput { value, placeholder, kind, disabled, read_only }
         \\---  ui.Scroll { horizontal, vertical }
         \\---  ui.Splitter { axis, disabled }
+        \\---  ui.Joystick { x, y, dead_zone, disabled } (x right, y up, both in [-1, 1])
         \\---Play-mode HUD input emits script events: "ui.click" (entity number),
         \\---"ui.toggle" (boolean), "ui.range" (number), "ui.commit" (string),
         \\---"ui.cancel", "ui.focus", "ui.blur", "ui.drag_start", "ui.drag" (delta),
-        \\---"ui.drag_end", and "ui.scroll" (vertical offset). Use loomis.on(name, fn) to
+        \\---"ui.drag_end", "ui.scroll" (vertical offset), and "ui.joystick" (string
+        \\---"x,y" in [-1, 1], with y up). Use loomis.on(name, fn) to
         \\---subscribe and update authoritative UI components with set_field/set_text.
         \\
         \\---Return all live entities that have every listed component (1-3 component names).

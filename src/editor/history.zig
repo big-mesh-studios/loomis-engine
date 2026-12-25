@@ -47,6 +47,7 @@ pub const HistoryError = error{
     UnsupportedSceneDocumentVersion,
     CorruptSceneDocument,
     DataAssetContextMissing,
+    LevelAssetContextMissing,
 } || scene_document.Error || tile_assets.Error;
 
 fn dupeValue(allocator: Allocator, value: Value) !Value {
@@ -289,6 +290,8 @@ const OwnedNode = struct {
         errdefer freeOptionalString(allocator, @constCast(copy.tilemap_asset));
         copy.prefab_asset = try dupeOptionalString(allocator, source.prefab_asset);
         errdefer freeOptionalString(allocator, @constCast(copy.prefab_asset));
+        copy.level_asset = try dupeOptionalString(allocator, source.level_asset);
+        errdefer freeOptionalString(allocator, @constCast(copy.level_asset));
 
         copy.behaviors = &.{};
         if (source.behaviors.len != 0) {
@@ -366,6 +369,7 @@ const OwnedNode = struct {
         freeOptionalString(allocator, if (self.node.script) |script_name| @constCast(script_name) else null);
         freeOptionalString(allocator, if (self.node.tilemap_asset) |asset| @constCast(asset) else null);
         freeOptionalString(allocator, if (self.node.prefab_asset) |asset| @constCast(asset) else null);
+        freeOptionalString(allocator, if (self.node.level_asset) |asset| @constCast(asset) else null);
         for (self.node.behaviors) |behavior| {
             allocator.free(behavior.name);
             freeBehaviorParamsOwned(allocator, behavior.params);
@@ -490,6 +494,7 @@ pub const TilemapContext = struct {
     resolve: ?*const fn (?*anyopaque, []const u8) ?*tile_assets.Tilemap = null,
     markDirty: ?*const fn (?*anyopaque, []const u8) void = null,
     dataRestore: ?*const fn (?*anyopaque, u8, []const u8, []const u8) void = null,
+    levelRestore: ?*const fn (?*anyopaque, []const u8, []const u8) void = null,
 };
 
 const TilemapPatch = struct {
@@ -552,6 +557,11 @@ const Edit = union(enum) {
     remove_nodes: struct { roots: []Id, removed: []RemovedNode },
     data_asset: struct {
         kind: u8,
+        name: []u8,
+        before: []u8,
+        after: []u8,
+    },
+    level_asset: struct {
         name: []u8,
         before: []u8,
         after: []u8,
@@ -642,6 +652,11 @@ const Edit = union(enum) {
                 if (edit.removed.len != 0) allocator.free(edit.removed);
             },
             .data_asset => |*edit| {
+                allocator.free(edit.name);
+                allocator.free(edit.before);
+                allocator.free(edit.after);
+            },
+            .level_asset => |*edit| {
                 allocator.free(edit.name);
                 allocator.free(edit.before);
                 allocator.free(edit.after);
@@ -1913,6 +1928,30 @@ pub const SceneHistory = struct {
         return true;
     }
 
+    /// Record a before/after structural level asset edit (wall drawing, primitive edits,
+    /// openings, or point drags). No-op when the encoded bytes are identical.
+    pub fn recordLevelAssetEdit(
+        self: *SceneHistory,
+        name: []const u8,
+        label: []const u8,
+        before: []const u8,
+        after: []const u8,
+    ) HistoryError!bool {
+        if (std.mem.eql(u8, before, after)) return false;
+        const owned_name = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(owned_name);
+        const owned_before = try self.allocator.dupe(u8, before);
+        errdefer self.allocator.free(owned_before);
+        const owned_after = try self.allocator.dupe(u8, after);
+        errdefer self.allocator.free(owned_after);
+        try self.append(label, .{ .level_asset = .{
+            .name = owned_name,
+            .before = owned_before,
+            .after = owned_after,
+        } });
+        return true;
+    }
+
     fn applyTilemapEdit(
         self: *SceneHistory,
         entry: *const TilemapPatch,
@@ -1993,6 +2032,10 @@ pub const SceneHistory = struct {
             .data_asset => |entry| {
                 const restore = context.dataRestore orelse return error.DataAssetContextMissing;
                 restore(context.userdata, entry.kind, entry.name, entry.before);
+            },
+            .level_asset => |entry| {
+                const restore = context.levelRestore orelse return error.LevelAssetContextMissing;
+                restore(context.userdata, entry.name, entry.before);
             },
             .add_node => |entry| {
                 const index = document.nodeIndex(entry.node.node.id) orelse return error.NodeNotFound;
@@ -2090,6 +2133,10 @@ pub const SceneHistory = struct {
             .data_asset => |entry| {
                 const restore = context.dataRestore orelse return error.DataAssetContextMissing;
                 restore(context.userdata, entry.kind, entry.name, entry.after);
+            },
+            .level_asset => |entry| {
+                const restore = context.levelRestore orelse return error.LevelAssetContextMissing;
+                restore(context.userdata, entry.name, entry.after);
             },
             .add_node => |entry| try document.insertNode(entry.index, entry.node.node),
             .add_model_node => |entry| {

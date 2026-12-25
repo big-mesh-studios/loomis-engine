@@ -39,6 +39,8 @@ pub const Host = extern struct {
     raycast3d: ?*const fn (?*anyopaque, f64, f64, f64, f64, f64, f64, f64, c_uint, [*]f64, c_int) callconv(.c) f64 = null,
     overlap_sphere3d: ?*const fn (?*anyopaque, f64, f64, f64, f64, c_uint, [*]f64, c_int) callconv(.c) c_int = null,
     move_and_slide3d: ?*const fn (?*anyopaque, f64, f64, f64, f64, [*]f64, c_int) callconv(.c) c_int = null,
+    set_move_input: ?*const fn (?*anyopaque, f64, f64) callconv(.c) void = null,
+    request_jump: ?*const fn (?*anyopaque) callconv(.c) void = null,
 };
 
 pub const BehaviorParamMeta = extern struct {

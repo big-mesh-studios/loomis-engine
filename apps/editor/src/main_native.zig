@@ -147,6 +147,7 @@ fn dispatchEvent(
     pixel_width: *i32,
     pixel_height: *i32,
     running: *bool,
+    pointer_captured: *bool,
 ) void {
     switch (event.type) {
         sdl.SDL_EVENT_QUIT => running.* = false,
@@ -157,13 +158,21 @@ fn dispatchEvent(
             }
         },
         sdl.SDL_EVENT_MOUSE_MOTION => {
-            const point = scaledPointer(window, runtime, event.motion.x, event.motion.y, pixel_width.*, pixel_height.*);
-            runtime.pointerMove(point.x, point.y);
+            if (pointer_captured.*) {
+                runtime.pointerLook(@floatFromInt(event.motion.xrel), @floatFromInt(event.motion.yrel));
+            } else {
+                const point = scaledPointer(window, runtime, event.motion.x, event.motion.y, pixel_width.*, pixel_height.*);
+                runtime.pointerMove(point.x, point.y);
+            }
         },
         sdl.SDL_EVENT_MOUSE_BUTTON_DOWN => {
             const button = mapButton(event.button.button);
             if (button >= 0) {
                 const point = scaledPointer(window, runtime, event.button.x, event.button.y, pixel_width.*, pixel_height.*);
+                if (button == 0 and runtime.pointerLockAllowed(point.x, point.y)) {
+                    pointer_captured.* = true;
+                    _ = sdl.SDL_SetWindowRelativeMouseMode(window, true);
+                }
                 runtime.pointerDownWithModifiers(point.x, point.y, button, mapModifiers(sdl.SDL_GetModState()));
             }
         },
@@ -807,6 +816,12 @@ pub fn main(init: std.process.Init) !void {
         tile_files[tile_index] = .{ .name = tile.name, .path = tile.path, .bytes = tile_bytes };
         tile_index += 1;
     }
+    var level_files = try arena.alloc(runtime_mod.LevelFile, parsed_project.levels.items.len);
+    for (parsed_project.levels.items, 0..) |level, index| {
+        const level_full_path = try std.fs.path.join(arena, &.{ project_dir, level.path });
+        const level_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, level_full_path, arena, .limited(16 * 1024 * 1024));
+        level_files[index] = .{ .name = level.name, .path = level.path, .bytes = level_bytes };
+    }
     var mesh_files = try arena.alloc(runtime_mod.MeshFile, parsed_project.meshes.items.len);
     for (parsed_project.meshes.items, 0..) |mesh_file, index| {
         const mesh_full_path = try std.fs.path.join(arena, &.{ project_dir, mesh_file.path });
@@ -905,6 +920,7 @@ pub fn main(init: std.process.Init) !void {
         model_files,
         mesh_files,
         tile_files,
+        level_files,
         prefab_files,
         data_files,
         pack_data,
@@ -938,6 +954,7 @@ pub fn main(init: std.process.Init) !void {
     var previous_ticks = sdl.SDL_GetTicks();
     var last_script_check = previous_ticks;
     var text_input_active = false;
+    var pointer_captured = false;
     while (running) {
         pollFolderPicker(&runtime, window, init.io, &watches, &folder_dialog_open);
         const loop_now = sdl.SDL_GetTicks();
@@ -947,7 +964,7 @@ pub fn main(init: std.process.Init) !void {
         }
         if (runtime.needsRedraw() or runtime.playRunning()) {
             while (sdl.SDL_PollEvent(&event)) {
-                dispatchEvent(&event, &runtime, window, &pixel_width, &pixel_height, &running);
+                dispatchEvent(&event, &runtime, window, &pixel_width, &pixel_height, &running, &pointer_captured);
                 syncTextInput(window, &runtime, &text_input_active);
                 if (!running) break;
             }
@@ -957,18 +974,22 @@ pub fn main(init: std.process.Init) !void {
             const delta_seconds: f32 = @as(f32, @floatFromInt(@min(now -% previous_ticks, 50))) / 1000.0;
             previous_ticks = now;
             _ = runtime.frame(delta_seconds);
+            if (pointer_captured and !runtime.pointerLockActive()) {
+                pointer_captured = false;
+                _ = sdl.SDL_SetWindowRelativeMouseMode(window, false);
+            }
             syncTextInput(window, &runtime, &text_input_active);
             _ = sdl.SDL_GL_SwapWindow(window);
 
             if (runtime.playRunning() and !runtime.needsRedraw()) {
                 if (sdl.SDL_WaitEventTimeout(&event, 16)) {
-                    dispatchEvent(&event, &runtime, window, &pixel_width, &pixel_height, &running);
+                    dispatchEvent(&event, &runtime, window, &pixel_width, &pixel_height, &running, &pointer_captured);
                     syncTextInput(window, &runtime, &text_input_active);
                 }
             }
         } else {
             if (!sdl.SDL_WaitEventTimeout(&event, 250)) continue;
-            dispatchEvent(&event, &runtime, window, &pixel_width, &pixel_height, &running);
+            dispatchEvent(&event, &runtime, window, &pixel_width, &pixel_height, &running, &pointer_captured);
             syncTextInput(window, &runtime, &text_input_active);
         }
     }

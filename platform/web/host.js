@@ -549,6 +549,14 @@
       return ok;
     },
 
+    loomis_luau_context_get_behavior_declaration(_context, _outPointer) {
+      return 0;
+    },
+
+    loomis_luau_context_invoke_behavior(_context, _entity, _hook, _dt, _valuesPointer, _valueCount, _errorPointer, _errorCapacity) {
+      return -1;
+    },
+
     loomis_luau_context_destroy(context) {
       if (luau && context) luau._loomis_luau_context_destroy(context);
     },
@@ -852,7 +860,7 @@
       wasm.loomis_free(fieldInEngine, field.length);
       wasm.loomis_free(outputInEngine, Math.max(capacity, 1));
       return length;
-    }, "iiiiiii");
+    }, "iidiiii");
     const setTextFunction = luau.addFunction((_userdata, entity, componentPointer, fieldPointer, textPointer, length) => {
       if (!wasm || !wasm.loomis_script_set_text) return 0;
       const component = encoder.encode(readLuauCString(componentPointer));
@@ -870,7 +878,7 @@
       wasm.loomis_free(fieldInEngine, field.length);
       wasm.loomis_free(textInEngine, Math.max(text.length, 1));
       return ok;
-    }, "iiiiiii");
+    }, "iidiiii");
     const raycast3dFunction = luau.addFunction((_userdata, ox, oy, oz, dx, dy, dz, maxDistance, layerMask, outValuesPointer, maxValues) => {
       if (!wasm || !wasm.loomis_script_raycast3d || maxValues < 8) return 0;
       const outputInEngine = wasm.loomis_alloc(64);
@@ -910,6 +918,12 @@
       return ok;
     }, "iddddiii");
 
+    const setMoveInputFunction = luau.addFunction((_userdata, x, y) => {
+      if (wasm && wasm.loomis_script_set_move_input) wasm.loomis_script_set_move_input(x, y);
+    }, "vidd");
+    const requestJumpFunction = luau.addFunction((_userdata) => {
+      if (wasm && wasm.loomis_script_jump) wasm.loomis_script_jump();
+    }, "vi");
     const loadModuleFunction = luau.addFunction((_userdata, namePointer, bufferPointer, capacity) => {
       if (!wasm || !wasm.loomis_script_source) return -1;
       const name = encoder.encode(readLuauCString(namePointer));
@@ -950,7 +964,7 @@
     // query_count, query_entity, despawn, is_alive, spawn, insert, remove, get_vector,
     // set_vector, get_scale3d, set_scale3d, emit_event, mesh_handle, set_hud, set_hud_panel,
     // load_module, get_text, set_text, raycast3d, overlap_sphere3d, move_and_slide3d (34 fields).
-    luauHostPointer = luau._malloc(136);
+    luauHostPointer = luau._malloc(144);
     const words = luauHostPointer >> 2;
     luau.HEAP32[words] = 0;
     luau.HEAP32[words + 1] = logFunction;
@@ -986,17 +1000,24 @@
     luau.HEAP32[words + 31] = raycast3dFunction;
     luau.HEAP32[words + 32] = overlapSphere3dFunction;
     luau.HEAP32[words + 33] = moveAndSlide3dFunction;
+    luau.HEAP32[words + 34] = setMoveInputFunction;
+    luau.HEAP32[words + 35] = requestJumpFunction;
   }
 
+  let currentDpr = 1;
   function resize() {
     const rect = canvas.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
+    currentDpr = dpr;
     const width = Math.max(1, Math.round(rect.width * dpr));
     const height = Math.max(1, Math.round(rect.height * dpr));
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
-      if (wasm) wasm.loomis_resize(width, height);
+    }
+    if (wasm) {
+      if (typeof wasm.loomis_set_dp_ratio === "function") wasm.loomis_set_dp_ratio(dpr);
+      wasm.loomis_resize(canvas.width, canvas.height);
     }
   }
 
@@ -1008,10 +1029,77 @@
     };
   }
 
+  function requestFullscreenLandscape() {
+    if (document.fullscreenElement) {
+      try {
+        screen.orientation?.unlock?.();
+      } catch (_) {}
+      if (document.exitFullscreen) {
+        try {
+          const result = document.exitFullscreen();
+          if (result && typeof result.catch === "function") result.catch(() => {});
+        } catch (_) {}
+      }
+      return;
+    }
+    if (document.fullscreenEnabled === false) return;
+    try {
+      const target = document.documentElement;
+      if (target.requestFullscreen) {
+        const result = target.requestFullscreen();
+        if (result && typeof result.catch === "function") result.catch(() => {});
+      }
+    } catch (_) {}
+    // Ask for the landscape lock in the same user gesture. Browsers decide when the
+    // fullscreen transition completes and may reject the lock; both are harmless.
+    try {
+      const result = screen.orientation?.lock?.("landscape");
+      if (result && typeof result.catch === "function") result.catch(() => {});
+    } catch (_) {}
+  }
+
+  const fullscreenButton = document.getElementById("fullscreen-button");
+  if (fullscreenButton) {
+    fullscreenButton.addEventListener("click", (event) => {
+      event.preventDefault();
+      requestFullscreenLandscape();
+      fullscreenButton.blur();
+    });
+  }
+  const syncFullscreenButton = () => {
+    if (!fullscreenButton) return;
+    const active = Boolean(document.fullscreenElement);
+    const label = active ? "Exit fullscreen" : "Enter fullscreen in landscape";
+    fullscreenButton.setAttribute("aria-label", label);
+    fullscreenButton.setAttribute("title", label);
+    fullscreenButton.classList.toggle("is-fullscreen", active);
+  };
+  document.addEventListener("fullscreenchange", () => {
+    syncFullscreenButton();
+    resize();
+  });
+  syncFullscreenButton();
+
   const activePointerButtons = new Map();
+  const touchLookPointers = new Map();
 
   canvas.addEventListener("pointermove", (event) => {
     if (!wasm) return;
+    if (document.pointerLockElement === canvas && typeof wasm.loomis_pointer_look === "function") {
+      wasm.loomis_pointer_look(event.movementX || 0, event.movementY || 0);
+      return;
+    }
+    if (touchLookPointers.has(event.pointerId)) {
+      const last = touchLookPointers.get(event.pointerId);
+      const dx = event.clientX - last.x;
+      const dy = event.clientY - last.y;
+      last.x = event.clientX;
+      last.y = event.clientY;
+      if ((dx !== 0 || dy !== 0) && typeof wasm.loomis_pointer_look === "function") {
+        wasm.loomis_pointer_look(dx, dy);
+      }
+      return;
+    }
     const p = position(event);
     wasm.loomis_pointer_move(p.x, p.y);
   });
@@ -1026,6 +1114,26 @@
     }
     canvas.focus();
     const p = position(event);
+    if (event.pointerType === "touch") {
+      const consumed = typeof wasm.loomis_pointer_down_touch === "function"
+        ? wasm.loomis_pointer_down_touch(p.x, p.y) !== 0
+        : wasm.loomis_pointer_down(p.x, p.y) !== 0;
+      if (!consumed &&
+          typeof wasm.loomis_pointer_lock_allowed === "function" &&
+          wasm.loomis_pointer_lock_allowed(p.x, p.y) !== 0) {
+        touchLookPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      }
+      activePointerButtons.set(event.pointerId, event.button);
+      return;
+    }
+    if (typeof wasm.loomis_pointer_lock_allowed === "function" &&
+        wasm.loomis_pointer_lock_allowed(p.x, p.y) !== 0 &&
+        document.pointerLockElement !== canvas && canvas.requestPointerLock) {
+      try {
+        const lockResult = canvas.requestPointerLock();
+        if (lockResult && typeof lockResult.catch === "function") lockResult.catch(() => {});
+      } catch (_) {}
+    }
     activePointerButtons.set(event.pointerId, event.button);
     wasm.loomis_pointer_down(p.x, p.y);
   });
@@ -1033,6 +1141,7 @@
   canvas.addEventListener("pointerup", (event) => {
     if (!wasm) return;
     const p = position(event);
+    touchLookPointers.delete(event.pointerId);
     wasm.loomis_pointer_up(p.x, p.y);
     activePointerButtons.delete(event.pointerId);
   });
@@ -1040,6 +1149,7 @@
   canvas.addEventListener("pointercancel", (event) => {
     if (!wasm) return;
     const p = position(event);
+    touchLookPointers.delete(event.pointerId);
     wasm.loomis_pointer_up(p.x, p.y);
     activePointerButtons.delete(event.pointerId);
   });
@@ -1127,6 +1237,10 @@
       : Math.min(Math.max((now - lastFrameTime) / 1000, 0), 0.05);
     lastFrameTime = now;
     if (wasm) wasm.loomis_frame(deltaSeconds);
+    if (document.pointerLockElement === canvas && typeof wasm.loomis_pointer_lock_active === "function" &&
+        wasm.loomis_pointer_lock_active() === 0) {
+      document.exitPointerLock();
+    }
     requestAnimationFrame(frame);
   }
 
@@ -1250,12 +1364,34 @@
       const packResponse = await fetch(packUrl, { cache: "no-store" });
       if (!packResponse.ok) throw new Error(`pack request failed: ${packResponse.status}`);
       const packBytes = new Uint8Array(await packResponse.arrayBuffer());
+      let projectPayload = null;
+      if (canvas.dataset.scene && canvas.dataset.level && canvas.dataset.font) {
+        const sceneUrl = new URL(canvas.dataset.scene, window.location.href);
+        sceneUrl.searchParams.set("v", loadToken);
+        const levelUrl = new URL(canvas.dataset.level, window.location.href);
+        levelUrl.searchParams.set("v", loadToken);
+        const fontUrl = new URL(canvas.dataset.font, window.location.href);
+        fontUrl.searchParams.set("v", loadToken);
+        const [sceneResponse, levelResponse, fontResponse] = await Promise.all([
+          fetch(sceneUrl, { cache: "no-store" }),
+          fetch(levelUrl, { cache: "no-store" }),
+          fetch(fontUrl, { cache: "no-store" }),
+        ]);
+        if (!sceneResponse.ok) throw new Error(`scene request failed: ${sceneResponse.status}`);
+        if (!levelResponse.ok) throw new Error(`level request failed: ${levelResponse.status}`);
+        if (!fontResponse.ok) throw new Error(`font request failed: ${fontResponse.status}`);
+        projectPayload = {
+          scene: new Uint8Array(await sceneResponse.arrayBuffer()),
+          level: new Uint8Array(await levelResponse.arrayBuffer()),
+          font: new Uint8Array(await fontResponse.arrayBuffer()),
+        };
+      }
       try {
         const luauFactory = await import(`./luau_web.mjs?v=${loadToken}`);
         luau = await luauFactory.default();
         if (
           typeof luau._loomis_luau_bridge_abi_version !== "function" ||
-          luau._loomis_luau_bridge_abi_version() !== 3
+          luau._loomis_luau_bridge_abi_version() !== 4
         ) {
           throw new Error("incompatible luau_web.mjs (stale cache or mismatched build)");
         }
@@ -1270,11 +1406,39 @@
       wasm = instance.exports;
       memory = wasm.memory;
       if (!memory) throw new Error("wasm module did not export memory");
+      if (typeof wasm.loomis_set_dp_ratio === "function") wasm.loomis_set_dp_ratio(currentDpr);
       const packPointer = wasm.loomis_alloc(packBytes.length);
       if (!packPointer) throw new Error("could not allocate wasm asset buffer");
       new Uint8Array(memory.buffer, packPointer, packBytes.length).set(packBytes);
-      wasm.loomis_init_with_pack(canvas.width, canvas.height, packPointer, packBytes.length);
+      if (projectPayload) {
+        const scenePointer = wasm.loomis_alloc(projectPayload.scene.length);
+        const levelPointer = wasm.loomis_alloc(projectPayload.level.length);
+        const fontPointer = wasm.loomis_alloc(projectPayload.font.length);
+        if (!scenePointer || !levelPointer || !fontPointer) throw new Error("could not allocate project payload buffer");
+        new Uint8Array(memory.buffer, scenePointer, projectPayload.scene.length).set(projectPayload.scene);
+        new Uint8Array(memory.buffer, levelPointer, projectPayload.level.length).set(projectPayload.level);
+        new Uint8Array(memory.buffer, fontPointer, projectPayload.font.length).set(projectPayload.font);
+        wasm.loomis_init_with_project(
+          canvas.width,
+          canvas.height,
+          packPointer,
+          packBytes.length,
+          scenePointer,
+          projectPayload.scene.length,
+          levelPointer,
+          projectPayload.level.length,
+          fontPointer,
+          projectPayload.font.length,
+        );
+        wasm.loomis_free(scenePointer, projectPayload.scene.length);
+        wasm.loomis_free(levelPointer, projectPayload.level.length);
+        wasm.loomis_free(fontPointer, projectPayload.font.length);
+      } else {
+        wasm.loomis_init_with_pack(canvas.width, canvas.height, packPointer, packBytes.length);
+      }
       wasm.loomis_free(packPointer, packBytes.length);
+      if (typeof wasm.loomis_set_dp_ratio === "function") wasm.loomis_set_dp_ratio(currentDpr);
+      resize();
       canvas.focus();
       startScriptHotReload();
       const params = new URLSearchParams(window.location.search);

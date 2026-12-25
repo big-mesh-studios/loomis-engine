@@ -135,6 +135,7 @@ const ComponentIds = struct {
     ui_text_input: ComponentId,
     ui_scroll: ComponentId,
     ui_splitter: ComponentId,
+    ui_joystick: ComponentId,
     ui_bounds: ComponentId,
     collision_box3d: ComponentId,
     collision_sphere3d: ComponentId,
@@ -190,6 +191,7 @@ pub const SceneRuntime = struct {
             .ui_text_input = try world.registerComponent(ui_components.TextInput, "ui.TextInput"),
             .ui_scroll = try world.registerComponent(ui_components.Scroll, "ui.Scroll"),
             .ui_splitter = try world.registerComponent(ui_components.Splitter, "ui.Splitter"),
+            .ui_joystick = try world.registerComponent(ui_components.Joystick, "ui.Joystick"),
             .ui_bounds = try world.registerRuntimeComponent(ui_components.Bounds, "ui.Bounds"),
             .collision_box3d = try world.registerComponent(collision_mod.BoxCollider3D, "collision.Box3D"),
             .collision_sphere3d = try world.registerComponent(collision_mod.SphereCollider3D, "collision.Sphere3D"),
@@ -510,7 +512,7 @@ pub const SceneRuntime = struct {
         if (spec.material != null) try appendUnique(desired, self.allocator, self.ids.material);
         if (spec.apply_kind_defaults) {
             switch (spec.kind) {
-                .mesh, .prop => try appendUnique(desired, self.allocator, self.ids.mesh),
+                .mesh, .prop, .level => try appendUnique(desired, self.allocator, self.ids.mesh),
                 .camera3d => try appendUnique(desired, self.allocator, self.ids.camera3d),
                 .camera2d => try appendUnique(desired, self.allocator, self.ids.camera2d),
                 .sprite => try appendUnique(desired, self.allocator, self.ids.sprite),
@@ -610,6 +612,8 @@ pub const SceneRuntime = struct {
             writeStructBytes(scratch, ui_components.Scroll{});
         } else if (component_id == self.ids.ui_splitter) {
             writeStructBytes(scratch, ui_components.Splitter{});
+        } else if (component_id == self.ids.ui_joystick) {
+            writeStructBytes(scratch, ui_components.Joystick{});
         } else if (component_id == self.ids.collision_box3d) {
             writeStructBytes(scratch, collision_mod.BoxCollider3D{});
         } else if (component_id == self.ids.collision_sphere3d) {

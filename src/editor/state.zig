@@ -639,6 +639,13 @@ pub const EditorState = struct {
         return changed;
     }
 
+    /// Record a structural level asset edit in the shared undo history.
+    pub fn recordLevelAssetEdit(self: *EditorState, name: []const u8, label: []const u8, before: []const u8, after: []const u8) HistoryError!bool {
+        const changed = try self.history.recordLevelAssetEdit(name, label, before, after);
+        if (changed) self.dirty = true;
+        return changed;
+    }
+
     pub fn undo(self: *EditorState) HistoryError!void {
         try self.undoWithContext(.{});
     }

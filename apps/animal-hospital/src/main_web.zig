@@ -15,19 +15,60 @@ export fn loomis_free(pointer: u32, size: u32) void {
     std.heap.page_allocator.free(memory[0..size]);
 }
 
-export fn loomis_init_with_pack(width: i32, height: i32, package: [*]const u8, package_length: usize) void {
-    runtime.init(width, height, package[0..package_length]) catch {};
+export fn loomis_init_with_project(
+    width: i32,
+    height: i32,
+    package: [*]const u8,
+    package_length: usize,
+    scene: [*]const u8,
+    scene_length: usize,
+    level: [*]const u8,
+    level_length: usize,
+    font: [*]const u8,
+    font_length: usize,
+) void {
+    runtime.init(
+        width,
+        height,
+        package[0..package_length],
+        scene[0..scene_length],
+        level[0..level_length],
+        font[0..font_length],
+    ) catch {};
+}
+
+export fn loomis_pointer_look(dx: f32, dy: f32) void {
+    runtime.pointerLook(dx, dy);
+}
+
+export fn loomis_pointer_lock_active() u32 {
+    return if (runtime.pointerLockActive()) 1 else 0;
 }
 
 export fn loomis_resize(width: i32, height: i32) void {
     runtime.resize(width, height);
 }
 
-export fn loomis_pointer_move(_: f32, _: f32) void {}
-export fn loomis_pointer_down(_: f32, _: f32) void {
-    runtime.pointerDown();
+export fn loomis_pointer_move(x: f32, y: f32) void {
+    runtime.pointerMoveAt(x, y);
 }
-export fn loomis_pointer_up(_: f32, _: f32) void {}
+export fn loomis_pointer_down(x: f32, y: f32) u32 {
+    return if (runtime.pointerDownAt(x, y)) 1 else 0;
+}
+export fn loomis_pointer_down_touch(x: f32, y: f32) u32 {
+    return if (runtime.pointerDownTouchAt(x, y)) 1 else 0;
+}
+export fn loomis_pointer_up(x: f32, y: f32) void {
+    runtime.pointerUpAt(x, y);
+}
+
+export fn loomis_pointer_lock_allowed(x: f32, y: f32) u32 {
+    return if (runtime.pointerLockAllowed(x, y)) 1 else 0;
+}
+
+export fn loomis_set_dp_ratio(ratio: f32) void {
+    runtime.setDpRatio(ratio);
+}
 
 export fn loomis_char_input(code_point: u32) void {
     runtime.charInput(code_point);
@@ -221,6 +262,76 @@ export fn loomis_script_set_hud_panel(label: [*]const u8, label_length: usize, v
     _ = runtime.scriptSetHudPanel(label[0..label_length], value, max);
 }
 
+export fn loomis_script_get_text(
+    entity: f64,
+    component: [*]const u8,
+    component_length: usize,
+    field: [*]const u8,
+    field_length: usize,
+    output: [*]u8,
+    capacity: i32,
+) i32 {
+    return runtime.scriptGetText(entity, component[0..component_length], field[0..field_length], output, @intCast(capacity));
+}
+
+export fn loomis_script_set_text(
+    entity: f64,
+    component: [*]const u8,
+    component_length: usize,
+    field: [*]const u8,
+    field_length: usize,
+    text: [*]const u8,
+    text_length: usize,
+) u32 {
+    return @intFromBool(runtime.scriptSetText(entity, component[0..component_length], field[0..field_length], text[0..text_length]));
+}
+
+export fn loomis_script_raycast3d(
+    ox: f64,
+    oy: f64,
+    oz: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    max_distance: f64,
+    layer_mask: u32,
+    out_values: [*]f64,
+    max_values: i32,
+) f64 {
+    return runtime.scriptRaycast3D(ox, oy, oz, dx, dy, dz, max_distance, layer_mask, out_values, max_values);
+}
+
+export fn loomis_script_overlap_sphere3d(
+    x: f64,
+    y: f64,
+    z: f64,
+    radius: f64,
+    layer_mask: u32,
+    out_entities: [*]f64,
+    max_count: i32,
+) i32 {
+    return runtime.scriptOverlapSphere3D(x, y, z, radius, layer_mask, out_entities, @intCast(max_count));
+}
+
+export fn loomis_script_set_move_input(x: f64, y: f64) void {
+    runtime.scriptSetMoveInput(x, y);
+}
+
+export fn loomis_script_jump() void {
+    runtime.scriptJump();
+}
+
+export fn loomis_script_move_and_slide3d(
+    entity: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    out_values: [*]f64,
+    max_values: i32,
+) i32 {
+    return runtime.scriptMoveAndSlide3D(entity, dx, dy, dz, out_values, max_values);
+}
+
 export fn loomis_script_emit_event(
     _: [*]const u8,
     _: usize,
@@ -258,6 +369,10 @@ export fn loomis_script_source(name: [*]const u8, name_length: usize, output: ?[
     if (capacity < source.len) return -1;
     @memcpy(output.?[0..source.len], source);
     return @intCast(source.len);
+}
+
+export fn loomis_debug_info(out: [*]f64) void {
+    runtime.debugInfo(out);
 }
 
 export fn loomis_frame(delta_seconds: f32) void {

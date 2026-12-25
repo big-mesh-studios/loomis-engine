@@ -153,14 +153,16 @@ pub fn build(b: *std.Build) void {
         "assets/blip.ogg",
         "assets/font.pgm",
         "assets/cube.obj",
-        "assets/patient.obj",
-        "assets/bed.obj",
-        "assets/chair.obj",
-        "assets/computer.obj",
-        "assets/printer.obj",
-        "assets/camera.obj",
-        "assets/forms.obj",
-        "assets/label.obj",
+        "assets/models/bed.3mf",
+        "assets/models/camera.3mf",
+        "assets/models/chair.3mf",
+        "assets/models/computer.3mf",
+        "assets/models/printer.3mf",
+        "assets/models/patient.3mf",
+        "assets/models/forms.3mf",
+        "assets/models/label.3mf",
+        "levels/hospital.llevel",
+        "scenes/hospital.scene",
     }) |file| run_cook_animal_hospital.addFileInput(b.path(b.fmt("apps/animal-hospital/project/{s}", .{file})));
     const cooked_animal_hospital_pack = run_cook_animal_hospital.addOutputFileArg("animal_hospital.pack");
     const animal_hospital_cook_step = b.step("animal-hospital-cook", "Cook apps/animal-hospital/project into a runtime pack");
@@ -215,6 +217,9 @@ pub fn build(b: *std.Build) void {
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/animal-hospital/web/index.html"), .prefix, "animal-hospital-web/index.html").step);
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("platform/web/host.js"), .prefix, "animal-hospital-web/host.js").step);
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(cooked_animal_hospital_pack, .prefix, "animal-hospital-web/animal_hospital.pack").step);
+    animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/animal-hospital/project/scenes/hospital.scene"), .prefix, "animal-hospital-web/scenes/hospital.scene").step);
+    animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/animal-hospital/project/levels/hospital.llevel"), .prefix, "animal-hospital-web/levels/hospital.llevel").step);
+    animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/editor/assets/LatoLatin-Regular.ttf"), .prefix, "animal-hospital-web/LatoLatin-Regular.ttf").step);
     for ([_][]const u8{ "main.luau", "actions.luau", "navigation.luau", "level_data.luau" }) |script_file| {
         animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(
             b.path(b.fmt("apps/animal-hospital/project/scripts/{s}", .{script_file})),

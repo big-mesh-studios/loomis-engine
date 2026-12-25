@@ -24,6 +24,7 @@ pub const Format = enum {
     model_definition,
     tileset,
     tilemap,
+    level_geometry,
     data_schema,
     data_table,
     scenario,
@@ -37,7 +38,7 @@ pub const VersionSpan = struct {
 };
 
 pub const project_manifest = VersionSpan{ .current = 2, .min_supported = 1 };
-pub const scene_document = VersionSpan{ .current = 5, .min_supported = 1 };
+pub const scene_document = VersionSpan{ .current = 6, .min_supported = 1 };
 pub const asset_pack = VersionSpan{ .current = 4, .min_supported = 1 };
 pub const prefab_asset = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const prefab_document = VersionSpan{ .current = 1, .min_supported = 1 };
@@ -45,6 +46,7 @@ pub const model_document = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const model_definition = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const tileset = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const tilemap = VersionSpan{ .current = 1, .min_supported = 1 };
+pub const level_geometry = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const data_schema = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const data_table = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const scenario = VersionSpan{ .current = 1, .min_supported = 1 };
@@ -71,6 +73,7 @@ pub const formats = [_]FormatInfo{
     .{ .format = .model_definition, .name = "Project model definition", .extension = ".lmdef", .owner = "src/model_definition.zig", .current = model_definition.current, .min_supported = model_definition.min_supported, .policy = .exact_current },
     .{ .format = .tileset, .name = "Tileset asset", .extension = ".ltileset", .owner = "src/tile_assets.zig", .current = tileset.current, .min_supported = tileset.min_supported, .policy = .exact_current },
     .{ .format = .tilemap, .name = "Tilemap asset", .extension = ".ltilemap", .owner = "src/tile_assets.zig", .current = tilemap.current, .min_supported = tilemap.min_supported, .policy = .exact_current },
+    .{ .format = .level_geometry, .name = "Structural level geometry asset", .extension = ".llevel", .owner = "src/level_geometry.zig", .current = level_geometry.current, .min_supported = level_geometry.min_supported, .policy = .exact_current },
     .{ .format = .data_schema, .name = "Typed data schema", .extension = ".ldschema", .owner = "src/data_assets.zig", .current = data_schema.current, .min_supported = data_schema.min_supported, .policy = .exact_current },
     .{ .format = .data_table, .name = "Typed data table", .extension = ".ldata", .owner = "src/data_assets.zig", .current = data_table.current, .min_supported = data_table.min_supported, .policy = .exact_current },
     .{ .format = .scenario, .name = "Project smoke scenario", .extension = ".lscenario", .owner = "src/project/scenario.zig", .current = scenario.current, .min_supported = scenario.min_supported, .policy = .exact_current },
@@ -131,14 +134,14 @@ test "format registry records compatible spans and policies" {
 }
 
 test "format compatibility classifies current, legacy, older, and newer versions" {
-    try testing.expectEqual(Compatibility.current, classify(.scene_document, 5));
+    try testing.expectEqual(Compatibility.current, classify(.scene_document, 6));
     try testing.expectEqual(Compatibility.legacy, classify(.scene_document, 4));
     try testing.expectEqual(Compatibility.legacy, classify(.scene_document, 1));
     try testing.expectEqual(Compatibility.unsupported_older, classify(.scene_document, 0));
-    try testing.expectEqual(Compatibility.unsupported_newer, classify(.scene_document, 6));
-    try testing.expect(isSupported(.scene_document, 5));
+    try testing.expectEqual(Compatibility.unsupported_newer, classify(.scene_document, 7));
+    try testing.expect(isSupported(.scene_document, 6));
     try testing.expect(isSupported(.scene_document, 1));
-    try testing.expect(!isSupported(.scene_document, 6));
+    try testing.expect(!isSupported(.scene_document, 7));
 
     try testing.expectEqual(Compatibility.current, classify(.asset_pack, 4));
     try testing.expectEqual(Compatibility.legacy, classify(.asset_pack, 1));

@@ -48,6 +48,11 @@ const OwnedTileAsset = struct {
     path: []u8,
     bytes: []u8,
 };
+const OwnedLevelAsset = struct {
+    name: []u8,
+    path: []u8,
+    bytes: []u8,
+};
 const OwnedPrefab = struct {
     name: []u8,
     path: []u8,
@@ -72,6 +77,7 @@ var preload_textures: std.ArrayList(OwnedTexture) = .empty;
 var preload_models: std.ArrayList(OwnedModel) = .empty;
 var preload_meshes: std.ArrayList(OwnedMesh) = .empty;
 var preload_tile_assets: std.ArrayList(OwnedTileAsset) = .empty;
+var preload_level_assets: std.ArrayList(OwnedLevelAsset) = .empty;
 var preload_prefabs: std.ArrayList(OwnedPrefab) = .empty;
 var preload_data_files: std.ArrayList(OwnedDataFile) = .empty;
 var preload_pack: []u8 = &.{};
@@ -128,6 +134,12 @@ fn freePreload() void {
         allocator.free(entry.bytes);
     }
     preload_tile_assets.clearRetainingCapacity();
+    for (preload_level_assets.items) |entry| {
+        allocator.free(entry.name);
+        allocator.free(entry.path);
+        allocator.free(entry.bytes);
+    }
+    preload_level_assets.clearRetainingCapacity();
     for (preload_prefabs.items) |entry| {
         allocator.free(entry.name);
         allocator.free(entry.path);
@@ -319,6 +331,34 @@ export fn loomis_editor_preload_tile(
     return 1;
 }
 
+export fn loomis_editor_preload_level(
+    name_pointer: [*]const u8,
+    name_length: usize,
+    path_pointer: [*]const u8,
+    path_length: usize,
+    bytes_pointer: [*]const u8,
+    bytes_length: usize,
+) u32 {
+    if (name_length == 0 or path_length == 0) return 0;
+    const name = dupeBytes(name_pointer, name_length) orelse return 0;
+    const path = dupeBytes(path_pointer, path_length) orelse {
+        allocator.free(name);
+        return 0;
+    };
+    const bytes = dupeBytes(bytes_pointer, bytes_length) orelse {
+        allocator.free(name);
+        allocator.free(path);
+        return 0;
+    };
+    preload_level_assets.append(allocator, .{ .name = name, .path = path, .bytes = bytes }) catch {
+        allocator.free(name);
+        allocator.free(path);
+        allocator.free(bytes);
+        return 0;
+    };
+    return 1;
+}
+
 export fn loomis_editor_preload_prefab(name_pointer: [*]const u8, name_length: usize, path_pointer: [*]const u8, path_length: usize, bytes_pointer: [*]const u8, bytes_length: usize) u32 {
     if (name_length == 0 or path_length == 0) return 0;
     const name = dupeBytes(name_pointer, name_length) orelse return 0;
@@ -447,6 +487,15 @@ export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8,
             .bytes = tile_asset.bytes,
         };
     }
+    const level_files = allocator.alloc(runtime_mod.LevelFile, preload_level_assets.items.len) catch return 0;
+    defer allocator.free(level_files);
+    for (preload_level_assets.items, 0..) |level_asset, index| {
+        level_files[index] = .{
+            .name = level_asset.name,
+            .path = level_asset.path,
+            .bytes = level_asset.bytes,
+        };
+    }
     const prefab_files = allocator.alloc(runtime_mod.PrefabFile, preload_prefabs.items.len) catch return 0;
     defer allocator.free(prefab_files);
     for (preload_prefabs.items, 0..) |prefab_file, index| {
@@ -470,6 +519,7 @@ export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8,
         model_files,
         mesh_files,
         tile_files,
+        level_files,
         prefab_files,
         data_files,
         preload_pack,
@@ -535,6 +585,15 @@ export fn loomis_editor_reopen_project() i32 {
             .bytes = tile_asset.bytes,
         };
     }
+    const level_files = allocator.alloc(runtime_mod.LevelFile, preload_level_assets.items.len) catch return 0;
+    defer allocator.free(level_files);
+    for (preload_level_assets.items, 0..) |level_asset, index| {
+        level_files[index] = .{
+            .name = level_asset.name,
+            .path = level_asset.path,
+            .bytes = level_asset.bytes,
+        };
+    }
     const prefab_files = allocator.alloc(runtime_mod.PrefabFile, preload_prefabs.items.len) catch return 0;
     defer allocator.free(prefab_files);
     for (preload_prefabs.items, 0..) |prefab_file, index| {
@@ -545,7 +604,7 @@ export fn loomis_editor_reopen_project() i32 {
     for (preload_data_files.items, 0..) |data_file, index| {
         data_files[index] = .{ .kind = data_file.kind, .name = data_file.name, .path = data_file.path, .bytes = data_file.bytes };
     }
-    runtime.openProject(null, preload_manifest, scene_files, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files, data_files, preload_pack) catch |err| {
+    runtime.openProject(null, preload_manifest, scene_files, script_files, texture_files, model_files, mesh_files, tile_files, level_files, prefab_files, data_files, preload_pack) catch |err| {
         setError(err);
         freePreload();
         return 0;
@@ -555,6 +614,26 @@ export fn loomis_editor_reopen_project() i32 {
     }
     freePreload();
     return 1;
+}
+
+export fn loomis_editor_pointer_look(dx: f32, dy: f32) void {
+    if (!initialized) return;
+    runtime.pointerLook(dx, dy);
+}
+
+export fn loomis_editor_pointer_lock_active() u32 {
+    if (!initialized) return 0;
+    return if (runtime.pointerLockActive()) 1 else 0;
+}
+
+export fn loomis_editor_pointer_lock_allowed(x: f32, y: f32) u32 {
+    if (!initialized) return 0;
+    return if (runtime.pointerLockAllowed(x, y)) 1 else 0;
+}
+
+export fn loomis_editor_ui_capture_active() u32 {
+    if (!initialized) return 0;
+    return if (runtime.uiInputCaptured()) 1 else 0;
 }
 
 export fn loomis_editor_host_status(text_pointer: [*]const u8, text_length: usize) void {
@@ -601,6 +680,12 @@ export fn loomis_editor_pointer_down(x: f32, y: f32, button: i32) void {
 
 export fn loomis_editor_pointer_down_mod(x: f32, y: f32, button: i32, modifiers: i32) void {
     if (initialized) runtime.pointerDownWithModifiers(x, y, button, modifiers);
+}
+
+export fn loomis_editor_pointer_down_touch(x: f32, y: f32) u32 {
+    if (!initialized) return 0;
+    runtime.pointerDownTouch(x, y);
+    return if (runtime.uiInputCaptured()) 1 else 0;
 }
 
 export fn loomis_editor_pointer_up(x: f32, y: f32, button: i32) void {
@@ -966,6 +1051,14 @@ export fn loomis_script_overlap_sphere3d(
         out_entities,
         max_count,
     );
+}
+
+export fn loomis_script_set_move_input(x: f64, y: f64) void {
+    if (initialized) runtime.scripts.setMoveInput(x, y);
+}
+
+export fn loomis_script_jump() void {
+    if (initialized) runtime.scripts.requestJump();
 }
 
 export fn loomis_script_move_and_slide3d(

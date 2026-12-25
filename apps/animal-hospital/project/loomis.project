@@ -1,17 +1,20 @@
-loomis_project = 1
+loomis_project = 2
 name = Animal Hospital
-script = main = scripts/main.luau
+scene = scenes/hospital.scene
 script = actions = scripts/actions.luau
 script = navigation = scripts/navigation.luau
 script = level_data = scripts/level_data.luau
+script = main = scripts/main.luau
 texture = font = assets/font.pgm
 mesh = cube = assets/cube.obj
-mesh = patient = assets/patient.obj
-mesh = bed = assets/bed.obj
-mesh = chair = assets/chair.obj
-mesh = computer = assets/computer.obj
-mesh = printer = assets/printer.obj
-mesh = camera = assets/camera.obj
-mesh = forms = assets/forms.obj
-mesh = label = assets/label.obj
+mesh = bed = assets/models/bed.3mf
+mesh = camera = assets/models/camera.3mf
+mesh = chair = assets/models/chair.3mf
+mesh = computer = assets/models/computer.3mf
+mesh = printer = assets/models/printer.3mf
+mesh = patient = assets/models/patient.3mf
+mesh = forms = assets/models/forms.3mf
+mesh = label = assets/models/label.3mf
+level = hospital = levels/hospital.llevel
+scenario = hospital_play = scenarios/hospital_play.lscenario
 sound = blip = assets/blip.ogg

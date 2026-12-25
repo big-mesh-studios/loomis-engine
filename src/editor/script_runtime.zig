@@ -38,6 +38,9 @@ pub const ScriptInput = struct {
     turn_right: bool = false,
     use_held: bool = false,
     use_pulse: bool = false,
+    jump_pulse: bool = false,
+    script_move_x: f32 = 0,
+    script_move_y: f32 = 0,
 };
 
 const OwnedDeclaration = struct {
@@ -500,7 +503,10 @@ pub const ScriptRuntime = struct {
         exclude_index: ?usize,
     ) !ProbeResult {
         var probe_error: [512]u8 = @splat(0);
-        const probe_host = luau.Host{};
+        const probe_host = luau.Host{
+            .userdata = self,
+            .load_module = cbLoadModule,
+        };
         const context = luau.create(&probe_host, name, source, &probe_error) orelse {
             const message = std.mem.sliceTo(&probe_error, 0);
             return .{ .failed = try self.allocator.dupe(u8, if (message.len != 0) message else "script compile or load failed") };
@@ -1201,7 +1207,9 @@ pub const ScriptRuntime = struct {
         }
         self.flushEvents(world);
         self.applyCommands(world);
-        if (world.resourceMut(ScriptInput) catch null) |input| input.use_pulse = false;
+        if (world.resourceMut(ScriptInput) catch null) |input| {
+            input.use_pulse = false;
+        }
     }
 
     pub fn keyEvent(self: *ScriptRuntime, code: u32, down: bool) void {
@@ -1216,6 +1224,32 @@ pub const ScriptRuntime = struct {
             'E', 'e' => input.turn_right = down,
             'F', 'f' => input.use_held = down,
             else => {},
+        }
+    }
+
+    pub fn pulseUse(self: *ScriptRuntime) void {
+        const world = self.world orelse return;
+        if (world.resourceMut(ScriptInput) catch null) |input| input.use_pulse = true;
+    }
+
+    pub fn requestJump(self: *ScriptRuntime) void {
+        const world = self.world orelse return;
+        if (world.resourceMut(ScriptInput) catch null) |input| input.jump_pulse = true;
+    }
+
+    pub fn takeJump(self: *ScriptRuntime) bool {
+        const world = self.world orelse return false;
+        const input = (world.resourceMut(ScriptInput) catch return false) orelse return false;
+        const requested = input.jump_pulse;
+        input.jump_pulse = false;
+        return requested;
+    }
+
+    pub fn setMoveInput(self: *ScriptRuntime, x: f64, y: f64) void {
+        const world = self.world orelse return;
+        if (world.resourceMut(ScriptInput) catch null) |input| {
+            input.script_move_x = if (std.math.isFinite(x)) @floatCast(std.math.clamp(x, -1.0, 1.0)) else 0;
+            input.script_move_y = if (std.math.isFinite(y)) @floatCast(std.math.clamp(y, -1.0, 1.0)) else 0;
         }
     }
 
@@ -1416,8 +1450,8 @@ pub const ScriptRuntime = struct {
         const world = self.world orelse return 0;
         const input = world.resource(ScriptInput) orelse return 0;
         return switch (axis) {
-            0 => @as(f64, @floatFromInt(@intFromBool(input.right))) - @as(f64, @floatFromInt(@intFromBool(input.left))),
-            1 => @as(f64, @floatFromInt(@intFromBool(input.forward))) - @as(f64, @floatFromInt(@intFromBool(input.back))),
+            0 => std.math.clamp(@as(f64, @floatFromInt(@intFromBool(input.right))) - @as(f64, @floatFromInt(@intFromBool(input.left))) + input.script_move_x, -1.0, 1.0),
+            1 => std.math.clamp(@as(f64, @floatFromInt(@intFromBool(input.forward))) - @as(f64, @floatFromInt(@intFromBool(input.back))) + input.script_move_y, -1.0, 1.0),
             2 => @as(f64, @floatFromInt(@intFromBool(input.turn_right))) - @as(f64, @floatFromInt(@intFromBool(input.turn_left))),
             3 => 0,
             4 => if (input.use_held or input.use_pulse) 1 else 0,
@@ -1970,6 +2004,16 @@ fn cbMoveAndSlide3D(
     return self.moveAndSlide3D(entity, @floatCast(dx), @floatCast(dy), @floatCast(dz), out_values, max_values);
 }
 
+fn cbSetMoveInput(userdata: ?*anyopaque, x: f64, y: f64) callconv(.c) void {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return));
+    self.setMoveInput(x, y);
+}
+
+fn cbRequestJump(userdata: ?*anyopaque) callconv(.c) void {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return));
+    self.requestJump();
+}
+
 fn scriptHost(self: *ScriptRuntime) luau.Host {
     return .{
         .userdata = self,
@@ -2004,6 +2048,8 @@ fn scriptHost(self: *ScriptRuntime) luau.Host {
         .raycast3d = cbRaycast3D,
         .overlap_sphere3d = cbOverlapSphere3D,
         .move_and_slide3d = cbMoveAndSlide3D,
+        .set_move_input = cbSetMoveInput,
+        .request_jump = cbRequestJump,
     };
 }
 

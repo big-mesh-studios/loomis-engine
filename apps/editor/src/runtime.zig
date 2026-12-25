@@ -16,6 +16,8 @@ const animation_mod = loomis.animation;
 const data_assets_mod = loomis.data_assets;
 const scenario_mod = project.scenario;
 const tile_assets = loomis.tile_assets;
+const level_geometry = loomis.level_geometry;
+const first_person = loomis.first_person;
 const scene_runtime = loomis.scene_runtime;
 const editor = loomis.editor;
 const gizmo = editor.gizmo;
@@ -215,6 +217,16 @@ const CommandKind = enum(c_int) {
     save_recovery = 105,
     restore_recovery = 106,
     discard_recovery = 107,
+    set_level_field = 108,
+    level_begin_wall = 109,
+    level_finish_wall = 110,
+    level_cancel_wall = 111,
+    level_add_box = 112,
+    level_add_prism = 113,
+    level_delete_element = 114,
+    level_add_opening = 115,
+    level_remove_opening = 116,
+    level_select_element = 117,
     _,
 };
 
@@ -255,6 +267,12 @@ pub const TileFile = struct {
     bytes: []const u8,
 };
 
+pub const LevelFile = struct {
+    name: []const u8,
+    path: []const u8,
+    bytes: []const u8,
+};
+
 pub const PrefabFile = struct {
     name: []const u8,
     path: []const u8,
@@ -281,6 +299,7 @@ pub const ProjectFiles = struct {
     models: []ModelFile,
     meshes: []MeshFile,
     tiles: []TileFile,
+    levels: []LevelFile,
     prefabs: []PrefabFile,
     data_files: []DataFile,
 
@@ -340,6 +359,13 @@ pub fn readProjectFiles(backing: Allocator, io: std.Io, project_dir: []const u8)
         const bytes = try std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(16 * 1024 * 1024));
         tiles[tile_index] = .{ .name = tile.name, .path = tile.path, .bytes = bytes };
         tile_index += 1;
+    }
+
+    const levels = try allocator.alloc(LevelFile, parsed.levels.items.len);
+    for (parsed.levels.items, 0..) |level, index| {
+        const full_path = try std.fs.path.join(allocator, &.{ project_dir, level.path });
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, .limited(16 * 1024 * 1024));
+        levels[index] = .{ .name = level.name, .path = level.path, .bytes = bytes };
     }
 
     const meshes = try allocator.alloc(MeshFile, parsed.meshes.items.len);
@@ -403,6 +429,7 @@ pub fn readProjectFiles(backing: Allocator, io: std.Io, project_dir: []const u8)
         .models = models,
         .meshes = meshes,
         .tiles = tiles,
+        .levels = levels,
         .prefabs = prefabs,
         .data_files = data_files,
     };
@@ -435,6 +462,20 @@ const EditorTilemap = struct {
     fn deinit(self: *EditorTilemap, allocator: Allocator) void {
         allocator.free(self.name);
         self.asset.deinit();
+    }
+};
+
+const EditorLevel = struct {
+    name: []u8,
+    asset: level_geometry.Level,
+    render_handle: u32 = 0,
+    colliders: []level_geometry.ColliderBox = &.{},
+
+    fn deinit(self: *EditorLevel, allocator: Allocator) void {
+        allocator.free(self.name);
+        self.asset.deinit();
+        if (self.colliders.len != 0) allocator.free(self.colliders);
+        self.* = undefined;
     }
 };
 
@@ -922,6 +963,21 @@ const PlayEdit = struct {
     }
 };
 
+const LevelSelectionKind = enum {
+    none,
+    wall,
+    box,
+    prism,
+};
+
+const LevelPointDrag = struct {
+    before: []u8,
+    wall_index: usize,
+    line_index: usize,
+    point_index: usize,
+    base_y: f32,
+};
+
 pub const Runtime = struct {
     allocator: Allocator,
     io: ?std.Io = null,
@@ -939,6 +995,16 @@ pub const Runtime = struct {
     cooked_pack: ?loomis.assets.AssetPack = null,
     tilesets: std.ArrayList(EditorTileset) = .empty,
     tilemaps: std.ArrayList(EditorTilemap) = .empty,
+    levels: std.ArrayList(EditorLevel) = .empty,
+    level_asset_name: ?[]u8 = null,
+    level_sel_kind: LevelSelectionKind = .none,
+    level_sel_index: usize = 0,
+    level_active_line: usize = 0,
+    level_point_drag: ?LevelPointDrag = null,
+    wall_draft_points: std.ArrayList(level_geometry.Point2) = .empty,
+    wall_draft_base_y: f32 = 0,
+    preview_level_colliders: std.ArrayList(ecs.Entity) = .empty,
+    play_level_colliders: std.ArrayList(ecs.Entity) = .empty,
     editor_camera_2d: viewport_2d.EditorCamera2D = .{},
     camera_matches_2d: bool = false,
     camera_2d_manual: bool = false,
@@ -971,6 +1037,7 @@ pub const Runtime = struct {
     preview_camera: ?ecs.Entity = null,
     play_camera: ?ecs.Entity = null,
     play_here_camera_id: ?Id = null,
+    play_player: first_person.Controller = .{},
     play_selection: ?ecs.Entity = null,
     play_edits: std.ArrayList(PlayEdit) = .empty,
     node_clipboard: ?editor.history.Clipboard = null,
@@ -1105,6 +1172,7 @@ pub const Runtime = struct {
         model_files: []const ModelFile,
         mesh_files: []const MeshFile,
         tile_files: []const TileFile,
+        level_files: []const LevelFile,
         prefab_files: []const PrefabFile,
         data_files: []const DataFile,
         pack_data: []const u8,
@@ -1171,6 +1239,12 @@ pub const Runtime = struct {
         for (tile_files) |tile_file| {
             if (tile_file.name.len == 0) continue;
             _ = try self.project.addTileAsset(tile_file.name, tile_file.path, tile_file.bytes);
+        }
+        for (level_files) |level_file| {
+            if (level_file.name.len == 0) continue;
+            if (self.project.findLevelAsset(level_file.name) == null) {
+                _ = try self.project.addLevelAsset(level_file.name, level_file.path, level_file.bytes);
+            }
         }
         for (self.project.tilesets.items) |entry| {
             var tileset = try tile_assets.decodeTileset(self.allocator, entry.bytes);
@@ -1272,6 +1346,7 @@ pub const Runtime = struct {
             ) catch {};
         }
         try self.loadMeshFiles(mesh_files);
+        try self.loadLevelFiles(level_files);
         for (script_files) |script_file| {
             if (script_file.name.len == 0) continue;
             var source = script_file.source;
@@ -1286,6 +1361,7 @@ pub const Runtime = struct {
 
         try self.preview.start(&self.state.document, self.definitions, self.project.prefabs.items, script_binder);
         self.applyAuthoredTilemapsToSession(&self.preview);
+        self.applyAuthoredLevelsToSession(&self.preview);
         self.ensureTileSelections();
         self.asset_catalog_dirty = true;
         _ = self.validateProjectInternal(false);
@@ -1433,6 +1509,23 @@ pub const Runtime = struct {
         self.tilesets.clearRetainingCapacity();
         for (self.tilemaps.items) |*tilemap| tilemap.deinit(self.allocator);
         self.tilemaps.clearRetainingCapacity();
+        for (self.levels.items) |*level| level.deinit(self.allocator);
+        self.levels.clearRetainingCapacity();
+        if (self.level_asset_name) |name| {
+            self.allocator.free(name);
+            self.level_asset_name = null;
+        }
+        if (self.level_point_drag) |drag| {
+            self.allocator.free(drag.before);
+            self.level_point_drag = null;
+        }
+        self.level_sel_kind = .none;
+        self.level_sel_index = 0;
+        self.level_active_line = 0;
+        self.wall_draft_points.clearRetainingCapacity();
+        self.wall_draft_base_y = 0;
+        self.preview_level_colliders.clearRetainingCapacity();
+        self.play_level_colliders.clearRetainingCapacity();
         for (self.model_definitions.items) |*parsed| parsed.deinit();
         self.model_definitions.clearRetainingCapacity();
         if (self.definitions.len != 0) self.allocator.free(self.definitions);
@@ -1945,6 +2038,23 @@ pub const Runtime = struct {
                 }
             }
             self.addCatalogEntry(.tilemap, asset.name, asset.path, status, detail);
+        }
+
+        for (self.project.manifest.levels.items) |asset| {
+            var detail_buffer: [200]u8 = undefined;
+            var detail: []const u8 = "missing or invalid level asset";
+            var status = validation_mod.AssetStatus.invalid;
+            if (self.findEditorLevel(asset.name)) |level| {
+                if (!level.asset.isEmpty()) {
+                    status = .ok;
+                    detail = std.fmt.bufPrint(&detail_buffer, "{d} wall run(s), {d} box(es), {d} prism(s)", .{
+                        level.asset.walls.items.len,
+                        level.asset.boxes.items.len,
+                        level.asset.prisms.items.len,
+                    }) catch "level geometry";
+                }
+            }
+            self.addCatalogEntry(.level, asset.name, asset.path, status, detail);
         }
 
         for (self.project.manifest.scripts.items) |asset| {
@@ -2824,6 +2934,7 @@ pub const Runtime = struct {
                 while (step_index < count) : (step_index += 1) {
                     self.play.stepOnce();
                     self.play.resumeRun();
+                    self.updateFirstPersonPlayer(project.session.PlaySession.fixed_step);
                     _ = animation_mod.stepWorld(world, self.project.animations.items, project.session.PlaySession.fixed_step) catch {};
                     self.scripts.frame(project.session.PlaySession.fixed_step);
                 }
@@ -3076,6 +3187,9 @@ pub const Runtime = struct {
             self.scripts.bindWorld(world) catch |err|
                 return .{ .passed = false, .message = try std.fmt.allocPrint(self.allocator, "script setup failed: {s}", .{@errorName(err)}) };
         }
+        self.applyAuthoredTilemapsToSession(&self.play);
+        self.applyAuthoredLevelsToSession(&self.play);
+        self.setupFirstPersonPlayer();
         var step_number: usize = 0;
         for (parsed.steps) |step| {
             step_number += 1;
@@ -3166,12 +3280,13 @@ pub const Runtime = struct {
         model_files: []const ModelFile,
         mesh_files: []const MeshFile,
         tile_files: []const TileFile,
+        level_files: []const LevelFile,
         prefab_files: []const PrefabFile,
         data_files: []const DataFile,
         pack_data: []const u8,
         font_data: []const u8,
     ) !void {
-        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files, data_files, pack_data, font_data, true);
+        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, level_files, prefab_files, data_files, pack_data, font_data, true);
     }
 
     pub fn initHeadless(
@@ -3188,12 +3303,13 @@ pub const Runtime = struct {
         model_files: []const ModelFile,
         mesh_files: []const MeshFile,
         tile_files: []const TileFile,
+        level_files: []const LevelFile,
         prefab_files: []const PrefabFile,
         data_files: []const DataFile,
         pack_data: []const u8,
         font_data: []const u8,
     ) !void {
-        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, prefab_files, data_files, pack_data, font_data, false);
+        try self.initImpl(width, height, dp_ratio, io, project_dir, manifest_bytes, scenes, script_files, texture_files, model_files, mesh_files, tile_files, level_files, prefab_files, data_files, pack_data, font_data, false);
     }
 
     fn initImpl(
@@ -3210,6 +3326,7 @@ pub const Runtime = struct {
         model_files: []const ModelFile,
         mesh_files: []const MeshFile,
         tile_files: []const TileFile,
+        level_files: []const LevelFile,
         prefab_files: []const PrefabFile,
         data_files: []const DataFile,
         pack_data: []const u8,
@@ -3270,6 +3387,7 @@ pub const Runtime = struct {
             model_files,
             mesh_files,
             tile_files,
+            level_files,
             prefab_files,
             data_files,
             pack_data,
@@ -3291,6 +3409,7 @@ pub const Runtime = struct {
         model_files: []const ModelFile,
         mesh_files: []const MeshFile,
         tile_files: []const TileFile,
+        level_files: []const LevelFile,
         prefab_files: []const PrefabFile,
         data_files: []const DataFile,
         pack_data: []const u8,
@@ -3306,6 +3425,7 @@ pub const Runtime = struct {
             model_files,
             mesh_files,
             tile_files,
+            level_files,
             prefab_files,
             data_files,
             pack_data,
@@ -3331,7 +3451,7 @@ pub const Runtime = struct {
 
     fn openProjectDirectoryInternal(self: *Runtime, project_dir: []const u8, pack_data: []const u8) bool {
         if (!self.initialized) return false;
-        var unsaved = self.state.isDirty() or self.project.dirtyPrefabCount() > 0 or self.project.dirtyDataCount() > 0 or self.prefab_edit != null;
+        var unsaved = self.state.isDirty() or self.project.dirtyPrefabCount() > 0 or self.project.dirtyDataCount() > 0 or self.project.dirtyLevelAssetCount() > 0 or self.prefab_edit != null;
         for (self.project.scenes.items) |entry| {
             if (entry.dirty) {
                 unsaved = true;
@@ -3374,6 +3494,7 @@ pub const Runtime = struct {
             files.models,
             files.meshes,
             files.tiles,
+            files.levels,
             files.prefabs,
             files.data_files,
             pack_data,
@@ -4851,7 +4972,7 @@ pub const Runtime = struct {
             .paused = self.state.playing and self.play.isPaused(),
             .play_speed = self.play.timeScale(),
             .pause_on_script_error = self.pause_on_script_error,
-            .dirty = self.state.isDirty() or self.project.dirtyPrefabCount() > 0 or self.project.dirtyDataCount() > 0 or self.project.manifest_dirty,
+            .dirty = self.state.isDirty() or self.project.dirtyPrefabCount() > 0 or self.project.dirtyDataCount() > 0 or self.project.dirtyLevelAssetCount() > 0 or self.project.manifest_dirty,
             .can_undo = self.state.canUndo(),
             .can_redo = self.state.canRedo(),
             .active_panel = self.state.active_panel,
@@ -4924,6 +5045,7 @@ pub const Runtime = struct {
             .reference_visible = if (reference) |ref| ref.visible else false,
             .reference_opacity = if (reference) |ref| ref.opacity else 0.5,
             .tile_authoring = tile_view,
+            .level_authoring = try self.buildLevelAuthoringView(arena),
         };
     }
 
@@ -6384,7 +6506,7 @@ pub const Runtime = struct {
             .set_asset_query => |value| self.setAssetQuery(value.slice()),
             .clear_asset_query => self.setAssetQuery(""),
             .set_asset_filter => |filter| {
-                self.asset_kind_filter = @min(filter, 8);
+                self.asset_kind_filter = @min(filter, 9);
                 self.ui_model_dirty = true;
                 self.redraw_requested = true;
                 self.setStatus(if (self.asset_kind_filter == 0) "Asset filter: all" else "Asset filter updated");
@@ -6515,6 +6637,16 @@ pub const Runtime = struct {
             },
             .choose_reference => self.applyShellCommand(.choose_reference, 0),
             .clear_reference => self.applyShellCommand(.clear_reference, 0),
+            .set_level_field => |value| self.applyShellCommandWithFlag(.set_level_field, value.field, 0, value.text.slice()),
+            .level_begin_wall => self.applyShellCommand(.level_begin_wall, 0),
+            .level_finish_wall => self.applyShellCommand(.level_finish_wall, 0),
+            .level_cancel_wall => self.applyShellCommand(.level_cancel_wall, 0),
+            .level_add_box => self.applyShellCommand(.level_add_box, 0),
+            .level_add_prism => self.applyShellCommand(.level_add_prism, 0),
+            .level_delete_element => self.applyShellCommand(.level_delete_element, 0),
+            .level_add_opening => self.applyShellCommand(.level_add_opening, 0),
+            .level_remove_opening => self.applyShellCommand(.level_remove_opening, 0),
+            .level_select_element => |row_index| self.applyShellCommand(.level_select_element, @intCast(@min(row_index, @as(u32, std.math.maxInt(i32))))),
         }
     }
 
@@ -7511,6 +7643,11 @@ pub const Runtime = struct {
             }
         }
         if (self.viewportInteractive()) {
+            if (self.level_point_drag != null) {
+                if (self.pointInViewport(x, y)) |local| self.updateLevelPointDrag(local);
+                self.redraw_requested = true;
+                return;
+            }
             if (self.stroke != null and self.pointInViewport(x, y) != null) {
                 self.continueTileStroke(x, y);
             } else if (self.camera_2d_pan) |*pan| {
@@ -7538,6 +7675,16 @@ pub const Runtime = struct {
     }
 
     pub fn pointerDownWithModifiers(self: *Runtime, x: f32, y: f32, button: c_int, modifiers: c_int) void {
+        self.pointerDownInternal(x, y, button, modifiers, false);
+    }
+
+    /// Touch presses in Play drive look drags instead of a synthetic Use click; HUD widgets
+    /// still take the press through the shared UI input above the viewport.
+    pub fn pointerDownTouch(self: *Runtime, x: f32, y: f32) void {
+        self.pointerDownInternal(x, y, 0, 0, true);
+    }
+
+    fn pointerDownInternal(self: *Runtime, x: f32, y: f32, button: c_int, modifiers: c_int, touch: bool) void {
         if (!self.initialized) return;
         self.pointer_modifiers = modifiers;
         self.last_pointer = .{ x, y };
@@ -7590,14 +7737,17 @@ pub const Runtime = struct {
             }
         }
         if (self.state.playing and self.viewportInteractive() and button == 0) {
-            if (self.pointInViewport(x, y)) |local| {
-                if (self.pickPlayEntityAt(local)) |entity| {
-                    self.selectPlayEntity(entity);
-                } else if (self.play_selection != null) {
-                    self.clearPlaySelection();
-                    self.state.clearSelection();
-                    self.ui_model_dirty = true;
-                    self.setStatus("Play selection cleared");
+            if (!touch) {
+                if (self.pointInViewport(x, y)) |local| {
+                    if (self.play.isRunning()) self.scripts.pulseUse();
+                    if (self.pickPlayEntityAt(local)) |entity| {
+                        self.selectPlayEntity(entity);
+                    } else if (self.play_selection != null) {
+                        self.clearPlaySelection();
+                        self.state.clearSelection();
+                        self.ui_model_dirty = true;
+                        self.setStatus("Play selection cleared");
+                    }
                 }
             }
             return;
@@ -7634,6 +7784,10 @@ pub const Runtime = struct {
                     return;
                 }
                 if (button == 0) {
+                    if (self.state.tool == .walls) {
+                        if (self.handleWallToolClick(local)) return;
+                    }
+                    if (self.state.tool == .select and self.beginLevelPointDrag(local)) return;
                     if (self.state.gizmo != .none) {
                         if (self.currentGizmoFrame()) |gizmo_frame| {
                             const axis: ?gizmo.Axis = switch (self.state.gizmo) {
@@ -7659,8 +7813,14 @@ pub const Runtime = struct {
                             }
                         }
                     }
+                    if (self.state.tool == .select and self.selectedNodeIsLevel() and self.pickLevelElementAt(local)) return;
                     if (self.pickNodeAt(local)) |picked| {
                         self.applyNodeSelection(picked, false);
+                        if (self.state.document.findNodeConst(picked)) |picked_node| {
+                            if (picked_node.kind == .level) {
+                                if (picked_node.level_asset) |asset_name| self.replaceOptionalName(&self.level_asset_name, asset_name);
+                            }
+                        }
                         self.ui_model_dirty = true;
                     } else {
                         const mode = self.currentSelectionMode();
@@ -7726,6 +7886,10 @@ pub const Runtime = struct {
                 self.redraw_requested = true;
                 return;
             }
+        }
+        if (button == 0 and self.level_point_drag != null) {
+            self.finishLevelPointDrag();
+            return;
         }
         if (button == 0 and self.box_select != null) {
             const drag = self.box_select.?;
@@ -7935,15 +8099,51 @@ pub const Runtime = struct {
 
     fn scriptKey(code: c_int, down: bool, runtime: *Runtime) void {
         // Gameplay input is enabled only while the play runs; while paused or
-        // stopped, script keyboard input is disabled.
+        // stopped, script keyboard input is disabled. Mirrors spacescape: WASD/arrows
+        // move and strafe, E/F use, Space jumps, and mouse/touch drag looks.
         if (!runtime.state.playing or !runtime.play.isRunning()) return;
         if (code >= 32 and code < 58) {
-            runtime.scripts.keyEvent(@intCast('A' + (code - 32)), down);
+            const letter: u8 = @intCast('A' + (code - 32));
+            if (letter == 'E') {
+                runtime.scripts.keyEvent('F', down);
+            } else if (letter == 'Q') {
+                // Q is unused by the reference movement layout.
+            } else {
+                runtime.scripts.keyEvent(letter, down);
+            }
         } else if (code == 3) {
             runtime.scripts.keyEvent('F', down);
+        } else if (code == loomis.ui.input.key_left) {
+            runtime.scripts.keyEvent('A', down);
+        } else if (code == loomis.ui.input.key_right) {
+            runtime.scripts.keyEvent('D', down);
+        } else if (code == loomis.ui.input.key_up) {
+            runtime.scripts.keyEvent('W', down);
+        } else if (code == loomis.ui.input.key_down) {
+            runtime.scripts.keyEvent('S', down);
         }
     }
 
+    fn setupFirstPersonPlayer(self: *Runtime) void {
+        const scene_rt = self.play.sceneRuntime() orelse {
+            self.play_player = .{};
+            return;
+        };
+        self.play_player = first_person.Controller.bind(&self.state.document, scene_rt);
+    }
+
+    fn updateFirstPersonPlayer(self: *Runtime, dt: f32) void {
+        if (!self.play.isPlaying() or self.play.isPaused() or dt <= 0) return;
+        const world = self.play.world() orelse return;
+        self.play_player.update(
+            world,
+            @floatCast(self.scripts.inputAxis(1)),
+            @floatCast(self.scripts.inputAxis(0)),
+            self.scripts.takeJump(),
+            self.playCameraEntity(),
+            dt,
+        );
+    }
     pub fn keyDown(self: *Runtime, key: c_int, modifiers: c_int) void {
         if (!self.initialized) return;
         self.markInput();
@@ -7986,6 +8186,23 @@ pub const Runtime = struct {
             }
             if (self.activeTextInput() == null) {
                 self.redraw_requested = true;
+                return;
+            }
+        }
+        if (!self.state.playing and self.state.tool == .walls and self.activeTextInput() == null) {
+            if (key == loomis.ui.input.key_escape) {
+                self.cancelWallDraft();
+                return;
+            }
+            if (key == loomis.ui.input.key_enter) {
+                self.finishWallDraft();
+                return;
+            }
+            if ((key == loomis.ui.input.key_backspace or key == loomis.ui.input.key_delete) and self.wall_draft_points.items.len > 0) {
+                _ = self.wall_draft_points.pop();
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+                self.setStatusFmt("Wall draft points: {d}", .{self.wall_draft_points.items.len});
                 return;
             }
         }
@@ -8036,6 +8253,10 @@ pub const Runtime = struct {
     pub fn textInputCodepoint(self: *Runtime, codepoint: u32) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.state.playing and self.play.isRunning() and self.activeTextInput() == null and codepoint == ' ') {
+            self.scripts.requestJump();
+            return;
+        }
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 if (shell.textInputCodepoint(@intCast(codepoint & 0x1FFFFF))) {
@@ -8215,6 +8436,30 @@ pub const Runtime = struct {
         return self.status_buffer[0..self.status_len];
     }
 
+    pub fn pointerLook(self: *Runtime, dx: f32, dy: f32) void {
+        if (!self.initialized or !self.state.playing or !self.play.isRunning()) return;
+        self.play_player.look(dx, dy);
+        self.markInput();
+        self.redraw_requested = true;
+    }
+
+    pub fn pointerLockActive(self: *const Runtime) bool {
+        return self.initialized and self.state.playing and self.play.isRunning() and !self.play.isPaused() and self.play_player.entity != null;
+    }
+
+    pub fn pointerLockAllowed(self: *Runtime, x: f32, y: f32) bool {
+        if (!self.pointerLockActive() or self.pointInViewport(x, y) == null) return false;
+        if (self.activeUiWorld()) |world| {
+            const point = self.uiPointerCoords(x, y);
+            if (self.ui_input.isOverWidget(world, point[0], point[1])) return false;
+        }
+        return true;
+    }
+
+    pub fn uiInputCaptured(self: *const Runtime) bool {
+        return self.ui_input.capture != null;
+    }
+
     pub fn needsRedraw(self: *const Runtime) bool {
         if (!self.initialized) return false;
         const geometry_busy = self.gpu and (self.scene_renderer.terrainBusy() or self.scene_renderer.sdfBusy() or self.scene_renderer.voxelBusy());
@@ -8251,6 +8496,7 @@ pub const Runtime = struct {
             const sim_dt = clamped_dt * self.play.timeScale();
             if (self.play.world()) |play_world| self.dispatchUiEvents(play_world);
             self.play.advance(sim_dt);
+            self.updateFirstPersonPlayer(sim_dt);
             self.stepAnimations(sim_dt);
             _ = self.runPlayScripts(sim_dt);
         }
@@ -8261,6 +8507,7 @@ pub const Runtime = struct {
             };
             self.preview_dirty = false;
             self.applyAuthoredTilemapsToSession(&self.preview);
+            self.applyAuthoredLevelsToSession(&self.preview);
             self.refreshAuthoredCamera();
         }
         if (self.ui_model_dirty) {
@@ -8504,6 +8751,9 @@ pub const Runtime = struct {
                         self.setSelectionStatus();
                     } else {
                         self.applyNodeSelection(node.id, false);
+                    }
+                    if (node.kind == .level) {
+                        if (node.level_asset) |asset_name| self.replaceOptionalName(&self.level_asset_name, asset_name);
                     }
                 }
             },
@@ -8821,6 +9071,16 @@ pub const Runtime = struct {
             .set_voxel_field => self.setSelectedVoxelField(index, text),
             .add_tilemap => self.addTilemapNode(),
             .set_tilemap_field => self.setSelectedTilemapField(index, text),
+            .set_level_field => self.setSelectedLevelField(index, text),
+            .level_begin_wall => self.beginWallTool(),
+            .level_finish_wall => self.finishWallDraft(),
+            .level_cancel_wall => self.cancelWallDraft(),
+            .level_add_box => self.addLevelBox(),
+            .level_add_prism => self.addLevelPrism(),
+            .level_delete_element => self.deleteSelectedLevelElement(),
+            .level_add_opening => self.addWallOpening(),
+            .level_remove_opening => self.removeWallOpening(),
+            .level_select_element => self.selectLevelElementRow(index),
             .add_camera_2d => self.addCamera2DNode(),
             .set_camera2d_field => self.setSelectedCamera2DField(index, text),
             .fit_camera => {
@@ -9060,6 +9320,7 @@ pub const Runtime = struct {
         self.state.setPlaying(false);
         self.preview_dirty = true;
         self.play_here_camera_id = null;
+        self.play_player = .{};
     }
 
     /// Start the play fork (shared by Play and Play Here).
@@ -9086,6 +9347,8 @@ pub const Runtime = struct {
             _ = animation_mod.stepWorld(world, self.project.animations.items, 0) catch {};
         }
         self.applyAuthoredTilemapsToSession(&self.play);
+        self.applyAuthoredLevelsToSession(&self.play);
+        self.setupFirstPersonPlayer();
         self.ui_input.clearEvents();
         self.play_camera = null;
         self.clearPlayEdits();
@@ -9384,6 +9647,28 @@ pub const Runtime = struct {
         }
     }
 
+    fn writeDirtyLevelAssetsToHost(self: *Runtime, queued_mode: *c_int) void {
+        for (self.project.levels.items) |*entry| {
+            if (!entry.dirty) continue;
+            const mode = loomis_host_write_file(entry.path.ptr, entry.path.len, entry.bytes.ptr, entry.bytes.len);
+            if (mode != 0) {
+                queued_mode.* = mode;
+                entry.dirty = false;
+            }
+        }
+    }
+
+    fn flushLevelAssetsToSession(self: *Runtime) !void {
+        for (self.levels.items) |*level| {
+            const bytes = try level_geometry.encode(self.allocator, &level.asset);
+            defer self.allocator.free(bytes);
+            if (self.project.findLevelAsset(level.name)) |entry| {
+                if (!entry.dirty and std.mem.eql(u8, entry.bytes, bytes)) continue;
+                try self.project.replaceLevelAssetBytes(level.name, entry.path, bytes);
+            }
+        }
+    }
+
     fn writeDirtyDataAssetsToHost(self: *Runtime, queued_mode: *c_int) void {
         for (self.project.data.schemas.items) |*schema| {
             if (!schema.dirty or schema.status != .ok) continue;
@@ -9558,6 +9843,10 @@ pub const Runtime = struct {
             self.setStatusFmt("tile asset encode failed: {s}", .{@errorName(err)});
             return;
         };
+        self.flushLevelAssetsToSession() catch |err| {
+            self.setStatusFmt("level asset encode failed: {s}", .{@errorName(err)});
+            return;
+        };
         if (builtin.target.os.tag != .freestanding) {
             if (self.io) |io| {
                 if (self.project.project_dir != null) {
@@ -9567,6 +9856,10 @@ pub const Runtime = struct {
                     };
                     self.project.saveTileAssets(io) catch |err| {
                         self.setStatusFmt("save tile assets failed: {s}", .{@errorName(err)});
+                        return;
+                    };
+                    self.project.saveLevelAssets(io) catch |err| {
+                        self.setStatusFmt("save level assets failed: {s}", .{@errorName(err)});
                         return;
                     };
                     if (self.project.dirtyPrefabCount() > 0) {
@@ -9602,6 +9895,7 @@ pub const Runtime = struct {
             defer self.allocator.free(bytes);
             var queued_mode = loomis_host_write_file(entry.path.ptr, entry.path.len, bytes.ptr, bytes.len);
             if (queued_mode != 0) self.writeDirtyTileAssetsToHost(&queued_mode);
+            self.writeDirtyLevelAssetsToHost(&queued_mode);
             self.writeDirtyPrefabsToHost(&queued_mode);
             self.writeDirtyDataAssetsToHost(&queued_mode);
             if (queued_mode != 0) {
@@ -9663,6 +9957,10 @@ pub const Runtime = struct {
             self.setStatusFmt("tile asset encode failed: {s}", .{@errorName(err)});
             return;
         };
+        self.flushLevelAssetsToSession() catch |err| {
+            self.setStatusFmt("level asset encode failed: {s}", .{@errorName(err)});
+            return;
+        };
         if (builtin.target.os.tag != .freestanding) {
             if (self.io) |io| {
                 if (self.project.project_dir != null) {
@@ -9689,6 +9987,7 @@ pub const Runtime = struct {
                 if (mode != 0) queued_mode = mode;
             }
             if (queued_mode != 0) self.writeDirtyTileAssetsToHost(&queued_mode);
+            self.writeDirtyLevelAssetsToHost(&queued_mode);
             self.writeDirtyPrefabsToHost(&queued_mode);
             self.writeDirtyDataAssetsToHost(&queued_mode);
             if (queued_mode != 0) {
@@ -11106,6 +11405,7 @@ pub const Runtime = struct {
             .resolve = historyResolveTilemap,
             .markDirty = historyMarkTilemapDirty,
             .dataRestore = historyRestoreDataAsset,
+            .levelRestore = historyRestoreLevelAsset,
         };
     }
 
@@ -11219,6 +11519,1263 @@ pub const Runtime = struct {
             }
         }
         return 1;
+    }
+
+    fn loadLevelFiles(self: *Runtime, level_files: []const LevelFile) !void {
+        for (self.project.levels.items) |entry| {
+            // Prefer the supplied file bytes when a host provided them; the session may
+            // already hold the same bytes from manifest loading.
+            var bytes = entry.bytes;
+            for (level_files) |file| {
+                if (std.mem.eql(u8, file.name, entry.name)) {
+                    bytes = file.bytes;
+                    break;
+                }
+            }
+            var asset = level_geometry.decode(self.allocator, bytes) catch |err| {
+                if (comptime builtin.target.os.tag != .freestanding) {
+                    std.debug.print("loomis-editor: level asset {s} failed: {s}\n", .{ entry.path, @errorName(err) });
+                }
+                continue;
+            };
+            var build = level_geometry.buildMesh(self.allocator, &asset) catch |err| {
+                asset.deinit();
+                if (comptime builtin.target.os.tag != .freestanding) {
+                    std.debug.print("loomis-editor: level mesh {s} failed: {s}\n", .{ entry.path, @errorName(err) });
+                }
+                continue;
+            };
+            defer build.deinit();
+            errdefer asset.deinit();
+
+            const handle: u32 = if (self.gpu)
+                try self.assets.addMesh(&self.renderer, build.meshData())
+            else blk: {
+                var radius: f32 = 0;
+                for (build.vertices) |vertex| {
+                    const p = vertex.position;
+                    radius = @max(radius, @sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]));
+                }
+                try self.assets.meshes.append(self.allocator, .{
+                    .gpu = std.mem.zeroes(rhi.GpuMesh),
+                    .bounds_radius = radius,
+                    .bounds_min = build.bounds_min,
+                    .bounds_max = build.bounds_max,
+                });
+                break :blk @as(u32, @intCast(self.assets.meshes.items.len));
+            };
+            const colliders: []level_geometry.ColliderBox = if (build.colliders.len != 0)
+                try self.allocator.dupe(level_geometry.ColliderBox, build.colliders)
+            else
+                &.{};
+            errdefer if (colliders.len != 0) self.allocator.free(colliders);
+            const name_copy = try self.allocator.dupe(u8, entry.name);
+            errdefer self.allocator.free(name_copy);
+            try self.levels.append(self.allocator, .{
+                .name = name_copy,
+                .asset = asset,
+                .render_handle = handle,
+                .colliders = colliders,
+            });
+        }
+        if (self.level_asset_name == null and self.levels.items.len > 0) {
+            self.replaceOptionalName(&self.level_asset_name, self.levels.items[0].name);
+        }
+    }
+
+    fn findEditorLevel(self: *Runtime, name: []const u8) ?*EditorLevel {
+        for (self.levels.items) |*level| {
+            if (std.mem.eql(u8, level.name, name)) return level;
+        }
+        return null;
+    }
+
+    fn updateLevelRender(self: *Runtime, editor_level: *EditorLevel) bool {
+        var build = level_geometry.buildMesh(self.allocator, &editor_level.asset) catch |err| {
+            self.setStatusFmt("level mesh rebuild failed: {s}", .{@errorName(err)});
+            return false;
+        };
+        defer build.deinit();
+        if (self.gpu) {
+            self.assets.replaceMesh(&self.renderer, editor_level.render_handle, build.meshData()) catch |err| {
+                self.setStatusFmt("level mesh upload failed: {s}", .{@errorName(err)});
+                return false;
+            };
+        } else if (editor_level.render_handle != 0 and editor_level.render_handle <= self.assets.meshes.items.len) {
+            const mesh = &self.assets.meshes.items[editor_level.render_handle - 1];
+            var radius: f32 = 0;
+            for (build.vertices) |vertex| {
+                const p = vertex.position;
+                radius = @max(radius, @sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]));
+            }
+            mesh.bounds_radius = radius;
+            mesh.bounds_min = build.bounds_min;
+            mesh.bounds_max = build.bounds_max;
+        }
+        const next_colliders: []level_geometry.ColliderBox = if (build.colliders.len != 0)
+            self.allocator.dupe(level_geometry.ColliderBox, build.colliders) catch return false
+        else
+            &.{};
+        if (editor_level.colliders.len != 0) self.allocator.free(editor_level.colliders);
+        editor_level.colliders = next_colliders;
+        return true;
+    }
+
+    fn applyEditorLevelsToSessions(self: *Runtime) void {
+        self.applyAuthoredLevelsToSession(&self.preview);
+        if (self.play.world() != null) self.applyAuthoredLevelsToSession(&self.play);
+        self.asset_catalog_dirty = true;
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn levelProjectPath(self: *Runtime, name: []const u8) []const u8 {
+        if (self.project.findLevelAssetConst(name)) |entry| return entry.path;
+        return "";
+    }
+
+    /// Rebuild one level's mesh/collider cache after an editor structural edit and keep its
+    /// project session bytes in sync. Returns false when the asset is unknown or invalid.
+    pub fn rebuildLevel(self: *Runtime, name: []const u8) bool {
+        const editor_level = self.findEditorLevel(name) orelse return false;
+        const bytes = level_geometry.encode(self.allocator, &editor_level.asset) catch |err| {
+            self.setStatusFmt("level encode failed: {s}", .{@errorName(err)});
+            return false;
+        };
+        defer self.allocator.free(bytes);
+        if (!self.updateLevelRender(editor_level)) return false;
+        if (self.levelProjectPath(name).len != 0) {
+            self.project.replaceLevelAssetBytes(name, self.levelProjectPath(name), bytes) catch {};
+        } else {
+            const path = std.fmt.allocPrint(self.allocator, "levels/{s}.llevel", .{name}) catch "levels/level.llevel";
+            defer if (!std.mem.eql(u8, path, "levels/level.llevel")) self.allocator.free(path);
+            self.project.addLevelAsset(name, path, bytes) catch {};
+        }
+        self.applyEditorLevelsToSessions();
+        return true;
+    }
+
+    /// Replace a runtime level asset from encoded `.llevel` bytes (used by undo/redo and
+    /// external reload). Keeps render mesh, colliders, project session bytes, and live worlds
+    /// in sync. Returns false without touching existing state when bytes are invalid.
+    fn replaceEditorLevelBytes(self: *Runtime, name: []const u8, bytes: []const u8) bool {
+        const editor_level = self.findEditorLevel(name) orelse return false;
+        var new_asset = level_geometry.decode(self.allocator, bytes) catch |err| {
+            self.setStatusFmt("level decode failed: {s}", .{@errorName(err)});
+            return false;
+        };
+        var build = level_geometry.buildMesh(self.allocator, &new_asset) catch |err| {
+            new_asset.deinit();
+            self.setStatusFmt("level mesh rebuild failed: {s}", .{@errorName(err)});
+            return false;
+        };
+        defer build.deinit();
+        if (self.gpu) {
+            self.assets.replaceMesh(&self.renderer, editor_level.render_handle, build.meshData()) catch |err| {
+                new_asset.deinit();
+                self.setStatusFmt("level mesh upload failed: {s}", .{@errorName(err)});
+                return false;
+            };
+        } else if (editor_level.render_handle != 0 and editor_level.render_handle <= self.assets.meshes.items.len) {
+            const mesh = &self.assets.meshes.items[editor_level.render_handle - 1];
+            var radius: f32 = 0;
+            for (build.vertices) |vertex| {
+                const p = vertex.position;
+                radius = @max(radius, @sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]));
+            }
+            mesh.bounds_radius = radius;
+            mesh.bounds_min = build.bounds_min;
+            mesh.bounds_max = build.bounds_max;
+        }
+        const next_colliders: []level_geometry.ColliderBox = if (build.colliders.len != 0)
+            self.allocator.dupe(level_geometry.ColliderBox, build.colliders) catch {
+                new_asset.deinit();
+                return false;
+            }
+        else
+            &.{};
+        editor_level.asset.deinit();
+        editor_level.asset = new_asset;
+        if (editor_level.colliders.len != 0) self.allocator.free(editor_level.colliders);
+        editor_level.colliders = next_colliders;
+        if (self.levelProjectPath(name).len != 0) {
+            self.project.replaceLevelAssetBytes(name, self.levelProjectPath(name), bytes) catch {};
+        }
+        self.clampLevelSelection();
+        self.applyEditorLevelsToSessions();
+        return true;
+    }
+
+    fn commitLevelEdit(self: *Runtime, name: []const u8, label: []const u8, before: []u8) void {
+        defer self.allocator.free(before);
+        const editor_level = self.findEditorLevel(name) orelse return;
+        const after = level_geometry.encode(self.allocator, &editor_level.asset) catch |err| {
+            self.setStatusFmt("level encode failed: {s}", .{@errorName(err)});
+            _ = self.replaceEditorLevelBytes(name, before);
+            return;
+        };
+        defer self.allocator.free(after);
+        if (std.mem.eql(u8, before, after)) {
+            self.preview_dirty = true;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            return;
+        }
+        if (!self.updateLevelRender(editor_level)) return;
+        if (self.levelProjectPath(name).len != 0) {
+            self.project.replaceLevelAssetBytes(name, self.levelProjectPath(name), after) catch {};
+        }
+        _ = self.state.recordLevelAssetEdit(name, label, before, after) catch {};
+        self.applyEditorLevelsToSessions();
+    }
+
+    fn historyRestoreLevelAsset(userdata: ?*anyopaque, name: []const u8, bytes: []const u8) void {
+        const runtime: *Runtime = @ptrCast(@alignCast(userdata.?));
+        _ = runtime.replaceEditorLevelBytes(name, bytes);
+    }
+
+    fn clampLevelSelection(self: *Runtime) void {
+        const info = self.activeLevelInfo() orelse {
+            self.level_sel_kind = .none;
+            self.level_sel_index = 0;
+            return;
+        };
+        const level = info.level;
+        switch (self.level_sel_kind) {
+            .none => {},
+            .wall => if (self.level_sel_index >= level.asset.walls.items.len) {
+                self.level_sel_kind = .none;
+                self.level_sel_index = 0;
+            },
+            .box => if (self.level_sel_index >= level.asset.boxes.items.len) {
+                self.level_sel_kind = .none;
+                self.level_sel_index = 0;
+            },
+            .prism => if (self.level_sel_index >= level.asset.prisms.items.len) {
+                self.level_sel_kind = .none;
+                self.level_sel_index = 0;
+            },
+        }
+        if (self.level_sel_kind == .wall) {
+            const wall = &level.asset.walls.items[self.level_sel_index];
+            if (self.level_active_line >= wall.lines.len) self.level_active_line = 0;
+        }
+    }
+
+    const LevelInfo = struct { name: []const u8, level: *EditorLevel };
+
+    fn activeLevelInfo(self: *Runtime) ?LevelInfo {
+        if (self.state.selectedNode()) |node| {
+            if (node.kind == .level) {
+                if (node.level_asset) |asset_name| {
+                    if (self.findEditorLevel(asset_name)) |level| return .{ .name = level.name, .level = level };
+                }
+            }
+        }
+        if (self.level_asset_name) |asset_name| {
+            if (self.findEditorLevel(asset_name)) |level| return .{ .name = level.name, .level = level };
+        }
+        if (self.levels.items.len > 0) {
+            const level = &self.levels.items[0];
+            return .{ .name = level.name, .level = level };
+        }
+        return null;
+    }
+
+    fn parseFiniteF32Text(text: []const u8) ?f32 {
+        const trimmed = std.mem.trim(u8, text, " \t\r\n");
+        if (trimmed.len == 0) return null;
+        const value = std.fmt.parseFloat(f32, trimmed) catch return null;
+        return if (std.math.isFinite(value)) value else null;
+    }
+
+    fn parseRgbText(text: []const u8) ?level_geometry.Color {
+        var tokens = std.mem.tokenizeAny(u8, text, ", \t\r\n");
+        const r_text = tokens.next() orelse return null;
+        const g_text = tokens.next() orelse return null;
+        const b_text = tokens.next() orelse return null;
+        const r = std.fmt.parseInt(i64, r_text, 10) catch return null;
+        const g = std.fmt.parseInt(i64, g_text, 10) catch return null;
+        const b = std.fmt.parseInt(i64, b_text, 10) catch return null;
+        return .{
+            .r = @intCast(std.math.clamp(r, 0, 255)),
+            .g = @intCast(std.math.clamp(g, 0, 255)),
+            .b = @intCast(std.math.clamp(b, 0, 255)),
+            .a = 255,
+        };
+    }
+
+    fn parseWallSideText(text: []const u8) ?level_geometry.WallSide {
+        const trimmed = std.mem.trim(u8, text, " \t\r\n");
+        if (std.ascii.eqlIgnoreCase(trimmed, "centre") or std.ascii.eqlIgnoreCase(trimmed, "center") or std.mem.eql(u8, trimmed, "0")) return .centre;
+        if (std.ascii.eqlIgnoreCase(trimmed, "left") or std.mem.eql(u8, trimmed, "1")) return .left;
+        if (std.ascii.eqlIgnoreCase(trimmed, "right") or std.mem.eql(u8, trimmed, "2")) return .right;
+        return null;
+    }
+
+    fn replaceLevelString(allocator: Allocator, slot: *[]u8, text: []const u8) !void {
+        const next = try allocator.dupe(u8, text);
+        if (slot.*.len != 0) allocator.free(slot.*);
+        slot.* = next;
+    }
+
+    fn selectedNodeIsLevel(self: *const Runtime) bool {
+        const node = self.state.selectedNode() orelse return false;
+        return node.kind == .level;
+    }
+
+    fn ensureLevelNodeSelected(self: *Runtime) bool {
+        const info = self.activeLevelInfo() orelse return false;
+        self.replaceOptionalName(&self.level_asset_name, info.name);
+        for (self.state.document.nodes.items) |node| {
+            if (node.kind != .level) continue;
+            const asset_name = node.level_asset orelse continue;
+            if (!std.mem.eql(u8, asset_name, info.name)) continue;
+            if (self.state.selection == null or !self.state.selection.?.eql(node.id)) {
+                _ = self.state.selectNode(node.id);
+            }
+            return true;
+        }
+        const node_id = self.allocateNodeId(0xED170010);
+        const serial = self.next_node_id;
+        const node_name = std.fmt.allocPrint(self.allocator, "Level {s} {d}", .{ info.name, serial }) catch return false;
+        defer self.allocator.free(node_name);
+        const node = scene_document.SceneNode{
+            .id = node_id,
+            .parent = self.defaultParentId(),
+            .name = node_name,
+            .kind = .level,
+            .level_asset = info.name,
+        };
+        self.state.addNode(self.state.document.nodes.items.len, node) catch return false;
+        _ = self.state.selectNode(node_id);
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        return true;
+    }
+
+    fn beginWallTool(self: *Runtime) void {
+        if (!self.ensureLevelNodeSelected()) {
+            self.setStatus("Add a level asset before drawing walls");
+            return;
+        }
+        self.state.setTool(.walls);
+        self.wall_draft_points.clearRetainingCapacity();
+        self.wall_draft_base_y = if (self.activeLevelInfo()) |info| blk: {
+            if (self.level_sel_kind == .wall and self.level_sel_index < info.level.asset.walls.items.len) {
+                break :blk info.level.asset.walls.items[self.level_sel_index].base_y;
+            }
+            break :blk 0;
+        } else 0;
+        self.setStatus("Walls tool: click the ground plane to add points, Enter/Finish to commit, Esc to cancel");
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn cancelWallDraft(self: *Runtime) void {
+        self.wall_draft_points.clearRetainingCapacity();
+        self.setStatus("Wall draft cancelled");
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn finishWallDraft(self: *Runtime) void {
+        const info = self.activeLevelInfo() orelse return;
+        if (self.wall_draft_points.items.len < 2) {
+            self.setStatus("A wall needs at least two points");
+            return;
+        }
+        const before = level_geometry.encode(self.allocator, &info.level.asset) catch |err| {
+            self.setStatusFmt("level encode failed: {s}", .{@errorName(err)});
+            return;
+        };
+        const points = self.allocator.dupe(level_geometry.Point2, self.wall_draft_points.items) catch {
+            self.allocator.free(before);
+            return;
+        };
+        var line_slice = [_]level_geometry.WallLine{.{ .points = points }};
+        var name_buffer: [48]u8 = undefined;
+        const wall_name = std.fmt.bufPrint(&name_buffer, "Wall {d}", .{info.level.asset.walls.items.len + 1}) catch "Wall";
+        const wall_index = info.level.asset.addWall(.{
+            .name = @constCast(wall_name),
+            .base_y = self.wall_draft_base_y,
+            .height = 3.0,
+            .thickness = 0.2,
+            .lines = &line_slice,
+            .color = level_geometry.Color.fromRgb(206, 210, 197),
+            .material = @constCast("plaster"),
+        }) catch |err| {
+            self.allocator.free(points);
+            self.allocator.free(before);
+            self.setStatusFmt("add wall failed: {s}", .{@errorName(err)});
+            return;
+        };
+        self.allocator.free(points);
+        self.level_sel_kind = .wall;
+        self.level_sel_index = wall_index;
+        self.level_active_line = 0;
+        self.wall_draft_points.clearRetainingCapacity();
+        self.commitLevelEdit(info.name, "Draw wall", before);
+        self.setStatusFmt("Added {s} ({d} point(s))", .{ info.level.asset.walls.items[wall_index].name, info.level.asset.walls.items[wall_index].lines[0].points.len });
+    }
+
+    fn addLevelBox(self: *Runtime) void {
+        const info = self.activeLevelInfo() orelse {
+            self.setStatus("No structural level asset loaded");
+            return;
+        };
+        const before = level_geometry.encode(self.allocator, &info.level.asset) catch return;
+        var name_buffer: [48]u8 = undefined;
+        const name = std.fmt.bufPrint(&name_buffer, "Box {d}", .{info.level.asset.boxes.items.len + 1}) catch "Box";
+        const target = self.camera_target;
+        const index = info.level.asset.addBox(.{
+            .name = @constCast(name),
+            .position = .{
+                if (self.snap_enabled) self.snapValue(target[0], self.snap_move) else target[0],
+                if (self.snap_enabled) @max(self.snapValue(target[1], self.snap_move), 0.25) else @max(target[1], 0.25),
+                if (self.snap_enabled) self.snapValue(target[2], self.snap_move) else target[2],
+            },
+            .half_extents = .{ 0.5, 0.5, 0.5 },
+            .yaw = 0,
+            .color = level_geometry.Color.fromRgb(206, 210, 197),
+            .material = @constCast("plaster"),
+        }) catch {
+            self.allocator.free(before);
+            return;
+        };
+        self.level_sel_kind = .box;
+        self.level_sel_index = index;
+        self.replaceOptionalName(&self.level_asset_name, info.name);
+        self.commitLevelEdit(info.name, "Add level box", before);
+        self.setStatus("Added structural box");
+    }
+
+    fn addLevelPrism(self: *Runtime) void {
+        const info = self.activeLevelInfo() orelse {
+            self.setStatus("No structural level asset loaded");
+            return;
+        };
+        const before = level_geometry.encode(self.allocator, &info.level.asset) catch return;
+        var name_buffer: [48]u8 = undefined;
+        const name = std.fmt.bufPrint(&name_buffer, "Prism {d}", .{info.level.asset.prisms.items.len + 1}) catch "Prism";
+        const target = self.camera_target;
+        const cx = if (self.snap_enabled) self.snapValue(target[0], self.snap_move) else target[0];
+        const cz = if (self.snap_enabled) self.snapValue(target[2], self.snap_move) else target[2];
+        const points = [_]level_geometry.Point2{
+            .{ .x = -2, .z = -2 },
+            .{ .x = 2, .z = -2 },
+            .{ .x = 2, .z = 2 },
+            .{ .x = -2, .z = 2 },
+        };
+        const index = info.level.asset.addPrism(.{
+            .name = @constCast(name),
+            .center = .{ cx, 3.0, cz },
+            .height = 0.3,
+            .yaw = 0,
+            .points = @constCast(&points),
+            .color = level_geometry.Color.fromRgb(216, 215, 205),
+            .material = @constCast("plaster"),
+        }) catch {
+            self.allocator.free(before);
+            return;
+        };
+        self.level_sel_kind = .prism;
+        self.level_sel_index = index;
+        self.replaceOptionalName(&self.level_asset_name, info.name);
+        self.commitLevelEdit(info.name, "Add level prism", before);
+        self.setStatus("Added structural prism");
+    }
+
+    fn deleteSelectedLevelElement(self: *Runtime) void {
+        const info = self.activeLevelInfo() orelse return;
+        if (self.level_sel_kind == .none) {
+            self.setStatus("Select a level element to delete");
+            return;
+        }
+        const before = level_geometry.encode(self.allocator, &info.level.asset) catch return;
+        const removed = switch (self.level_sel_kind) {
+            .wall => info.level.asset.removeWall(self.level_sel_index),
+            .box => info.level.asset.removeBox(self.level_sel_index),
+            .prism => info.level.asset.removePrism(self.level_sel_index),
+            .none => false,
+        };
+        if (!removed) {
+            self.allocator.free(before);
+            return;
+        }
+        self.level_sel_kind = .none;
+        self.level_sel_index = 0;
+        self.commitLevelEdit(info.name, "Delete level element", before);
+        self.setStatus("Deleted level element");
+    }
+
+    fn addWallOpening(self: *Runtime) void {
+        const info = self.activeLevelInfo() orelse return;
+        if (self.level_sel_kind != .wall or self.level_sel_index >= info.level.asset.walls.items.len) {
+            self.setStatus("Select a wall to add an opening");
+            return;
+        }
+        const before = level_geometry.encode(self.allocator, &info.level.asset) catch return;
+        const wall = &info.level.asset.walls.items[self.level_sel_index];
+        if (self.level_active_line >= wall.lines.len) self.level_active_line = 0;
+        const line = &wall.lines[self.level_active_line];
+        if (line.points.len < 2) {
+            self.allocator.free(before);
+            return;
+        }
+        // Pick the longest segment on the active line.
+        var best_segment: usize = 0;
+        var best_length: f32 = 0;
+        for (0..line.points.len - 1) |segment_index| {
+            const a = line.points[segment_index];
+            const b = line.points[segment_index + 1];
+            const length = @sqrt((b.x - a.x) * (b.x - a.x) + (b.z - a.z) * (b.z - a.z));
+            if (length > best_length) {
+                best_length = length;
+                best_segment = segment_index;
+            }
+        }
+        if (best_length <= 0.01) {
+            self.allocator.free(before);
+            return;
+        }
+        const width = @min(@max(best_length * 0.35, 0.6), 2.4);
+        const start = @max(0, best_length * 0.5 - width * 0.5);
+        const end = @min(best_length, start + width);
+        const top = @min(wall.height, 2.1);
+        const next = self.allocator.alloc(level_geometry.Opening, wall.openings.len + 1) catch {
+            self.allocator.free(before);
+            return;
+        };
+        @memcpy(next[0..wall.openings.len], wall.openings);
+        next[wall.openings.len] = .{
+            .line_index = @intCast(self.level_active_line),
+            .segment_index = @intCast(best_segment),
+            .start = start,
+            .end = end,
+            .bottom = 0,
+            .top = top,
+        };
+        if (wall.openings.len != 0) self.allocator.free(wall.openings);
+        wall.openings = next;
+        self.commitLevelEdit(info.name, "Add wall opening", before);
+        self.setStatus("Added wall opening");
+    }
+
+    fn removeWallOpening(self: *Runtime) void {
+        const info = self.activeLevelInfo() orelse return;
+        if (self.level_sel_kind != .wall or self.level_sel_index >= info.level.asset.walls.items.len) return;
+        const before = level_geometry.encode(self.allocator, &info.level.asset) catch return;
+        const wall = &info.level.asset.walls.items[self.level_sel_index];
+        if (wall.openings.len == 0) {
+            self.allocator.free(before);
+            return;
+        }
+        if (wall.openings.len == 1) {
+            self.allocator.free(wall.openings);
+            wall.openings = &.{};
+        } else {
+            const next = self.allocator.alloc(level_geometry.Opening, wall.openings.len - 1) catch {
+                self.allocator.free(before);
+                return;
+            };
+            @memcpy(next, wall.openings[0 .. wall.openings.len - 1]);
+            self.allocator.free(wall.openings);
+            wall.openings = next;
+        }
+        self.commitLevelEdit(info.name, "Remove wall opening", before);
+        self.setStatus("Removed wall opening");
+    }
+
+    fn selectLevelElementRow(self: *Runtime, row_index: i32) void {
+        if (row_index < 0) return;
+        const info = self.activeLevelInfo() orelse return;
+        const row: usize = @intCast(row_index);
+        const wall_count = info.level.asset.walls.items.len;
+        const box_count = info.level.asset.boxes.items.len;
+        if (row < wall_count) {
+            self.level_sel_kind = .wall;
+            self.level_sel_index = row;
+            self.level_active_line = 0;
+        } else if (row < wall_count + box_count) {
+            self.level_sel_kind = .box;
+            self.level_sel_index = row - wall_count;
+        } else if (row < wall_count + box_count + info.level.asset.prisms.items.len) {
+            self.level_sel_kind = .prism;
+            self.level_sel_index = row - wall_count - box_count;
+        } else {
+            return;
+        }
+        self.replaceOptionalName(&self.level_asset_name, info.name);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Selected level element {s} #{d}", .{ @tagName(self.level_sel_kind), self.level_sel_index });
+    }
+
+    fn setSelectedLevelField(self: *Runtime, field_index: i32, text: []const u8) void {
+        if (field_index < 0) return;
+        const info = self.activeLevelInfo() orelse return;
+        const before = level_geometry.encode(self.allocator, &info.level.asset) catch return;
+        var mutated = false;
+        switch (self.level_sel_kind) {
+            .none => {
+                self.allocator.free(before);
+                return;
+            },
+            .wall => {
+                if (self.level_sel_index >= info.level.asset.walls.items.len) {
+                    self.allocator.free(before);
+                    return;
+                }
+                const wall = &info.level.asset.walls.items[self.level_sel_index];
+                switch (field_index) {
+                    0 => if (parseFiniteF32Text(text)) |value| {
+                        if (value > 0.001 and value <= 1000) {
+                            wall.height = value;
+                            mutated = true;
+                        }
+                    },
+                    1 => if (parseFiniteF32Text(text)) |value| {
+                        if (value > 0.001 and value <= 100) {
+                            wall.thickness = value;
+                            mutated = true;
+                        }
+                    },
+                    2 => if (parseFiniteF32Text(text)) |value| {
+                        wall.base_y = value;
+                        mutated = true;
+                    },
+                    3 => {
+                        replaceLevelString(self.allocator, &wall.material, std.mem.trim(u8, text, " \t\r\n")) catch {};
+                        mutated = true;
+                    },
+                    4 => if (parseRgbText(text)) |color| {
+                        wall.color = color;
+                        mutated = true;
+                    },
+                    5 => if (parseFiniteF32Text(text)) |value| {
+                        if (value >= 0) {
+                            const line_index: usize = @intFromFloat(@floor(value));
+                            if (line_index < wall.lines.len) {
+                                self.level_active_line = line_index;
+                                self.ui_model_dirty = true;
+                                self.redraw_requested = true;
+                            }
+                        }
+                        self.allocator.free(before);
+                        return;
+                    },
+                    6 => if (parseWallSideText(text)) |side| {
+                        if (wall.sides.len != wall.lines.len) {
+                            const next = self.allocator.alloc(level_geometry.WallSide, wall.lines.len) catch {
+                                self.allocator.free(before);
+                                return;
+                            };
+                            for (next, 0..) |*slot, index| {
+                                slot.* = if (index < wall.sides.len) wall.sides[index] else .centre;
+                            }
+                            if (wall.sides.len != 0) self.allocator.free(wall.sides);
+                            wall.sides = next;
+                        }
+                        const line_index = @min(self.level_active_line, wall.sides.len - 1);
+                        wall.sides[line_index] = side;
+                        mutated = true;
+                    },
+                    else => {},
+                }
+            },
+            .box => {
+                if (self.level_sel_index >= info.level.asset.boxes.items.len) {
+                    self.allocator.free(before);
+                    return;
+                }
+                const box = &info.level.asset.boxes.items[self.level_sel_index];
+                switch (field_index) {
+                    0...2 => if (parseFiniteF32Text(text)) |value| {
+                        box.position[@intCast(field_index)] = value;
+                        mutated = true;
+                    },
+                    3...5 => if (parseFiniteF32Text(text)) |value| {
+                        if (value > 0.001) {
+                            box.half_extents[@intCast(field_index - 3)] = value;
+                            mutated = true;
+                        }
+                    },
+                    6 => if (parseFiniteF32Text(text)) |value| {
+                        box.yaw = value * std.math.pi / 180.0;
+                        mutated = true;
+                    },
+                    7 => {
+                        replaceLevelString(self.allocator, &box.material, std.mem.trim(u8, text, " \t\r\n")) catch {};
+                        mutated = true;
+                    },
+                    8 => if (parseRgbText(text)) |color| {
+                        box.color = color;
+                        mutated = true;
+                    },
+                    else => {},
+                }
+            },
+            .prism => {
+                if (self.level_sel_index >= info.level.asset.prisms.items.len) {
+                    self.allocator.free(before);
+                    return;
+                }
+                const prism = &info.level.asset.prisms.items[self.level_sel_index];
+                switch (field_index) {
+                    0...2 => if (parseFiniteF32Text(text)) |value| {
+                        prism.center[@intCast(field_index)] = value;
+                        mutated = true;
+                    },
+                    3 => if (parseFiniteF32Text(text)) |value| {
+                        if (value > 0.001) {
+                            prism.height = value;
+                            mutated = true;
+                        }
+                    },
+                    4 => if (parseFiniteF32Text(text)) |value| {
+                        prism.yaw = value * std.math.pi / 180.0;
+                        mutated = true;
+                    },
+                    5 => {
+                        replaceLevelString(self.allocator, &prism.material, std.mem.trim(u8, text, " \t\r\n")) catch {};
+                        mutated = true;
+                    },
+                    6 => if (parseRgbText(text)) |color| {
+                        prism.color = color;
+                        mutated = true;
+                    },
+                    else => {},
+                }
+            },
+        }
+        if (!mutated) {
+            self.allocator.free(before);
+            self.setStatus("Invalid level field value");
+            return;
+        }
+        self.commitLevelEdit(info.name, "Edit level element", before);
+        self.setStatusFmt("Updated level field {d}", .{field_index});
+    }
+
+    fn cameraRay(self: *Runtime, local: gizmo.ScreenPoint) ?gizmo.Ray {
+        const rect = self.viewport_rect;
+        if (rect[2] <= 1 or rect[3] <= 1) return null;
+        const camera = self.currentCamera3D() orelse return null;
+        const width: f32 = @floatFromInt(rect[2]);
+        const height: f32 = @floatFromInt(rect[3]);
+        return gizmo.buildRay(camera.eye, camera.target, camera.up, camera.fov_degrees, width / height, local, .{ .width = width, .height = height });
+    }
+
+    fn rayGroundPoint(self: *Runtime, local: gizmo.ScreenPoint, plane_y: f32) ?[2]f32 {
+        const ray = self.cameraRay(local) orelse return null;
+        if (@abs(ray.direction[1]) <= 0.00001) return null;
+        const t = (plane_y - ray.origin[1]) / ray.direction[1];
+        if (t <= 0.0001) return null;
+        return .{
+            ray.origin[0] + ray.direction[0] * t,
+            ray.origin[2] + ray.direction[2] * t,
+        };
+    }
+
+    fn levelElementAabb(level: *const level_geometry.Level, kind: LevelSelectionKind, index: usize) ?collision_mod.Aabb {
+        var min = [3]f32{ std.math.inf(f32), std.math.inf(f32), std.math.inf(f32) };
+        var max = [3]f32{ -std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32) };
+        switch (kind) {
+            .wall => {
+                if (index >= level.walls.items.len) return null;
+                const wall = &level.walls.items[index];
+                const pad = wall.thickness * 0.5;
+                for (wall.lines) |line| {
+                    for (line.points) |point| {
+                        min[0] = @min(min[0], point.x - pad);
+                        min[2] = @min(min[2], point.z - pad);
+                        max[0] = @max(max[0], point.x + pad);
+                        max[2] = @max(max[2], point.z + pad);
+                    }
+                }
+                min[1] = wall.base_y;
+                max[1] = wall.base_y + wall.height;
+            },
+            .box => {
+                if (index >= level.boxes.items.len) return null;
+                const box = &level.boxes.items[index];
+                const c = @cos(box.yaw);
+                const s = @sin(box.yaw);
+                const ex = [3]f32{ c, 0, -s };
+                const ez = [3]f32{ s, 0, c };
+                for ([_]f32{ -1, 1 }) |sx| {
+                    for ([_]f32{ -1, 1 }) |sy| {
+                        for ([_]f32{ -1, 1 }) |sz| {
+                            const p = [3]f32{
+                                box.position[0] + ex[0] * box.half_extents[0] * sx + ez[0] * box.half_extents[2] * sz,
+                                box.position[1] + box.half_extents[1] * sy,
+                                box.position[2] + ex[2] * box.half_extents[0] * sx + ez[2] * box.half_extents[2] * sz,
+                            };
+                            for (0..3) |axis| {
+                                min[axis] = @min(min[axis], p[axis]);
+                                max[axis] = @max(max[axis], p[axis]);
+                            }
+                        }
+                    }
+                }
+            },
+            .prism => {
+                if (index >= level.prisms.items.len) return null;
+                const prism = &level.prisms.items[index];
+                const c = @cos(prism.yaw);
+                const s = @sin(prism.yaw);
+                for (prism.points) |point| {
+                    const wx = prism.center[0] + point.x * c + point.z * s;
+                    const wz = prism.center[2] - point.x * s + point.z * c;
+                    min[0] = @min(min[0], wx);
+                    min[2] = @min(min[2], wz);
+                    max[0] = @max(max[0], wx);
+                    max[2] = @max(max[2], wz);
+                }
+                min[1] = prism.center[1] - prism.height * 0.5;
+                max[1] = prism.center[1] + prism.height * 0.5;
+            },
+            .none => return null,
+        }
+        if (!(max[0] > min[0]) or !(max[1] > min[1]) or !(max[2] > min[2])) return null;
+        return .{ .min = min, .max = max };
+    }
+
+    fn pickLevelElementAt(self: *Runtime, local: gizmo.ScreenPoint) bool {
+        const info = self.activeLevelInfo() orelse return false;
+        const ray = self.cameraRay(local) orelse return false;
+        var best_kind: LevelSelectionKind = .none;
+        var best_index: usize = 0;
+        var best_distance: f32 = std.math.inf(f32);
+        const kinds = [_]LevelSelectionKind{ .wall, .box, .prism };
+        for (kinds) |kind| {
+            const count = switch (kind) {
+                .wall => info.level.asset.walls.items.len,
+                .box => info.level.asset.boxes.items.len,
+                .prism => info.level.asset.prisms.items.len,
+                .none => 0,
+            };
+            for (0..count) |element_index| {
+                const aabb = levelElementAabb(&info.level.asset, kind, element_index) orelse continue;
+                const hit = collision_mod.rayAabb(ray.origin, ray.direction, aabb, 1000.0) orelse continue;
+                if (hit.distance < best_distance) {
+                    best_distance = hit.distance;
+                    best_kind = kind;
+                    best_index = element_index;
+                }
+            }
+        }
+        if (best_kind == .none) return false;
+        self.level_sel_kind = best_kind;
+        self.level_sel_index = best_index;
+        if (best_kind == .wall) self.level_active_line = 0;
+        self.replaceOptionalName(&self.level_asset_name, info.name);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Selected level element {s} #{d}", .{ @tagName(best_kind), best_index });
+        return true;
+    }
+
+    fn wallPointScreen(self: *Runtime, world_x: f32, world_y: f32, world_z: f32) ?gizmo.ScreenPoint {
+        const rect = self.viewport_rect;
+        if (rect[2] <= 1 or rect[3] <= 1) return null;
+        const camera = self.currentCamera3D() orelse return null;
+        const width: f32 = @floatFromInt(rect[2]);
+        const height: f32 = @floatFromInt(rect[3]);
+        const view_projection = scene_renderer.camera3DViewProjection(camera, width / height);
+        const screen = gizmo.projectToScreen(.{ world_x, world_y, world_z }, view_projection, .{ .width = width, .height = height }) orelse return null;
+        return .{ .x = screen.x + @as(f32, @floatFromInt(rect[0])), .y = screen.y + @as(f32, @floatFromInt(rect[1])) };
+    }
+
+    fn beginLevelPointDrag(self: *Runtime, local: gizmo.ScreenPoint) bool {
+        if (self.state.tool != .select) return false;
+        const info = self.activeLevelInfo() orelse return false;
+        if (self.level_sel_kind != .wall or self.level_sel_index >= info.level.asset.walls.items.len) return false;
+        const wall = &info.level.asset.walls.items[self.level_sel_index];
+        const pointer_world = gizmo.ScreenPoint{ .x = local.x + @as(f32, @floatFromInt(self.viewport_rect[0])), .y = local.y + @as(f32, @floatFromInt(self.viewport_rect[1])) };
+        const radius = @max(9.0 * self.dp_ratio, 9.0);
+        var best_line: usize = 0;
+        var best_point: usize = 0;
+        var best_distance: f32 = radius * radius;
+        for (wall.lines, 0..) |line, line_index| {
+            for (line.points, 0..) |point, point_index| {
+                const screen = self.wallPointScreen(point.x, wall.base_y, point.z) orelse continue;
+                const dx = screen.x - pointer_world.x;
+                const dy = screen.y - pointer_world.y;
+                const distance = dx * dx + dy * dy;
+                if (distance <= best_distance) {
+                    best_distance = distance;
+                    best_line = line_index;
+                    best_point = point_index;
+                }
+            }
+        }
+        if (best_distance >= radius * radius) return false;
+        const before = level_geometry.encode(self.allocator, &info.level.asset) catch return false;
+        self.level_point_drag = .{
+            .before = before,
+            .wall_index = self.level_sel_index,
+            .line_index = best_line,
+            .point_index = best_point,
+            .base_y = wall.base_y,
+        };
+        self.level_active_line = best_line;
+        self.setStatus("Dragging wall point");
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        return true;
+    }
+
+    fn updateLevelPointDrag(self: *Runtime, local: gizmo.ScreenPoint) void {
+        const drag = self.level_point_drag orelse return;
+        const info = self.activeLevelInfo() orelse return;
+        if (drag.wall_index >= info.level.asset.walls.items.len) return;
+        const wall = &info.level.asset.walls.items[drag.wall_index];
+        if (drag.line_index >= wall.lines.len) return;
+        const line = &wall.lines[drag.line_index];
+        if (drag.point_index >= line.points.len) return;
+        const point = self.rayGroundPoint(local, drag.base_y) orelse return;
+        line.points[drag.point_index].x = if (self.snap_enabled) self.snapValue(point[0], self.snap_move) else point[0];
+        line.points[drag.point_index].z = if (self.snap_enabled) self.snapValue(point[1], self.snap_move) else point[1];
+        _ = self.updateLevelRender(info.level);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn finishLevelPointDrag(self: *Runtime) void {
+        const drag = self.level_point_drag orelse return;
+        self.level_point_drag = null;
+        const info = self.activeLevelInfo() orelse {
+            self.allocator.free(drag.before);
+            return;
+        };
+        self.commitLevelEdit(info.name, "Move wall point", drag.before);
+        self.setStatus("Moved wall point");
+    }
+
+    fn handleWallToolClick(self: *Runtime, local: gizmo.ScreenPoint) bool {
+        _ = self.ensureLevelNodeSelected();
+        const ground = self.rayGroundPoint(local, self.wall_draft_base_y) orelse {
+            self.setStatus("Click on the wall base plane to add points");
+            return true;
+        };
+        const snapped_x = if (self.snap_enabled) self.snapValue(ground[0], self.snap_move) else ground[0];
+        const snapped_z = if (self.snap_enabled) self.snapValue(ground[1], self.snap_move) else ground[1];
+        if (self.wall_draft_points.items.len >= 3) {
+            const first = self.wall_draft_points.items[0];
+            const dx = snapped_x - first.x;
+            const dz = snapped_z - first.z;
+            if (dx * dx + dz * dz <= 0.35 * 0.35) {
+                self.wall_draft_points.append(self.allocator, first) catch return true;
+                self.finishWallDraft();
+                return true;
+            }
+        }
+        self.wall_draft_points.append(self.allocator, .{ .x = snapped_x, .z = snapped_z }) catch return true;
+        self.setStatusFmt("Wall point {d}: ({d:.2}, {d:.2})", .{ self.wall_draft_points.items.len, snapped_x, snapped_z });
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        return true;
+    }
+
+    fn buildLevelAuthoringView(self: *Runtime, arena: Allocator) !editor_ui_mod.LevelAuthoringView {
+        var view = editor_ui_mod.LevelAuthoringView{};
+        const info = self.activeLevelInfo() orelse return view;
+        self.clampLevelSelection();
+        const level = &info.level.asset;
+        view.active = true;
+        view.asset_name = info.name;
+        view.details = try std.fmt.allocPrint(arena, "{s}: {d} wall(s), {d} box(es), {d} prism(s)", .{
+            info.name,
+            level.walls.items.len,
+            level.boxes.items.len,
+            level.prisms.items.len,
+        });
+        view.draft_points = @intCast(@min(self.wall_draft_points.items.len, @as(usize, std.math.maxInt(u32))));
+
+        const total_elements = level.walls.items.len + level.boxes.items.len + level.prisms.items.len;
+        const elements = try arena.alloc(editor_ui_mod.LevelElementRow, total_elements);
+        var write_index: usize = 0;
+        for (level.walls.items, 0..) |*wall, index| {
+            elements[write_index] = .{
+                .index = @intCast(write_index),
+                .label = try std.fmt.allocPrint(arena, "W: {s} ({d} line(s), {d} opening(s))", .{
+                    if (wall.name.len > 0) wall.name else "wall",
+                    wall.lines.len,
+                    wall.openings.len,
+                }),
+                .selected = self.level_sel_kind == .wall and self.level_sel_index == index,
+            };
+            write_index += 1;
+        }
+        for (level.boxes.items, 0..) |*box, index| {
+            elements[write_index] = .{
+                .index = @intCast(write_index),
+                .label = try std.fmt.allocPrint(arena, "B: {s} ({d:.1} x {d:.1} x {d:.1})", .{
+                    if (box.name.len > 0) box.name else "box",
+                    box.half_extents[0] * 2,
+                    box.half_extents[1] * 2,
+                    box.half_extents[2] * 2,
+                }),
+                .selected = self.level_sel_kind == .box and self.level_sel_index == index,
+            };
+            write_index += 1;
+        }
+        for (level.prisms.items, 0..) |*prism, index| {
+            elements[write_index] = .{
+                .index = @intCast(write_index),
+                .label = try std.fmt.allocPrint(arena, "P: {s} ({d} pts, h {d:.2})", .{
+                    if (prism.name.len > 0) prism.name else "prism",
+                    prism.points.len,
+                    prism.height,
+                }),
+                .selected = self.level_sel_kind == .prism and self.level_sel_index == index,
+            };
+            write_index += 1;
+        }
+        view.elements = elements;
+        view.selected_kind = @tagName(self.level_sel_kind);
+        if (self.level_sel_kind == .none) return view;
+
+        var fields: std.ArrayListUnmanaged(editor_ui_mod.LegacyFieldRow) = .empty;
+        const colorOf = struct {
+            fn text(alloc: Allocator, color: level_geometry.Color) ![]u8 {
+                return std.fmt.allocPrint(alloc, "{d}, {d}, {d}", .{ color.r, color.g, color.b });
+            }
+        }.text;
+
+        switch (self.level_sel_kind) {
+            .wall => {
+                if (self.level_sel_index >= level.walls.items.len) return view;
+                const wall = &level.walls.items[self.level_sel_index];
+                view.has_selection = true;
+                view.selected_label = if (wall.name.len > 0) wall.name else "wall";
+                view.wall_line_count = @intCast(wall.lines.len);
+                view.wall_openings = @intCast(wall.openings.len);
+                if (self.level_active_line >= wall.lines.len) self.level_active_line = 0;
+                const active_line: u32 = @intCast(self.level_active_line);
+                const side = if (wall.sides.len > self.level_active_line) wall.sides[self.level_active_line] else level_geometry.WallSide.centre;
+                const entries = [_]struct { label: []const u8, text: []const u8 }{
+                    .{ .label = "Height", .text = try std.fmt.allocPrint(arena, "{d:.3}", .{wall.height}) },
+                    .{ .label = "Thickness", .text = try std.fmt.allocPrint(arena, "{d:.3}", .{wall.thickness}) },
+                    .{ .label = "Base Y", .text = try std.fmt.allocPrint(arena, "{d:.3}", .{wall.base_y}) },
+                    .{ .label = "Material", .text = wall.material },
+                    .{ .label = "Color RGB", .text = try colorOf(arena, wall.color) },
+                    .{ .label = "Line index", .text = try std.fmt.allocPrint(arena, "{d}", .{active_line}) },
+                    .{ .label = "Line side", .text = @tagName(side) },
+                };
+                for (entries, 0..) |entry, field_index| {
+                    try fields.append(arena, .{
+                        .id = try std.fmt.allocPrint(arena, "level-field-{d}", .{field_index}),
+                        .label = entry.label,
+                        .value = entry.text,
+                        .field = @intCast(field_index),
+                    });
+                }
+            },
+            .box => {
+                if (self.level_sel_index >= level.boxes.items.len) return view;
+                const box = &level.boxes.items[self.level_sel_index];
+                view.has_selection = true;
+                view.selected_label = if (box.name.len > 0) box.name else "box";
+                const entries = [_]struct { label: []const u8, text: []const u8 }{
+                    .{ .label = "Pos X", .text = try std.fmt.allocPrint(arena, "{d:.3}", .{box.position[0]}) },
+                    .{ .label = "Pos Y", .text = try std.fmt.allocPrint(arena, "{d:.3}", .{box.position[1]}) },
+                    .{ .label = "Pos Z", .text = try std.fmt.allocPrint(arena, "{d:.3}", .{box.position[2]}) },
+                    .{ .label = "Half X", .text = try std.fmt.allocPrint(arena, "{d:.3}", .{box.half_extents[0]}) },
+                    .{ .label = "Half Y", .text = try std.fmt.allocPrint(arena, "{d:.3}", .{box.half_extents[1]}) },
+                    .{ .label = "Half Z", .text = try std.fmt.allocPrint(arena, "{d:.3}", .{box.half_extents[2]}) },
+                    .{ .label = "Yaw deg", .text = try std.fmt.allocPrint(arena, "{d:.2}", .{box.yaw * 180.0 / std.math.pi}) },
+                    .{ .label = "Material", .text = box.material },
+                    .{ .label = "Color RGB", .text = try colorOf(arena, box.color) },
+                };
+                for (entries, 0..) |entry, field_index| {
+                    try fields.append(arena, .{
+                        .id = try std.fmt.allocPrint(arena, "level-field-{d}", .{field_index}),
+                        .label = entry.label,
+                        .value = entry.text,
+                        .field = @intCast(field_index),
+                    });
+                }
+            },
+            .prism => {
+                if (self.level_sel_index >= level.prisms.items.len) return view;
+                const prism = &level.prisms.items[self.level_sel_index];
+                view.has_selection = true;
+                view.selected_label = if (prism.name.len > 0) prism.name else "prism";
+                const entries = [_]struct { label: []const u8, text: []const u8 }{
+                    .{ .label = "Center X", .text = try std.fmt.allocPrint(arena, "{d:.3}", .{prism.center[0]}) },
+                    .{ .label = "Center Y", .text = try std.fmt.allocPrint(arena, "{d:.3}", .{prism.center[1]}) },
+                    .{ .label = "Center Z", .text = try std.fmt.allocPrint(arena, "{d:.3}", .{prism.center[2]}) },
+                    .{ .label = "Height", .text = try std.fmt.allocPrint(arena, "{d:.3}", .{prism.height}) },
+                    .{ .label = "Yaw deg", .text = try std.fmt.allocPrint(arena, "{d:.2}", .{prism.yaw * 180.0 / std.math.pi}) },
+                    .{ .label = "Material", .text = prism.material },
+                    .{ .label = "Color RGB", .text = try colorOf(arena, prism.color) },
+                };
+                for (entries, 0..) |entry, field_index| {
+                    try fields.append(arena, .{
+                        .id = try std.fmt.allocPrint(arena, "level-field-{d}", .{field_index}),
+                        .label = entry.label,
+                        .value = entry.text,
+                        .field = @intCast(field_index),
+                    });
+                }
+            },
+            .none => {},
+        }
+        view.fields = fields.items;
+        return view;
+    }
+
+    fn drawLevelAuthoringOverlay(self: *Runtime, rx: i32, ry: i32, rw: i32, rh: i32) void {
+        if (self.state.playing or rw <= 0 or rh <= 0 or self.camera_matches_2d) return;
+        const info = self.activeLevelInfo() orelse return;
+        const offset_x: f32 = @floatFromInt(rx);
+        const offset_y: f32 = @floatFromInt(ry);
+        const ui_scale = @max(self.dp_ratio, 0.001);
+        self.overlay_vertices.clearRetainingCapacity();
+        var drew = false;
+        const line_color = types.Color{ .r = 0.35, .g = 0.92, .b = 0.75, .a = 0.95 };
+        const draft_color = types.Color{ .r = 1.0, .g = 0.82, .b = 0.32, .a = 0.98 };
+
+        P: {
+            if (self.state.tool != .select) break :P;
+            if (self.level_sel_kind != .wall or self.level_sel_index >= info.level.asset.walls.items.len) break :P;
+            const wall = &info.level.asset.walls.items[self.level_sel_index];
+            if (self.state.gizmo == .none) break :P;
+            for (wall.lines, 0..) |line, line_index| {
+                for (line.points) |point| {
+                    const screen = self.wallPointScreen(point.x, wall.base_y, point.z) orelse continue;
+                    const color = if (line_index == self.level_active_line) draft_color else line_color;
+                    appendOverlayDisc(&self.overlay_vertices, self.allocator, .{ .x = screen.x, .y = screen.y }, 4.0 * ui_scale, color, 10);
+                    drew = true;
+                }
+            }
+        }
+
+        if (self.wall_draft_points.items.len > 0) {
+            var previous: ?gizmo.ScreenPoint = null;
+            for (self.wall_draft_points.items) |point| {
+                const screen = self.wallPointScreen(point.x, self.wall_draft_base_y, point.z) orelse continue;
+                if (previous) |prev| {
+                    appendOverlayLine(&self.overlay_vertices, self.allocator, prev, screen, @max(2.0 * ui_scale, 1.5), draft_color);
+                }
+                appendOverlayDisc(&self.overlay_vertices, self.allocator, screen, 5.0 * ui_scale, draft_color, 12);
+                previous = screen;
+                drew = true;
+            }
+        }
+        if (!drew or self.overlay_vertices.items.len == 0) return;
+        _ = offset_x;
+        _ = offset_y;
+        self.renderer.beginOverlay(self.width, self.height);
+        const screen_mat = math.ortho(0, @floatFromInt(self.width), @floatFromInt(self.height), 0, -1, 1);
+        self.renderer.drawBatch(self.overlay_vertices.items, self.renderer.solidTexture(), screen_mat, false);
+    }
+
+    fn applyAuthoredLevelsToSession(self: *Runtime, session: *project.session.PlaySession) void {
+        const scene_rt = session.sceneRuntime() orelse return;
+        const world = session.world() orelse return;
+        const collider_list = if (session == &self.play) &self.play_level_colliders else &self.preview_level_colliders;
+        self.applyAuthoredLevelsToWorld(world, scene_rt, collider_list);
+    }
+
+    fn applyAuthoredLevelsToWorld(
+        self: *Runtime,
+        world: *ecs.World,
+        scene_rt: *scene_runtime.SceneRuntime,
+        collider_list: *std.ArrayList(ecs.Entity),
+    ) void {
+        for (collider_list.items) |entity| {
+            if (world.isAlive(entity)) world.despawn(entity) catch {};
+        }
+        collider_list.clearRetainingCapacity();
+
+        for (self.state.document.nodes.items) |node| {
+            if (node.kind != .level) continue;
+            const entity = scene_rt.entityFor(node.id) orelse continue;
+            const mesh_comp = (world.getMut(entity, comp.MeshInstance3D) catch null) orelse continue;
+            const asset_name = node.level_asset orelse {
+                mesh_comp.mesh = 0;
+                mesh_comp.layer_mask = 0;
+                continue;
+            };
+            const level = self.findEditorLevel(asset_name) orelse {
+                mesh_comp.mesh = 0;
+                mesh_comp.layer_mask = 0;
+                continue;
+            };
+            if (!node.visible or level.render_handle == 0) {
+                mesh_comp.mesh = 0;
+                mesh_comp.layer_mask = 0;
+                continue;
+            }
+            mesh_comp.mesh = level.render_handle;
+            mesh_comp.layer_mask = 2;
+            mesh_comp.tint = types.Color{ .r = 1, .g = 1, .b = 1, .a = 1 };
+            // Respect authored MeshInstance3D overrides without letting the ECS default dim
+            // level vertex colours.
+            for (node.components) |component| {
+                if (!std.mem.eql(u8, component.name, "render.MeshInstance3D")) continue;
+                if (fieldNumber(component.fields, "layer_mask")) |value| {
+                    if (value >= 0 and value <= @as(f64, @floatFromInt(std.math.maxInt(u32)))) {
+                        mesh_comp.layer_mask = @intFromFloat(value);
+                    }
+                }
+                for (component.fields) |field| {
+                    if (!std.mem.eql(u8, field.name, "tint")) continue;
+                    if (field.value == .bytes and field.value.bytes.len == @sizeOf([4]f32)) {
+                        const tint = @as(*align(1) const [4]f32, @ptrCast(field.value.bytes.ptr)).*;
+                        mesh_comp.tint = .{ .r = tint[0], .g = tint[1], .b = tint[2], .a = tint[3] };
+                    }
+                }
+            }
+
+            const node_rotation = math.Quat.fromEulerDegrees(node.transform.rotation_degrees);
+            const node_scale = node.transform.scale;
+            for (level.colliders) |collider| {
+                if (collider.half_extents[0] <= 0 or collider.half_extents[1] <= 0 or collider.half_extents[2] <= 0) continue;
+                const scaled_center = [3]f32{
+                    collider.center[0] * node_scale[0],
+                    collider.center[1] * node_scale[1],
+                    collider.center[2] * node_scale[2],
+                };
+                const rotated_center = node_rotation.rotate(scaled_center);
+                const world_center = [3]f32{
+                    node.transform.position[0] + rotated_center[0],
+                    node.transform.position[1] + rotated_center[1],
+                    node.transform.position[2] + rotated_center[2],
+                };
+                const collider_yaw = math.Quat.fromAxisAngle(.{ 0, 1, 0 }, collider.yaw);
+                const entity_rotation = node_rotation.multiply(collider_yaw).normalized();
+                const collider_entity = world.spawn() catch continue;
+                world.set(collider_entity, comp.Transform3D{
+                    .position = world_center,
+                    .rotation = entity_rotation,
+                }) catch {
+                    world.despawn(collider_entity) catch {};
+                    continue;
+                };
+                world.set(collider_entity, collision_mod.BoxCollider3D{
+                    .half_extents = .{
+                        @abs(collider.half_extents[0] * node_scale[0]),
+                        @abs(collider.half_extents[1] * node_scale[1]),
+                        @abs(collider.half_extents[2] * node_scale[2]),
+                    },
+                    .layer_mask = 1,
+                    .enabled = 1,
+                }) catch {
+                    world.despawn(collider_entity) catch {};
+                    continue;
+                };
+                collider_list.append(self.allocator, collider_entity) catch {
+                    world.despawn(collider_entity) catch {};
+                };
+            }
+        }
     }
 
     /// Point scene `Tilemap` entities at their authored tilemap render entries, atlas texture,
@@ -11564,6 +13121,8 @@ pub const Runtime = struct {
         self.syncAuthoredTilemaps();
         self.applyAuthoredTilemapsToSession(&self.preview);
         self.applyAuthoredTilemapsToSession(&self.play);
+        self.applyAuthoredLevelsToSession(&self.preview);
+        self.applyAuthoredLevelsToSession(&self.play);
         self.preview_dirty = true;
         self.ui_model_dirty = true;
         self.redraw_requested = true;
@@ -12408,6 +13967,28 @@ pub const Runtime = struct {
                 self.ui_model_dirty = true;
                 self.redraw_requested = true;
                 self.setStatusFmt("Placed tilemap {s}", .{entry.name});
+            },
+            .level => {
+                const node_id = self.allocateNodeId(0xED17000F);
+                const serial = self.next_node_id;
+                const node_name = std.fmt.allocPrint(self.allocator, "{s} {d}", .{ entry.name, serial }) catch return;
+                defer self.allocator.free(node_name);
+                const node = scene_document.SceneNode{
+                    .id = node_id,
+                    .parent = parent orelse self.defaultParentId(),
+                    .name = node_name,
+                    .kind = .level,
+                    .level_asset = entry.name,
+                    .transform = .{ .position = position },
+                };
+                self.state.addNode(self.state.document.nodes.items.len, node) catch |err| {
+                    self.setStatusFmt("Place level failed: {s}", .{@errorName(err)});
+                    return;
+                };
+                self.preview_dirty = true;
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+                self.setStatusFmt("Placed level {s}", .{entry.name});
             },
             .texture => {
                 const node = self.selectedNode() orelse {
@@ -13793,6 +15374,9 @@ pub const Runtime = struct {
     }
 
     fn playCameraEntity(self: *Runtime) ?ecs.Entity {
+        if (self.play_player.camera_id) |id| {
+            if (cameraEntityInSession(&self.play, id)) |entity| return entity;
+        }
         // Play Here override: the selected camera node, resolved through its stable
         // address in the play world. The authored camera choice is untouched.
         if (self.play_here_camera_id) |id| {
@@ -14069,6 +15653,7 @@ pub const Runtime = struct {
             }
             self.drawReferenceOverlay(rx, ry, rw, rh);
             self.drawEditorGridOverlay(rx, ry, rw, rh);
+            self.drawLevelAuthoringOverlay(rx, ry, rw, rh);
             self.drawGizmoOverlay(rx, ry, rw, rh);
             self.drawBoxSelectionOverlay();
             self.drawTilemapOverlay(rx, ry, rw, rh);

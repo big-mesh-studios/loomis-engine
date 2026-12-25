@@ -13,6 +13,7 @@ const model = @import("../model.zig");
 const scene_document = @import("../scene_document.zig");
 const scene_runtime = @import("../scene_runtime.zig");
 const tile_assets = @import("../tile_assets.zig");
+const level_geometry = @import("../level_geometry.zig");
 const prefab = @import("../prefab.zig");
 const data_assets = @import("../data_assets.zig");
 const scenario_mod = @import("scenario.zig");
@@ -56,6 +57,7 @@ pub const ProjectSession = struct {
     scenes: ArrayList(SceneEntry) = .empty,
     tilesets: ArrayList(TileAssetEntry) = .empty,
     tilemaps: ArrayList(TileAssetEntry) = .empty,
+    levels: ArrayList(TileAssetEntry) = .empty,
     prefabs: ArrayList(prefab.Source) = .empty,
     data: data_assets.Store,
     scenarios: ArrayList(scenario_mod.ScenarioAsset) = .empty,
@@ -89,6 +91,11 @@ pub const ProjectSession = struct {
             self.allocator.free(entry.path);
             if (entry.owns_bytes) self.allocator.free(entry.bytes);
         }
+        for (self.levels.items) |*entry| {
+            self.allocator.free(entry.name);
+            self.allocator.free(entry.path);
+            if (entry.owns_bytes) self.allocator.free(entry.bytes);
+        }
         for (self.prefabs.items) |*source| source.deinit(self.allocator);
         for (self.scenarios.items) |*scenario| scenario.deinit();
         for (self.animations.items) |*asset| asset.deinit();
@@ -98,6 +105,7 @@ pub const ProjectSession = struct {
         self.scenes.deinit(self.allocator);
         self.tilesets.deinit(self.allocator);
         self.tilemaps.deinit(self.allocator);
+        self.levels.deinit(self.allocator);
         self.prefabs.deinit(self.allocator);
         if (self.project_dir) |directory| self.allocator.free(directory);
         self.manifest.deinit();
@@ -130,6 +138,9 @@ pub const ProjectSession = struct {
         }
         for (session.manifest.tilemaps.items) |asset| {
             _ = try session.loadTileAssetKind(asset.name, asset.path, io, .tilemap);
+        }
+        for (session.manifest.levels.items) |asset| {
+            try session.loadLevelAsset(asset.name, asset.path, io);
         }
         for (session.manifest.prefabs.items) |asset| {
             const full_path = try std.fs.path.join(allocator, &.{ project_dir, asset.path });
@@ -376,6 +387,125 @@ pub const ProjectSession = struct {
 
     pub fn encodeTileAsset(self: *ProjectSession, name: []const u8) ![]u8 {
         const entry = self.findTileAssetEntry(name) orelse return error.TileAssetNotFound;
+        return self.allocator.dupe(u8, entry.bytes);
+    }
+
+    fn loadLevelAsset(self: *ProjectSession, name: []const u8, path: []const u8, io: std.Io) !void {
+        if (name.len == 0 or path.len == 0) return error.InvalidScenePath;
+        const directory = self.project_dir orelse return error.MissingProjectDirectory;
+        const full_path = try std.fs.path.join(self.allocator, &.{ directory, path });
+        defer self.allocator.free(full_path);
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, full_path, self.allocator, .limited(max_file_bytes));
+        errdefer self.allocator.free(bytes);
+        // Validate the asset up front so a broken level fails project open cleanly.
+        var level = level_geometry.decode(self.allocator, bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.InvalidLevelAsset,
+        };
+        level.deinit();
+        const owned_name = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(owned_name);
+        const owned_path = try self.allocator.dupe(u8, path);
+        errdefer self.allocator.free(owned_path);
+        try self.levels.append(self.allocator, .{
+            .name = owned_name,
+            .path = owned_path,
+            .bytes = bytes,
+            .owns_bytes = true,
+        });
+    }
+
+    pub fn findLevelAsset(self: *const ProjectSession, name: []const u8) ?*TileAssetEntry {
+        for (self.levels.items) |*entry| {
+            if (std.mem.eql(u8, entry.name, name)) return entry;
+        }
+        return null;
+    }
+
+    pub fn findLevelAssetConst(self: *const ProjectSession, name: []const u8) ?*const TileAssetEntry {
+        for (self.levels.items) |*entry| {
+            if (std.mem.eql(u8, entry.name, name)) return entry;
+        }
+        return null;
+    }
+
+    pub fn addLevelAsset(self: *ProjectSession, name: []const u8, path: []const u8, bytes: []const u8) !void {
+        if (name.len == 0 or path.len == 0 or bytes.len == 0) return error.InvalidScenePath;
+        var level = level_geometry.decode(self.allocator, bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.InvalidLevelAsset,
+        };
+        level.deinit();
+        if (self.findLevelAsset(name) != null) return error.DuplicateAssetName;
+        const owned_name = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(owned_name);
+        const owned_path = try self.allocator.dupe(u8, path);
+        errdefer self.allocator.free(owned_path);
+        const owned_bytes = try self.allocator.dupe(u8, bytes);
+        errdefer self.allocator.free(owned_bytes);
+        try self.levels.append(self.allocator, .{
+            .name = owned_name,
+            .path = owned_path,
+            .bytes = owned_bytes,
+            .owns_bytes = true,
+        });
+        if (try self.manifest.ensureLevelAsset(name, path)) self.manifest_dirty = true;
+    }
+
+    pub fn replaceLevelAssetBytes(self: *ProjectSession, name: []const u8, path: []const u8, bytes: []const u8) !void {
+        var level = level_geometry.decode(self.allocator, bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.InvalidLevelAsset,
+        };
+        level.deinit();
+        if (self.findLevelAsset(name)) |entry| {
+            const owned = try self.allocator.dupe(u8, bytes);
+            if (entry.owns_bytes) self.allocator.free(entry.bytes);
+            entry.bytes = owned;
+            entry.owns_bytes = true;
+            entry.dirty = true;
+            if (path.len != 0 and !std.mem.eql(u8, entry.path, path)) {
+                const owned_path = try self.allocator.dupe(u8, path);
+                self.allocator.free(entry.path);
+                entry.path = owned_path;
+            }
+            return;
+        }
+        try self.addLevelAsset(name, path, bytes);
+    }
+
+    pub fn markLevelAssetDirty(self: *ProjectSession, name: []const u8) void {
+        if (self.findLevelAsset(name)) |entry| entry.dirty = true;
+    }
+
+    pub fn markLevelAssetClean(self: *ProjectSession, name: []const u8) void {
+        if (self.findLevelAsset(name)) |entry| entry.dirty = false;
+    }
+
+    pub fn dirtyLevelAssetCount(self: *const ProjectSession) usize {
+        var count: usize = 0;
+        for (self.levels.items) |entry| if (entry.dirty) {
+            count += 1;
+        };
+        return count;
+    }
+
+    pub fn saveLevelAsset(self: *ProjectSession, io: std.Io, name: []const u8) !void {
+        const entry = self.findLevelAsset(name) orelse return error.LevelAssetNotFound;
+        try self.writeProjectFile(io, entry.path, entry.bytes);
+        entry.dirty = false;
+    }
+
+    pub fn saveLevelAssets(self: *ProjectSession, io: std.Io) !void {
+        for (self.levels.items) |*entry| {
+            if (!entry.dirty) continue;
+            try self.writeProjectFile(io, entry.path, entry.bytes);
+            entry.dirty = false;
+        }
+    }
+
+    pub fn encodeLevelAsset(self: *ProjectSession, name: []const u8) ![]u8 {
+        const entry = self.findLevelAsset(name) orelse return error.LevelAssetNotFound;
         return self.allocator.dupe(u8, entry.bytes);
     }
 
@@ -647,7 +777,7 @@ pub const ProjectSession = struct {
     }
 
     pub fn hasUnsavedChanges(self: *const ProjectSession) bool {
-        return self.manifest_dirty or self.dirtySceneCount() > 0 or self.dirtyTileAssetCount() > 0 or self.dirtyPrefabCount() > 0 or self.dirtyDataCount() > 0;
+        return self.manifest_dirty or self.dirtySceneCount() > 0 or self.dirtyTileAssetCount() > 0 or self.dirtyLevelAssetCount() > 0 or self.dirtyPrefabCount() > 0 or self.dirtyDataCount() > 0;
     }
 
     pub fn encodeScene(self: *ProjectSession, index: usize) ![]u8 {
@@ -687,6 +817,7 @@ pub const ProjectSession = struct {
     pub fn saveAll(self: *ProjectSession, io: std.Io) !void {
         for (self.scenes.items, 0..) |_, index| try self.saveScene(io, index);
         try self.saveTileAssets(io);
+        try self.saveLevelAssets(io);
         try self.savePrefabs(io);
         try self.saveDataAssets(io);
         try self.saveManifest(io);

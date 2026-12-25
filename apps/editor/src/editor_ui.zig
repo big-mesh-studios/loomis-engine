@@ -117,6 +117,26 @@ pub const TileLayerRow = struct {
     active: bool,
 };
 
+pub const LevelElementRow = struct {
+    index: u32,
+    label: []const u8,
+    selected: bool = false,
+};
+
+pub const LevelAuthoringView = struct {
+    active: bool = false,
+    asset_name: []const u8 = "",
+    details: []const u8 = "",
+    selected_kind: []const u8 = "none",
+    selected_label: []const u8 = "",
+    has_selection: bool = false,
+    draft_points: u32 = 0,
+    wall_line_count: u32 = 0,
+    wall_openings: u32 = 0,
+    elements: []const LevelElementRow = &.{},
+    fields: []const LegacyFieldRow = &.{},
+};
+
 pub const TileAuthoringView = struct {
     details: []const u8 = "",
     tileset_name: []const u8 = "",
@@ -369,6 +389,7 @@ pub const View = struct {
     reference_visible: bool = false,
     reference_opacity: f32 = 0.5,
     tile_authoring: TileAuthoringView = .{},
+    level_authoring: LevelAuthoringView = .{},
 };
 
 pub const NodeRowHit = struct {
@@ -656,6 +677,16 @@ pub const Action = union(enum) {
     set_reference_opacity: FixedText,
     choose_reference,
     clear_reference,
+    level_begin_wall,
+    level_finish_wall,
+    level_cancel_wall,
+    set_level_field: struct { field: u8, text: FixedText },
+    level_add_box,
+    level_add_prism,
+    level_delete_element,
+    level_add_opening,
+    level_remove_opening,
+    level_select_element: u32,
 };
 
 const TextAction = union(enum) {
@@ -668,6 +699,7 @@ const TextAction = union(enum) {
     sdf_field: u8,
     voxel_field: u8,
     tilemap_field: u8,
+    level_field: u8,
     tileset_field: u8,
     auto_tile_slot: u8,
     reference_opacity,
@@ -1346,6 +1378,8 @@ pub const Shell = struct {
             .height = .auto,
         }, null);
 
+        try self.buildLevelAuthoringSection(parent, view);
+
         _ = try self.text("tile-heading", parent, "TILE AUTHORING", 12.5, palette.text, .{
             .width = .{ .percent = 100 },
             .height = .auto,
@@ -1633,6 +1667,87 @@ pub const Shell = struct {
             _ = try self.button("tile-layer-solo", controls_c, "Solo", .{ .toggle_layer_flag = .{ .index = active, .flag = 3 } }, false, false, .button, true);
         }
         try self.buildSnapAndDiscovery(parent, view);
+    }
+
+    fn buildLevelAuthoringSection(self: *Shell, parent: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        const level = view.level_authoring;
+        _ = try self.text("level-authoring-heading", parent, "LEVEL AUTHORING", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        if (!level.active) {
+            _ = try self.text("level-no-asset", parent, "No structural level asset loaded. Add a .llevel asset to the manifest or level = entry.", 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            return;
+        }
+        _ = try self.text("level-details", parent, level.details, 11.5, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        if (level.draft_points > 0) {
+            var draft_buffer: [128]u8 = undefined;
+            const draft_text = std.fmt.bufPrint(&draft_buffer, "Wall draft: {d} point(s) - click plane to add, Enter/Finish to commit, Esc to cancel", .{level.draft_points}) catch "Wall draft active";
+            _ = try self.text("level-draft-info", parent, draft_text, 11, palette.text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        }
+        const actions_row = try self.container("level-actions-row", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("level-begin-wall", actions_row, "Walls", .level_begin_wall, view.tool == .walls, false, .button, true);
+        _ = try self.button("level-finish-wall", actions_row, "Finish", .level_finish_wall, false, level.draft_points < 2, .button, true);
+        _ = try self.button("level-cancel-wall", actions_row, "Cancel", .level_cancel_wall, false, level.draft_points == 0, .button, true);
+        const actions_row_b = try self.container("level-actions-row-b", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        _ = try self.button("level-add-box", actions_row_b, "+ Box", .level_add_box, false, false, .button, true);
+        _ = try self.button("level-add-prism", actions_row_b, "+ Prism", .level_add_prism, false, false, .button, true);
+        _ = try self.button("level-delete-element", actions_row_b, "Delete", .level_delete_element, false, !level.has_selection, .button, true);
+        if (std.mem.eql(u8, level.selected_kind, "wall")) {
+            const openings_row = try self.container("level-openings-row", parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.button("level-add-opening", openings_row, "+ Opening", .level_add_opening, false, false, .button, true);
+            _ = try self.button("level-remove-opening", openings_row, "- Opening", .level_remove_opening, false, level.wall_openings == 0, .button, true);
+        }
+        if (level.has_selection) {
+            var selected_buffer: [192]u8 = undefined;
+            const selected_text = std.fmt.bufPrint(&selected_buffer, "Selected {s} #{d}: {s}", .{ level.selected_kind, 0, level.selected_label }) catch level.selected_label;
+            _ = try self.text("level-selected-info", parent, selected_text, 11, palette.text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            for (level.fields) |field| {
+                try self.fieldRow(field.id, parent, field.label, field.value, .{ .level_field = field.field }, 104);
+            }
+        }
+        if (level.elements.len > 0) {
+            _ = try self.text("level-elements-heading", parent, "LEVEL ELEMENTS", 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            for (level.elements) |element| {
+                var key_buffer: [48]u8 = undefined;
+                const key = std.fmt.bufPrint(&key_buffer, "level-element-{d}", .{element.index}) catch continue;
+                _ = try self.button(key, parent, element.label, .{ .level_select_element = element.index }, element.selected, false, .button, true);
+            }
+        }
     }
 
     fn buildSnapAndDiscovery(self: *Shell, parent: Entity, view: View) !void {
@@ -2623,6 +2738,7 @@ pub const Shell = struct {
             .sound => "SND",
             .tileset => "TS",
             .tilemap => "TM",
+            .level => "LVL",
             .script => "SCR",
             .prefab => "PFB",
         };
@@ -2792,8 +2908,9 @@ pub const Shell = struct {
             .{ .id = "asset-filter-sound", .label = "Sound", .value = 4 },
             .{ .id = "asset-filter-tileset", .label = "Tiles", .value = 5 },
             .{ .id = "asset-filter-tilemap", .label = "Map", .value = 6 },
-            .{ .id = "asset-filter-script", .label = "Script", .value = 7 },
-            .{ .id = "asset-filter-prefab", .label = "Prefab", .value = 8 },
+            .{ .id = "asset-filter-level", .label = "Level", .value = 7 },
+            .{ .id = "asset-filter-script", .label = "Script", .value = 8 },
+            .{ .id = "asset-filter-prefab", .label = "Prefab", .value = 9 },
         };
         var filter_index: usize = 0;
         while (filter_index < 3) : (filter_index += 1) {
@@ -4144,6 +4261,12 @@ pub const Shell = struct {
                                 .text = .{ .bytes = copy, .len = @intCast(length) },
                             } }) catch {};
                         },
+                        .level_field => |field| {
+                            self.actions.append(self.allocator, .{ .set_level_field = .{
+                                .field = field,
+                                .text = .{ .bytes = copy, .len = @intCast(length) },
+                            } }) catch {};
+                        },
                         .new_script_name => {
                             self.new_script_name = .{ .bytes = copy, .len = @intCast(length) };
                         },
@@ -4441,6 +4564,7 @@ fn registerComponents(world: *World) !void {
     _ = try world.registerComponent(components.TextInput, "ui.TextInput");
     _ = try world.registerComponent(components.Scroll, "ui.Scroll");
     _ = try world.registerComponent(components.Splitter, "ui.Splitter");
+    _ = try world.registerComponent(components.Joystick, "ui.Joystick");
     _ = try world.registerRuntimeComponent(components.Bounds, "ui.Bounds");
 }
 

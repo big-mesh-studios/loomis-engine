@@ -59,7 +59,7 @@ Browser editor:
 ```sh
 ./bootstrap.sh web
 ./build.sh web
-python3 -m http.server 8787 --bind 127.0.0.1 --directory zig-out/editor-web
+./serve-editor-web.sh 8787  # or: python3 -m http.server 8787 --bind 127.0.0.1 --directory zig-out/editor-web
 ```
 
 `./build.sh web` auto-detects `em++` from `PATH`; activate `emsdk` or set `EMXX`/`EMSDK` if it

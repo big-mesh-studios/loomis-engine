@@ -1311,6 +1311,12 @@
       return ok;
     }, "iddddiii");
 
+    const setMoveInputFunction = luau.addFunction((_userdata, x, y) => {
+      if (wasm && wasm.loomis_script_set_move_input) wasm.loomis_script_set_move_input(x, y);
+    }, "vidd");
+    const requestJumpFunction = luau.addFunction((_userdata) => {
+      if (wasm && wasm.loomis_script_jump) wasm.loomis_script_jump();
+    }, "vi");
     const loadModuleFunction = luau.addFunction((_userdata, namePointer, bufferPointer, capacity) => {
       if (!wasm || !wasm.loomis_script_source) return -1;
       const name = encoder.encode(readLuauCString(namePointer));
@@ -1351,7 +1357,7 @@
     // query_count, query_entity, despawn, is_alive, spawn, insert, remove, get_vector,
     // set_vector, get_scale3d, set_scale3d, emit_event, mesh_handle, set_hud, set_hud_panel,
     // load_module, get_text, set_text, raycast3d, overlap_sphere3d, move_and_slide3d (34 fields).
-    luauHostPointer = luau._malloc(136);
+    luauHostPointer = luau._malloc(144);
     const words = luauHostPointer >> 2;
     luau.HEAP32[words] = 0;
     luau.HEAP32[words + 1] = logFunction;
@@ -1387,6 +1393,8 @@
     luau.HEAP32[words + 31] = raycast3dFunction;
     luau.HEAP32[words + 32] = overlapSphere3dFunction;
     luau.HEAP32[words + 33] = moveAndSlide3dFunction;
+    luau.HEAP32[words + 34] = setMoveInputFunction;
+    luau.HEAP32[words + 35] = requestJumpFunction;
   }
 
   function cssSize() {
@@ -1431,6 +1439,10 @@
     const deltaSeconds = Math.min(Math.max((now - lastFrameTime) / 1000, 0), 0.05);
     lastFrameTime = now;
     const playing = wasm.loomis_editor_frame(deltaSeconds) !== 0;
+    if (document.pointerLockElement === canvas && typeof wasm.loomis_editor_pointer_lock_active === "function" &&
+        wasm.loomis_editor_pointer_lock_active() === 0) {
+      document.exitPointerLock();
+    }
     syncImeInput();
     frames += 1;
     const elapsed = timingNow() - started;
@@ -1713,6 +1725,7 @@
 
   const activePointerButtons = new Map();
   const activeTouchPoints = new Map();
+  const touchLookPointers = new Map();
   const ignoredTouchPointers = new Set();
   let touchGestureActive = false;
   let touchPanPointerId = null;
@@ -1751,8 +1764,29 @@
 
   window.addEventListener("pointermove", (event) => {
     if (!ready) return;
+    if (document.pointerLockElement === canvas && typeof wasm.loomis_editor_pointer_look === "function") {
+      const movementX = event.movementX || 0;
+      const movementY = event.movementY || 0;
+      if (movementX !== 0 || movementY !== 0) {
+        wasm.loomis_editor_pointer_look(movementX, movementY);
+        requestFrame();
+      }
+      return;
+    }
     const p = canvasPoint(event);
     if (event.pointerType === "touch") {
+      if (touchLookPointers.has(event.pointerId)) {
+        const last = touchLookPointers.get(event.pointerId);
+        const dx = event.clientX - last.x;
+        const dy = event.clientY - last.y;
+        last.x = event.clientX;
+        last.y = event.clientY;
+        if ((dx !== 0 || dy !== 0) && typeof wasm.loomis_editor_pointer_look === "function") {
+          wasm.loomis_editor_pointer_look(dx, dy);
+          requestFrame();
+        }
+        return;
+      }
       const previousPair = touchPair();
       activeTouchPoints.set(event.pointerId, p);
       if (ignoredTouchPointers.has(event.pointerId)) return;
@@ -1871,8 +1905,37 @@
         return;
       }
     }
+    if (event.pointerType === "touch" &&
+        typeof wasm.loomis_editor_debug_playing === "function" &&
+        wasm.loomis_editor_debug_playing() !== 0) {
+      const consumed = typeof wasm.loomis_editor_pointer_down_touch === "function"
+        ? wasm.loomis_editor_pointer_down_touch(p.x, p.y) !== 0
+        : false;
+      const captured = consumed ||
+        (typeof wasm.loomis_editor_ui_capture_active === "function" && wasm.loomis_editor_ui_capture_active() !== 0);
+      if (captured) {
+        activePointerButtons.set(event.pointerId, 0);
+      } else if (typeof wasm.loomis_editor_pointer_lock_allowed === "function" &&
+          wasm.loomis_editor_pointer_lock_allowed(p.x, p.y) !== 0) {
+        // In Play mode a touch drag on the viewport looks around. Touch never requests
+        // pointer lock; only track client deltas for the look controller.
+        touchLookPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      }
+      syncImeInput();
+      requestFrame();
+      return;
+    }
     const button = mapButton(event.button);
     if (button >= 0) {
+      if (event.pointerType !== "touch" && button === 0 &&
+          typeof wasm.loomis_editor_pointer_lock_allowed === "function" &&
+          wasm.loomis_editor_pointer_lock_allowed(p.x, p.y) !== 0 &&
+          document.pointerLockElement !== canvas && canvas.requestPointerLock) {
+        try {
+          const lockResult = canvas.requestPointerLock();
+          if (lockResult && typeof lockResult.catch === "function") lockResult.catch(() => {});
+        } catch (_) {}
+      }
       activePointerButtons.set(event.pointerId, button);
       wasm.loomis_editor_pointer_down_mod(p.x, p.y, button, mapModifiers(event));
     }
@@ -1884,6 +1947,11 @@
     if (!ready) return;
     const p = canvasPoint(event);
     if (event.pointerType === "touch") {
+      if (touchLookPointers.delete(event.pointerId)) {
+        activeTouchPoints.delete(event.pointerId);
+        requestFrame();
+        return;
+      }
       activeTouchPoints.delete(event.pointerId);
       if (touchGestureActive) {
         if (activeTouchPoints.size === 0) {
@@ -1947,6 +2015,11 @@
     if (!ready) return;
     const p = canvasPoint(event);
     if (event.pointerType === "touch") {
+      if (touchLookPointers.delete(event.pointerId)) {
+        activeTouchPoints.delete(event.pointerId);
+        requestFrame();
+        return;
+      }
       activeTouchPoints.delete(event.pointerId);
       if (touchGestureActive) {
         if (activeTouchPoints.size === 0) {
@@ -2093,6 +2166,7 @@
     const meshes = [];
     const tilesets = [];
     const tilemaps = [];
+    const levels = [];
     const baseName = (path) => {
       const name = path.split("/").pop() || path;
       const dot = name.lastIndexOf(".");
@@ -2164,6 +2238,13 @@
           const path = value.slice(inner + 1).trim();
           if (name && path) tilemaps.push({ name, path });
         }
+      } else if (key === "level") {
+        const inner = value.indexOf("=");
+        if (inner >= 0) {
+          const name = value.slice(0, inner).trim();
+          const path = value.slice(inner + 1).trim();
+          if (name && path) levels.push({ name, path });
+        }
       } else if (key === "mesh") {
         const bar = value.indexOf("|");
         const assetValue = (bar >= 0 ? value.slice(0, bar) : value).trim();
@@ -2189,7 +2270,7 @@
         }
       }
     }
-    return { scenes, scripts, textures, models, prefabs, dataSchemas, dataTables, scenarios, animations, meshes, tilesets, tilemaps };
+    return { scenes, scripts, textures, models, prefabs, dataSchemas, dataTables, scenarios, animations, meshes, tilesets, tilemaps, levels };
   }
 
   function notifyHostStatus(message) {
@@ -2311,7 +2392,7 @@
     return result;
   }
 
-  function preloadProjectData(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries, dataEntries, packBytes, recoveryEntries) {
+  function preloadProjectData(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, levelEntries, prefabEntries, dataEntries, packBytes, recoveryEntries) {
     wasm.loomis_editor_preload_reset();
     {
       const manifest = allocAndSet(manifestBytes);
@@ -2415,6 +2496,22 @@
       wasm.loomis_free(data.pointer, data.size);
       if (!ok) throw new Error(`could not preload tile ${entry.name}`);
     }
+    for (const entry of levelEntries || []) {
+      const nameBytes = encoder.encode(entry.name);
+      const pathBytes = encoder.encode(entry.path);
+      const name = allocAndSet(nameBytes);
+      const path = allocAndSet(pathBytes);
+      const data = allocAndSet(entry.bytes);
+      const ok = wasm.loomis_editor_preload_level(
+        name.pointer, nameBytes.length,
+        path.pointer, pathBytes.length,
+        data.pointer, entry.bytes.length,
+      );
+      wasm.loomis_free(name.pointer, name.size);
+      wasm.loomis_free(path.pointer, path.size);
+      wasm.loomis_free(data.pointer, data.size);
+      if (!ok) throw new Error(`could not preload level ${entry.name}`);
+    }
     for (const entry of prefabEntries || []) {
       const nameBytes = encoder.encode(entry.name);
       const pathBytes = encoder.encode(entry.path);
@@ -2459,18 +2556,19 @@
     }
   }
 
-  function seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries, dataEntries) {
+  function seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, levelEntries, prefabEntries, dataEntries) {
     projectSnapshots = new Map();
     for (const entry of scriptEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.source));
     for (const entry of textureEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of modelEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of meshEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of tileEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
+    for (const entry of levelEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of prefabEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of dataEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
   }
 
-  function seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries, dataEntries) {
+  function seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, levelEntries, prefabEntries, dataEntries) {
     const next = new Map();
     if (manifestBytes) next.set("loomis.project", new Uint8Array(manifestBytes));
     for (const entry of sceneEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
@@ -2479,6 +2577,7 @@
     for (const entry of modelEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of meshEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of tileEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
+    for (const entry of levelEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of prefabEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of dataEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     projectFileMap = next;
@@ -2530,6 +2629,11 @@
       path: tile.path,
       bytes: bytesFor(tile.path),
     }));
+    const levelEntries = (project.levels || []).map((level) => ({
+      name: level.name,
+      path: level.path,
+      bytes: bytesFor(level.path),
+    }));
     const packBytes = bytesFor(".loomis/cooked.lmpack");
     const recoveryEntries = [];
     for (const [relative, data] of map) {
@@ -2552,6 +2656,7 @@
       packBytes,
       meshEntries,
       tileEntries,
+      levelEntries,
       recoveryEntries,
     };
   }
@@ -2580,6 +2685,7 @@
     for (const animation of project.animations || []) map.set(animation.path, await readOrEmpty(animation.path));
     for (const mesh of project.meshes || []) map.set(mesh.path, await readOrEmpty(mesh.path));
     for (const tile of (project.tilesets || []).concat(project.tilemaps || [])) map.set(tile.path, await readOrEmpty(tile.path));
+    for (const level of project.levels || []) map.set(level.path, await readOrEmpty(level.path));
     const data = projectDataFromFileMap(map);
     const recoveryEntries = [];
     for (const scenePath of project.scenes) {
@@ -2604,6 +2710,7 @@
       data.modelEntries,
       data.meshEntries,
       data.tileEntries,
+      data.levelEntries || [],
       data.prefabEntries,
       data.dataEntries || [],
       data.packBytes || new Uint8Array(0),
@@ -2623,7 +2730,7 @@
     projectPrefabEntries = data.prefabEntries || [];
     projectDataEntries = data.dataEntries || [];
     projectMeshEntries = data.meshEntries;
-    seedProjectSnapshots(data.scriptEntries, data.textureEntries, data.modelEntries, data.meshEntries, data.tileEntries, data.prefabEntries, data.dataEntries || []);
+    seedProjectSnapshots(data.scriptEntries, data.textureEntries, data.modelEntries, data.meshEntries, data.tileEntries, data.levelEntries || [], data.prefabEntries, data.dataEntries || []);
     seedProjectFileMap(
       data.manifestBytes,
       data.sceneEntries,
@@ -2632,6 +2739,7 @@
       data.modelEntries,
       data.meshEntries,
       data.tileEntries,
+      data.levelEntries || [],
       data.prefabEntries,
       data.dataEntries || [],
     );
@@ -3306,14 +3414,24 @@
         }
         tileEntries.push({ name: tile.name, path: tile.path, bytes: tileBytes });
       }
-      seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries, dataEntries);
-      seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, prefabEntries, dataEntries);
+      const levelEntries = [];
+      for (const level of project.levels || []) {
+        let levelBytes = new Uint8Array(0);
+        try {
+          levelBytes = await fetchProjectFile(level.path);
+        } catch {
+          levelBytes = new Uint8Array(0);
+        }
+        levelEntries.push({ name: level.name, path: level.path, bytes: levelBytes });
+      }
+      seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, levelEntries, prefabEntries, dataEntries);
+      seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, levelEntries, prefabEntries, dataEntries);
 
       const luauFactory = await import(`./luau_web.mjs?v=${loadToken}`);
       luau = await luauFactory.default();
       if (
         typeof luau._loomis_luau_bridge_abi_version !== "function" ||
-        luau._loomis_luau_bridge_abi_version() !== 3
+        luau._loomis_luau_bridge_abi_version() !== 4
       ) {
         throw new Error(
           "Incompatible luau_web.mjs (stale browser cache or mismatched build). Reload the page without cache.",
@@ -3431,6 +3549,22 @@
         wasm.loomis_free(path.pointer, path.size);
         wasm.loomis_free(bytes.pointer, bytes.size);
         if (!ok) throw new Error(`could not preload tile ${entry.name}`);
+      }
+      for (const entry of levelEntries) {
+        const nameBytes = encoder.encode(entry.name);
+        const pathBytes = encoder.encode(entry.path);
+        const name = allocAndSet(nameBytes);
+        const path = allocAndSet(pathBytes);
+        const bytes = allocAndSet(entry.bytes);
+        const ok = wasm.loomis_editor_preload_level(
+          name.pointer, nameBytes.length,
+          path.pointer, pathBytes.length,
+          bytes.pointer, entry.bytes.length,
+        );
+        wasm.loomis_free(name.pointer, name.size);
+        wasm.loomis_free(path.pointer, path.size);
+        wasm.loomis_free(bytes.pointer, bytes.size);
+        if (!ok) throw new Error(`could not preload level ${entry.name}`);
       }
       for (const entry of prefabEntries) {
         const nameBytes = encoder.encode(entry.name);

@@ -38,9 +38,12 @@ fn entityNumber(entity: Entity) f64 {
 
 /// Translate one transient UI input event into a named script event. Event names are stable:
 /// `ui.click`, `ui.toggle`, `ui.range`, `ui.change`, `ui.commit`, `ui.cancel`, `ui.focus`,
-/// `ui.blur`, `ui.drag_start`, `ui.drag`, `ui.drag_end`, and `ui.scroll`.
+/// `ui.blur`, `ui.drag_start`, `ui.drag`, `ui.drag_end`, `ui.scroll`, and `ui.joystick`
+/// (a string `"x,y"` with y up, both in [-1, 1]).
 pub fn mapScriptEvent(world: *const World, event: input.UiEvent) ScriptEvent {
     switch (event.action) {
+        .press => return .{ .name = "ui.press", .kind = .number, .number = entityNumber(event.entity) },
+        .release => return .{ .name = "ui.release", .kind = .number, .number = entityNumber(event.entity) },
         .click => return .{ .name = "ui.click", .kind = .number, .number = entityNumber(event.entity) },
         .change => {
             if (world.has(event.entity, components.Toggle)) {
@@ -48,6 +51,12 @@ pub fn mapScriptEvent(world: *const World, event: input.UiEvent) ScriptEvent {
             }
             if (world.has(event.entity, components.Range)) {
                 return .{ .name = "ui.range", .kind = .number, .number = event.value };
+            }
+            if (world.has(event.entity, components.Joystick)) {
+                var result = ScriptEvent{ .name = "ui.joystick", .kind = .string };
+                const text = std.fmt.bufPrint(&result.text, "{d:.3},{d:.3}", .{ event.value, event.value_y }) catch "";
+                result.text_len = @intCast(text.len);
+                return result;
             }
             return .{ .name = "ui.change", .kind = .number, .number = event.value };
         },
@@ -78,14 +87,17 @@ test "ui play bridge maps widget actions to stable script events" {
     _ = try world.registerComponent(components.Toggle, "ui.Toggle");
     _ = try world.registerComponent(components.Range, "ui.Range");
     _ = try world.registerComponent(components.Splitter, "ui.Splitter");
+    _ = try world.registerComponent(components.Joystick, "ui.Joystick");
     const button = try world.spawn();
     const toggle = try world.spawn();
     const range = try world.spawn();
     const splitter = try world.spawn();
+    const joystick = try world.spawn();
     try world.set(button, components.Button{});
     try world.set(toggle, components.Toggle{});
     try world.set(range, components.Range{});
     try world.set(splitter, components.Splitter{});
+    try world.set(joystick, components.Joystick{});
 
     const click = mapScriptEvent(&world, .{ .entity = button, .action = .click });
     try testing.expectEqualStrings("ui.click", click.name);
@@ -115,6 +127,11 @@ test "ui play bridge maps widget actions to stable script events" {
     const scroll = mapScriptEvent(&world, .{ .entity = range, .action = .scroll, .value_y = 40 });
     try testing.expectEqualStrings("ui.scroll", scroll.name);
     try testing.expectEqual(@as(f64, 40), scroll.number);
+
+    const stick = mapScriptEvent(&world, .{ .entity = joystick, .action = .change, .value = 0.5, .value_y = -0.25 });
+    try testing.expectEqualStrings("ui.joystick", stick.name);
+    try testing.expectEqual(ScriptEventKind.string, stick.kind);
+    try testing.expectEqualStrings("0.500,-0.250", stick.textSlice());
 }
 
 fn noopAttach(_: ?*anyopaque, _: *World, _: Entity, _: []const u8) anyerror!void {}

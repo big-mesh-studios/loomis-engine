@@ -15,10 +15,14 @@ this slice ports its existing intake loop:
 
 ## Controls
 
-- `W` / `S` — move forward / back
-- `A` / `D` — strafe left / right
-- `Left` / `Right` arrows — turn
-- `E`, `Space`, `Enter`, or left click — interact with the nearest prompt target
+- `W` / `S` or `Up` / `Down` — move forward / back
+- `A` / `D` or `Left` / `Right` — strafe left / right
+- Mouse — click the game screen to lock the pointer, then move the mouse to look around
+- `E`, `F`, or left click — interact with the nearest prompt target
+- `Space` — jump
+- Touch — the on-screen `ui.Joystick` moves/strafes, drag the game view to look around, the
+  round `USE` button interacts, and the round `JUMP` button jumps. A round button at the top
+  right requests fullscreen and locks the screen to landscape; tap it again to leave fullscreen.
 - Hot reload: save `project/scripts/main.luau` or any required module (`actions.luau`,
   `navigation.luau`, `level_data.luau`). Native polls the project `scripts/` directory; browser
   polls the served `scripts/` folder (or point `?scriptBase=...` at the project scripts folder).
@@ -32,53 +36,61 @@ this slice ports its existing intake loop:
 apps/animal-hospital/
   project/
     loomis.project
-    scripts/main.luau       -- gameplay/round state machine, intake flow, hot-reload state hooks
+    scenes/hospital.scene  -- authored level node, props, lights, cameras, player, HUD + touch controls
+    levels/hospital.llevel -- deterministic structural walls/floor/ceiling/desk asset
+    scenarios/hospital_play.lscenario -- headless Play smoke check
+    scripts/main.luau       -- gameplay/round state machine, intake flow, HUD + touch controls
     scripts/actions.luau    -- required journey actions (walkTo, waitAtCounter, waitInBed)
     scripts/navigation.luau -- required waypoints, room paths, and patient entry
-    scripts/level_data.luau -- required wall centerlines, furniture/lamps, and palette
-    assets/*.obj            -- placeholder meshes for furniture, patient, and counter props
+    scripts/level_data.luau -- retained reference level data used by the journey
+    assets/models/*.3mf     -- one-time conversions of the reference .sdfmod props
     assets/font.pgm, blip.ogg
-  src/runtime.zig           -- first-person player, collision, HUD, mesh lookup, Luau host
+  src/runtime.zig           -- thin shared-project consumer: scene/level/play session, player, HUD
   src/main_native.zig       -- SDL3 + OpenGL 3.3 host
   src/main_web.zig          -- wasm host
-  web/index.html
+  web/index.html            -- standalone browser page with fullscreen control
 ```
+
+The editor project is authoritative. The standalone hosts load the same cooked pack, scene
+document, level asset, player controller, shared `ui.*` HUD, and Luau scripts that the editor
+uses for preview and Play mode.
 
 ## Host scripting additions used here
 
 - `loomis.mesh(name)` resolves a cooked mesh asset to the handle stored in `MeshInstance3D.mesh`.
-- `loomis.set_hud(slot, text)` drives the prompt (0), narration (1), toast (2), and reception
-  photo card (3).
-- `loomis.set_hud_panel(label, value, max)` draws the progress panel.
+- `loomis.set_move_input(strafe, forward)` adds the touch joystick's analog movement axes; call
+  with `0, 0` on release. `loomis.jump()` requests an edge-triggered jump.
+- Shared HUD entities are updated with `loomis.set_text`/`loomis.set_field`. Play-mode UI input
+  delivers `ui.press`/`ui.release` (button entity handles) and `ui.joystick` (`"x,y"` payload);
+  the button and joystick visuals come from `ui.Button`, `ui.Style` corner radius, and
+  `ui.Joystick` component fields.
 - Existing generic ECS commands (`spawn`, `insert`, `set_field`, `set_vector`,
-  `set_position3d`, `despawn`, `query`) build the entire level from Luau. Run
-  `zig build luau-types` and generate `loomis.d.luau` into
+  `set_position3d`, `despawn`, `query`) spawn Melty, forms, and the printed label dynamically.
+  Run `zig build luau-types` and generate `loomis.d.luau` into
   `project/.loomis/generated/` for external IDE completion.
 
 ## What is ported literally
 
-- The wall centerlines copied from `animal-hospital.json` (`walls-107--291--36--25`).
-  They are drawn as overlapping box segments with a collision AABB per segment, so joints
-  are covered without a CSG pass. Door gaps are the gaps between line runs.
-- Chair, bed, and counter prop placement/yaw from the reference level, transformed by
+- Structural walls, openings, reception desk, floor, and ceiling from the reference level
+  (`hospital.llevel`), including collision AABBs matching the visible structural mesh.
+- Chair, bed, and reception prop placement/yaw/scale from the reference level, transformed by
   `-290.9141, -56.4033, -25.3969` and scale `0.1`.
+- Converted SDF props/patient at the reference resolutions (marching cubes at the sdf-modeller
+  `0.0625` slider default; computer/camera `0.01`, Melty `0.02`) as checked-in `.3mf` meshes.
 - The intake journey action coroutine (`walkTo`, `waitAtCounter`, `waitInBed`), patient
   turn/walk/tick constants, nag lines, navigation waypoints/rooms `bed-1..bed-5`, photo/forms/
   computer/printer/label state machine, and computer panel timing.
 
 ## Deliberately simplified for the proof slice
 
-- The SDF level shapes and `.sdfmod` props/patient are represented by generated placeholder
-  OBJ meshes and boxes. Direct `.sdfmod` loading/meshing is Phase 6 work; Phase 5 editor work
-  can refine the walls and props.
-- The reference's SDF cut-outs are approximated by opening the reception side wall so the
-  player can reach the counter props. `reception-desk` is represented by a wooden counter box.
 - The reception photo is an overlay card rather than a GPU render-target capture; security
   cameras/monitors and dialog-choice flow are not in the current playable loop yet.
 - Module loading uses Loomis project `require`: each module is a manifest `script = name = path`
   entry (packed into the project pack) and loaded from `main.luau` with `require("actions")`,
   `require("navigation")`, and `require("level_data")`. Module sources are reloaded with the
   same state-preserving hooks when edited.
+- Touch controls are game-specific Luau + authored shared UI entities; a reusable joystick
+  prefab can package this pattern later without changing the engine UI controls.
 
 ## Run
 
@@ -94,8 +106,8 @@ zig build animal-hospital-cook
 # Browser
 ./bootstrap.sh web
 ./build.sh animal-hospital-web
-python3 -m http.server 8771 --bind 127.0.0.1 --directory zig-out/animal-hospital-web
-# open http://127.0.0.1:8771/index.html
+./serve-animal-hospital-web.sh        # serves zig-out/animal-hospital-web on port 8771
+# open http://127.0.0.1:8771/index.html (use the device LAN address from a phone)
 ```
 
 The browser Luau static libraries are built with `-fexceptions` by `./bootstrap.sh web`

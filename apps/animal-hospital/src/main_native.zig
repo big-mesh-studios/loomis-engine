@@ -31,6 +31,7 @@ fn heldKeyCode(key: sdl.SDL_Keycode) ?u32 {
     if (key == sdl.SDLK_S) return 83;
     if (key == sdl.SDLK_D) return 68;
     if (key == sdl.SDLK_E) return 69;
+    if (key == sdl.SDLK_F) return 70;
     if (key == sdl.SDLK_UP) return 38;
     if (key == sdl.SDLK_DOWN) return 40;
     if (key == sdl.SDLK_LEFT) return 37;
@@ -44,6 +45,12 @@ pub fn main(init: std.process.Init) !void {
     const pack_path: []const u8 = if (args.len >= 2) args[1] else "zig-out/animal-hospital-project/animal_hospital.pack";
     const pack_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, pack_path, arena, .limited(16 * 1024 * 1024));
     const script_path: []const u8 = if (args.len >= 3) args[2] else "apps/animal-hospital/project/scripts/main.luau";
+    const scene_path: []const u8 = if (args.len >= 4) args[3] else "apps/animal-hospital/project/scenes/hospital.scene";
+    const level_path: []const u8 = if (args.len >= 5) args[4] else "apps/animal-hospital/project/levels/hospital.llevel";
+    const font_path: []const u8 = if (args.len >= 6) args[5] else "apps/editor/assets/LatoLatin-Regular.ttf";
+    const scene_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, scene_path, arena, .limited(16 * 1024 * 1024));
+    const level_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, level_path, arena, .limited(4 * 1024 * 1024));
+    const font_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, font_path, arena, .limited(4 * 1024 * 1024));
 
     try require(sdl.SDL_Init(sdl.SDL_INIT_VIDEO), "SDL_Init");
     defer sdl.SDL_Quit();
@@ -84,7 +91,7 @@ pub fn main(init: std.process.Init) !void {
     );
 
     var runtime: runtime_mod.Runtime = undefined;
-    try runtime.init(pixel_width, pixel_height, pack_bytes);
+    try runtime.init(pixel_width, pixel_height, pack_bytes, scene_bytes, level_bytes, font_bytes);
     const script_allocator = std.heap.page_allocator;
     const ScriptWatch = struct {
         name: [64]u8 = @splat(0),
@@ -129,6 +136,7 @@ pub fn main(init: std.process.Init) !void {
     var event: sdl.SDL_Event = undefined;
     var previous_ticks = sdl.SDL_GetTicks();
     var last_script_check = previous_ticks;
+    var pointer_captured = false;
 
     while (running) {
         while (sdl.SDL_PollEvent(&event)) {
@@ -154,10 +162,25 @@ pub fn main(init: std.process.Init) !void {
                 sdl.SDL_EVENT_KEY_UP => {
                     if (heldKeyCode(event.key.key)) |code| runtime.keyEvent(code, false);
                 },
-                sdl.SDL_EVENT_MOUSE_BUTTON_DOWN => {
-                    if (event.button.button == sdl.SDL_BUTTON_LEFT) runtime.pointerDown();
+                sdl.SDL_EVENT_MOUSE_MOTION => {
+                    if (pointer_captured) {
+                        runtime.pointerLook(@floatFromInt(event.motion.xrel), @floatFromInt(event.motion.yrel));
+                    }
                 },
-                sdl.SDL_EVENT_WINDOW_FOCUS_LOST => runtime.clearKeys(),
+                sdl.SDL_EVENT_MOUSE_BUTTON_DOWN => {
+                    if (event.button.button == sdl.SDL_BUTTON_LEFT) {
+                        if (runtime.pointerLockActive()) {
+                            pointer_captured = true;
+                            _ = sdl.SDL_SetWindowRelativeMouseMode(window, true);
+                        }
+                        runtime.pointerDown();
+                    }
+                },
+                sdl.SDL_EVENT_WINDOW_FOCUS_LOST => {
+                    runtime.clearKeys();
+                    pointer_captured = false;
+                    _ = sdl.SDL_SetWindowRelativeMouseMode(window, false);
+                },
                 else => {},
             }
         }
@@ -181,6 +204,10 @@ pub fn main(init: std.process.Init) !void {
         const delta_seconds: f32 = fixed_step orelse @as(f32, @floatFromInt(now - previous_ticks)) / 1000.0;
         previous_ticks = now;
         runtime.frame(delta_seconds);
+        if (pointer_captured and !runtime.pointerLockActive()) {
+            pointer_captured = false;
+            _ = sdl.SDL_SetWindowRelativeMouseMode(window, false);
+        }
         _ = sdl.SDL_GL_SwapWindow(window);
     }
 }

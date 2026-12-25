@@ -1450,7 +1450,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
 
         var files = try runtime_mod.readProjectFiles(allocator, io, temp_project_dir);
         defer files.deinit();
-        try runtime.openProject(temp_project_dir, files.manifest_bytes, files.scenes, files.scripts, files.textures, files.models, files.meshes, files.tiles, files.prefabs, files.data_files, &.{});
+        try runtime.openProject(temp_project_dir, files.manifest_bytes, files.scenes, files.scripts, files.textures, files.models, files.meshes, files.tiles, files.levels, files.prefabs, files.data_files, &.{});
         runtime.setDiskIo(io);
         _ = runtime.frame(0);
         try smokeExpect(!runtime.debugDirty() and runtime.debugRecoveryAvailable() and runtime.debugRecoveryDiffers(), "smoke: reload detects recovery copy differing from saved scene");
@@ -1489,7 +1489,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
 
         var crash_files = try runtime_mod.readProjectFiles(allocator, io, temp_project_dir);
         defer crash_files.deinit();
-        try runtime.openProject(temp_project_dir, crash_files.manifest_bytes, crash_files.scenes, crash_files.scripts, crash_files.textures, crash_files.models, crash_files.meshes, crash_files.tiles, crash_files.prefabs, crash_files.data_files, &.{});
+        try runtime.openProject(temp_project_dir, crash_files.manifest_bytes, crash_files.scenes, crash_files.scripts, crash_files.textures, crash_files.models, crash_files.meshes, crash_files.tiles, crash_files.levels, crash_files.prefabs, crash_files.data_files, &.{});
         runtime.setDiskIo(io);
         _ = runtime.frame(0);
         try smokeExpect(runtime.debugRecoveryAvailable() and runtime.debugRecoveryDiffers(), "smoke: updated recovery survives reload");
@@ -1503,7 +1503,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
 
         var final_files = try runtime_mod.readProjectFiles(allocator, io, temp_project_dir);
         defer final_files.deinit();
-        try runtime.openProject(temp_project_dir, final_files.manifest_bytes, final_files.scenes, final_files.scripts, final_files.textures, final_files.models, final_files.meshes, final_files.tiles, final_files.prefabs, final_files.data_files, &.{});
+        try runtime.openProject(temp_project_dir, final_files.manifest_bytes, final_files.scenes, final_files.scripts, final_files.textures, final_files.models, final_files.meshes, final_files.tiles, final_files.levels, final_files.prefabs, final_files.data_files, &.{});
         runtime.setDiskIo(io);
         _ = runtime.frame(0);
         try smokeExpect(!runtime.debugRecoveryAvailable(), "smoke: discarded recovery does not return after reload");

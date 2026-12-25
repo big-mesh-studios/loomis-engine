@@ -42,6 +42,8 @@ pub const clipboard_capacity: usize = 1024;
 const preedit_capacity: usize = 64;
 
 pub const Action = enum {
+    press,
+    release,
     click,
     change,
     commit,
@@ -103,12 +105,14 @@ pub const DragKind = enum {
     text_select,
     scroll,
     splitter,
+    joystick,
 };
 
 const DragState = struct {
     kind: DragKind,
     entity: Entity,
     last_value: f32 = 0,
+    last_value_y: f32 = 0,
     start_offset: [2]f32 = .{ 0, 0 },
     last_pointer: [2]f32 = .{ 0, 0 },
 };
@@ -261,6 +265,7 @@ pub const InputState = struct {
         return world.has(entity, components.Button) or
             world.has(entity, components.Toggle) or
             world.has(entity, components.Range) or
+            world.has(entity, components.Joystick) or
             world.has(entity, components.TextInput) or
             world.has(entity, components.Scroll) or
             world.has(entity, components.Splitter);
@@ -274,6 +279,7 @@ pub const InputState = struct {
         if (world.get(entity, components.Button)) |button| return button.disabled;
         if (world.get(entity, components.Toggle)) |toggle| return toggle.disabled;
         if (world.get(entity, components.Range)) |range| return range.disabled;
+        if (world.get(entity, components.Joystick)) |joystick| return joystick.disabled;
         if (world.get(entity, components.TextInput)) |input| return input.disabled;
         if (world.get(entity, components.Splitter)) |splitter| return splitter.disabled;
         return false;
@@ -479,6 +485,15 @@ pub const InputState = struct {
                         dx;
                     if (delta != 0) self.pushValueEvent(drag.entity, .drag, delta, 0) catch {};
                 },
+                .joystick => {
+                    if (self.joystickValueAt(world, drag.entity, x, y)) |value| {
+                        if (value[0] != drag.last_value or value[1] != drag.last_value_y) {
+                            drag.last_value = value[0];
+                            drag.last_value_y = value[1];
+                            self.pushValueEvent(drag.entity, .change, value[0], value[1]) catch {};
+                        }
+                    }
+                },
             }
             return true;
         }
@@ -494,6 +509,18 @@ pub const InputState = struct {
         if (rect.width <= 0) return null;
         const t = std.math.clamp((x - rect.x) / rect.width, 0, 1);
         return range.clampValue(range.min + t * (range.max - range.min));
+    }
+
+    fn joystickValueAt(self: *const InputState, world: *const World, entity: Entity, x: f32, y: f32) ?[2]f32 {
+        _ = self;
+        const bounds = world.get(entity, components.Bounds) orelse return null;
+        const joystick = world.get(entity, components.Joystick) orelse return null;
+        const rect = if (bounds.content_rect.width > 0 and bounds.content_rect.height > 0) bounds.content_rect else bounds.rect;
+        const radius = @min(rect.width, rect.height) * 0.5;
+        if (!(radius > 0)) return null;
+        const raw_x = (x - (rect.x + rect.width * 0.5)) / radius;
+        const raw_y = -(y - (rect.y + rect.height * 0.5)) / radius;
+        return joystick.filter(raw_x, raw_y);
     }
 
     fn textStyleAt(self: *const InputState, world: *const World, entity: Entity) struct { font: u32, pixel_size: f32 } {
@@ -531,6 +558,10 @@ pub const InputState = struct {
         return edit.len;
     }
 
+    pub fn isOverWidget(self: *const InputState, world: *const World, x: f32, y: f32) bool {
+        return self.hitWidget(world, x, y) != null;
+    }
+
     pub fn pointerDown(self: *InputState, world: *const World, x: f32, y: f32, button: c_int) bool {
         self.pointer_x = x;
         self.pointer_y = y;
@@ -553,6 +584,9 @@ pub const InputState = struct {
             self.active = target;
             self.capture = target;
             self.drag = .{ .kind = if (world.has(target, components.TextInput)) .text_select else .press, .entity = target, .last_pointer = .{ x, y } };
+            if (!world.has(target, components.TextInput)) {
+                self.pushEvent(.{ .entity = target, .action = .press }) catch {};
+            }
             if (world.get(target, components.TextInput) != null) {
                 if (self.edit) |*edit| {
                     if (edit.entity.eql(target)) {
@@ -569,6 +603,19 @@ pub const InputState = struct {
             const value = self.rangeValueAt(world, target, x) orelse range.value;
             self.drag = .{ .kind = .range, .entity = target, .last_value = value, .last_pointer = .{ x, y } };
             self.pushValueEvent(target, .change, value, 0) catch {};
+        } else if (world.get(target, components.Joystick)) |joystick| {
+            self.active = target;
+            self.capture = target;
+            const value = self.joystickValueAt(world, target, x, y) orelse joystick.axis();
+            self.drag = .{
+                .kind = .joystick,
+                .entity = target,
+                .last_value = value[0],
+                .last_value_y = value[1],
+                .last_pointer = .{ x, y },
+            };
+            self.pushEvent(.{ .entity = target, .action = .press }) catch {};
+            self.pushValueEvent(target, .change, value[0], value[1]) catch {};
         } else if (world.has(target, components.Scroll)) {
             self.active = target;
             self.capture = target;
@@ -603,21 +650,28 @@ pub const InputState = struct {
 
         switch (drag.kind) {
             .press => {
-                const bounds = world.get(drag.entity, components.Bounds) orelse return true;
-                if (!pointInside(bounds, x, y)) return true;
-                if (world.get(drag.entity, components.Button)) |button_comp| {
-                    self.pushEvent(.{
-                        .entity = drag.entity,
-                        .action = .click,
-                        .checked = if (button_comp.toggle or button_comp.kind == .tab) !button_comp.selected else button_comp.selected,
-                    }) catch {};
-                } else if (world.get(drag.entity, components.Toggle)) |toggle| {
-                    self.pushEvent(.{
-                        .entity = drag.entity,
-                        .action = .change,
-                        .checked = !toggle.checked,
-                    }) catch {};
+                if (world.get(drag.entity, components.Bounds)) |bounds| {
+                    if (pointInside(bounds, x, y)) {
+                        if (world.get(drag.entity, components.Button)) |button_comp| {
+                            self.pushEvent(.{
+                                .entity = drag.entity,
+                                .action = .click,
+                                .checked = if (button_comp.toggle or button_comp.kind == .tab) !button_comp.selected else button_comp.selected,
+                            }) catch {};
+                        } else if (world.get(drag.entity, components.Toggle)) |toggle| {
+                            self.pushEvent(.{
+                                .entity = drag.entity,
+                                .action = .change,
+                                .checked = !toggle.checked,
+                            }) catch {};
+                        }
+                    }
                 }
+                self.pushEvent(.{ .entity = drag.entity, .action = .release }) catch {};
+            },
+            .joystick => {
+                self.pushValueEvent(drag.entity, .change, 0, 0) catch {};
+                self.pushEvent(.{ .entity = drag.entity, .action = .release }) catch {};
             },
             .text_select, .range, .scroll, .splitter => {
                 if (drag.kind == .splitter) {
@@ -1014,6 +1068,7 @@ fn registerUiComponents(world: *World) !void {
     _ = try world.registerComponent(components.TextInput, "ui.TextInput");
     _ = try world.registerComponent(components.Scroll, "ui.Scroll");
     _ = try world.registerComponent(components.Splitter, "ui.Splitter");
+    _ = try world.registerComponent(components.Joystick, "ui.Joystick");
     _ = try world.registerRuntimeComponent(components.Bounds, "ui.Bounds");
 }
 
@@ -1048,23 +1103,29 @@ test "ui input: buttons and toggles track hover/active/focus and emit click/chan
     try testing.expect(input.isActive(button) and input.isFocused(button) and input.isCaptured(button));
     try testing.expect(input.pointerUp(&world, 20, 20, 0));
     try testing.expect(!input.isActive(button) and !input.isCaptured(button));
-    try testing.expectEqual(@as(usize, 2), input.events.items.len);
+    try testing.expectEqual(@as(usize, 4), input.events.items.len);
     try testing.expectEqual(Action.focus, input.events.items[0].action);
-    try testing.expectEqual(Action.click, input.events.items[1].action);
-    try testing.expect(input.events.items[1].entity.eql(button));
+    try testing.expectEqual(Action.press, input.events.items[1].action);
+    try testing.expectEqual(Action.click, input.events.items[2].action);
+    try testing.expectEqual(Action.release, input.events.items[3].action);
+    try testing.expect(input.events.items[2].entity.eql(button));
 
     input.clearEvents();
     try testing.expect(input.pointerDown(&world, 20, 60, 0));
     try testing.expect(input.pointerUp(&world, 20, 60, 0));
-    try testing.expectEqual(@as(usize, 3), input.events.items.len);
+    try testing.expectEqual(@as(usize, 5), input.events.items.len);
     try testing.expectEqual(Action.blur, input.events.items[0].action);
     try testing.expectEqual(Action.focus, input.events.items[1].action);
-    try testing.expectEqual(Action.change, input.events.items[2].action);
-    try testing.expect(input.events.items[2].checked);
+    try testing.expectEqual(Action.press, input.events.items[2].action);
+    try testing.expectEqual(Action.change, input.events.items[3].action);
+    try testing.expect(input.events.items[3].checked);
+    try testing.expectEqual(Action.release, input.events.items[4].action);
     try testing.expect(input.pointerDown(&world, 20, 60, 0));
     try testing.expect(input.pointerUp(&world, 20, 60, 0));
-    try testing.expect(input.events.items[input.events.items.len - 1].action == .change);
-    try testing.expect(input.events.items[input.events.items.len - 1].checked);
+    const toggle_change = input.events.items[input.events.items.len - 2];
+    try testing.expect(toggle_change.action == .change);
+    try testing.expect(toggle_change.checked);
+    try testing.expectEqual(Action.release, input.events.items[input.events.items.len - 1].action);
 
     // Disabled buttons ignore activation and are skipped by focus traversal.
     try world.set(toggle, components.Toggle{ .disabled = true });
@@ -1074,6 +1135,39 @@ test "ui input: buttons and toggles track hover/active/focus and emit click/chan
     try testing.expectEqual(@as(usize, 0), input.events.items.len);
     try testing.expect(input.focusNext(&world, false));
     try testing.expect(input.isFocused(button));
+}
+
+test "ui input: joystick reports a clamped analog axis and resets on release" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const stick = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(stick, components.Layout{ .position = .absolute, .left = .{ .px = 20 }, .top = .{ .px = 20 }, .width = .{ .px = 100 }, .height = .{ .px = 100 } });
+    try world.set(stick, components.Joystick{ .dead_zone = 0.2 });
+    try world.setParent(stick, root);
+
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    try layoutWorld(&world, &input, 200, 140);
+    try testing.expect(input.pointerDown(&world, 70, 70, 0));
+    try testing.expectEqual(Action.press, input.events.items[0].action);
+    try testing.expectEqual(@as(f32, 0), input.events.items[1].value);
+    try testing.expect(input.pointerMove(&world, 110, 30));
+    const moved = input.events.items[input.events.items.len - 1];
+    try testing.expectEqual(Action.change, moved.action);
+    try testing.expect(moved.value > 0.7 and moved.value_y > 0.7);
+    try testing.expect(input.pointerMove(&world, 160, -20));
+    const clamped = input.events.items[input.events.items.len - 1];
+    try testing.expect(@abs(clamped.value) <= 1.0 and @abs(clamped.value_y) <= 1.0);
+    try testing.expect(input.pointerUp(&world, 160, -20, 0));
+    const reset = input.events.items[input.events.items.len - 2];
+    try testing.expectEqual(Action.change, reset.action);
+    try testing.expectEqual(@as(f32, 0), reset.value);
+    try testing.expectEqual(@as(f32, 0), reset.value_y);
+    try testing.expectEqual(Action.release, input.events.items[input.events.items.len - 1].action);
 }
 
 test "ui input: range pointer and keyboard change and snap to step" {
