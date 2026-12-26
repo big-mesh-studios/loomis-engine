@@ -16,6 +16,7 @@
 #   ./build.sh web
 #   ./build.sh android
 #   ./build.sh sandbox-native
+#   ./build.sh slime-slasher-native
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)

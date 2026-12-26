@@ -50,6 +50,7 @@ apps/slime-slasher/
     scenarios/slime_slasher.lscenario
   tools/generate_project.zig       -- deterministic scene/tileset/tilemap generator
   src/runtime.zig                 -- thin standalone shared-project host (2D tilemap + sprites + HUD)
+  src/main_native.zig             -- SDL3 + OpenGL 3.3 host
   src/main_web.zig                -- wasm entry exports
   web/index.html                  -- standalone browser page with fullscreen control
 ```
@@ -88,6 +89,14 @@ state, keyboard movement, facing + slash hit detection, score update, `ui.joysti
 and the authored `Touch Attack` button's `ui.press` / `ui.release` path. The scenario
 directives `press = <node>` and `release = <node>` emit the same numbered `ui.press` /
 `ui.release` events the UI input bridge produces.
+
+### Standalone native build
+
+```sh
+./bootstrap.sh
+./build.sh slime-slasher-native
+./run-slime-slasher-native.sh
+```
 
 ### Standalone browser build
 

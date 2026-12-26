@@ -364,6 +364,7 @@ pub fn build(b: *std.Build) void {
     const native_step = b.step("native", "Build the Phase 0 SDL3 + OpenGL spike");
     const sandbox_native_step = b.step("sandbox-native", "Build the sandbox natively with SDL3 + OpenGL + Luau");
     const animal_hospital_native_step = b.step("animal-hospital-native", "Build the Animal Hospital proof slice natively");
+    const slime_slasher_native_step = b.step("slime-slasher-native", "Build the Slime Slasher 2D example natively");
     if (sdl3_prefix) |prefix| {
         const native_module = b.createModule(.{
             .root_source_file = b.path("spikes/platform/src/main_native.zig"),
@@ -470,12 +471,45 @@ pub fn build(b: *std.Build) void {
             }
             addCxxRuntime(b, cxx, animal_hospital_native_module);
             animal_hospital_native_module.linkSystemLibrary("m", .{});
+
+            const slime_slasher_native_module = b.createModule(.{
+                .root_source_file = b.path("apps/slime-slasher/src/main_native.zig"),
+                .target = target,
+                .optimize = optimize,
+            });
+            slime_slasher_native_module.addImport("loomis", loomis);
+            slime_slasher_native_module.addImport("sdl3", sdl3_module);
+            slime_slasher_native_module.addImport("native_platform", native_platform_module);
+            slime_slasher_native_module.link_libc = true;
+            slime_slasher_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
+            slime_slasher_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
+            slime_slasher_native_module.linkSystemLibrary("SDL3", .{});
+            const slime_slasher_native_exe = b.addExecutable(.{
+                .name = "loomis_slime_slasher_native",
+                .root_module = slime_slasher_native_module,
+            });
+            const install_slime_slasher_native = b.addInstallArtifact(slime_slasher_native_exe, .{
+                .dest_dir = .{ .override = .prefix },
+            });
+            slime_slasher_native_step.dependOn(&install_slime_slasher_native.step);
+            slime_slasher_native_step.dependOn(&b.addInstallFileWithDir(cooked_slime_slasher_pack, .prefix, "slime-slasher-project/slime_slasher.pack").step);
+            slime_slasher_native_module.addObjectFile(bridge_object);
+            for ([_][]const u8{ "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {
+                slime_slasher_native_module.addObjectFile(.{
+                    .cwd_relative = b.pathJoin(&.{ lp, "lib", b.fmt("libLuau.{s}.a", .{library}) }),
+                });
+            }
+            addCxxRuntime(b, cxx, slime_slasher_native_module);
+            slime_slasher_native_module.linkSystemLibrary("m", .{});
         } else {
             sandbox_native_step.dependOn(&b.addFail(
                 "the native sandbox needs a Luau prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
             ).step);
             animal_hospital_native_step.dependOn(&b.addFail(
                 "the native animal-hospital app needs a Luau prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
+            ).step);
+            slime_slasher_native_step.dependOn(&b.addFail(
+                "the native slime-slasher app needs a Luau prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
             ).step);
         }
         if (luau_prefix) |lp| {
@@ -530,6 +564,9 @@ pub fn build(b: *std.Build) void {
         ).step);
         animal_hospital_native_step.dependOn(&b.addFail(
             "the native animal-hospital app needs an SDL3 prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
+        ).step);
+        slime_slasher_native_step.dependOn(&b.addFail(
+            "the native slime-slasher app needs an SDL3 prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
         ).step);
         editor_native_step.dependOn(&b.addFail(
             "the native editor needs SDL3 and Luau prefixes; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
