@@ -1095,6 +1095,39 @@
   const activePointerButtons = new Map();
   const touchLookPointers = new Map();
 
+  function movePointer(x, y, pointerId) {
+    if (typeof wasm.loomis_pointer_move_id === "function") {
+      wasm.loomis_pointer_move_id(x, y, pointerId);
+    } else {
+      wasm.loomis_pointer_move(x, y);
+    }
+  }
+
+  function pressPointer(x, y, pointerId) {
+    if (typeof wasm.loomis_pointer_down_id === "function") {
+      return wasm.loomis_pointer_down_id(x, y, pointerId) !== 0;
+    }
+    return wasm.loomis_pointer_down(x, y) !== 0;
+  }
+
+  function pressTouchPointer(x, y, pointerId) {
+    if (typeof wasm.loomis_pointer_down_touch_id === "function") {
+      return wasm.loomis_pointer_down_touch_id(x, y, pointerId) !== 0;
+    }
+    if (typeof wasm.loomis_pointer_down_touch === "function") {
+      return wasm.loomis_pointer_down_touch(x, y) !== 0;
+    }
+    return pressPointer(x, y, pointerId);
+  }
+
+  function releasePointer(x, y, pointerId) {
+    if (typeof wasm.loomis_pointer_up_id === "function") {
+      wasm.loomis_pointer_up_id(x, y, pointerId);
+    } else {
+      wasm.loomis_pointer_up(x, y);
+    }
+  }
+
   canvas.addEventListener("pointermove", (event) => {
     if (!wasm) return;
     if (document.pointerLockElement === canvas && typeof wasm.loomis_pointer_look === "function") {
@@ -1113,7 +1146,7 @@
       return;
     }
     const p = position(event);
-    wasm.loomis_pointer_move(p.x, p.y);
+    movePointer(p.x, p.y, event.pointerId);
   });
 
   canvas.addEventListener("pointerdown", (event) => {
@@ -1127,9 +1160,7 @@
     canvas.focus();
     const p = position(event);
     if (event.pointerType === "touch") {
-      const consumed = typeof wasm.loomis_pointer_down_touch === "function"
-        ? wasm.loomis_pointer_down_touch(p.x, p.y) !== 0
-        : wasm.loomis_pointer_down(p.x, p.y) !== 0;
+      const consumed = pressTouchPointer(p.x, p.y, event.pointerId);
       if (!consumed &&
           typeof wasm.loomis_pointer_lock_allowed === "function" &&
           wasm.loomis_pointer_lock_allowed(p.x, p.y) !== 0) {
@@ -1147,14 +1178,14 @@
       } catch (_) {}
     }
     activePointerButtons.set(event.pointerId, event.button);
-    wasm.loomis_pointer_down(p.x, p.y);
+    pressPointer(p.x, p.y, event.pointerId);
   });
 
   canvas.addEventListener("pointerup", (event) => {
     if (!wasm) return;
     const p = position(event);
     touchLookPointers.delete(event.pointerId);
-    wasm.loomis_pointer_up(p.x, p.y);
+    releasePointer(p.x, p.y, event.pointerId);
     activePointerButtons.delete(event.pointerId);
   });
 
@@ -1162,7 +1193,7 @@
     if (!wasm) return;
     const p = position(event);
     touchLookPointers.delete(event.pointerId);
-    wasm.loomis_pointer_up(p.x, p.y);
+    releasePointer(p.x, p.y, event.pointerId);
     activePointerButtons.delete(event.pointerId);
   });
 

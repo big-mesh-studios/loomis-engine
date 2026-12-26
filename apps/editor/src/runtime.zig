@@ -5268,7 +5268,7 @@ pub const Runtime = struct {
     fn rebakeUiFont(self: *Runtime) void {
         if (self.editor_shell) |*shell| {
             var sizes: std.ArrayList(u16) = .empty;
-            var query = shell.world.query(.{ loomis.ui.components.Text }, .{}) catch {
+            var query = shell.world.query(.{loomis.ui.components.Text}, .{}) catch {
                 return;
             };
             while (query.next()) |item| {
@@ -7832,12 +7832,16 @@ pub const Runtime = struct {
     }
 
     pub fn pointerMove(self: *Runtime, x: f32, y: f32) void {
+        self.pointerMoveId(x, y, loomis.ui.input.default_pointer_id);
+    }
+
+    pub fn pointerMoveId(self: *Runtime, x: f32, y: f32, pointer_id: c_int) void {
         if (!self.initialized) return;
         self.last_pointer = .{ x, y };
         self.markInput();
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
-                _ = self.codeEditorHandlePointerMove(x, y);
+                _ = self.codeEditorHandlePointerMove(x, y, pointer_id);
                 return;
             }
         }
@@ -7867,7 +7871,7 @@ pub const Runtime = struct {
         }
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(x, y);
-            const consumed = shell.pointerMove(point[0], point[1]);
+            const consumed = shell.pointerMoveId(point[0], point[1], pointer_id);
             self.processShellActions();
             if (consumed) {
                 self.redraw_requested = true;
@@ -7880,7 +7884,7 @@ pub const Runtime = struct {
         }
         if (self.activeUiWorld()) |world| {
             const point = self.uiPointerCoords(x, y);
-            _ = self.ui_input.pointerMove(world, point[0], point[1]);
+            _ = self.ui_input.pointerMoveId(world, point[0], point[1], pointer_id);
             if (self.ui_input.capture != null) {
                 self.redraw_requested = true;
                 return;
@@ -7937,23 +7941,31 @@ pub const Runtime = struct {
     }
 
     pub fn pointerDownWithModifiers(self: *Runtime, x: f32, y: f32, button: c_int, modifiers: c_int) void {
-        self.pointerDownInternal(x, y, button, modifiers, false);
+        self.pointerDownWithModifiersId(x, y, button, modifiers, loomis.ui.input.default_pointer_id);
+    }
+
+    pub fn pointerDownWithModifiersId(self: *Runtime, x: f32, y: f32, button: c_int, modifiers: c_int, pointer_id: c_int) void {
+        self.pointerDownInternal(x, y, button, modifiers, false, pointer_id);
     }
 
     /// Touch presses in Play drive look drags instead of a synthetic Use click; HUD widgets
     /// still take the press through the shared UI input above the viewport.
     pub fn pointerDownTouch(self: *Runtime, x: f32, y: f32) void {
-        self.pointerDownInternal(x, y, 0, 0, true);
+        self.pointerDownTouchId(x, y, loomis.ui.input.default_pointer_id);
     }
 
-    fn pointerDownInternal(self: *Runtime, x: f32, y: f32, button: c_int, modifiers: c_int, touch: bool) void {
+    pub fn pointerDownTouchId(self: *Runtime, x: f32, y: f32, pointer_id: c_int) void {
+        self.pointerDownInternal(x, y, 0, 0, true, pointer_id);
+    }
+
+    fn pointerDownInternal(self: *Runtime, x: f32, y: f32, button: c_int, modifiers: c_int, touch: bool, pointer_id: c_int) void {
         if (!self.initialized) return;
         self.pointer_modifiers = modifiers;
         self.last_pointer = .{ x, y };
         self.markInput();
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
-                _ = self.codeEditorHandlePointerDown(x, y, button);
+                _ = self.codeEditorHandlePointerDown(x, y, button, pointer_id);
                 return;
             }
         }
@@ -7986,7 +7998,7 @@ pub const Runtime = struct {
         }
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(x, y);
-            const consumed = shell.pointerDown(point[0], point[1], button);
+            const consumed = shell.pointerDownId(point[0], point[1], button, pointer_id);
             self.processShellActions();
             if (consumed) {
                 self.redraw_requested = true;
@@ -7999,7 +8011,7 @@ pub const Runtime = struct {
         }
         if (self.activeUiWorld()) |world| {
             const point = self.uiPointerCoords(x, y);
-            if (self.ui_input.pointerDown(world, point[0], point[1], button)) {
+            if (self.ui_input.pointerDownId(world, point[0], point[1], button, pointer_id)) {
                 self.redraw_requested = true;
                 return;
             }
@@ -8115,13 +8127,17 @@ pub const Runtime = struct {
     }
 
     pub fn pointerUp(self: *Runtime, x: f32, y: f32, button: c_int) void {
+        self.pointerUpId(x, y, button, loomis.ui.input.default_pointer_id);
+    }
+
+    pub fn pointerUpId(self: *Runtime, x: f32, y: f32, button: c_int, pointer_id: c_int) void {
         if (!self.initialized) return;
         defer self.pointer_modifiers = 0;
         self.last_pointer = .{ x, y };
         self.markInput();
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
-                _ = self.codeEditorHandlePointerUp(x, y, button);
+                _ = self.codeEditorHandlePointerUp(x, y, button, pointer_id);
                 return;
             }
         }
@@ -8143,7 +8159,7 @@ pub const Runtime = struct {
         }
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(x, y);
-            const consumed = shell.pointerUp(point[0], point[1], button);
+            const consumed = shell.pointerUpId(point[0], point[1], button, pointer_id);
             self.processShellActions();
             if (consumed) {
                 self.redraw_requested = true;
@@ -8156,7 +8172,7 @@ pub const Runtime = struct {
         }
         if (self.activeUiWorld()) |world| {
             const point = self.uiPointerCoords(x, y);
-            if (self.ui_input.pointerUp(world, point[0], point[1], button)) {
+            if (self.ui_input.pointerUpId(world, point[0], point[1], button, pointer_id)) {
                 self.redraw_requested = true;
                 return;
             }
@@ -14201,13 +14217,13 @@ pub const Runtime = struct {
         return .{ .line = line_index, .column = best_col };
     }
 
-    fn codeEditorHandlePointerDown(self: *Runtime, x: f32, y: f32, button: c_int) bool {
+    fn codeEditorHandlePointerDown(self: *Runtime, x: f32, y: f32, button: c_int, pointer_id: c_int) bool {
         const state = if (self.code_editor) |*value| value else return false;
         if (!state.open) return false;
         // Let shell handle buttons (Save/Revert/Close/Go to line).
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(x, y);
-            const consumed = shell.pointerDown(point[0], point[1], button);
+            const consumed = shell.pointerDownId(point[0], point[1], button, pointer_id);
             self.processShellActions();
             if (consumed) {
                 // A UI control was clicked.
@@ -14241,12 +14257,12 @@ pub const Runtime = struct {
         return true;
     }
 
-    fn codeEditorHandlePointerMove(self: *Runtime, x: f32, y: f32) bool {
+    fn codeEditorHandlePointerMove(self: *Runtime, x: f32, y: f32, pointer_id: c_int) bool {
         const state = if (self.code_editor) |*value| value else return false;
         if (!state.open) return false;
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(x, y);
-            _ = shell.pointerMove(point[0], point[1]);
+            _ = shell.pointerMoveId(point[0], point[1], pointer_id);
             self.processShellActions();
         }
         if (!state.pointer_down) return true;
@@ -14272,12 +14288,12 @@ pub const Runtime = struct {
         return true;
     }
 
-    fn codeEditorHandlePointerUp(self: *Runtime, x: f32, y: f32, button: c_int) bool {
+    fn codeEditorHandlePointerUp(self: *Runtime, x: f32, y: f32, button: c_int, pointer_id: c_int) bool {
         const state = if (self.code_editor) |*value| value else return false;
         if (!state.open) return false;
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(x, y);
-            _ = shell.pointerUp(point[0], point[1], button);
+            _ = shell.pointerUpId(point[0], point[1], button, pointer_id);
             self.processShellActions();
         }
         if (state.pointer_down and !state.pointer_dragging) {

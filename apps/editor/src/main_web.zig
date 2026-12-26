@@ -674,12 +674,24 @@ export fn loomis_editor_pointer_move(x: f32, y: f32) void {
     if (initialized) runtime.pointerMove(x, y);
 }
 
+export fn loomis_editor_pointer_move_id(x: f32, y: f32, pointer_id: i32) void {
+    if (initialized) runtime.pointerMoveId(x, y, pointer_id);
+}
+
 export fn loomis_editor_pointer_down(x: f32, y: f32, button: i32) void {
     if (initialized) runtime.pointerDown(x, y, button);
 }
 
+export fn loomis_editor_pointer_down_id(x: f32, y: f32, button: i32, pointer_id: i32) void {
+    if (initialized) runtime.pointerDownWithModifiersId(x, y, button, 0, pointer_id);
+}
+
 export fn loomis_editor_pointer_down_mod(x: f32, y: f32, button: i32, modifiers: i32) void {
     if (initialized) runtime.pointerDownWithModifiers(x, y, button, modifiers);
+}
+
+export fn loomis_editor_pointer_down_mod_id(x: f32, y: f32, button: i32, modifiers: i32, pointer_id: i32) void {
+    if (initialized) runtime.pointerDownWithModifiersId(x, y, button, modifiers, pointer_id);
 }
 
 export fn loomis_editor_pointer_down_touch(x: f32, y: f32) u32 {
@@ -688,8 +700,18 @@ export fn loomis_editor_pointer_down_touch(x: f32, y: f32) u32 {
     return if (runtime.uiInputCaptured()) 1 else 0;
 }
 
+export fn loomis_editor_pointer_down_touch_id(x: f32, y: f32, pointer_id: i32) u32 {
+    if (!initialized) return 0;
+    runtime.pointerDownTouchId(x, y, pointer_id);
+    return if (runtime.uiInputCaptured()) 1 else 0;
+}
+
 export fn loomis_editor_pointer_up(x: f32, y: f32, button: i32) void {
     if (initialized) runtime.pointerUp(x, y, button);
+}
+
+export fn loomis_editor_pointer_up_id(x: f32, y: f32, button: i32, pointer_id: i32) void {
+    if (initialized) runtime.pointerUpId(x, y, button, pointer_id);
 }
 
 export fn loomis_editor_touch_begin(x: f32, y: f32) i32 {

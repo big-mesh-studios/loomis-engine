@@ -282,36 +282,52 @@ pub const Runtime = struct {
     /// Route a pointer press into the HUD UI input first. Returns true when a HUD widget
     /// consumed the press; otherwise it acts as the game's Use input.
     pub fn pointerDownAt(self: *Runtime, x: f32, y: f32) bool {
-        return self.pointerDownInternal(x, y, true);
+        return self.pointerDownAtId(x, y, loomis.ui.input.default_pointer_id);
+    }
+
+    pub fn pointerDownAtId(self: *Runtime, x: f32, y: f32, pointer_id: c_int) bool {
+        return self.pointerDownInternal(x, y, true, pointer_id);
     }
 
     /// Touch presses over the viewport drive look drags instead of a synthetic Use click.
     /// HUD widgets still consume the press through the normal pointer path.
     pub fn pointerDownTouchAt(self: *Runtime, x: f32, y: f32) bool {
-        return self.pointerDownInternal(x, y, false);
+        return self.pointerDownTouchAtId(x, y, loomis.ui.input.default_pointer_id);
     }
 
-    fn pointerDownInternal(self: *Runtime, x: f32, y: f32, pulse_use: bool) bool {
+    pub fn pointerDownTouchAtId(self: *Runtime, x: f32, y: f32, pointer_id: c_int) bool {
+        return self.pointerDownInternal(x, y, false, pointer_id);
+    }
+
+    fn pointerDownInternal(self: *Runtime, x: f32, y: f32, pulse_use: bool, pointer_id: c_int) bool {
         if (!self.initialized) return false;
         const logical_x = x / @max(self.dp_ratio, 0.001);
         const logical_y = y / @max(self.dp_ratio, 0.001);
         if (self.play.world()) |world| {
-            if (self.ui_input.pointerDown(world, logical_x, logical_y, 0)) return true;
+            if (self.ui_input.pointerDownId(world, logical_x, logical_y, 0, pointer_id)) return true;
         }
         if (pulse_use) self.scripts.pulseUse();
         return false;
     }
 
     pub fn pointerMoveAt(self: *Runtime, x: f32, y: f32) void {
+        self.pointerMoveAtId(x, y, loomis.ui.input.default_pointer_id);
+    }
+
+    pub fn pointerMoveAtId(self: *Runtime, x: f32, y: f32, pointer_id: c_int) void {
         if (!self.initialized) return;
         const world = self.play.world() orelse return;
-        _ = self.ui_input.pointerMove(world, x / @max(self.dp_ratio, 0.001), y / @max(self.dp_ratio, 0.001));
+        _ = self.ui_input.pointerMoveId(world, x / @max(self.dp_ratio, 0.001), y / @max(self.dp_ratio, 0.001), pointer_id);
     }
 
     pub fn pointerUpAt(self: *Runtime, x: f32, y: f32) void {
+        self.pointerUpAtId(x, y, loomis.ui.input.default_pointer_id);
+    }
+
+    pub fn pointerUpAtId(self: *Runtime, x: f32, y: f32, pointer_id: c_int) void {
         if (!self.initialized) return;
         const world = self.play.world() orelse return;
-        _ = self.ui_input.pointerUp(world, x / @max(self.dp_ratio, 0.001), y / @max(self.dp_ratio, 0.001), 0);
+        _ = self.ui_input.pointerUpId(world, x / @max(self.dp_ratio, 0.001), y / @max(self.dp_ratio, 0.001), 0, pointer_id);
     }
 
     pub fn pointerUp(self: *Runtime) void {

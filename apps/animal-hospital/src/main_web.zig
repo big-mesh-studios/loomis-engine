@@ -52,14 +52,26 @@ export fn loomis_resize(width: i32, height: i32) void {
 export fn loomis_pointer_move(x: f32, y: f32) void {
     runtime.pointerMoveAt(x, y);
 }
+export fn loomis_pointer_move_id(x: f32, y: f32, pointer_id: i32) void {
+    runtime.pointerMoveAtId(x, y, pointer_id);
+}
 export fn loomis_pointer_down(x: f32, y: f32) u32 {
     return if (runtime.pointerDownAt(x, y)) 1 else 0;
+}
+export fn loomis_pointer_down_id(x: f32, y: f32, pointer_id: i32) u32 {
+    return if (runtime.pointerDownAtId(x, y, pointer_id)) 1 else 0;
 }
 export fn loomis_pointer_down_touch(x: f32, y: f32) u32 {
     return if (runtime.pointerDownTouchAt(x, y)) 1 else 0;
 }
+export fn loomis_pointer_down_touch_id(x: f32, y: f32, pointer_id: i32) u32 {
+    return if (runtime.pointerDownTouchAtId(x, y, pointer_id)) 1 else 0;
+}
 export fn loomis_pointer_up(x: f32, y: f32) void {
     runtime.pointerUpAt(x, y);
+}
+export fn loomis_pointer_up_id(x: f32, y: f32, pointer_id: i32) void {
+    runtime.pointerUpAtId(x, y, pointer_id);
 }
 
 export fn loomis_pointer_lock_allowed(x: f32, y: f32) u32 {

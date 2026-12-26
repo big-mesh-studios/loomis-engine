@@ -4676,19 +4676,31 @@ pub const Shell = struct {
     }
 
     pub fn pointerMove(self: *Shell, x: f32, y: f32) bool {
-        const consumed = self.input.pointerMove(&self.world, x, y);
+        return self.pointerMoveId(x, y, ui.input.default_pointer_id);
+    }
+
+    pub fn pointerMoveId(self: *Shell, x: f32, y: f32, pointer_id: c_int) bool {
+        const consumed = self.input.pointerMoveId(&self.world, x, y, pointer_id);
         self.collectActionEvents();
         return consumed;
     }
 
     pub fn pointerDown(self: *Shell, x: f32, y: f32, pointer_button: c_int) bool {
-        const consumed = self.input.pointerDown(&self.world, x, y, pointer_button);
+        return self.pointerDownId(x, y, pointer_button, ui.input.default_pointer_id);
+    }
+
+    pub fn pointerDownId(self: *Shell, x: f32, y: f32, pointer_button: c_int, pointer_id: c_int) bool {
+        const consumed = self.input.pointerDownId(&self.world, x, y, pointer_button, pointer_id);
         self.collectActionEvents();
         return consumed;
     }
 
     pub fn pointerUp(self: *Shell, x: f32, y: f32, pointer_button: c_int) bool {
-        const consumed = self.input.pointerUp(&self.world, x, y, pointer_button);
+        return self.pointerUpId(x, y, pointer_button, ui.input.default_pointer_id);
+    }
+
+    pub fn pointerUpId(self: *Shell, x: f32, y: f32, pointer_button: c_int, pointer_id: c_int) bool {
+        const consumed = self.input.pointerUpId(&self.world, x, y, pointer_button, pointer_id);
         self.collectActionEvents();
         return consumed;
     }

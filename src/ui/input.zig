@@ -38,6 +38,9 @@ pub const modifier_shift: c_int = 2;
 pub const modifier_alt: c_int = 4;
 pub const modifier_gui: c_int = 8;
 
+/// Pointer id used by legacy single-pointer callers and host pointers without a stable id.
+pub const default_pointer_id: c_int = 0;
+
 pub const clipboard_capacity: usize = 1024;
 const preedit_capacity: usize = 64;
 
@@ -119,6 +122,15 @@ const DragState = struct {
     last_pointer: [2]f32 = .{ 0, 0 },
 };
 
+const PointerDownState = struct {
+    pointer_id: c_int,
+    pointer_x: f32,
+    pointer_y: f32,
+    active: ?Entity = null,
+    capture: ?Entity = null,
+    drag: ?DragState = null,
+};
+
 pub const InputState = struct {
     allocator: Allocator,
     events: ArrayList(UiEvent) = .empty,
@@ -131,6 +143,7 @@ pub const InputState = struct {
     pointer_x: f32 = 0,
     pointer_y: f32 = 0,
     pointer_down: bool = false,
+    pointers_down: ArrayList(PointerDownState) = .empty,
     scroll_offsets: std.AutoHashMapUnmanaged(u64, [2]f32) = .empty,
     clipboard: [clipboard_capacity]u8 = @splat(0),
     clipboard_len: usize = 0,
@@ -146,6 +159,7 @@ pub const InputState = struct {
     pub fn deinit(self: *InputState) void {
         self.events.deinit(self.allocator);
         self.scroll_offsets.deinit(self.allocator);
+        self.pointers_down.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -153,8 +167,43 @@ pub const InputState = struct {
         self.events.clearRetainingCapacity();
     }
 
+    fn pointerIndex(self: *const InputState, pointer_id: c_int) ?usize {
+        for (self.pointers_down.items, 0..) |pointer, index| {
+            if (pointer.pointer_id == pointer_id) return index;
+        }
+        return null;
+    }
+
+    fn pointerById(self: *InputState, pointer_id: c_int) ?*PointerDownState {
+        const index = self.pointerIndex(pointer_id) orelse return null;
+        return &self.pointers_down.items[index];
+    }
+
+    /// Mirror one active pointer interaction onto the legacy single-pointer fields used by
+    /// renderers and callers that only need to know whether any pointer currently captures UI.
+    fn syncPointerState(self: *InputState) void {
+        self.pointer_down = self.pointers_down.items.len > 0;
+        self.active = null;
+        self.capture = null;
+        self.drag = null;
+        for (self.pointers_down.items) |pointer| {
+            if (pointer.drag == null) continue;
+            self.active = pointer.active;
+            self.capture = pointer.capture;
+            self.drag = pointer.drag;
+            return;
+        }
+        for (self.pointers_down.items) |pointer| {
+            if (pointer.active == null and pointer.capture == null) continue;
+            self.active = pointer.active;
+            self.capture = pointer.capture;
+            return;
+        }
+    }
+
     /// Cancel an active pointer press/drag without emitting a click or change event.
     pub fn cancelPointer(self: *InputState) void {
+        self.pointers_down.clearRetainingCapacity();
         self.pointer_down = false;
         self.active = null;
         self.capture = null;
@@ -165,6 +214,7 @@ pub const InputState = struct {
     pub fn cancelEdit(self: *InputState) void {
         self.edit = null;
         self.focus = null;
+        self.pointers_down.clearRetainingCapacity();
         self.active = null;
         self.capture = null;
         self.drag = null;
@@ -174,6 +224,7 @@ pub const InputState = struct {
     pub fn reset(self: *InputState) void {
         self.events.clearRetainingCapacity();
         self.scroll_offsets.clearRetainingCapacity();
+        self.pointers_down.clearRetainingCapacity();
         self.hover = null;
         self.active = null;
         self.focus = null;
@@ -211,11 +262,17 @@ pub const InputState = struct {
     }
 
     pub fn isActive(self: *const InputState, entity: Entity) bool {
-        return self.active != null and self.active.?.eql(entity);
+        for (self.pointers_down.items) |pointer| {
+            if (pointer.active != null and pointer.active.?.eql(entity)) return true;
+        }
+        return false;
     }
 
     pub fn isCaptured(self: *const InputState, entity: Entity) bool {
-        return self.capture != null and self.capture.?.eql(entity);
+        for (self.pointers_down.items) |pointer| {
+            if (pointer.capture != null and pointer.capture.?.eql(entity)) return true;
+        }
+        return false;
     }
 
     pub fn editState(self: *const InputState, entity: Entity) ?*const EditState {
@@ -231,9 +288,12 @@ pub const InputState = struct {
     /// Base centre of a joystick that is currently being dragged. Jumping joysticks report
     /// the pointer-down location; fixed sticks report their layout centre. Null when idle.
     pub fn activeJoystickCenter(self: *const InputState, entity: Entity) ?[2]f32 {
-        const drag = self.drag orelse return null;
-        if (drag.kind != .joystick or !drag.entity.eql(entity)) return null;
-        return drag.start_center;
+        for (self.pointers_down.items) |pointer| {
+            const drag = pointer.drag orelse continue;
+            if (drag.kind != .joystick or !drag.entity.eql(entity)) continue;
+            return drag.start_center;
+        }
+        return null;
     }
 
     pub fn scrollResolver(self: *const InputState) ui_world.ScrollResolver {
@@ -454,59 +514,72 @@ pub const InputState = struct {
         return true;
     }
 
+    fn processDragMove(self: *InputState, world: *const World, drag: *DragState, x: f32, y: f32) void {
+        switch (drag.kind) {
+            .press, .text_select => {
+                if (self.edit) |*edit| {
+                    if (drag.kind == .text_select and edit.entity.eql(drag.entity)) {
+                        edit.caret = self.caretAtX(world, drag.entity, x);
+                    }
+                }
+            },
+            .range => {
+                if (self.rangeValueAt(world, drag.entity, x)) |value| {
+                    if (value != drag.last_value) {
+                        drag.last_value = value;
+                        self.pushValueEvent(drag.entity, .change, value, 0) catch {};
+                    }
+                }
+            },
+            .scroll => {
+                const dx = x - drag.last_pointer[0];
+                const dy = y - drag.last_pointer[1];
+                drag.last_pointer = .{ x, y };
+                if (self.scrollBy(world, drag.entity, -dx, -dy)) |offset| {
+                    self.pushValueEvent(drag.entity, .scroll, offset[0], offset[1]) catch {};
+                }
+            },
+            .splitter => {
+                const dx = x - drag.last_pointer[0];
+                const dy = y - drag.last_pointer[1];
+                drag.last_pointer = .{ x, y };
+                const delta: f32 = if (world.get(drag.entity, components.Splitter)) |splitter|
+                    switch (splitter.axis) {
+                        .horizontal => dx,
+                        .vertical => dy,
+                    }
+                else
+                    dx;
+                if (delta != 0) self.pushValueEvent(drag.entity, .drag, delta, 0) catch {};
+            },
+            .joystick => {
+                if (self.joystickValueAt(world, drag.entity, drag.start_center, x, y)) |value| {
+                    if (value[0] != drag.last_value or value[1] != drag.last_value_y) {
+                        drag.last_value = value[0];
+                        drag.last_value_y = value[1];
+                        self.pushValueEvent(drag.entity, .change, value[0], value[1]) catch {};
+                    }
+                }
+            },
+        }
+    }
+
     pub fn pointerMove(self: *InputState, world: *const World, x: f32, y: f32) bool {
+        return self.pointerMoveId(world, x, y, default_pointer_id);
+    }
+
+    pub fn pointerMoveId(self: *InputState, world: *const World, x: f32, y: f32, pointer_id: c_int) bool {
         self.pointer_x = x;
         self.pointer_y = y;
-        if (self.drag) |*drag| {
-            switch (drag.kind) {
-                .press, .text_select => {
-                    if (self.edit) |*edit| {
-                        if (drag.kind == .text_select and edit.entity.eql(drag.entity)) {
-                            edit.caret = self.caretAtX(world, drag.entity, x);
-                        }
-                    }
-                },
-                .range => {
-                    if (self.rangeValueAt(world, drag.entity, x)) |value| {
-                        if (value != drag.last_value) {
-                            drag.last_value = value;
-                            self.pushValueEvent(drag.entity, .change, value, 0) catch {};
-                        }
-                    }
-                },
-                .scroll => {
-                    const dx = x - drag.last_pointer[0];
-                    const dy = y - drag.last_pointer[1];
-                    drag.last_pointer = .{ x, y };
-                    if (self.scrollBy(world, drag.entity, -dx, -dy)) |offset| {
-                        self.pushValueEvent(drag.entity, .scroll, offset[0], offset[1]) catch {};
-                    }
-                },
-                .splitter => {
-                    const dx = x - drag.last_pointer[0];
-                    const dy = y - drag.last_pointer[1];
-                    drag.last_pointer = .{ x, y };
-                    const delta: f32 = if (world.get(drag.entity, components.Splitter)) |splitter|
-                        switch (splitter.axis) {
-                            .horizontal => dx,
-                            .vertical => dy,
-                        }
-                    else
-                        dx;
-                    if (delta != 0) self.pushValueEvent(drag.entity, .drag, delta, 0) catch {};
-                },
-                .joystick => {
-                    if (self.joystickValueAt(world, drag.entity, drag.start_center, x, y)) |value| {
-                        if (value[0] != drag.last_value or value[1] != drag.last_value_y) {
-                            drag.last_value = value[0];
-                            drag.last_value_y = value[1];
-                            self.pushValueEvent(drag.entity, .change, value[0], value[1]) catch {};
-                        }
-                    }
-                },
+        if (self.pointerById(pointer_id)) |pointer| {
+            pointer.pointer_x = x;
+            pointer.pointer_y = y;
+            if (pointer.drag) |*drag| {
+                self.processDragMove(world, drag, x, y);
+                return true;
             }
-            return true;
         }
+        if (self.drag != null) return true;
         self.hover = self.hitWidget(world, x, y);
         return self.hover != null;
     }
@@ -579,10 +652,27 @@ pub const InputState = struct {
     }
 
     pub fn pointerDown(self: *InputState, world: *const World, x: f32, y: f32, button: c_int) bool {
+        return self.pointerDownId(world, x, y, button, default_pointer_id);
+    }
+
+    pub fn pointerDownId(self: *InputState, world: *const World, x: f32, y: f32, button: c_int, pointer_id: c_int) bool {
         self.pointer_x = x;
         self.pointer_y = y;
         if (button != 0) return false;
-        self.pointer_down = true;
+        if (self.pointerIndex(pointer_id)) |index| {
+            _ = self.pointers_down.orderedRemove(index);
+        }
+        self.pointers_down.append(self.allocator, .{
+            .pointer_id = pointer_id,
+            .pointer_x = x,
+            .pointer_y = y,
+        }) catch {
+            self.syncPointerState();
+            return false;
+        };
+        defer self.syncPointerState();
+        const pointer = &self.pointers_down.items[self.pointers_down.items.len - 1];
+
         const target = self.hitWidget(world, x, y) orelse {
             self.setFocus(world, null);
             return false;
@@ -597,9 +687,9 @@ pub const InputState = struct {
         }
 
         if (world.has(target, components.Button) or world.has(target, components.Toggle) or world.has(target, components.TextInput)) {
-            self.active = target;
-            self.capture = target;
-            self.drag = .{ .kind = if (world.has(target, components.TextInput)) .text_select else .press, .entity = target, .last_pointer = .{ x, y } };
+            pointer.active = target;
+            pointer.capture = target;
+            pointer.drag = .{ .kind = if (world.has(target, components.TextInput)) .text_select else .press, .entity = target, .last_pointer = .{ x, y } };
             if (!world.has(target, components.TextInput)) {
                 self.pushEvent(.{ .entity = target, .action = .press }) catch {};
             }
@@ -614,14 +704,14 @@ pub const InputState = struct {
                 }
             }
         } else if (world.get(target, components.Range)) |range| {
-            self.active = target;
-            self.capture = target;
+            pointer.active = target;
+            pointer.capture = target;
             const value = self.rangeValueAt(world, target, x) orelse range.value;
-            self.drag = .{ .kind = .range, .entity = target, .last_value = value, .last_pointer = .{ x, y } };
+            pointer.drag = .{ .kind = .range, .entity = target, .last_value = value, .last_pointer = .{ x, y } };
             self.pushValueEvent(target, .change, value, 0) catch {};
         } else if (world.get(target, components.Joystick)) |joystick| {
-            self.active = target;
-            self.capture = target;
+            pointer.active = target;
+            pointer.capture = target;
             const rect = joystickRect(world, target);
             const layout_center = if (rect) |r|
                 [2]f32{ r.x + r.width * 0.5, r.y + r.height * 0.5 }
@@ -629,7 +719,7 @@ pub const InputState = struct {
                 [2]f32{ x, y };
             const center = if (joystick.jump) [2]f32{ x, y } else layout_center;
             const value = self.joystickValueAt(world, target, center, x, y) orelse joystick.axis();
-            self.drag = .{
+            pointer.drag = .{
                 .kind = .joystick,
                 .entity = target,
                 .last_value = value[0],
@@ -640,37 +730,40 @@ pub const InputState = struct {
             self.pushEvent(.{ .entity = target, .action = .press }) catch {};
             self.pushValueEvent(target, .change, value[0], value[1]) catch {};
         } else if (world.has(target, components.Scroll)) {
-            self.active = target;
-            self.capture = target;
-            self.drag = .{
+            pointer.active = target;
+            pointer.capture = target;
+            pointer.drag = .{
                 .kind = .scroll,
                 .entity = target,
                 .start_offset = self.scrollOffset(target),
                 .last_pointer = .{ x, y },
             };
         } else if (world.has(target, components.Splitter)) {
-            self.active = target;
-            self.capture = target;
-            self.drag = .{ .kind = .splitter, .entity = target, .last_pointer = .{ x, y } };
+            pointer.active = target;
+            pointer.capture = target;
+            pointer.drag = .{ .kind = .splitter, .entity = target, .last_pointer = .{ x, y } };
             self.pushValueEvent(target, .drag_start, 0, 0) catch {};
         }
         return true;
     }
 
     pub fn pointerUp(self: *InputState, world: *const World, x: f32, y: f32, button: c_int) bool {
+        return self.pointerUpId(world, x, y, button, default_pointer_id);
+    }
+
+    pub fn pointerUpId(self: *InputState, world: *const World, x: f32, y: f32, button: c_int, pointer_id: c_int) bool {
         self.pointer_x = x;
         self.pointer_y = y;
         if (button != 0) return false;
-        self.pointer_down = false;
-        const drag = self.drag orelse {
+        const index = self.pointerIndex(pointer_id) orelse {
             self.hover = self.hitWidget(world, x, y);
-            return self.hover != null;
+            return self.hover != null or self.drag != null;
         };
-        self.active = null;
-        self.capture = null;
-        self.drag = null;
+        const pointer = self.pointers_down.orderedRemove(index);
+        defer self.syncPointerState();
         self.hover = self.hitWidget(world, x, y);
 
+        const drag = pointer.drag orelse return self.hover != null;
         switch (drag.kind) {
             .press => {
                 if (world.get(drag.entity, components.Bounds)) |bounds| {
@@ -1245,6 +1338,82 @@ test "ui input: jumping joystick re-centres under pointer down and measures drag
     try testing.expectEqual(@as(f32, 0), input.events.items[0].value_y);
     try testing.expectEqual(Action.release, input.events.items[1].action);
     try testing.expect(input.activeJoystickCenter(stick) == null);
+}
+
+test "ui input: multi-pointer keeps joystick drag alive when another pointer releases a button" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const stick = try world.spawn();
+    const button = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(stick, components.Layout{ .position = .absolute, .left = .{ .px = 20 }, .top = .{ .px = 20 }, .width = .{ .px = 100 }, .height = .{ .px = 100 } });
+    try world.set(stick, components.Joystick{ .dead_zone = 0.2, .jump = false });
+    try world.set(button, components.Layout{ .position = .absolute, .left = .{ .px = 140 }, .top = .{ .px = 20 }, .width = .{ .px = 50 }, .height = .{ .px = 40 } });
+    try world.set(button, components.Button{});
+    try world.setParent(stick, root);
+    try world.setParent(button, root);
+
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    try layoutWorld(&world, &input, 240, 140);
+
+    const joystick_pointer: c_int = 11;
+    const button_pointer: c_int = 22;
+
+    try testing.expect(input.pointerDownId(&world, 70, 70, 0, joystick_pointer));
+    try testing.expect(input.pointerMoveId(&world, 110, 70, joystick_pointer));
+    try testing.expect(input.events.items[input.events.items.len - 1].entity.eql(stick));
+    try testing.expectApproxEqAbs(@as(f32, 0.8), input.events.items[input.events.items.len - 1].value, 0.0001);
+
+    input.clearEvents();
+    try testing.expect(input.pointerDownId(&world, 160, 40, 0, button_pointer));
+    try testing.expect(input.isActive(stick) and input.isActive(button));
+    try testing.expect(input.isCaptured(stick) and input.isCaptured(button));
+    try testing.expect(input.activeJoystickCenter(stick) != null);
+    try testing.expectEqual(@as(u32, 2), @as(u32, @intCast(input.pointers_down.items.len)));
+
+    // An unknown pointer lifting must not cancel either active drag.
+    try testing.expect(input.pointerUpId(&world, 0, 0, 0, 99));
+    try testing.expectEqual(@as(u32, 2), @as(u32, @intCast(input.pointers_down.items.len)));
+    try testing.expect(input.isActive(stick) and input.isCaptured(stick));
+    try testing.expect(input.isActive(button) and input.isCaptured(button));
+    try testing.expect(input.activeJoystickCenter(stick) != null);
+
+    input.clearEvents();
+    try testing.expect(input.pointerUpId(&world, 160, 40, 0, button_pointer));
+    try testing.expect(!input.isActive(button) and !input.isCaptured(button));
+    try testing.expect(input.isActive(stick) and input.isCaptured(stick));
+    try testing.expect(input.activeJoystickCenter(stick) != null);
+    try testing.expectEqual(@as(u32, 1), @as(u32, @intCast(input.pointers_down.items.len)));
+    for (input.events.items) |event| {
+        try testing.expect(!event.entity.eql(stick));
+        try testing.expect(event.entity.eql(button));
+    }
+    try testing.expect(input.events.items.len >= 2);
+    try testing.expectEqual(Action.click, input.events.items[input.events.items.len - 2].action);
+    try testing.expectEqual(Action.release, input.events.items[input.events.items.len - 1].action);
+
+    // The retained joystick pointer still drives the stick until its own release.
+    input.clearEvents();
+    try testing.expect(input.pointerMoveId(&world, 70, 90, joystick_pointer));
+    const moved = input.events.items[input.events.items.len - 1];
+    try testing.expectEqual(Action.change, moved.action);
+    try testing.expect(moved.entity.eql(stick));
+    try testing.expectApproxEqAbs(@as(f32, 0), moved.value, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, -0.4), moved.value_y, 0.0001);
+
+    input.clearEvents();
+    try testing.expect(input.pointerUpId(&world, 70, 90, 0, joystick_pointer));
+    try testing.expect(!input.isActive(stick) and !input.isCaptured(stick));
+    try testing.expect(input.activeJoystickCenter(stick) == null);
+    try testing.expectEqual(Action.change, input.events.items[0].action);
+    try testing.expectEqual(@as(f32, 0), input.events.items[0].value);
+    try testing.expectEqual(@as(f32, 0), input.events.items[0].value_y);
+    try testing.expectEqual(Action.release, input.events.items[1].action);
+    try testing.expect(input.events.items[1].entity.eql(stick));
 }
 
 test "ui input: range pointer and keyboard change and snap to step" {

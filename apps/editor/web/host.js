@@ -1752,6 +1752,48 @@
   let touchScrollMoved = false;
   let pendingUiTouchScrollDelta = 0;
 
+  function editorPointerMove(p, pointerId) {
+    if (typeof wasm.loomis_editor_pointer_move_id === "function") {
+      wasm.loomis_editor_pointer_move_id(p.x, p.y, pointerId);
+    } else {
+      wasm.loomis_editor_pointer_move(p.x, p.y);
+    }
+  }
+
+  function editorPointerDown(p, button, pointerId) {
+    if (typeof wasm.loomis_editor_pointer_down_id === "function") {
+      wasm.loomis_editor_pointer_down_id(p.x, p.y, button, pointerId);
+    } else {
+      wasm.loomis_editor_pointer_down(p.x, p.y, button);
+    }
+  }
+
+  function editorPointerDownMod(p, button, modifiers, pointerId) {
+    if (typeof wasm.loomis_editor_pointer_down_mod_id === "function") {
+      wasm.loomis_editor_pointer_down_mod_id(p.x, p.y, button, modifiers, pointerId);
+    } else {
+      wasm.loomis_editor_pointer_down_mod(p.x, p.y, button, modifiers);
+    }
+  }
+
+  function editorPointerDownTouch(p, pointerId) {
+    if (typeof wasm.loomis_editor_pointer_down_touch_id === "function") {
+      return wasm.loomis_editor_pointer_down_touch_id(p.x, p.y, pointerId) !== 0;
+    }
+    if (typeof wasm.loomis_editor_pointer_down_touch === "function") {
+      return wasm.loomis_editor_pointer_down_touch(p.x, p.y) !== 0;
+    }
+    return false;
+  }
+
+  function editorPointerUp(p, button, pointerId) {
+    if (typeof wasm.loomis_editor_pointer_up_id === "function") {
+      wasm.loomis_editor_pointer_up_id(p.x, p.y, button, pointerId);
+    } else {
+      wasm.loomis_editor_pointer_up(p.x, p.y, button);
+    }
+  }
+
   function flushUiTouchScroll() {
     if (pendingUiTouchScrollDelta === 0) return;
     wasm.loomis_editor_touch_scroll_by(pendingUiTouchScrollDelta);
@@ -1835,7 +1877,7 @@
         return;
       }
     }
-    wasm.loomis_editor_pointer_move(p.x, p.y);
+    editorPointerMove(p, event.pointerId);
     requestFrame();
   });
 
@@ -1849,13 +1891,16 @@
     }
     canvas.focus();
     const p = canvasPoint(event);
+    const playing = event.pointerType === "touch" &&
+      typeof wasm.loomis_editor_debug_playing === "function" &&
+      wasm.loomis_editor_debug_playing() !== 0;
     if (event.pointerType === "touch") {
       activeTouchPoints.set(event.pointerId, p);
       if (touchGestureActive) {
         ignoredTouchPointers.add(event.pointerId);
         return;
       }
-      if (touchPair().length >= 2) {
+      if (!playing && touchPair().length >= 2) {
         const pair = touchPair();
         const center = midpointAndDistance(pair);
         if (wasm.loomis_editor_touch_begin(center.x, center.y)) {
@@ -1883,7 +1928,7 @@
           for (const [pointerId, point] of pair) {
             const activeButton = activePointerButtons.get(pointerId);
             if (activeButton !== undefined) {
-              wasm.loomis_editor_pointer_up(point.x, point.y, activeButton);
+              editorPointerUp(point, activeButton, pointerId);
               activePointerButtons.delete(pointerId);
             }
           }
@@ -1917,12 +1962,8 @@
         return;
       }
     }
-    if (event.pointerType === "touch" &&
-        typeof wasm.loomis_editor_debug_playing === "function" &&
-        wasm.loomis_editor_debug_playing() !== 0) {
-      const consumed = typeof wasm.loomis_editor_pointer_down_touch === "function"
-        ? wasm.loomis_editor_pointer_down_touch(p.x, p.y) !== 0
-        : false;
+    if (playing) {
+      const consumed = editorPointerDownTouch(p, event.pointerId);
       const captured = consumed ||
         (typeof wasm.loomis_editor_ui_capture_active === "function" && wasm.loomis_editor_ui_capture_active() !== 0);
       if (captured) {
@@ -1949,7 +1990,7 @@
         } catch (_) {}
       }
       activePointerButtons.set(event.pointerId, button);
-      wasm.loomis_editor_pointer_down_mod(p.x, p.y, button, mapModifiers(event));
+      editorPointerDownMod(p, button, mapModifiers(event), event.pointerId);
     }
     syncImeInput();
     requestFrame();
@@ -1960,6 +2001,7 @@
     const p = canvasPoint(event);
     if (event.pointerType === "touch") {
       if (touchLookPointers.delete(event.pointerId)) {
+        editorPointerUp(p, 0, event.pointerId);
         activeTouchPoints.delete(event.pointerId);
         requestFrame();
         return;
@@ -1976,8 +2018,8 @@
       if (touchPanPointerId === event.pointerId) {
         wasm.loomis_editor_touch_pan_end();
         if (!touchPanMoved) {
-          wasm.loomis_editor_pointer_down(p.x, p.y, 0);
-          wasm.loomis_editor_pointer_up(p.x, p.y, 0);
+          editorPointerDown(p, 0, event.pointerId);
+          editorPointerUp(p, 0, event.pointerId);
         }
         touchPanPointerId = null;
         touchPanStart = null;
@@ -1988,8 +2030,8 @@
       if (touchOrbitPointerId === event.pointerId) {
         wasm.loomis_editor_touch_orbit_end();
         if (!touchOrbitMoved) {
-          wasm.loomis_editor_pointer_down(p.x, p.y, 0);
-          wasm.loomis_editor_pointer_up(p.x, p.y, 0);
+          editorPointerDown(p, 0, event.pointerId);
+          editorPointerUp(p, 0, event.pointerId);
         }
         touchOrbitPointerId = null;
         touchOrbitStart = null;
@@ -2001,8 +2043,8 @@
         flushUiTouchScroll();
         wasm.loomis_editor_touch_scroll_end();
         if (!touchScrollMoved) {
-          wasm.loomis_editor_pointer_down(p.x, p.y, 0);
-          wasm.loomis_editor_pointer_up(p.x, p.y, 0);
+          editorPointerDown(p, 0, event.pointerId);
+          editorPointerUp(p, 0, event.pointerId);
         }
         touchScrollPointerId = null;
         touchScrollStart = null;
@@ -2018,7 +2060,7 @@
       }
     }
     const button = activePointerButtons.get(event.pointerId) ?? (event.pointerType === "touch" ? -1 : mapButton(event.button));
-    if (button >= 0) wasm.loomis_editor_pointer_up(p.x, p.y, button);
+    if (button >= 0) editorPointerUp(p, button, event.pointerId);
     activePointerButtons.delete(event.pointerId);
     requestFrame();
   });
@@ -2028,6 +2070,7 @@
     const p = canvasPoint(event);
     if (event.pointerType === "touch") {
       if (touchLookPointers.delete(event.pointerId)) {
+        editorPointerUp(p, 0, event.pointerId);
         activeTouchPoints.delete(event.pointerId);
         requestFrame();
         return;
@@ -2073,7 +2116,7 @@
       }
     }
     const button = activePointerButtons.get(event.pointerId) ?? (event.pointerType === "touch" ? -1 : mapButton(event.button));
-    if (button >= 0) wasm.loomis_editor_pointer_up(p.x, p.y, button);
+    if (button >= 0) editorPointerUp(p, button, event.pointerId);
     activePointerButtons.delete(event.pointerId);
     requestFrame();
   });
