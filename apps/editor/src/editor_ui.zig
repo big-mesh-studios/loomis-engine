@@ -356,6 +356,8 @@ pub const View = struct {
     pause_on_script_error: bool = false,
     multi_select: bool = false,
     pivot_center: bool = false,
+    /// Global multiplier applied to every editor chrome text pixel size.
+    font_scale: f32 = 1,
     clipboard_count: u32 = 0,
     tree_filter: []const u8 = "",
     snap_enabled: bool = true,
@@ -601,6 +603,7 @@ pub const Action = union(enum) {
     set_script: FixedText,
     set_tool: Tool,
     set_gizmo: GizmoMode,
+    set_font_scale: f32,
     toggle_multi_select,
     toggle_pivot_center,
     toggle_snap,
@@ -802,6 +805,8 @@ pub const Shell = struct {
     last_viewport: layout.Size = .{ .width = 1100, .height = 700 },
     new_script_name: FixedText = makeFixedText("new_script"),
     last_side_panel: ?Panel = null,
+    /// Current editor chrome font scale (mirrors `View.font_scale`).
+    font_scale: f32 = 1,
 
     pub fn init(allocator: Allocator) !Shell {
         var world = World.init(allocator);
@@ -906,7 +911,7 @@ pub const Shell = struct {
             _ = self.world.remove(entity, components.Style) catch false;
         }
         var label = components.Text{
-            .pixel_size = pixel_size,
+            .pixel_size = pixel_size * self.font_scale,
             .color = color,
             .wrap = false,
             .overflow = .ellipsis,
@@ -1070,7 +1075,7 @@ pub const Shell = struct {
         });
         _ = self.world.remove(label_entity, components.Style) catch false;
         var label = components.Text{
-            .pixel_size = 12,
+            .pixel_size = 12 * self.font_scale,
             .color = color,
             .wrap = false,
             .overflow = .ellipsis,
@@ -1632,6 +1637,34 @@ pub const Shell = struct {
         _ = try self.button("gizmo-scale-btn", gizmo_row, "Scale", .{ .set_gizmo = .scale }, view.gizmo == .scale, false, .button, true);
         _ = try self.button("gizmo-off-btn", gizmo_row, "None", .{ .set_gizmo = .none }, view.gizmo == .none, false, .button, true);
         _ = try self.button("btn-pivot-center", gizmo_row, if (view.pivot_center) "Pivot Ctr" else "Pivot Pri", .toggle_pivot_center, view.pivot_center, false, .button, true);
+
+        _ = try self.text("tools-font-heading", parent, "FONT", 11.5, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        var font_buffer: [32]u8 = undefined;
+        const font_info = std.fmt.bufPrint(&font_buffer, "Scale: {d}", .{view.font_scale}) catch "Scale: 1";
+        _ = try self.text("tools-font-scale", parent, font_info, 11.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        const font_row = try self.container("tools-font-row", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        const min_font_scale: f32 = 0.5;
+        const max_font_scale: f32 = 2.0;
+        const step: f32 = 0.1;
+        const font_down = if (view.font_scale > min_font_scale) @max(min_font_scale, view.font_scale - step) else min_font_scale;
+        _ = try self.button("font-scale-down", font_row, "Font -", .{ .set_font_scale = font_down }, false, false, .button, true);
+        const font_up = if (view.font_scale < max_font_scale) @min(max_font_scale, view.font_scale + step) else max_font_scale;
+        _ = try self.button("font-scale-up", font_row, "Font +", .{ .set_font_scale = font_up }, false, false, .button, true);
+        _ = try self.button("font-scale-reset", font_row, "Reset", .{ .set_font_scale = 1.0 }, false, false, .button, true);
+        _ = try self.button("font-scale-half", font_row, "0.5x", .{ .set_font_scale = min_font_scale }, false, false, .button, true);
+        _ = try self.button("font-scale-double", font_row, "2x", .{ .set_font_scale = max_font_scale }, false, false, .button, true);
 
         _ = try self.text("tools-camera-heading", parent, "CAMERA", 11.5, palette.muted_text, .{
             .width = .{ .percent = 100 },
@@ -4274,6 +4307,7 @@ pub const Shell = struct {
 
     pub fn sync(self: *Shell, view: View) !void {
         self.last_view = view;
+        self.font_scale = view.font_scale;
         const effective_panel: Panel = if (view.mobile)
             view.mobile_panel
         else if (view.active_panel == .scene)
@@ -5303,4 +5337,61 @@ test "editor shell mobile safe-area padding keeps bottom controls above system n
     const viewport = shell.viewportRect();
     try testing.expect(viewport.x >= 3.5);
     try testing.expect(viewport.y >= 63.0);
+}
+
+test "editor shell font scale control rescales chrome text and emits scale actions" {
+    var shell = try Shell.init(testing.allocator);
+    defer shell.deinit();
+    const view = View{
+        .project_name = "Demo",
+        .scene_path = "scenes/main.scene",
+        .status = "Editor ready",
+        .profiler = "frame 1.0ms",
+        .active_panel = .tools,
+        .node_count = 0,
+        .script_count = 0,
+        .font_scale = 1.5,
+    };
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+
+    // The Tools pane exposes the FONT scale controls.
+    try testing.expect(shell.debugRect("tools-font-heading") != null);
+    try testing.expect(shell.debugRect("tools-font-scale") != null);
+    try testing.expect(shell.debugRect("font-scale-up") != null);
+    try testing.expect(shell.debugRect("font-scale-down") != null);
+    try testing.expect(shell.debugRect("font-scale-reset") != null);
+    try testing.expect(shell.debugRect("font-scale-half") != null);
+    try testing.expect(shell.debugRect("font-scale-double") != null);
+
+    // Chrome text pixel sizes are scaled by the view font scale.
+    const info_entity = shell.keys.get("pane-tools-info").?;
+    const info_text = shell.world.get(info_entity, components.Text).?;
+    try testing.expectApproxEqAbs(info_text.pixel_size, 18, 0.01);
+
+    // Clicking Font + emits a set_font_scale action with the next step.
+    shell.clearActions();
+    const up_rect = shell.debugRect("font-scale-up").?;
+    const px = up_rect.x + up_rect.width * 0.5;
+    const py = up_rect.y + up_rect.height * 0.5;
+    try testing.expect(shell.pointerDown(px, py, 0));
+    try testing.expect(shell.pointerUp(px, py, 0));
+    try testing.expect(shell.actions.items.len >= 1);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .set_font_scale => |scale| try testing.expectApproxEqAbs(scale, 1.6, 0.01),
+        else => return error.ExpectedFontScaleAction,
+    }
+
+    // Reset emits scale 1.
+    shell.clearActions();
+    const reset_rect = shell.debugRect("font-scale-reset").?;
+    const rpx = reset_rect.x + reset_rect.width * 0.5;
+    const rpy = reset_rect.y + reset_rect.height * 0.5;
+    try testing.expect(shell.pointerDown(rpx, rpy, 0));
+    try testing.expect(shell.pointerUp(rpx, rpy, 0));
+    try testing.expect(shell.actions.items.len >= 1);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .set_font_scale => |scale| try testing.expectApproxEqAbs(scale, 1.0, 0.01),
+        else => return error.ExpectedFontScaleAction,
+    }
 }

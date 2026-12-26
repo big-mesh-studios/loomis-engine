@@ -1070,6 +1070,12 @@ pub const Runtime = struct {
     ui_atlas_key: ?[]u8 = null,
     ui_atlas_version: u64 = 0,
     renderer: rhi.Renderer = .{},
+    /// Global multiplier applied to every editor chrome text pixel size; also drives the
+    /// re-bake of the UI font at the resulting sizes.
+    font_scale: f32 = 1,
+    font_scale_dirty: bool = false,
+    /// Raw TTF bytes retained so the UI font can be re-baked after a font scale change.
+    ui_font_bytes: []const u8 = &.{},
     ui_fonts: loomis.ui.text.FontProvider = undefined,
     ui_textures: loomis.ui.texture.TextureProvider = undefined,
     ui_previews: ?loomis.ui.texture.PreviewCache = null,
@@ -3429,6 +3435,7 @@ pub const Runtime = struct {
         self.asset_catalog_dirty = true;
         self.validation_report = null;
         self.ui_fonts = try loomis.ui.text.FontProvider.init(allocator, font_data);
+        self.ui_font_bytes = font_data;
         self.ui_textures = loomis.ui.texture.TextureProvider.init(allocator);
         self.ui_previews = loomis.ui.texture.PreviewCache.init(allocator, &self.ui_textures) catch null;
         self.ui_input = loomis.ui.input.InputState.init(allocator);
@@ -5074,7 +5081,9 @@ pub const Runtime = struct {
                 // Align to UTF-8 boundary for measurement.
                 var safe_col = caret_col;
                 while (safe_col > 0 and safe_col < line_text.len and (line_text[safe_col] & 0xC0) == 0x80) safe_col -= 1;
-                const caret_x = self.ui_fonts.rangeWidth(0, 13.0, line_text[0..safe_col]);
+                // Code editor span text is created with pixel size 13 and is scaled by the
+                // global font scale, so measure the caret offset at the scaled size.
+                const caret_x = self.ui_fonts.rangeWidth(0, 13.0 * self.font_scale, line_text[0..safe_col]);
 
                 var diag_lines: []const []const u8 = &.{};
                 var has_error = false;
@@ -5154,6 +5163,7 @@ pub const Runtime = struct {
             .gizmo = self.state.gizmo,
             .multi_select = self.state.multi_select,
             .pivot_center = self.state.pivot_center,
+            .font_scale = self.font_scale,
             .clipboard_count = if (self.node_clipboard) |*clipboard| @intCast(clipboard.rootCount()) else 0,
             .tree_filter = self.tree_filter[0..self.tree_filter_len],
             .snap_enabled = self.snap_enabled,
@@ -5225,6 +5235,12 @@ pub const Runtime = struct {
             defer arena_state.deinit();
             const view = self.buildEditorShellView(arena_state.allocator()) catch return;
             shell.sync(view) catch return;
+            if (self.font_scale_dirty) {
+                // The shell chrome text sizes changed with the new font scale; re-bake the
+                // UI font at the resulting sizes (all sizes currently in use).
+                self.font_scale_dirty = false;
+                self.rebakeUiFont();
+            }
             self.updateEditorShellLayout();
             if (self.focus_palette_query_pending and self.command_palette_open) {
                 self.focus_palette_query_pending = false;
@@ -5242,6 +5258,53 @@ pub const Runtime = struct {
                     _ = shell.focusKey("data-picker-query");
                 }
             }
+        }
+    }
+
+    /// Re-bake the UI font at the pixel sizes currently used by editor chrome text.
+    /// There may be multiple font sizes on screen at once, so every distinct size in
+    /// use is collected and baked; the runtime UI font provider is then rebuilt from
+    /// the re-baked font asset.
+    fn rebakeUiFont(self: *Runtime) void {
+        if (self.editor_shell) |*shell| {
+            var sizes: std.ArrayList(u16) = .empty;
+            var query = shell.world.query(.{ loomis.ui.components.Text }, .{}) catch {
+                return;
+            };
+            while (query.next()) |item| {
+                const text: *const loomis.ui.components.Text = item.values[0];
+                const pixel_size = text.pixel_size;
+                if (pixel_size > 0) {
+                    const clamped: f32 = @max(1.0, @min(256.0, @round(pixel_size)));
+                    const size: u16 = @intFromFloat(clamped);
+                    sizes.append(self.allocator, size) catch return;
+                }
+            }
+            if (sizes.items.len == 0) return;
+            if (self.ui_font_bytes.len == 0) {
+                self.setStatus("Font re-bake skipped: no font bytes");
+                return;
+            }
+            var pack = loomis.assets.pack.AssetPack.init(self.allocator);
+            defer pack.deinit();
+            const options = loomis.assets.font_cook.FontCookOptions{ .pixel_sizes = sizes.items };
+            loomis.assets.font_cook.cookFont(&pack, "ui", self.ui_font_bytes, options) catch {
+                self.setStatus("Font re-bake failed");
+                return;
+            };
+            const asset = pack.findFont("ui") orelse {
+                self.setStatus("Font re-bake missing font data");
+                return;
+            };
+            const new_provider = loomis.ui.text.FontProvider.initCooked(self.allocator, asset) catch {
+                self.setStatus("Font re-bake produced invalid font data");
+                return;
+            };
+            // Swap the live provider for the re-baked (cooked) one. Font pointers that
+            // captured `&self.ui_fonts` still point at the runtime field.
+            if (self.ui_fonts.loaded()) self.ui_fonts.deinit();
+            self.ui_fonts = new_provider;
+            self.setStatusFmt("Font re-baked at {d} size(s)", .{sizes.items.len});
         }
     }
 
@@ -5323,6 +5386,24 @@ pub const Runtime = struct {
             else => return,
         }
         self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn setFontScale(self: *Runtime, raw: f32) void {
+        const min_font_scale: f32 = 0.5;
+        const max_font_scale: f32 = 2.0;
+        if (!std.math.isFinite(raw)) {
+            self.setStatus("Invalid font scale");
+            return;
+        }
+        const value: f32 = @max(min_font_scale, @min(max_font_scale, raw));
+        if (value == self.font_scale) {
+            self.setStatusFmt("Font scale: {d}", .{value});
+            return;
+        }
+        self.font_scale = value;
+        self.setStatusFmt("Font scale: {d}", .{value});
+        self.font_scale_dirty = true;
         self.redraw_requested = true;
     }
 
@@ -6643,6 +6724,7 @@ pub const Runtime = struct {
             .set_script => |value| self.applyShellCommandWithFlag(.set_script, 0, 0, value.slice()),
             .set_tool => |tool| self.applyShellCommand(.set_tool, @backingInt(tool)),
             .set_gizmo => |gizmo_mode| self.applyShellCommand(.set_gizmo, @backingInt(gizmo_mode)),
+            .set_font_scale => |scale| self.setFontScale(scale),
             .toggle_multi_select => self.applyShellCommand(.toggle_multi_select, 0),
             .toggle_pivot_center => self.applyShellCommand(.toggle_pivot_center, 0),
             .toggle_snap => self.applyShellCommand(.toggle_snap, 0),
@@ -14067,18 +14149,20 @@ pub const Runtime = struct {
     }
 
     fn codeEditorPointToLineCol(self: *Runtime, state: *CodeEditorState, x: f32, y: f32) ?struct { line: usize, column: usize } {
-        const rect = self.debugUiRect("code-editor-area") orelse return null;
-        const rx: f32 = @floatFromInt(rect[0]);
-        const ry: f32 = @floatFromInt(rect[1]);
-        const rw: f32 = @floatFromInt(rect[2]);
-        const rh: f32 = @floatFromInt(rect[3]);
-        if (x < rx or x > rx + rw or y < ry or y > ry + rh) return null;
+        // Shell layout rects and font measurements are in logical pixels; pointer
+        // coordinates are physical pixels. Convert the tap into logical space before
+        // comparing it with measured text widths.
+        const shell = if (self.editor_shell) |*value| value else return null;
+        const rect = shell.debugRect("code-editor-area") orelse return null;
         const scale = @max(self.dp_ratio, 0.001);
-        const line_h = 20.0 * scale;
-        const gutter_w = 46.0 * scale;
-        const top_pad = 4.0 * scale;
-        const local_y = y - ry - top_pad;
-        const local_x = x - rx - gutter_w;
+        const logical_x = x / scale;
+        const logical_y = y / scale;
+        if (logical_x < rect.x or logical_x > rect.x + rect.width or logical_y < rect.y or logical_y > rect.y + rect.height) return null;
+        const line_h = 20.0;
+        const gutter_w = 46.0;
+        const top_pad = 4.0;
+        const local_y = logical_y - rect.y - top_pad;
+        const local_x = logical_x - rect.x - gutter_w;
         var row: usize = 0;
         if (local_y > 0 and line_h > 0) {
             row = @intFromFloat(@floor(local_y / line_h));
@@ -14099,7 +14183,9 @@ pub const Runtime = struct {
             // advance to a UTF-8 boundary
             var boundary = index;
             while (boundary < line_text.len and (line_text[boundary] & 0xC0) == 0x80) boundary += 1;
-            const width = self.ui_fonts.rangeWidth(0, 13.0, line_text[0..boundary]);
+            // Code editor span text is created with pixel size 13 and is scaled by the
+            // global font scale, so measure widths at the scaled size.
+            const width = self.ui_fonts.rangeWidth(0, 13.0 * self.font_scale, line_text[0..boundary]);
             const dist = @abs(width - target_x);
             if (dist < best_dist) {
                 best_dist = dist;
@@ -17315,6 +17401,15 @@ pub const Runtime = struct {
 
     pub fn debugUiFontLoaded(self: *const Runtime) bool {
         return self.ui_fonts.loaded();
+    }
+
+    /// Number of baked raster sizes in the runtime UI font provider. Zero while the
+    /// provider is still the live TrueType provider (not yet re-baked).
+    pub fn debugUiFontSizeCount(self: *const Runtime) i32 {
+        if (self.ui_fonts.cookedLoaded()) {
+            return @intCast(self.ui_fonts.cooked.?.sizes.len);
+        }
+        return 0;
     }
 
     pub const DebugUiDrawSummary = struct {

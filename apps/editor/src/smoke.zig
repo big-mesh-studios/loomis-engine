@@ -2617,6 +2617,14 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         _ = runtime.frame(0);
     }
 
+    // Tools tab FONT controls change the global font scale and re-bake the UI font.
+    try smokeClickId(runtime, "tab-tools");
+    try smokeExpect(runtime.debugUiRect("font-scale-up") != null, "smoke: Tools tab exposes font scale controls");
+    try smokeClickId(runtime, "font-scale-up");
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "Font scale:") != null, "smoke: font scale action updates status");
+    _ = runtime.frame(0);
+    try smokeExpect(runtime.debugUiFontSizeCount() > 0, "smoke: font scale change re-bakes UI font sizes");
+
     if (!gpu) return;
 
     // Optional world geometry: terrain only exists once an entity has render.Terrain3D.    if (!gpu) return;

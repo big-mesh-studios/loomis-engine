@@ -92,7 +92,9 @@ UI shell on both native and browser targets.
   CPU frame average/peak, draw calls, mesh culling, tiles, and
   terrain/SDF/voxel chunk/triangle/build counts each frame.
 - **Shared ECS UI shell** (`src/editor_ui.zig`): scene graph, definition list, inspector,
-  tools/gizmo/camera controls, reference panel, multi-scene File panel (open scene, new scene,
+  tools/gizmo/camera/font controls (the Tools tab FONT section changes the global font
+  scale with Font -, Font +, Reset, 0.5x, and 2x; every editor chrome text is scaled and the
+  UI font is re-baked at the resulting sizes), reference panel, multi-scene File panel (open scene, new scene,
   save, save all), Scripts panel, tile authoring, and the viewport-first mobile Menu drawer,
   built from the same `ui.*` components and renderer as game HUDs. Widgets only queue `Action`
   values applied through the editor command path; document, selection, history, dirty state,
