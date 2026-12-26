@@ -62,6 +62,58 @@ const CookedFont = struct {
     sizes: []pack_mod.FontSizeMetric,
     glyphs: []pack_mod.FontGlyph,
     kerning: []pack_mod.FontKerning,
+    /// Hash lookups by (raster_px, codepoint) and (raster_px, first, second). Cooked packs
+    /// contain hundreds to thousands of entries; measuring text must not linearly scan them
+    /// on every character of every frame.
+    glyph_index: std.AutoHashMapUnmanaged(u64, usize) = .empty,
+    kerning_index: std.AutoHashMapUnmanaged(u64, usize) = .empty,
+
+    fn glyphKey(raster_px: u16, codepoint: u32) u64 {
+        return (@as(u64, raster_px) << 32) | @as(u64, codepoint);
+    }
+
+    fn kerningKey(raster_px: u16, first: u32, second: u32) u64 {
+        return (@as(u64, raster_px) << 42) |
+            (@as(u64, first & 0x1F_FFFF) << 21) |
+            @as(u64, second & 0x1F_FFFF);
+    }
+
+    fn init(allocator: Allocator, asset: *const pack_mod.FontAsset) !CookedFont {
+        const sizes = try allocator.dupe(pack_mod.FontSizeMetric, asset.sizes);
+        errdefer allocator.free(sizes);
+        const glyphs = try allocator.dupe(pack_mod.FontGlyph, asset.glyphs);
+        errdefer allocator.free(glyphs);
+        const kerning_pairs = try allocator.dupe(pack_mod.FontKerning, asset.kerning);
+        errdefer allocator.free(kerning_pairs);
+        var glyph_index: std.AutoHashMapUnmanaged(u64, usize) = .empty;
+        errdefer glyph_index.deinit(allocator);
+        try glyph_index.ensureTotalCapacity(allocator, @intCast(glyphs.len));
+        for (glyphs, 0..) |glyph, index| {
+            try glyph_index.put(allocator, glyphKey(glyph.raster_px, glyph.codepoint), index);
+        }
+        var kerning_index: std.AutoHashMapUnmanaged(u64, usize) = .empty;
+        errdefer kerning_index.deinit(allocator);
+        try kerning_index.ensureTotalCapacity(allocator, @intCast(kerning_pairs.len));
+        for (kerning_pairs, 0..) |pair, index| {
+            try kerning_index.put(allocator, kerningKey(pair.raster_px, pair.first, pair.second), index);
+        }
+        return .{
+            .sizes = sizes,
+            .glyphs = glyphs,
+            .kerning = kerning_pairs,
+            .glyph_index = glyph_index,
+            .kerning_index = kerning_index,
+        };
+    }
+
+    fn deinit(self: *CookedFont, allocator: Allocator) void {
+        self.glyph_index.deinit(allocator);
+        self.kerning_index.deinit(allocator);
+        allocator.free(self.sizes);
+        allocator.free(self.glyphs);
+        allocator.free(self.kerning);
+        self.* = undefined;
+    }
 };
 
 pub const GlyphRun = struct {
@@ -113,13 +165,7 @@ pub const FontProvider = struct {
         var provider = FontProvider{ .allocator = allocator };
         errdefer provider.deinit();
         if (asset.sizes.len == 0 or asset.glyphs.len == 0) return error.InvalidFontData;
-        const sizes = try allocator.dupe(pack_mod.FontSizeMetric, asset.sizes);
-        errdefer allocator.free(sizes);
-        const glyphs = try allocator.dupe(pack_mod.FontGlyph, asset.glyphs);
-        errdefer allocator.free(glyphs);
-        const kerning_pairs = try allocator.dupe(pack_mod.FontKerning, asset.kerning);
-        errdefer allocator.free(kerning_pairs);
-        provider.cooked = .{ .sizes = sizes, .glyphs = glyphs, .kerning = kerning_pairs };
+        provider.cooked = try CookedFont.init(allocator, asset);
         for (asset.pages) |source_page| {
             if (source_page.width == 0 or source_page.height == 0) return error.InvalidFontData;
             if (source_page.alpha.len != @as(usize, source_page.width) * source_page.height) return error.InvalidFontData;
@@ -145,9 +191,7 @@ pub const FontProvider = struct {
         if (self.handle) |handle| loomis_font_destroy(handle);
         self.handle = null;
         if (self.cooked) |*cooked| {
-            self.allocator.free(cooked.sizes);
-            self.allocator.free(cooked.glyphs);
-            self.allocator.free(cooked.kerning);
+            cooked.deinit(self.allocator);
             self.cooked = null;
         }
         if (self.font_bytes.len != 0) self.allocator.free(self.font_bytes);
@@ -186,11 +230,9 @@ pub const FontProvider = struct {
     }
 
     fn cookedGlyph(self: *const FontProvider, raster_px: u16, codepoint: u21) ?*const pack_mod.FontGlyph {
-        const cooked = self.cooked orelse return null;
-        for (cooked.glyphs) |*glyph| {
-            if (glyph.raster_px == raster_px and glyph.codepoint == codepoint) return glyph;
-        }
-        return null;
+        const cooked = if (self.cooked) |*value| value else return null;
+        const index = cooked.glyph_index.get(CookedFont.glyphKey(raster_px, codepoint)) orelse return null;
+        return &cooked.glyphs[index];
     }
 
     pub fn pageCount(self: *const FontProvider) usize {
@@ -256,13 +298,9 @@ pub const FontProvider = struct {
         _ = font_id;
         const size = @max(pixel_size, 1.0);
         if (self.selectCookedSize(size)) |selected| {
-            const cooked = self.cooked orelse return 0;
-            for (cooked.kerning) |pair| {
-                if (pair.raster_px == selected.size.raster_px and pair.first == first and pair.second == second) {
-                    return pair.amount * selected.factor;
-                }
-            }
-            return 0;
+            const cooked = if (self.cooked) |*value| value else return 0;
+            const index = cooked.kerning_index.get(CookedFont.kerningKey(selected.size.raster_px, first, second)) orelse return 0;
+            return cooked.kerning[index].amount * selected.factor;
         }
         const handle = self.handle orelse return 0;
         return loomis_font_kerning(handle, size, @intCast(first), @intCast(second));
