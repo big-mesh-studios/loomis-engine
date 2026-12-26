@@ -5304,7 +5304,8 @@ pub const Runtime = struct {
             // captured `&self.ui_fonts` still point at the runtime field.
             if (self.ui_fonts.loaded()) self.ui_fonts.deinit();
             self.ui_fonts = new_provider;
-            self.setStatusFmt("Font re-baked at {d} size(s)", .{sizes.items.len});
+            // Keep the status message from the font scale action; re-baking is an internal
+            // step that runs right after it and should not clobber the user-facing status.
         }
     }
 
