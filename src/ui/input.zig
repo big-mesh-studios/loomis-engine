@@ -114,6 +114,8 @@ const DragState = struct {
     last_value: f32 = 0,
     last_value_y: f32 = 0,
     start_offset: [2]f32 = .{ 0, 0 },
+    /// Joystick base centre captured on pointer down (layout centre or pointer position).
+    start_center: [2]f32 = .{ 0, 0 },
     last_pointer: [2]f32 = .{ 0, 0 },
 };
 
@@ -224,6 +226,14 @@ pub const InputState = struct {
 
     pub fn scrollOffset(self: *const InputState, entity: Entity) [2]f32 {
         return self.scroll_offsets.get(entity.toBits()) orelse .{ 0, 0 };
+    }
+
+    /// Base centre of a joystick that is currently being dragged. Jumping joysticks report
+    /// the pointer-down location; fixed sticks report their layout centre. Null when idle.
+    pub fn activeJoystickCenter(self: *const InputState, entity: Entity) ?[2]f32 {
+        const drag = self.drag orelse return null;
+        if (drag.kind != .joystick or !drag.entity.eql(entity)) return null;
+        return drag.start_center;
     }
 
     pub fn scrollResolver(self: *const InputState) ui_world.ScrollResolver {
@@ -486,7 +496,7 @@ pub const InputState = struct {
                     if (delta != 0) self.pushValueEvent(drag.entity, .drag, delta, 0) catch {};
                 },
                 .joystick => {
-                    if (self.joystickValueAt(world, drag.entity, x, y)) |value| {
+                    if (self.joystickValueAt(world, drag.entity, drag.start_center, x, y)) |value| {
                         if (value[0] != drag.last_value or value[1] != drag.last_value_y) {
                             drag.last_value = value[0];
                             drag.last_value_y = value[1];
@@ -511,15 +521,21 @@ pub const InputState = struct {
         return range.clampValue(range.min + t * (range.max - range.min));
     }
 
-    fn joystickValueAt(self: *const InputState, world: *const World, entity: Entity, x: f32, y: f32) ?[2]f32 {
-        _ = self;
+    fn joystickRect(world: *const World, entity: Entity) ?layout.Rect {
         const bounds = world.get(entity, components.Bounds) orelse return null;
-        const joystick = world.get(entity, components.Joystick) orelse return null;
         const rect = if (bounds.content_rect.width > 0 and bounds.content_rect.height > 0) bounds.content_rect else bounds.rect;
+        if (!(rect.width > 0) or !(rect.height > 0)) return null;
+        return rect;
+    }
+
+    fn joystickValueAt(self: *const InputState, world: *const World, entity: Entity, center: [2]f32, x: f32, y: f32) ?[2]f32 {
+        _ = self;
+        const rect = joystickRect(world, entity) orelse return null;
+        const joystick = world.get(entity, components.Joystick) orelse return null;
         const radius = @min(rect.width, rect.height) * 0.5;
         if (!(radius > 0)) return null;
-        const raw_x = (x - (rect.x + rect.width * 0.5)) / radius;
-        const raw_y = -(y - (rect.y + rect.height * 0.5)) / radius;
+        const raw_x = (x - center[0]) / radius;
+        const raw_y = -(y - center[1]) / radius;
         return joystick.filter(raw_x, raw_y);
     }
 
@@ -606,12 +622,19 @@ pub const InputState = struct {
         } else if (world.get(target, components.Joystick)) |joystick| {
             self.active = target;
             self.capture = target;
-            const value = self.joystickValueAt(world, target, x, y) orelse joystick.axis();
+            const rect = joystickRect(world, target);
+            const layout_center = if (rect) |r|
+                [2]f32{ r.x + r.width * 0.5, r.y + r.height * 0.5 }
+            else
+                [2]f32{ x, y };
+            const center = if (joystick.jump) [2]f32{ x, y } else layout_center;
+            const value = self.joystickValueAt(world, target, center, x, y) orelse joystick.axis();
             self.drag = .{
                 .kind = .joystick,
                 .entity = target,
                 .last_value = value[0],
                 .last_value_y = value[1],
+                .start_center = center,
                 .last_pointer = .{ x, y },
             };
             self.pushEvent(.{ .entity = target, .action = .press }) catch {};
@@ -1168,6 +1191,60 @@ test "ui input: joystick reports a clamped analog axis and resets on release" {
     try testing.expectEqual(@as(f32, 0), reset.value);
     try testing.expectEqual(@as(f32, 0), reset.value_y);
     try testing.expectEqual(Action.release, input.events.items[input.events.items.len - 1].action);
+}
+
+test "ui input: jumping joystick re-centres under pointer down and measures drag from there" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const stick = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(stick, components.Layout{ .position = .absolute, .left = .{ .px = 20 }, .top = .{ .px = 20 }, .width = .{ .px = 100 }, .height = .{ .px = 100 } });
+    try world.set(stick, components.Joystick{ .dead_zone = 0.2, .jump = true });
+    try world.setParent(stick, root);
+
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    try layoutWorld(&world, &input, 200, 140);
+
+    // Press well away from the layout centre: the base jumps under the pointer and reports
+    // zero offset until the drag actually moves.
+    try testing.expect(input.pointerDown(&world, 35, 45, 0));
+    try testing.expectEqual(Action.press, input.events.items[0].action);
+    try testing.expectEqual(Action.change, input.events.items[1].action);
+    try testing.expectEqual(@as(f32, 0), input.events.items[1].value);
+    try testing.expectEqual(@as(f32, 0), input.events.items[1].value_y);
+    try testing.expect(input.activeJoystickCenter(stick).?[0] == 35 and input.activeJoystickCenter(stick).?[1] == 45);
+
+    input.clearEvents();
+    try testing.expect(input.pointerMove(&world, 85, 45));
+    const right = input.events.items[input.events.items.len - 1];
+    try testing.expectEqual(Action.change, right.action);
+    try testing.expectApproxEqAbs(@as(f32, 1), right.value, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 0), right.value_y, 0.0001);
+
+    input.clearEvents();
+    try testing.expect(input.pointerMove(&world, 35, 20));
+    const up = input.events.items[input.events.items.len - 1];
+    try testing.expectApproxEqAbs(@as(f32, 0), up.value, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), up.value_y, 0.0001);
+
+    input.clearEvents();
+    try testing.expect(input.pointerMove(&world, 35, 50));
+    const dead = input.events.items[input.events.items.len - 1];
+    try testing.expectEqual(Action.change, dead.action);
+    try testing.expectEqual(@as(f32, 0), dead.value);
+    try testing.expectEqual(@as(f32, 0), dead.value_y);
+
+    input.clearEvents();
+    try testing.expect(input.pointerUp(&world, 35, 50, 0));
+    try testing.expectEqual(Action.change, input.events.items[0].action);
+    try testing.expectEqual(@as(f32, 0), input.events.items[0].value);
+    try testing.expectEqual(@as(f32, 0), input.events.items[0].value_y);
+    try testing.expectEqual(Action.release, input.events.items[1].action);
+    try testing.expect(input.activeJoystickCenter(stick) == null);
 }
 
 test "ui input: range pointer and keyboard change and snap to step" {

@@ -416,6 +416,7 @@ pub const components = [_]ComponentSpec{
             .{ .name = "y", .label = "Y axis (-1 down, +1 up)", .kind = .number, .default_number = 0, .min = -1, .max = 1, .step = 0.01 },
             .{ .name = "dead_zone", .label = "Dead zone (0..1)", .kind = .number, .default_number = 0.15, .min = 0, .max = 0.95, .step = 0.01 },
             .{ .name = "disabled", .label = "Disabled", .kind = .boolean, .default_boolean = false },
+            .{ .name = "jump", .label = "Jump base to pointer on press", .kind = .boolean, .default_boolean = true },
         },
     },
     .{
@@ -1022,7 +1023,7 @@ test "ui components are registered in the authoring catalogue" {
     try testing.expectEqual(@as(usize, 5), components[componentIndex("ui.TextInput").?].fields.len);
     try testing.expectEqual(@as(usize, 2), components[componentIndex("ui.Scroll").?].fields.len);
     try testing.expectEqual(@as(usize, 2), components[componentIndex("ui.Splitter").?].fields.len);
-    try testing.expectEqual(@as(usize, 4), components[componentIndex("ui.Joystick").?].fields.len);
+    try testing.expectEqual(@as(usize, 5), components[componentIndex("ui.Joystick").?].fields.len);
     const layout_index = componentIndex("ui.Layout").?;
     try testing.expectEqual(@as(usize, 25), components[layout_index].fields.len);
 

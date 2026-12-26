@@ -185,11 +185,15 @@ pub const Splitter = struct {
 /// Two-axis analog input stick. `x` is +1 right and `y` is +1 up; pointer drags update the
 /// authoritative fields through script events while the renderer draws a circular base and
 /// knob from the current values. The dead zone zeroes small offsets near the centre.
+/// When `jump` is set (the default), a pointer down relocates the base centre to the pointer
+/// and drags are measured from there until release; otherwise drags are measured from the
+/// fixed layout centre.
 pub const Joystick = struct {
     x: f32 = 0,
     y: f32 = 0,
     dead_zone: f32 = 0.15,
     disabled: bool = false,
+    jump: bool = true,
 
     pub fn axis(self: Joystick) [2]f32 {
         return .{ std.math.clamp(self.x, -1, 1), std.math.clamp(self.y, -1, 1) };

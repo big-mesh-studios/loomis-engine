@@ -385,7 +385,7 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\---  ui.TextInput { value, placeholder, kind, disabled, read_only }
         \\---  ui.Scroll { horizontal, vertical }
         \\---  ui.Splitter { axis, disabled }
-        \\---  ui.Joystick { x, y, dead_zone, disabled } (x right, y up, both in [-1, 1])
+        \\---  ui.Joystick { x, y, dead_zone, disabled, jump } (x right, y up, both in [-1, 1])
         \\---Play-mode HUD input emits script events: "ui.click" (entity number),
         \\---"ui.toggle" (boolean), "ui.range" (number), "ui.commit" (string),
         \\---"ui.cancel", "ui.focus", "ui.blur", "ui.drag_start", "ui.drag" (delta),

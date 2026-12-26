@@ -414,9 +414,10 @@ color, alignment, wrapping, and clip/ellipsis overflow. `ui.Image` exposes a sta
 asset ID, tint, source UV rectangle, and stretch/contain/cover fit. Widget components expose
 button/tab state, toggle checked/disabled, range value/min/max/step, text input
 value/placeholder/kind/read-only state, scroll axes, splitter drag axis, and joystick
-x/y/dead-zone/disabled state. `ui.Joystick` draws a circular base and knob; pointer drags emit
-`ui.press`/`ui.release` plus `ui.joystick` events whose payload is `"x,y"` in `[-1, 1]` with
-y up. Button labels become round when authored with a square size and a half-size corner
+x/y/dead-zone/disabled/jump state. `ui.Joystick` draws a circular base and knob; pointer drags
+emit `ui.press`/`ui.release` plus `ui.joystick` events whose payload is `"x,y"` in `[-1, 1]` with
+y up. With `jump` enabled (the default) the base and drag origin move to the pointer-down
+location while held and return to the layout centre on release. Button labels become round when authored with a square size and a half-size corner
 radius.
 
 The engine UI pipeline measures text and images during layout, rasterises TrueType glyphs

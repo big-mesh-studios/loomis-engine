@@ -553,6 +553,23 @@ fn emitScrollVisuals(
     }
 }
 
+fn joystickDisplayRect(bounds: *const components.Bounds) Rect {
+    return if (bounds.content_rect.width > 0 and bounds.content_rect.height > 0) bounds.content_rect else bounds.rect;
+}
+
+fn joystickBaseCenter(
+    entity: Entity,
+    bounds: *const components.Bounds,
+    input: ?*const input_mod.InputState,
+    jump: bool,
+) [2]f32 {
+    const rect = joystickDisplayRect(bounds);
+    const default_center = [2]f32{ rect.x + rect.width * 0.5, rect.y + rect.height * 0.5 };
+    if (!jump) return default_center;
+    const state = input orelse return default_center;
+    return state.activeJoystickCenter(entity) orelse default_center;
+}
+
 fn emitJoystickVisuals(
     allocator: Allocator,
     world: *const World,
@@ -563,17 +580,18 @@ fn emitJoystickVisuals(
     list: *DrawList,
 ) !void {
     const joystick = world.get(entity, components.Joystick) orelse return;
-    const rect = if (bounds.content_rect.width > 0 and bounds.content_rect.height > 0) bounds.content_rect else bounds.rect;
+    const rect = joystickDisplayRect(bounds);
     if (rect.width <= 0 or rect.height <= 0) return;
-    const clip = Rect.intersect(bounds.clip, bounds.rect);
+    // A jumping stick can move outside its layout hit box while held, so clip to the
+    // parent/viewport clip instead of the stick's own rect.
+    const clip = bounds.clip;
     const radius = @min(rect.width, rect.height) * 0.5;
     const active = widgetActive(input, entity);
     const hovered = widgetHovered(input, entity);
     const axis = if (joystick.disabled) [2]f32{ 0, 0 } else joystick.axis();
     const knob_radius = radius * 0.38;
     const travel = @max(radius - knob_radius, 0);
-    const center_x = rect.x + rect.width * 0.5;
-    const center_y = rect.y + rect.height * 0.5;
+    const center = joystickBaseCenter(entity, bounds, input, joystick.jump);
     var knob_color = palette.range_knob;
     if (active) knob_color = theme_mod.mix(knob_color, palette.accent_active, 0.25) else if (hovered) knob_color = theme_mod.mix(knob_color, palette.accent_hover, 0.25);
     if (joystick.disabled) knob_color = theme_mod.mix(knob_color, palette.control_disabled, 0.7);
@@ -581,8 +599,8 @@ fn emitJoystickVisuals(
         list,
         allocator,
         .{
-            .x = center_x + axis[0] * travel - knob_radius,
-            .y = center_y - axis[1] * travel - knob_radius,
+            .x = center[0] + axis[0] * travel - knob_radius,
+            .y = center[1] - axis[1] * travel - knob_radius,
             .width = knob_radius * 2,
             .height = knob_radius * 2,
         },
@@ -695,11 +713,20 @@ fn emitNode(
             try appendShape(list, allocator, bounds.rect, clip, fill, border_color, border_width, radius);
         }
     } else if (joystick_comp) |joystick| {
+        const display = joystickDisplayRect(bounds);
+        const default_center = [2]f32{ display.x + display.width * 0.5, display.y + display.height * 0.5 };
+        const center = joystickBaseCenter(entity, bounds, options.input, joystick.jump);
+        const base_rect = Rect{
+            .x = bounds.rect.x + center[0] - default_center[0],
+            .y = bounds.rect.y + center[1] - default_center[1],
+            .width = bounds.rect.width,
+            .height = bounds.rect.height,
+        };
         const radius = @min(bounds.rect.width, bounds.rect.height) * 0.5;
         const fill = stateColor(style, palette.control, palette, hovered, active, false, joystick.disabled);
         const border_color = stateBorder(style, palette.control_border, palette, joystick.disabled);
         const border_width = if (style) |s| (if (s.border_width > 0) s.border_width else palette.border_width) else palette.border_width;
-        try appendShape(list, allocator, bounds.rect, clip, fill, border_color, border_width, radius);
+        try appendShape(list, allocator, base_rect, bounds.clip, fill, border_color, border_width, radius);
     } else if (world.get(entity, components.Scroll) != null) {
         if (style) |s| {
             const radius = if (s.corner_radius > 0) s.corner_radius else 0;
@@ -1141,6 +1168,46 @@ fn hasShapeColor(list: *const DrawList, expected: types.Color) bool {
             @abs(shape.border_color.a - expected.a) < 0.02) return true;
     }
     return false;
+}
+
+test "ui renderer: jumping joystick draws its base and knob at the pointer-down centre" {
+    const ui_world = @import("world.zig");
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const stick = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(stick, components.Layout{ .position = .absolute, .left = .{ .px = 20 }, .top = .{ .px = 20 }, .width = .{ .px = 100 }, .height = .{ .px = 100 } });
+    try world.set(stick, components.Joystick{ .jump = true });
+    try world.setParent(stick, root);
+
+    var input = input_mod.InputState.init(testing.allocator);
+    defer input.deinit();
+    _ = try ui_world.updateWithProviders(testing.allocator, &world, .{ .width = 200, .height = 140 }, .{
+        .scroll = input.scrollResolver(),
+    });
+    _ = input.pointerDown(&world, 70, 40, 0);
+    var list = try buildDrawList(testing.allocator, &world, .{ .dp_ratio = 1, .input = &input });
+    defer list.deinit();
+    try testing.expectEqual(@as(usize, 2), list.shapeCount());
+    const base = list.commands.items[0].shape;
+    const knob = list.commands.items[1].shape;
+    try testing.expectApproxEqAbs(@as(f32, 20), base.rect.x, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, -10), base.rect.y, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 100), base.rect.width, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 100), base.rect.height, 0.001);
+    // The jumped base is clipped by the viewport/parent clip rather than its own hit rect.
+    try testing.expectApproxEqAbs(@as(f32, 0), base.clip.x, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 0), base.clip.y, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 200), base.clip.width, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 140), base.clip.height, 0.001);
+    // Knob radius is 38% of 50 = 19, centred under the pointer.
+    try testing.expectApproxEqAbs(@as(f32, 51), knob.rect.x, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 21), knob.rect.y, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 38), knob.rect.width, 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 38), knob.rect.height, 0.001);
 }
 
 test "ui renderer: theme draws widget states, range/scroll chrome, and text editing caret/selection/preedit" {
