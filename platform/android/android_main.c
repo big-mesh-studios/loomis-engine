@@ -663,9 +663,10 @@ static int32_t handle_input(struct android_app *app, AInputEvent *event) {
     if (!state->engine_initialized) return 0;
     const int32_t type = AInputEvent_getType(event);
     if (type == AINPUT_EVENT_TYPE_MOTION) {
-        const int32_t action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
+        const int32_t raw_action = AMotionEvent_getAction(event);
+        const int32_t action = raw_action & AMOTION_EVENT_ACTION_MASK;
         const size_t pointer_count = AMotionEvent_getPointerCount(event);
-        int32_t action_index = AMotionEvent_getActionIndex(event);
+        int32_t action_index = (raw_action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
         if (action_index < 0 || (size_t)action_index >= pointer_count) action_index = 0;
         const int32_t action_pointer_id = AMotionEvent_getPointerId(event, action_index);
         const float action_x = AMotionEvent_getX(event, action_index);
