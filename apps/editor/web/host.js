@@ -399,6 +399,39 @@
     return new Uint8Array(memory.buffer, pointer, length).slice();
   }
 
+  function requestFullscreenLandscape() {
+    if (document.fullscreenElement) {
+      try {
+        screen.orientation?.unlock?.();
+      } catch (_) {}
+      if (document.exitFullscreen) {
+        try {
+          const result = document.exitFullscreen();
+          if (result && typeof result.catch === "function") result.catch(() => {});
+        } catch (_) {}
+      }
+      return;
+    }
+    if (document.fullscreenEnabled === false) return;
+    try {
+      const target = document.documentElement;
+      if (target.requestFullscreen) {
+        const result = target.requestFullscreen();
+        if (result && typeof result.catch === "function") result.catch(() => {});
+      }
+    } catch (_) {}
+    // Ask for the landscape lock in the same user gesture. Browsers decide when the
+    // fullscreen transition completes and may reject the lock; both are harmless.
+    try {
+      const result = screen.orientation?.lock?.("landscape");
+      if (result && typeof result.catch === "function") result.catch(() => {});
+    } catch (_) {}
+  }
+
+  document.addEventListener("fullscreenchange", () => {
+    resize();
+  });
+
   // Engine RHI imports, the engine clipboard bridge, and the Luau wasm module bridge.
   const imports = {
     loomis_log(pointer, length) {
@@ -945,6 +978,12 @@
         if (!isRecovery) notifyWriteResult(relative, false);
       });
       return 2;
+    },
+
+    // Editor full screen toggle: request the browser fullscreen in landscape
+    // (exits when already fullscreen), matching the standalone game hosts.
+    loomis_host_request_fullscreen_landscape() {
+      requestFullscreenLandscape();
     },
 
   };
@@ -1962,7 +2001,15 @@
         return;
       }
     }
-    if (playing) {
+    // While the game is running, taps that land on an editor UI widget
+    // (topbar buttons, the full screen toggle, ...) must reach the shell
+    // input instead of being treated as play-world look input. Ask the
+    // runtime whether the position hits a shell widget.
+    let uiHit = 0;
+    if (typeof wasm.loomis_editor_ui_widget_at === "function") {
+      uiHit = wasm.loomis_editor_ui_widget_at(p.x, p.y);
+    }
+    if (playing && !uiHit) {
       const consumed = editorPointerDownTouch(p, event.pointerId);
       const captured = consumed ||
         (typeof wasm.loomis_editor_ui_capture_active === "function" && wasm.loomis_editor_ui_capture_active() !== 0);

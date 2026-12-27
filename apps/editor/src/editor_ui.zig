@@ -351,6 +351,9 @@ pub const View = struct {
     profiler: []const u8 = "",
     selection_name: []const u8 = "",
     playing: bool = false,
+    /// Game fullscreen mode: the editor chrome is hidden and only the
+    /// game (the play-mode viewport) is shown.
+    fullscreen: bool = false,
     paused: bool = false,
     play_speed: f32 = 1,
     pause_on_script_error: bool = false,
@@ -564,6 +567,7 @@ pub const Action = union(enum) {
     save_all,
     toggle_play,
     play_here,
+    toggle_fullscreen,
     toggle_pause,
     step_play,
     cycle_speed,
@@ -963,6 +967,61 @@ pub const Shell = struct {
             label_key_slice,
             entity,
             label_text,
+            12.5,
+            ui.theme.default.text,
+            .{ .width = .auto, .height = .auto },
+            null,
+        );
+        return entity;
+    }
+
+    /// Full screen toggle for the view area. It is only visible while the
+    /// game is running (play is active) so it can also exit game mode.
+    /// It stays available in game mode because it is not part of the
+    /// hidden editor chrome.
+    fn fullScreenButton(self: *Shell, parent: Entity, view: View) !Entity {
+        const entity = try self.ensureEntity("btn-fullscreen");
+        setParentIfNeeded(&self.world, entity, parent);
+        try self.world.set(entity, components.Layout{
+            .position = .absolute,
+            .top = .{ .px = 12 },
+            .right = .{ .px = 12 },
+            .width = .auto,
+            .height = .{ .px = 28 },
+            .padding = .{
+                .left = .{ .px = 6 },
+                .right = .{ .px = 6 },
+                .top = .{ .px = 0 },
+                .bottom = .{ .px = 0 },
+            },
+            .flex_direction = .row,
+            .align_items = .center,
+            .justify_content = .center,
+            .gap = 0,
+            .visible = view.playing,
+        });
+        _ = self.world.remove(entity, components.Style) catch false;
+        try self.world.set(entity, components.Button{
+            .kind = .button,
+            .disabled = false,
+            .selected = view.fullscreen,
+            .toggle = false,
+        });
+        try self.button_actions.put(self.allocator, entity.toBits(), .toggle_fullscreen);
+        const style = components.Style{
+            .background = types.Color{ .r = 0, .g = 0, .b = 0, .a = 0.5 },
+            .border = types.Color{ .r = 1, .g = 1, .b = 1, .a = 0.45 },
+            .border_width = 1,
+            .corner_radius = 14,
+        };
+        try self.world.set(entity, style);
+        var label_key: [96]u8 = undefined;
+        const label_key_slice = std.fmt.bufPrint(&label_key, "{s}-label", .{ "btn-fullscreen" }) catch return entity;
+        const label = if (view.fullscreen) "Exit Full Screen" else "Full Screen";
+        _ = try self.text(
+            label_key_slice,
+            entity,
+            label,
             12.5,
             ui.theme.default.text,
             .{ .width = .auto, .height = .auto },
@@ -1441,6 +1500,7 @@ pub const Shell = struct {
             },
             .gap = 6,
             .flex_shrink = 0,
+            .visible = !view.fullscreen,
         }, bar_style);
 
         _ = try self.button("btn-menu", bar, if (view.drawer_open) "Close" else "Menu", .toggle_drawer, view.drawer_open, false, .button, view.mobile);
@@ -1481,7 +1541,8 @@ pub const Shell = struct {
             .inspector
         else
             view.active_panel;
-        const panel_visible = if (mobile) view.drawer_open else true;
+        var panel_visible: bool = if (mobile) view.drawer_open else true;
+        if (view.fullscreen) panel_visible = false;
         const panel_layout: layout.Layout = if (mobile)
             .{
                 .position = .absolute,
@@ -3917,7 +3978,7 @@ pub const Shell = struct {
             },
             .gap = 4,
             .flex_shrink = 0,
-            .visible = !view.mobile,
+            .visible = !view.mobile and !view.fullscreen,
         }, stylePanel(palette));
         try self.buildSceneContent(panel, view);
     }
@@ -4355,7 +4416,7 @@ pub const Shell = struct {
         }, null);
 
         if (!view.mobile) try self.buildScenePanel(body, view);
-        const scene_split = try self.splitter("split-scene", body, .scene, !view.mobile);
+        const scene_split = try self.splitter("split-scene", body, .scene, !view.mobile and !view.fullscreen);
 
         const viewport = try self.container("viewport", body, .{
             .flex_grow = 1,
@@ -4363,8 +4424,9 @@ pub const Shell = struct {
             .height = .{ .percent = 100 },
             .min_width = .{ .px = 120 },
         }, null);
+        _ = try self.fullScreenButton(viewport, view);
 
-        const side_split = try self.splitter("split-side", body, .side, !view.mobile);
+        const side_split = try self.splitter("split-side", body, .side, !view.mobile and !view.fullscreen);
         try self.buildSidePanel(body, view);
 
         const side_panel = self.keys.get("side-panel").?;
@@ -4392,7 +4454,7 @@ pub const Shell = struct {
             },
             .gap = 4,
             .flex_shrink = 0,
-            .visible = view.mobile,
+            .visible = view.mobile and !view.fullscreen,
         }, stylePanel(palette));
         for (mobile_tab_panels) |tab_panel| {
             const key: []const u8 = switch (tab_panel) {
@@ -4421,6 +4483,7 @@ pub const Shell = struct {
             },
             .gap = 8,
             .flex_shrink = 0,
+            .visible = !view.fullscreen,
         }, stylePanel(palette));
         _ = try self.text("status-text", statusbar, view.status, 12, palette.text, .{
             .width = .auto,
@@ -5406,4 +5469,58 @@ test "editor shell font scale control rescales chrome text and emits scale actio
         .set_font_scale => |scale| try testing.expectApproxEqAbs(scale, 1.0, 0.01),
         else => return error.ExpectedFontScaleAction,
     }
+}
+
+test "editor shell full screen toggle is gated on play and hides chrome in game mode" {
+    var shell = try Shell.init(testing.allocator);
+    defer shell.deinit();
+    var view = View{
+        .project_name = "Demo",
+        .scene_path = "scenes/main.scene",
+        .status = "Editor ready",
+        .profiler = "frame 1.0ms",
+        .active_panel = .inspector,
+        .node_count = 0,
+        .script_count = 0,
+    };
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+
+    // The full screen toggle is hidden while the game is not running.
+    try testing.expect(shell.debugRect("btn-fullscreen") == null);
+
+    // While playing, the toggle appears over the view area.
+    view.playing = true;
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    const toggle_rect = shell.debugRect("btn-fullscreen").?;
+    const viewport_rect = shell.viewportRect();
+    try testing.expect(toggle_rect.x >= viewport_rect.x - 0.01);
+    try testing.expect(toggle_rect.x + toggle_rect.width <= viewport_rect.x + viewport_rect.width + 0.01);
+
+    // Clicking the toggle queues the full screen action.
+    shell.clearActions();
+    const px = toggle_rect.x + toggle_rect.width * 0.5;
+    const py = toggle_rect.y + toggle_rect.height * 0.5;
+    try testing.expect(shell.pointerDown(px, py, 0));
+    try testing.expect(shell.pointerUp(px, py, 0));
+    try testing.expect(shell.actions.items.len >= 1);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .toggle_fullscreen => {},
+        else => return error.ExpectedToggleFullScreenAction,
+    }
+
+    // Game mode hides the editor chrome but keeps the toggle (play is active).
+    view.fullscreen = true;
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    try testing.expect(shell.debugRect("topbar") == null);
+    try testing.expect(shell.debugRect("statusbar") == null);
+    try testing.expect(shell.debugRect("side-panel") == null);
+    try testing.expect(shell.debugRect("scene-panel") == null);
+    // The viewport still exists and the toggle remains visible.
+    const game_viewport = shell.viewportRect();
+    try testing.expect(game_viewport.width > 800);
+    try testing.expect(game_viewport.height > 600);
+    try testing.expect(shell.debugRect("btn-fullscreen") != null);
 }

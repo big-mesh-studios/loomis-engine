@@ -429,7 +429,7 @@ pub const InputState = struct {
         return null;
     }
 
-    fn hitWidget(self: *const InputState, world: *const World, x: f32, y: f32) ?Entity {
+    pub fn hitWidget(self: *const InputState, world: *const World, x: f32, y: f32) ?Entity {
         const deepest = self.deepestEntityAt(world, x, y) orelse return null;
         return self.resolveAncestor(world, deepest, isWidget);
     }

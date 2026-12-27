@@ -636,6 +636,11 @@ export fn loomis_editor_ui_capture_active() u32 {
     return if (runtime.uiInputCaptured()) 1 else 0;
 }
 
+export fn loomis_editor_ui_widget_at(x: f32, y: f32) u32 {
+    if (!initialized) return 0;
+    return if (runtime.uiWidgetHit(x, y)) 1 else 0;
+}
+
 export fn loomis_editor_host_status(text_pointer: [*]const u8, text_length: usize) void {
     if (!initialized) return;
     runtime.setHostStatus(text_pointer[0..text_length]);

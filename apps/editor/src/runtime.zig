@@ -107,6 +107,7 @@ extern fn loomis_host_pick_folder() c_int;
 extern fn loomis_host_pick_files() c_int;
 extern fn loomis_host_download_project() c_int;
 extern fn loomis_host_persistence_mode() c_int;
+extern fn loomis_host_request_fullscreen_landscape() void;
 
 const CommandKind = enum(c_int) {
     none = 0,
@@ -5145,6 +5146,7 @@ pub const Runtime = struct {
             .profiler = self.profile_text[0..self.profile_len],
             .selection_name = selected_name,
             .playing = self.state.playing,
+            .fullscreen = self.state.fullscreen,
             .paused = self.state.playing and self.play.isPaused(),
             .play_speed = self.play.timeScale(),
             .pause_on_script_error = self.pause_on_script_error,
@@ -6662,6 +6664,7 @@ pub const Runtime = struct {
             .save_all => self.applyShellCommand(.save_all, 0),
             .toggle_play => self.applyShellCommand(.toggle_play, 0),
             .play_here => self.applyShellCommand(.play_here, 0),
+            .toggle_fullscreen => self.toggleFullscreen(),
             .toggle_pause => self.applyShellCommand(.play_pause, 0),
             .step_play => self.applyShellCommand(.play_step, 0),
             .cycle_speed => self.applyShellCommand(.play_slow, 0),
@@ -9777,6 +9780,19 @@ pub const Runtime = struct {
         }
     }
 
+    /// Toggle game fullscreen mode: hide the editor chrome and show only
+    /// the game (the play-mode viewport). On the web target the browser
+    /// goes fullscreen in landscape, matching the standalone game hosts.
+    fn toggleFullscreen(self: *Runtime) void {
+        self.state.fullscreen = !self.state.fullscreen;
+        if (comptime builtin.target.os.tag == .freestanding) {
+            loomis_host_request_fullscreen_landscape();
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatus(if (self.state.fullscreen) "Game mode: editor UI hidden" else "Editor UI restored");
+    }
+
     fn stopPlay(self: *Runtime) void {
         self.scripts.stop();
         self.play.stop();
@@ -9784,6 +9800,7 @@ pub const Runtime = struct {
         self.clearPlayEdits();
         self.ui_input.clearEvents();
         self.state.setPlaying(false);
+        self.state.fullscreen = false;
         self.preview_dirty = true;
         self.play_here_camera_id = null;
         self.play_player = .{};
@@ -16463,6 +16480,19 @@ pub const Runtime = struct {
     fn shellPointerCoords(self: *const Runtime, x: f32, y: f32) [2]f32 {
         const scale = @max(self.dp_ratio, 0.001);
         return .{ x / scale, y / scale };
+    }
+
+    /// Returns true when any editor shell widget is under the given
+    /// (device-pixel) position. Host event routing uses this to let taps
+    /// that land on editor UI reach the shell input even while the game
+    /// is running (for example the stop button or the full screen toggle).
+    pub fn uiWidgetHit(self: *const Runtime, x: f32, y: f32) bool {
+        if (!self.initialized) return false;
+        if (self.editor_shell) |*shell| {
+            const point = self.shellPointerCoords(x, y);
+            if (shell.input.hitWidget(&shell.world, point[0], point[1]) != null) return true;
+        }
+        return false;
     }
 
     fn dispatchUiEvents(self: *Runtime, play_world: *ecs.World) void {

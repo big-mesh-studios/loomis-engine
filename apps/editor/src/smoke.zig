@@ -410,6 +410,24 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeExpect(runtime.debugPlaying(), "smoke: play mode starts for behavior slice");
     _ = runtime.frame(0.1);
     _ = runtime.frame(0.1);
+    // Full screen toggle is visible only while the game is running.
+    try smokeExpect(runtime.debugUiRect("btn-fullscreen") != null, "smoke: full screen toggle visible while play is active");
+    // The web host routes touch taps that land on a shell widget to the shell
+    // input; the runtime exposes a hit test for that decision.
+    {
+        const fs_rect = runtime.debugUiRect("btn-fullscreen") orelse return error.SmokeMissingElement;
+        const fs_cx: f32 = @as(f32, @floatFromInt(fs_rect[0])) + @as(f32, @floatFromInt(fs_rect[2])) * 0.5;
+        const fs_cy: f32 = @as(f32, @floatFromInt(fs_rect[1])) + @as(f32, @floatFromInt(fs_rect[3])) * 0.5;
+        try smokeExpect(runtime.uiWidgetHit(fs_cx, fs_cy), "smoke: ui widget hit test finds the full screen toggle");
+        try smokeExpect(!runtime.uiWidgetHit(5.0, 5.0), "smoke: ui widget hit test misses empty space");
+    }
+    try smokeClickId(runtime, "btn-fullscreen");
+    _ = runtime.frame(0.1);
+    try smokeExpect(runtime.debugUiRect("topbar") == null, "smoke: game mode hides the editor topbar");
+    try smokeExpect(runtime.debugUiRect("btn-fullscreen") != null, "smoke: full screen toggle remains in game mode");
+    try smokeClickId(runtime, "btn-fullscreen");
+    _ = runtime.frame(0.1);
+    try smokeExpect(runtime.debugUiRect("topbar") != null, "smoke: exiting game mode restores the editor topbar");
     const coin_y = runtime.debugPlayEntityY("Coin");
     const coin_copy_y = runtime.debugPlayEntityY("Coin Copy");
     try smokeExpect(@abs(coin_y - 3.5) < 0.2, "smoke: Coin Pickup amount drives play position");

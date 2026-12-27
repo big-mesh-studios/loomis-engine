@@ -76,6 +76,9 @@ pub const EditorState = struct {
     multi_select: bool = false,
     pivot_center: bool = false,
     playing: bool = false,
+    /// Game fullscreen mode: the editor chrome is hidden and only the
+    /// game (the play-mode viewport) is shown.
+    fullscreen: bool = false,
     /// Unsaved authored-document changes. UI-only state (panel, gizmo, drawer) never sets it.
     dirty: bool = false,
     viewport_width: i32 = 0,
@@ -107,6 +110,7 @@ pub const EditorState = struct {
         self.document = document;
         self.clearSelection();
         self.playing = false;
+        self.fullscreen = false;
         self.dirty = false;
         self.drawer_open = false;
         self.active_panel = .inspector;
