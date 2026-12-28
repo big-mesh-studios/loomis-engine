@@ -490,6 +490,31 @@ export fn loomis_android_editor_pointer_up_id(x: f32, y: f32, button: i32, id: i
     runtime.pointerUpId(x, y, button, id);
 }
 
+export fn loomis_android_editor_pointer_look(dx: f32, dy: f32) callconv(.c) void {
+    if (!initialized) return;
+    runtime.pointerLook(dx, dy);
+}
+
+export fn loomis_android_editor_pointer_lock_active() callconv(.c) i32 {
+    if (!initialized) return 0;
+    return if (runtime.pointerLockActive()) 1 else 0;
+}
+
+export fn loomis_android_editor_pointer_lock_allowed(x: f32, y: f32) callconv(.c) i32 {
+    if (!initialized) return 0;
+    return if (runtime.pointerLockAllowed(x, y)) 1 else 0;
+}
+
+export fn loomis_android_editor_ui_capture_active() callconv(.c) i32 {
+    if (!initialized) return 0;
+    return if (runtime.uiInputCaptured()) 1 else 0;
+}
+
+export fn loomis_android_editor_ui_widget_at(x: f32, y: f32) callconv(.c) i32 {
+    if (!initialized) return 0;
+    return if (runtime.uiWidgetHit(x, y)) 1 else 0;
+}
+
 export fn loomis_android_editor_touch_orbit_begin(x: f32, y: f32) callconv(.c) i32 {
     return if (initialized and runtime.beginTouchOrbit(x, y)) 1 else 0;
 }

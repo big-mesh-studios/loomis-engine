@@ -40,6 +40,11 @@ extern void loomis_android_editor_pointer_move_id(float x, float y, int id);
 extern void loomis_android_editor_pointer_down_id(float x, float y, int button, int id);
 extern void loomis_android_editor_pointer_down_touch_id(float x, float y, int button, int id);
 extern void loomis_android_editor_pointer_up_id(float x, float y, int button, int id);
+extern void loomis_android_editor_pointer_look(float dx, float dy);
+extern int loomis_android_editor_pointer_lock_active(void);
+extern int loomis_android_editor_pointer_lock_allowed(float x, float y);
+extern int loomis_android_editor_ui_capture_active(void);
+extern int loomis_android_editor_ui_widget_at(float x, float y);
 extern int loomis_android_editor_touch_orbit_begin(float x, float y);
 extern void loomis_android_editor_touch_orbit(float x, float y);
 extern void loomis_android_editor_touch_orbit_end(void);
@@ -59,12 +64,15 @@ enum touch_pointer_role {
     TOUCH_ROLE_NONE = 0,
     TOUCH_ROLE_SCROLL = 1,
     TOUCH_ROLE_ORBIT = 2,
+    TOUCH_ROLE_LOOK = 3,
 };
 
 struct active_pointer {
     int32_t id;
     float x;
     float y;
+    float look_x;
+    float look_y;
     int down_sent;
     int ignored;
     int role;
@@ -659,6 +667,18 @@ static void end_touch_orbit(struct engine_state *state) {
     state->touch_orbit_moved = 0;
 }
 
+// In Play mode a touch drag on the viewport looks around. Widgets and HUD controls keep
+// their press/capture, and only otherwise allowed viewport touches become look pointers.
+static void maybe_begin_touch_look(struct engine_state *state, struct active_pointer *pointer, float x, float y) {
+    if (!pointer) return;
+    if (loomis_android_editor_ui_widget_at(x, y)) return;
+    if (loomis_android_editor_ui_capture_active()) return;
+    if (!loomis_android_editor_pointer_lock_allowed(x, y)) return;
+    pointer->role = TOUCH_ROLE_LOOK;
+    pointer->look_x = x;
+    pointer->look_y = y;
+}
+
 static int32_t handle_input(struct android_app *app, AInputEvent *event) {
     struct engine_state *state = (struct engine_state *)app->userData;
     if (!state->engine_initialized) return 0;
@@ -707,6 +727,7 @@ static int32_t handle_input(struct android_app *app, AInputEvent *event) {
                 if (pointer) pointer->down_sent = 1;
                 loomis_android_editor_pointer_move_id(action_x, action_y, action_pointer_id);
                 loomis_android_editor_pointer_down_touch_id(action_x, action_y, 0, action_pointer_id);
+                maybe_begin_touch_look(state, pointer, action_x, action_y);
                 return 1;
             }
             case AMOTION_EVENT_ACTION_POINTER_DOWN: {
@@ -737,12 +758,14 @@ static int32_t handle_input(struct android_app *app, AInputEvent *event) {
                     pointer->down_sent = 1;
                     loomis_android_editor_pointer_move_id(action_x, action_y, action_pointer_id);
                     loomis_android_editor_pointer_down_touch_id(action_x, action_y, 0, action_pointer_id);
+                    maybe_begin_touch_look(state, pointer, action_x, action_y);
                     return 1;
                 }
                 if (pointer) {
                     pointer->down_sent = 1;
                     loomis_android_editor_pointer_move_id(action_x, action_y, action_pointer_id);
                     loomis_android_editor_pointer_down_touch_id(action_x, action_y, 0, action_pointer_id);
+                    maybe_begin_touch_look(state, pointer, action_x, action_y);
                 }
                 return 1;
             }
@@ -786,6 +809,15 @@ static int32_t handle_input(struct android_app *app, AInputEvent *event) {
                         if (!state->touch_orbit_moved && hypotf(x - state->touch_orbit_start_x, y - state->touch_orbit_start_y) < 6.0f) continue;
                         state->touch_orbit_moved = 1;
                         loomis_android_editor_touch_orbit(x, y);
+                    } else if (pointer->role == TOUCH_ROLE_LOOK) {
+                        const float scale = state->dp_ratio > 0.001f ? state->dp_ratio : 0.001f;
+                        const float dx = x - pointer->look_x;
+                        const float dy = y - pointer->look_y;
+                        pointer->look_x = x;
+                        pointer->look_y = y;
+                        if (dx != 0.0f || dy != 0.0f) {
+                            loomis_android_editor_pointer_look(dx / scale, dy / scale);
+                        }
                     } else {
                         loomis_android_editor_pointer_move_id(x, y, pointer_id);
                     }
@@ -823,6 +855,11 @@ static int32_t handle_input(struct android_app *app, AInputEvent *event) {
                         loomis_android_editor_pointer_up_id(action_x, action_y, 0, action_pointer_id);
                     }
                     state->last_pinch_distance = 0.0f;
+                    return 1;
+                }
+                if (role == TOUCH_ROLE_LOOK) {
+                    if (had_pointer_down) loomis_android_editor_pointer_up_id(action_x, action_y, 0, action_pointer_id);
+                    if (state->active_pointer_count == 0) state->last_pinch_distance = 0.0f;
                     return 1;
                 }
                 if (had_pointer_down) {
