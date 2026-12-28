@@ -1815,6 +1815,14 @@
     }
   }
 
+  function editorPointerDownTouchMod(p, button, modifiers, pointerId) {
+    if (typeof wasm.loomis_editor_pointer_down_touch_mod_id === "function") {
+      wasm.loomis_editor_pointer_down_touch_mod_id(p.x, p.y, button, modifiers, pointerId);
+      return;
+    }
+    editorPointerDownMod(p, button, modifiers, pointerId);
+  }
+
   function editorPointerDownTouch(p, pointerId) {
     if (typeof wasm.loomis_editor_pointer_down_touch_id === "function") {
       return wasm.loomis_editor_pointer_down_touch_id(p.x, p.y, pointerId) !== 0;
@@ -2037,7 +2045,11 @@
         } catch (_) {}
       }
       activePointerButtons.set(event.pointerId, button);
-      editorPointerDownMod(p, button, mapModifiers(event), event.pointerId);
+      if (event.pointerType === "touch") {
+        editorPointerDownTouchMod(p, button, mapModifiers(event), event.pointerId);
+      } else {
+        editorPointerDownMod(p, button, mapModifiers(event), event.pointerId);
+      }
     }
     syncImeInput();
     requestFrame();
@@ -2065,7 +2077,7 @@
       if (touchPanPointerId === event.pointerId) {
         wasm.loomis_editor_touch_pan_end();
         if (!touchPanMoved) {
-          editorPointerDown(p, 0, event.pointerId);
+          editorPointerDownTouchMod(p, 0, 0, event.pointerId);
           editorPointerUp(p, 0, event.pointerId);
         }
         touchPanPointerId = null;
@@ -2077,7 +2089,7 @@
       if (touchOrbitPointerId === event.pointerId) {
         wasm.loomis_editor_touch_orbit_end();
         if (!touchOrbitMoved) {
-          editorPointerDown(p, 0, event.pointerId);
+          editorPointerDownTouchMod(p, 0, 0, event.pointerId);
           editorPointerUp(p, 0, event.pointerId);
         }
         touchOrbitPointerId = null;
@@ -2090,7 +2102,7 @@
         flushUiTouchScroll();
         wasm.loomis_editor_touch_scroll_end();
         if (!touchScrollMoved) {
-          editorPointerDown(p, 0, event.pointerId);
+          editorPointerDownTouchMod(p, 0, 0, event.pointerId);
           editorPointerUp(p, 0, event.pointerId);
         }
         touchScrollPointerId = null;

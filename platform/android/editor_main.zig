@@ -480,6 +480,11 @@ export fn loomis_android_editor_pointer_down_id(x: f32, y: f32, button: i32, id:
     runtime.pointerDownWithModifiersId(x, y, button, 0, id);
 }
 
+export fn loomis_android_editor_pointer_down_touch_id(x: f32, y: f32, button: i32, id: i32) callconv(.c) void {
+    if (!initialized) return;
+    runtime.pointerDownWithModifiersTouchId(x, y, button, 0, id);
+}
+
 export fn loomis_android_editor_pointer_up_id(x: f32, y: f32, button: i32, id: i32) callconv(.c) void {
     if (!initialized) return;
     runtime.pointerUpId(x, y, button, id);

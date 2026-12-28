@@ -38,6 +38,7 @@ extern void loomis_android_editor_render(float dt);
 extern int loomis_android_editor_needs_redraw(void);
 extern void loomis_android_editor_pointer_move_id(float x, float y, int id);
 extern void loomis_android_editor_pointer_down_id(float x, float y, int button, int id);
+extern void loomis_android_editor_pointer_down_touch_id(float x, float y, int button, int id);
 extern void loomis_android_editor_pointer_up_id(float x, float y, int button, int id);
 extern int loomis_android_editor_touch_orbit_begin(float x, float y);
 extern void loomis_android_editor_touch_orbit(float x, float y);
@@ -705,7 +706,7 @@ static int32_t handle_input(struct android_app *app, AInputEvent *event) {
                 }
                 if (pointer) pointer->down_sent = 1;
                 loomis_android_editor_pointer_move_id(action_x, action_y, action_pointer_id);
-                loomis_android_editor_pointer_down_id(action_x, action_y, 0, action_pointer_id);
+                loomis_android_editor_pointer_down_touch_id(action_x, action_y, 0, action_pointer_id);
                 return 1;
             }
             case AMOTION_EVENT_ACTION_POINTER_DOWN: {
@@ -735,13 +736,13 @@ static int32_t handle_input(struct android_app *app, AInputEvent *event) {
                     }
                     pointer->down_sent = 1;
                     loomis_android_editor_pointer_move_id(action_x, action_y, action_pointer_id);
-                    loomis_android_editor_pointer_down_id(action_x, action_y, 0, action_pointer_id);
+                    loomis_android_editor_pointer_down_touch_id(action_x, action_y, 0, action_pointer_id);
                     return 1;
                 }
                 if (pointer) {
                     pointer->down_sent = 1;
                     loomis_android_editor_pointer_move_id(action_x, action_y, action_pointer_id);
-                    loomis_android_editor_pointer_down_id(action_x, action_y, 0, action_pointer_id);
+                    loomis_android_editor_pointer_down_touch_id(action_x, action_y, 0, action_pointer_id);
                 }
                 return 1;
             }
@@ -808,7 +809,7 @@ static int32_t handle_input(struct android_app *app, AInputEvent *event) {
                     const int moved = state->touch_scroll_moved;
                     end_touch_scroll(state);
                     if (!moved) {
-                        loomis_android_editor_pointer_down_id(action_x, action_y, 0, action_pointer_id);
+                        loomis_android_editor_pointer_down_touch_id(action_x, action_y, 0, action_pointer_id);
                         loomis_android_editor_pointer_up_id(action_x, action_y, 0, action_pointer_id);
                     }
                     state->last_pinch_distance = 0.0f;
@@ -818,7 +819,7 @@ static int32_t handle_input(struct android_app *app, AInputEvent *event) {
                     const int moved = state->touch_orbit_moved;
                     end_touch_orbit(state);
                     if (!moved) {
-                        loomis_android_editor_pointer_down_id(action_x, action_y, 0, action_pointer_id);
+                        loomis_android_editor_pointer_down_touch_id(action_x, action_y, 0, action_pointer_id);
                         loomis_android_editor_pointer_up_id(action_x, action_y, 0, action_pointer_id);
                     }
                     state->last_pinch_distance = 0.0f;

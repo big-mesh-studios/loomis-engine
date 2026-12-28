@@ -7951,6 +7951,10 @@ pub const Runtime = struct {
         self.pointerDownInternal(x, y, button, modifiers, false, pointer_id);
     }
 
+    pub fn pointerDownWithModifiersTouchId(self: *Runtime, x: f32, y: f32, button: c_int, modifiers: c_int, pointer_id: c_int) void {
+        self.pointerDownInternal(x, y, button, modifiers, true, pointer_id);
+    }
+
     /// Touch presses in Play drive look drags instead of a synthetic Use click; HUD widgets
     /// still take the press through the shared UI input above the viewport.
     pub fn pointerDownTouch(self: *Runtime, x: f32, y: f32) void {
@@ -7985,7 +7989,7 @@ pub const Runtime = struct {
                         };
                     }
                 }
-                if (shell.nodeRowHit(point[0], point[1])) |hit| {
+                if (shell.nodeRowHandleHit(point[0], point[1])) |hit| {
                     if (hit.node_index < self.state.document.nodes.items.len) {
                         const node = self.state.document.nodes.items[hit.node_index];
                         if (!node.locked) {
@@ -8001,7 +8005,10 @@ pub const Runtime = struct {
         }
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(x, y);
-            const consumed = shell.pointerDownId(point[0], point[1], button, pointer_id);
+            const consumed = if (touch)
+                shell.pointerDownTouchId(point[0], point[1], button, pointer_id)
+            else
+                shell.pointerDownId(point[0], point[1], button, pointer_id);
             self.processShellActions();
             if (consumed) {
                 self.redraw_requested = true;
@@ -8014,7 +8021,11 @@ pub const Runtime = struct {
         }
         if (self.activeUiWorld()) |world| {
             const point = self.uiPointerCoords(x, y);
-            if (self.ui_input.pointerDownId(world, point[0], point[1], button, pointer_id)) {
+            const consumed = if (touch)
+                self.ui_input.pointerDownTouchId(world, point[0], point[1], button, pointer_id)
+            else
+                self.ui_input.pointerDownId(world, point[0], point[1], button, pointer_id);
+            if (consumed) {
                 self.redraw_requested = true;
                 return;
             }

@@ -126,6 +126,11 @@ const PointerDownState = struct {
     pointer_id: c_int,
     pointer_x: f32,
     pointer_y: f32,
+    start_x: f32,
+    start_y: f32,
+    touch: bool = false,
+    scroll_ancestor: ?Entity = null,
+    scroll_rejected: bool = false,
     active: ?Entity = null,
     capture: ?Entity = null,
     drag: ?DragState = null,
@@ -568,12 +573,81 @@ pub const InputState = struct {
         return self.pointerMoveId(world, x, y, default_pointer_id);
     }
 
+    fn tryStartTouchScroll(self: *InputState, world: *const World, pointer: *PointerDownState, x: f32, y: f32) bool {
+        if (!pointer.touch or pointer.scroll_rejected) return false;
+        const scroll_entity = pointer.scroll_ancestor orelse return false;
+        const scroll = world.get(scroll_entity, components.Scroll) orelse return false;
+        if (pointer.drag) |drag| {
+            switch (drag.kind) {
+                .press, .text_select, .range => {},
+                .scroll, .splitter, .joystick => return false,
+            }
+        }
+        const dx = x - pointer.start_x;
+        const dy = y - pointer.start_y;
+        const abs_x = @abs(dx);
+        const abs_y = @abs(dy);
+        const threshold: f32 = 6.0;
+        if (abs_x < threshold and abs_y < threshold) return false;
+        const horizontal_dominant = abs_x > abs_y;
+        if (pointer.drag) |drag| {
+            if (drag.kind == .text_select or drag.kind == .range) {
+                // Preserve horizontal text selection and range dragging; only vertical
+                // movement may hand the gesture over to a scroll ancestor.
+                if (horizontal_dominant or !scroll.vertical) {
+                    pointer.scroll_rejected = true;
+                    return false;
+                }
+            } else if (horizontal_dominant) {
+                if (!scroll.horizontal) {
+                    pointer.scroll_rejected = true;
+                    return false;
+                }
+            } else if (!scroll.vertical) {
+                pointer.scroll_rejected = true;
+                return false;
+            }
+        } else if (horizontal_dominant) {
+            if (!scroll.horizontal) {
+                pointer.scroll_rejected = true;
+                return false;
+            }
+        } else if (!scroll.vertical) {
+            pointer.scroll_rejected = true;
+            return false;
+        }
+        if (pointer.drag) |drag| {
+            if (drag.kind == .press) {
+                self.pushEvent(.{ .entity = drag.entity, .action = .release }) catch {};
+            }
+        }
+        pointer.active = scroll_entity;
+        pointer.capture = scroll_entity;
+        pointer.drag = .{
+            .kind = .scroll,
+            .entity = scroll_entity,
+            .start_offset = self.scrollOffset(scroll_entity),
+            .last_pointer = .{ pointer.start_x, pointer.start_y },
+        };
+        return true;
+    }
+
     pub fn pointerMoveId(self: *InputState, world: *const World, x: f32, y: f32, pointer_id: c_int) bool {
         self.pointer_x = x;
         self.pointer_y = y;
         if (self.pointerById(pointer_id)) |pointer| {
             pointer.pointer_x = x;
             pointer.pointer_y = y;
+            if (self.tryStartTouchScroll(world, pointer, x, y)) {
+                self.syncPointerState();
+                // Re-read after the takeover so the first scroll move uses the new drag.
+                if (self.pointerById(pointer_id)) |converted| {
+                    if (converted.drag) |*drag| {
+                        self.processDragMove(world, drag, x, y);
+                        return true;
+                    }
+                }
+            }
             if (pointer.drag) |*drag| {
                 self.processDragMove(world, drag, x, y);
                 return true;
@@ -656,6 +730,14 @@ pub const InputState = struct {
     }
 
     pub fn pointerDownId(self: *InputState, world: *const World, x: f32, y: f32, button: c_int, pointer_id: c_int) bool {
+        return self.pointerDownInternal(world, x, y, button, pointer_id, false);
+    }
+
+    pub fn pointerDownTouchId(self: *InputState, world: *const World, x: f32, y: f32, button: c_int, pointer_id: c_int) bool {
+        return self.pointerDownInternal(world, x, y, button, pointer_id, true);
+    }
+
+    fn pointerDownInternal(self: *InputState, world: *const World, x: f32, y: f32, button: c_int, pointer_id: c_int, touch: bool) bool {
         self.pointer_x = x;
         self.pointer_y = y;
         if (button != 0) return false;
@@ -666,6 +748,9 @@ pub const InputState = struct {
             .pointer_id = pointer_id,
             .pointer_x = x,
             .pointer_y = y,
+            .start_x = x,
+            .start_y = y,
+            .touch = touch,
         }) catch {
             self.syncPointerState();
             return false;
@@ -677,6 +762,7 @@ pub const InputState = struct {
             self.setFocus(world, null);
             return false;
         };
+        if (touch) pointer.scroll_ancestor = self.resolveAncestor(world, target, isScrollable);
         self.hover = target;
         if (isDisabled(world, target)) return true;
 
@@ -1659,6 +1745,182 @@ test "ui input: scroll offsets clamp to content extents, apply during layout, an
     try testing.expectEqual(@as(f32, 160), input.scrollOffset(scroll)[1]);
     try testing.expect(input.pointerUp(&world, 40, 20, 0));
     try testing.expect(!input.isCaptured(scroll));
+}
+
+test "ui input: touch scroll takes over a nested button press but taps still click" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const scroll = try world.spawn();
+    const content = try world.spawn();
+    const button = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(scroll, components.Layout{
+        .position = .absolute,
+        .left = .{ .px = 10 },
+        .top = .{ .px = 10 },
+        .width = .{ .px = 100 },
+        .height = .{ .px = 80 },
+        .overflow = .hidden,
+    });
+    try world.set(scroll, components.Scroll{ .vertical = true });
+    try world.set(content, components.Layout{ .width = .{ .px = 100 }, .height = .{ .px = 300 } });
+    try world.set(button, components.Layout{ .position = .absolute, .left = .{ .px = 0 }, .top = .{ .px = 0 }, .width = .{ .px = 100 }, .height = .{ .px = 40 } });
+    try world.set(button, components.Button{});
+    try world.setParent(scroll, root);
+    try world.setParent(content, scroll);
+    try world.setParent(button, content);
+
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    try layoutWorld(&world, &input, 200, 100);
+
+    // A touch tap on the button still emits press + click.
+    input.clearEvents();
+    try testing.expect(input.pointerDownTouchId(&world, 40, 30, 0, 1));
+    try testing.expect(input.isActive(button) and input.isCaptured(button));
+    try testing.expect(input.pointerUpId(&world, 40, 30, 0, 1));
+    try testing.expectEqual(Action.focus, input.events.items[0].action);
+    try testing.expectEqual(Action.press, input.events.items[1].action);
+    try testing.expectEqual(Action.click, input.events.items[2].action);
+    try testing.expectEqual(Action.release, input.events.items[3].action);
+
+    // A touch drag starting on the button body scrolls its ancestor after the threshold.
+    input.clearEvents();
+    try testing.expect(input.pointerDownTouchId(&world, 40, 30, 0, 2));
+    try testing.expect(input.isCaptured(button));
+    try testing.expect(input.pointerMoveId(&world, 40, 12, 2));
+    try testing.expectEqual(@as(f32, 18), input.scrollOffset(scroll)[1]);
+    try testing.expect(!input.isActive(button) and !input.isCaptured(button));
+    try testing.expect(input.isCaptured(scroll));
+    try testing.expectEqual(Action.press, input.events.items[0].action);
+    try testing.expectEqual(Action.release, input.events.items[1].action);
+    try testing.expectEqual(Action.scroll, input.events.items[2].action);
+    try testing.expectEqual(@as(f32, 18), input.events.items[2].value_y);
+    input.clearEvents();
+    try testing.expect(input.pointerUpId(&world, 40, 12, 0, 2));
+    try testing.expectEqual(@as(usize, 0), input.events.items.len);
+    try testing.expect(!input.isCaptured(scroll));
+
+    // Non-touch mouse drags over the same button keep the widget gesture and do not scroll.
+    input.reset();
+    try layoutWorld(&world, &input, 200, 100);
+    input.clearEvents();
+    try testing.expect(input.pointerDown(&world, 40, 30, 0));
+    try testing.expect(input.pointerMove(&world, 40, 12));
+    try testing.expectEqual(@as(f32, 0), input.scrollOffset(scroll)[1]);
+    try testing.expect(input.isCaptured(button));
+    try testing.expect(input.pointerUp(&world, 40, 30, 0));
+
+    // Disabled nested widgets still record the scroll candidate so touch can scroll over them.
+    try world.set(button, components.Button{ .disabled = true });
+    input.reset();
+    try layoutWorld(&world, &input, 200, 100);
+    input.clearEvents();
+    try testing.expect(input.pointerDownTouchId(&world, 40, 30, 0, 3));
+    try testing.expect(!input.isActive(button) and input.drag == null);
+    try testing.expect(input.pointerMoveId(&world, 40, 10, 3));
+    try testing.expectEqual(@as(f32, 20), input.scrollOffset(scroll)[1]);
+    try testing.expect(input.isCaptured(scroll));
+    try testing.expect(input.pointerUpId(&world, 40, 10, 0, 3));
+}
+
+test "ui input: touch scroll over text inputs preserves horizontal selection and allows vertical scroll" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const scroll = try world.spawn();
+    const content = try world.spawn();
+    const field = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(scroll, components.Layout{
+        .position = .absolute,
+        .left = .{ .px = 10 },
+        .top = .{ .px = 10 },
+        .width = .{ .px = 100 },
+        .height = .{ .px = 80 },
+        .overflow = .hidden,
+    });
+    try world.set(scroll, components.Scroll{ .vertical = true });
+    try world.set(content, components.Layout{ .width = .{ .px = 100 }, .height = .{ .px = 300 } });
+    try world.set(field, components.Layout{ .position = .absolute, .left = .{ .px = 0 }, .top = .{ .px = 20 }, .width = .{ .px = 100 }, .height = .{ .px = 20 } });
+    var text_input = components.TextInput{};
+    text_input.setValue("hello world");
+    try world.set(field, text_input);
+    try world.setParent(scroll, root);
+    try world.setParent(content, scroll);
+    try world.setParent(field, content);
+
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    try layoutWorld(&world, &input, 200, 100);
+
+    // Horizontal movement selects text instead of scrolling, and locks out takeover for this gesture.
+    input.clearEvents();
+    try testing.expect(input.pointerDownTouchId(&world, 15, 40, 0, 1));
+    try testing.expect(input.isFocused(field));
+    try testing.expect(input.pointerMoveId(&world, 80, 40, 1));
+    const selected = input.editState(field).?.selection();
+    try testing.expect(selected.end > selected.start);
+    try testing.expectEqual(@as(f32, 0), input.scrollOffset(scroll)[1]);
+    try testing.expect(input.pointerMoveId(&world, 80, 75, 1));
+    try testing.expectEqual(@as(f32, 0), input.scrollOffset(scroll)[1]);
+    try testing.expect(input.pointerUpId(&world, 80, 75, 0, 1));
+
+    // A fresh vertical drag over the text input hands off to the scroll container.
+    input.clearEvents();
+    try testing.expect(input.pointerDownTouchId(&world, 20, 40, 0, 2));
+    try testing.expect(input.pointerMoveId(&world, 20, 15, 2));
+    try testing.expectEqual(@as(f32, 25), input.scrollOffset(scroll)[1]);
+    try testing.expect(input.isFocused(field) and input.edit != null);
+    try testing.expect(input.isCaptured(scroll));
+    try testing.expect(input.pointerUpId(&world, 20, 15, 0, 2));
+}
+
+test "ui input: touch scroll preserves horizontal range drags" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const scroll = try world.spawn();
+    const content = try world.spawn();
+    const range_entity = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(scroll, components.Layout{
+        .position = .absolute,
+        .left = .{ .px = 10 },
+        .top = .{ .px = 10 },
+        .width = .{ .px = 100 },
+        .height = .{ .px = 80 },
+        .overflow = .hidden,
+    });
+    try world.set(scroll, components.Scroll{ .vertical = true });
+    try world.set(content, components.Layout{ .width = .{ .px = 100 }, .height = .{ .px = 300 } });
+    try world.set(range_entity, components.Layout{ .position = .absolute, .left = .{ .px = 0 }, .top = .{ .px = 20 }, .width = .{ .px = 100 }, .height = .{ .px = 20 } });
+    try world.set(range_entity, components.Range{ .value = 0.5 });
+    try world.setParent(scroll, root);
+    try world.setParent(content, scroll);
+    try world.setParent(range_entity, content);
+
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    try layoutWorld(&world, &input, 200, 100);
+
+    input.clearEvents();
+    try testing.expect(input.pointerDownTouchId(&world, 25, 40, 0, 1));
+    try testing.expect(input.pointerMoveId(&world, 80, 40, 1));
+    try testing.expect(input.events.items.len >= 2);
+    try testing.expect(input.events.items[input.events.items.len - 1].value > 0.5);
+    try testing.expectEqual(@as(f32, 0), input.scrollOffset(scroll)[1]);
+    // Once horizontal dragging wins, vertical motion stays a range drag.
+    try testing.expect(input.pointerMoveId(&world, 80, 75, 1));
+    try testing.expectEqual(@as(f32, 0), input.scrollOffset(scroll)[1]);
+    try testing.expect(input.pointerUpId(&world, 80, 75, 0, 1));
 }
 
 test "ui input: splitter drag emits ordered drag_start/drag/drag_end deltas" {

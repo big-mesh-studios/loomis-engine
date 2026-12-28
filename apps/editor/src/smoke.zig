@@ -111,6 +111,20 @@ fn smokeDragScreen(runtime: *runtime_mod.Runtime, from_x: f32, from_y: f32, to_x
     _ = runtime.frame(0);
 }
 
+fn smokeTouchDragScreen(runtime: *runtime_mod.Runtime, from_x: f32, from_y: f32, to_x: f32, to_y: f32) void {
+    runtime.pointerMoveId(from_x, from_y, 0);
+    _ = runtime.frame(0);
+    runtime.pointerDownTouchId(from_x, from_y, 0);
+    _ = runtime.frame(0);
+    runtime.pointerMoveId((from_x + to_x) * 0.5, (from_y + to_y) * 0.5, 0);
+    _ = runtime.frame(0);
+    runtime.pointerMoveId(to_x, to_y, 0);
+    _ = runtime.frame(0);
+    runtime.pointerUpId(to_x, to_y, 0, 0);
+    _ = runtime.frame(0);
+    _ = runtime.frame(0);
+}
+
 fn smokeDragGizmo(runtime: *runtime_mod.Runtime, axis: i32, drag_pixels: f32, ring: bool) !void {
     try smokeDragGizmoWithModifiers(runtime, axis, drag_pixels, ring, 0);
 }
@@ -616,6 +630,16 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     const list_rect = runtime.debugUiRect("scene-list") orelse return error.SmokeMissingElement;
     const list_x: f32 = @as(f32, @floatFromInt(list_rect[0] + @divTrunc(list_rect[2], 2)));
     const list_y: f32 = @as(f32, @floatFromInt(list_rect[1] + @divTrunc(list_rect[3], 2)));
+    // Touch dragging a scene row body scrolls the scene list instead of reordering or selecting.
+    const touch_row = runtime.debugUiRect("node-row-1") orelse return error.SmokeMissingElement;
+    const jelly_index_before_touch_scroll = runtime.debugNodeIndexByName("Jelly Cube");
+    const selected_before_touch_scroll = runtime.debugSelectedIndex();
+    const touch_x: f32 = @as(f32, @floatFromInt(touch_row[0] + @divTrunc(touch_row[2], 4)));
+    const touch_y: f32 = @as(f32, @floatFromInt(touch_row[1] + @divTrunc(touch_row[3], 2)));
+    smokeTouchDragScreen(runtime, touch_x, touch_y, touch_x, touch_y - 120.0);
+    try smokeExpect(runtime.debugUiRect("node-row-0") == null, "smoke: touch drag on scene row body scrolls scene list");
+    try smokeExpect(runtime.debugNodeIndexByName("Jelly Cube") == jelly_index_before_touch_scroll, "smoke: touch scene list scroll does not reorder nodes");
+    try smokeExpect(runtime.debugSelectedIndex() == selected_before_touch_scroll, "smoke: touch scene list scroll does not select the pressed row");
     runtime.pointerMove(list_x, list_y);
     _ = runtime.frame(0);
     runtime.wheel(0, 100);
@@ -1204,15 +1228,15 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
 
         const jelly_index = runtime.debugNodeIndexByName("Jelly Cube");
         try smokeExpect(jelly_index >= 0 and std.mem.eql(u8, runtime.debugNodeParentName(jelly_index), "Scene"), "smoke: Jelly Cube starts under scene root");
-        const drag_row = runtime.debugUiRect("node-row-4") orelse return error.SmokeMissingElement;
+        const drag_handle = runtime.debugUiRect("node-row-4-handle") orelse return error.SmokeMissingElement;
         const target_row = runtime.debugUiRect("node-row-3") orelse return error.SmokeMissingElement;
-        const drag_from_x = @as(f32, @floatFromInt(drag_row[0] + @divTrunc(drag_row[2], 2)));
-        const drag_from_y = @as(f32, @floatFromInt(drag_row[1] + @divTrunc(drag_row[3], 2)));
+        const drag_from_x = @as(f32, @floatFromInt(drag_handle[0] + @divTrunc(drag_handle[2], 2)));
+        const drag_from_y = @as(f32, @floatFromInt(drag_handle[1] + @divTrunc(drag_handle[3], 2)));
         const drag_to_x = @as(f32, @floatFromInt(target_row[0] + @divTrunc(target_row[2], 2)));
         const drag_to_y = @as(f32, @floatFromInt(target_row[1] + @divTrunc(target_row[3], 2)));
         smokeDragScreen(runtime, drag_from_x, drag_from_y, drag_to_x, drag_to_y);
         const dropped_jelly_index = runtime.debugNodeIndexByName("Jelly Cube");
-        try smokeExpect(dropped_jelly_index >= 0 and std.mem.eql(u8, runtime.debugNodeParentName(dropped_jelly_index), "Crate"), "smoke: dragging tree row reparents node inside target");
+        try smokeExpect(dropped_jelly_index >= 0 and std.mem.eql(u8, runtime.debugNodeParentName(dropped_jelly_index), "Crate"), "smoke: dragging tree handle reparents node inside target");
         try smokeClickId(runtime, "btn-node-outdent");
         _ = runtime.frame(0);
         const outdented_jelly_index = runtime.debugNodeIndexByName("Jelly Cube");

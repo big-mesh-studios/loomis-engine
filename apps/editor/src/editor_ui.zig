@@ -1095,6 +1095,7 @@ pub const Shell = struct {
         action: ?Action,
         selected: bool,
         depth: u8,
+        show_handle: bool,
         color: types.Color,
     ) !void {
         const entity = try self.ensureEntity(key);
@@ -1128,10 +1129,20 @@ pub const Shell = struct {
         const label_key = std.fmt.bufPrint(&label_key_buffer, "{s}-label", .{key}) catch return;
         const label_entity = try self.ensureEntity(label_key);
         setParentIfNeeded(&self.world, label_entity, entity);
-        try self.world.set(label_entity, components.Layout{
-            .width = .{ .percent = 100 },
-            .height = .auto,
-        });
+        if (show_handle) {
+            try self.world.set(label_entity, components.Layout{
+                .width = .auto,
+                .height = .auto,
+                .flex_grow = 1,
+                .flex_basis = .{ .px = 0 },
+                .min_width = .{ .px = 0 },
+            });
+        } else {
+            try self.world.set(label_entity, components.Layout{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            });
+        }
         _ = self.world.remove(label_entity, components.Style) catch false;
         var label = components.Text{
             .pixel_size = 12 * self.font_scale,
@@ -1141,6 +1152,25 @@ pub const Shell = struct {
         };
         label.set(label_text);
         try self.world.set(label_entity, label);
+        if (show_handle) {
+            var handle_key_buffer: [96]u8 = undefined;
+            const handle_key = std.fmt.bufPrint(&handle_key_buffer, "{s}-handle", .{key}) catch return;
+            const handle_entity = try self.ensureEntity(handle_key);
+            setParentIfNeeded(&self.world, handle_entity, entity);
+            try self.world.set(handle_entity, components.Layout{
+                .width = .{ .px = 16 },
+                .height = .auto,
+            });
+            _ = self.world.remove(handle_entity, components.Style) catch false;
+            var handle_text = components.Text{
+                .pixel_size = 12 * self.font_scale,
+                .color = ui.theme.default.muted_text,
+                .wrap = false,
+                .overflow = .clip,
+            };
+            handle_text.set("::");
+            try self.world.set(handle_entity, handle_text);
+        }
     }
 
     fn textInputField(
@@ -3042,7 +3072,7 @@ pub const Shell = struct {
             const key = std.fmt.bufPrint(&key_buffer, "scene-row-{d}", .{index}) catch continue;
             var label_buffer: [192]u8 = undefined;
             const label = std.fmt.bufPrint(&label_buffer, "{s}{s}", .{ row.path, if (row.dirty) " *" else "" }) catch row.path;
-            try self.listRow(key, list.content, index, list.row_height, label, .{ .select_scene = row.index }, row.active, 0, if (row.active) palette.text else palette.muted_text);
+            try self.listRow(key, list.content, index, list.row_height, label, .{ .select_scene = row.index }, row.active, 0, false, if (row.active) palette.text else palette.muted_text);
         }
         const scene_actions = try self.container("file-scene-actions", parent, .{
             .width = .{ .percent = 100 },
@@ -3438,7 +3468,7 @@ pub const Shell = struct {
                     types.Color{ .r = 0.98, .g = 0.48, .b = 0.48, .a = 1 }
                 else
                     types.Color{ .r = 0.95, .g = 0.78, .b = 0.38, .a = 1 };
-                try self.listRow(key, issue_list.content, index, issue_list.row_height, label, .{ .resolve_validation_issue = row.index }, false, 0, color);
+                try self.listRow(key, issue_list.content, index, issue_list.row_height, label, .{ .resolve_validation_issue = row.index }, false, 0, false, color);
             }
         } else if (view.validation_ran) {
             _ = try self.text("validation-clean", parent, "No validation issues found.", 11, types.Color{ .r = 0.5, .g = 0.9, .b = 0.62, .a = 1 }, .{
@@ -3649,7 +3679,7 @@ pub const Shell = struct {
                 else
                     row.id;
                 const color = if (row.selected) palette.text else palette.muted_text;
-                try self.listRow(key, record_list.content, record_index, record_list.row_height, label, .{ .select_data_record = row.index }, row.selected, 0, color);
+                try self.listRow(key, record_list.content, record_index, record_list.row_height, label, .{ .select_data_record = row.index }, row.selected, 0, false, color);
             }
             if (data.records.len == 0) {
                 _ = try self.text("data-records-empty", parent, "No records match this search.", 11, palette.muted_text, .{
@@ -3858,7 +3888,7 @@ pub const Shell = struct {
             const key = std.fmt.bufPrint(&key_buffer, "data-picker-row-{d}", .{index}) catch continue;
             var label_buffer: [260]u8 = undefined;
             const label = std.fmt.bufPrint(&label_buffer, "{s} [{s}] {s}", .{ row.record_id, row.table_name, row.summary }) catch row.record_id;
-            try self.listRow(key, list.content, index, list.row_height, label, .{ .pick_data_record = row.index }, false, 0, palette.muted_text);
+            try self.listRow(key, list.content, index, list.row_height, label, .{ .pick_data_record = row.index }, false, 0, false, palette.muted_text);
         }
         if (view.data_picker_rows.len == 0) {
             _ = try self.text("data-picker-empty", panel, "No records match this schema/search.", 11.5, palette.muted_text, .{
@@ -3922,7 +3952,7 @@ pub const Shell = struct {
             var label_buffer: [192]u8 = undefined;
             const label = std.fmt.bufPrint(&label_buffer, "{s}{s}", .{ row.name, if (row.ok) "" else " [error]" }) catch row.name;
             const color = if (!row.ok) types.Color{ .r = 0.98, .g = 0.48, .b = 0.48, .a = 1 } else if (row.selected) palette.text else palette.muted_text;
-            try self.listRow(key, list.content, index, list.row_height, label, .{ .select_script = row.index }, row.selected, 0, color);
+            try self.listRow(key, list.content, index, list.row_height, label, .{ .select_script = row.index }, row.selected, 0, false, color);
         }
         const actions = try self.container("script-actions", parent, .{
             .width = .{ .percent = 100 },
@@ -4059,7 +4089,7 @@ pub const Shell = struct {
             }) catch row.name;
             const color = if (row.selected) palette.text else palette.muted_text;
             const row_action: Action = if (row.prefab_child) .{ .select_prefab_row = row.prefab_target } else .{ .select_node = row.index };
-            try self.listRow(key, scene_list.content, index, scene_list.row_height, label, row_action, row.selected, row.depth, color);
+            try self.listRow(key, scene_list.content, index, scene_list.row_height, label, row_action, row.selected, row.depth, true, color);
         }
         if (view.nodes.len == 0) {
             _ = try self.text("scene-filter-empty", panel, if (view.tree_filter.len > 0) "No nodes match the filter." else "No nodes in this scene.", 11, palette.muted_text, .{
@@ -4096,7 +4126,7 @@ pub const Shell = struct {
                 std.fmt.bufPrint(&label_buffer, "{s} - {s}", .{ row.name, row.summary }) catch row.name
             else
                 row.name;
-            try self.listRow(key, definition_list.content, index, definition_list.row_height, label, null, false, 0, palette.muted_text);
+            try self.listRow(key, definition_list.content, index, definition_list.row_height, label, null, false, 0, false, palette.muted_text);
         }
 
         const actions = try self.container("scene-actions", panel, .{
@@ -4284,7 +4314,7 @@ pub const Shell = struct {
                 std.fmt.bufPrint(&label_buffer, "{s}    [{s}]", .{ entry.label, entry.shortcut }) catch entry.label
             else
                 entry.label;
-            try self.listRow(key, list.content, index, list.row_height, label, .{ .run_palette_command = entry.command }, false, 0, palette.text);
+            try self.listRow(key, list.content, index, list.row_height, label, .{ .run_palette_command = entry.command }, false, 0, false, palette.text);
         }
     }
 
@@ -4758,6 +4788,12 @@ pub const Shell = struct {
         return consumed;
     }
 
+    pub fn pointerDownTouchId(self: *Shell, x: f32, y: f32, pointer_button: c_int, pointer_id: c_int) bool {
+        const consumed = self.input.pointerDownTouchId(&self.world, x, y, pointer_button, pointer_id);
+        self.collectActionEvents();
+        return consumed;
+    }
+
     pub fn pointerUp(self: *Shell, x: f32, y: f32, pointer_button: c_int) bool {
         return self.pointerUpId(x, y, pointer_button, ui.input.default_pointer_id);
     }
@@ -4821,7 +4857,7 @@ pub const Shell = struct {
         while (iterator.next()) |entry| {
             const key = entry.key_ptr.*;
             if (!std.mem.startsWith(u8, key, "node-row-")) continue;
-            if (std.mem.endsWith(u8, key, "-label")) continue;
+            if (std.mem.endsWith(u8, key, "-label") or std.mem.endsWith(u8, key, "-handle")) continue;
             const parsed = std.fmt.parseInt(u32, key["node-row-".len..], 10) catch continue;
             const entity = entry.value_ptr.*;
             const bounds = self.world.get(entity, components.Bounds) orelse continue;
@@ -4840,6 +4876,39 @@ pub const Shell = struct {
                 .node_index = node_index,
                 .y_fraction = if (rect.height > 0) (y - rect.y) / rect.height else 0.5,
                 .rect = rect,
+            };
+        }
+        return null;
+    }
+
+    pub fn nodeRowHandleHit(self: *const Shell, x: f32, y: f32) ?NodeRowHit {
+        var iterator = self.keys.iterator();
+        while (iterator.next()) |entry| {
+            const key = entry.key_ptr.*;
+            if (!std.mem.startsWith(u8, key, "node-row-")) continue;
+            if (!std.mem.endsWith(u8, key, "-handle")) continue;
+            const middle = key["node-row-".len .. key.len - "-handle".len];
+            const parsed = std.fmt.parseInt(u32, middle, 10) catch continue;
+            const entity = entry.value_ptr.*;
+            const bounds = self.world.get(entity, components.Bounds) orelse continue;
+            if (!bounds.laid_out or !bounds.visible) continue;
+            const rect = bounds.rect;
+            if (x < rect.x or x >= rect.x + rect.width or y < rect.y or y >= rect.y + rect.height) continue;
+            const clip = bounds.clip;
+            if (x < clip.x or x >= clip.x + clip.width or y < clip.y or y >= clip.y + clip.height) continue;
+            const row_entity = self.world.parentOf(entity) orelse continue;
+            const action = self.button_actions.get(row_entity.toBits()) orelse continue;
+            const node_index = switch (action) {
+                .select_node => |index| index,
+                else => continue,
+            };
+            const row_bounds = self.world.get(row_entity, components.Bounds) orelse continue;
+            const row_rect = row_bounds.rect;
+            return .{
+                .row_key_index = parsed,
+                .node_index = node_index,
+                .y_fraction = if (row_rect.height > 0) (y - row_rect.y) / row_rect.height else 0.5,
+                .rect = row_rect,
             };
         }
         return null;
@@ -4913,7 +4982,7 @@ pub const Shell = struct {
         for (lists) |entry| {
             if (!std.mem.startsWith(u8, key, entry.prefix)) continue;
             const suffix = key[entry.prefix.len..];
-            if (std.mem.endsWith(u8, suffix, "-label")) return false;
+            if (std.mem.endsWith(u8, suffix, "-label") or std.mem.endsWith(u8, suffix, "-handle")) return false;
             const index = std.fmt.parseInt(usize, suffix, 10) catch return false;
             const list_entity = self.keys.get(entry.list_key) orelse return false;
             const height = if (self.world.get(list_entity, components.Bounds)) |bounds|
@@ -5122,11 +5191,16 @@ test "editor shell 6b virtualizes scene list and edits inspector component field
     var instantiated_rows: usize = 0;
     var key_iterator = shell.keys.iterator();
     while (key_iterator.next()) |entry| {
-        if (std.mem.startsWith(u8, entry.key_ptr.*, "node-row-") and !std.mem.endsWith(u8, entry.key_ptr.*, "-label")) instantiated_rows += 1;
+        if (std.mem.startsWith(u8, entry.key_ptr.*, "node-row-") and
+            !std.mem.endsWith(u8, entry.key_ptr.*, "-label") and
+            !std.mem.endsWith(u8, entry.key_ptr.*, "-handle")) instantiated_rows += 1;
     }
     try testing.expect(instantiated_rows < 40);
 
     const node_rect = shell.debugRect("node-row-0").?;
+    const handle_rect = shell.debugRect("node-row-0-handle").?;
+    try testing.expect(shell.nodeRowHandleHit(handle_rect.x + handle_rect.width * 0.5, handle_rect.y + handle_rect.height * 0.5) != null);
+    try testing.expect(shell.nodeRowHandleHit(node_rect.x + 5, node_rect.y + 5) == null);
     shell.clearActions();
     try testing.expect(shell.pointerDown(node_rect.x + 5, node_rect.y + 5, 0));
     try testing.expect(shell.pointerUp(node_rect.x + 5, node_rect.y + 5, 0));

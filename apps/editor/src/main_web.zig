@@ -699,6 +699,10 @@ export fn loomis_editor_pointer_down_mod_id(x: f32, y: f32, button: i32, modifie
     if (initialized) runtime.pointerDownWithModifiersId(x, y, button, modifiers, pointer_id);
 }
 
+export fn loomis_editor_pointer_down_touch_mod_id(x: f32, y: f32, button: i32, modifiers: i32, pointer_id: i32) void {
+    if (initialized) runtime.pointerDownWithModifiersTouchId(x, y, button, modifiers, pointer_id);
+}
+
 export fn loomis_editor_pointer_down_touch(x: f32, y: f32) u32 {
     if (!initialized) return 0;
     runtime.pointerDownTouch(x, y);
