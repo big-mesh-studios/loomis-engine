@@ -8940,6 +8940,10 @@ pub const Runtime = struct {
         return self.ui_input.capture != null;
     }
 
+    pub fn uiInputCapturedByPointer(self: *const Runtime, pointer_id: c_int) bool {
+        return self.ui_input.pointerCaptured(pointer_id);
+    }
+
     pub fn needsRedraw(self: *const Runtime) bool {
         if (!self.initialized) return false;
         const geometry_busy = self.gpu and (self.scene_renderer.terrainBusy() or self.scene_renderer.sdfBusy() or self.scene_renderer.voxelBusy());

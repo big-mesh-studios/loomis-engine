@@ -44,6 +44,7 @@ extern void loomis_android_editor_pointer_look(float dx, float dy);
 extern int loomis_android_editor_pointer_lock_active(void);
 extern int loomis_android_editor_pointer_lock_allowed(float x, float y);
 extern int loomis_android_editor_ui_capture_active(void);
+extern int loomis_android_editor_ui_capture_active_id(int pointer_id);
 extern int loomis_android_editor_ui_widget_at(float x, float y);
 extern int loomis_android_editor_touch_orbit_begin(float x, float y);
 extern void loomis_android_editor_touch_orbit(float x, float y);
@@ -672,7 +673,9 @@ static void end_touch_orbit(struct engine_state *state) {
 static void maybe_begin_touch_look(struct engine_state *state, struct active_pointer *pointer, float x, float y) {
     if (!pointer) return;
     if (loomis_android_editor_ui_widget_at(x, y)) return;
-    if (loomis_android_editor_ui_capture_active()) return;
+    // Check capture for this pointer only: another finger holding a HUD widget such as the
+    // movement joystick must not prevent this touch from looking around.
+    if (loomis_android_editor_ui_capture_active_id(pointer->id)) return;
     if (!loomis_android_editor_pointer_lock_allowed(x, y)) return;
     pointer->role = TOUCH_ROLE_LOOK;
     pointer->look_x = x;

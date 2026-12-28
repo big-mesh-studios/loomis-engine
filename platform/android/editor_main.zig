@@ -510,6 +510,11 @@ export fn loomis_android_editor_ui_capture_active() callconv(.c) i32 {
     return if (runtime.uiInputCaptured()) 1 else 0;
 }
 
+export fn loomis_android_editor_ui_capture_active_id(pointer_id: i32) callconv(.c) i32 {
+    if (!initialized) return 0;
+    return if (runtime.uiInputCapturedByPointer(pointer_id)) 1 else 0;
+}
+
 export fn loomis_android_editor_ui_widget_at(x: f32, y: f32) callconv(.c) i32 {
     if (!initialized) return 0;
     return if (runtime.uiWidgetHit(x, y)) 1 else 0;

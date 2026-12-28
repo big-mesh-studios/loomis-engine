@@ -6,6 +6,7 @@
 //! bridges the Luau module's direct typed callbacks.
 
 const std = @import("std");
+const loomis = @import("loomis");
 const runtime_mod = @import("runtime.zig");
 
 const allocator = std.heap.page_allocator;
@@ -636,6 +637,11 @@ export fn loomis_editor_ui_capture_active() u32 {
     return if (runtime.uiInputCaptured()) 1 else 0;
 }
 
+export fn loomis_editor_ui_capture_active_id(pointer_id: i32) u32 {
+    if (!initialized) return 0;
+    return if (runtime.uiInputCapturedByPointer(pointer_id)) 1 else 0;
+}
+
 export fn loomis_editor_ui_widget_at(x: f32, y: f32) u32 {
     if (!initialized) return 0;
     return if (runtime.uiWidgetHit(x, y)) 1 else 0;
@@ -706,13 +712,13 @@ export fn loomis_editor_pointer_down_touch_mod_id(x: f32, y: f32, button: i32, m
 export fn loomis_editor_pointer_down_touch(x: f32, y: f32) u32 {
     if (!initialized) return 0;
     runtime.pointerDownTouch(x, y);
-    return if (runtime.uiInputCaptured()) 1 else 0;
+    return if (runtime.uiInputCapturedByPointer(loomis.ui.input.default_pointer_id)) 1 else 0;
 }
 
 export fn loomis_editor_pointer_down_touch_id(x: f32, y: f32, pointer_id: i32) u32 {
     if (!initialized) return 0;
     runtime.pointerDownTouchId(x, y, pointer_id);
-    return if (runtime.uiInputCaptured()) 1 else 0;
+    return if (runtime.uiInputCapturedByPointer(pointer_id)) 1 else 0;
 }
 
 export fn loomis_editor_pointer_up(x: f32, y: f32, button: i32) void {

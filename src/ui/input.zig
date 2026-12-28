@@ -184,6 +184,15 @@ pub const InputState = struct {
         return &self.pointers_down.items[index];
     }
 
+    /// True when a specific active pointer currently owns a widget press, capture, or drag.
+    /// Unlike the legacy single-pointer `capture` mirror, this allows other pointers to keep
+    /// driving independent host gestures (for example touch look beside a held joystick).
+    pub fn pointerCaptured(self: *const InputState, pointer_id: c_int) bool {
+        const index = self.pointerIndex(pointer_id) orelse return false;
+        const pointer = self.pointers_down.items[index];
+        return pointer.active != null or pointer.capture != null or pointer.drag != null;
+    }
+
     /// Mirror one active pointer interaction onto the legacy single-pointer fields used by
     /// renderers and callers that only need to know whether any pointer currently captures UI.
     fn syncPointerState(self: *InputState) void {
@@ -1949,4 +1958,38 @@ test "ui input: splitter drag emits ordered drag_start/drag/drag_end deltas" {
     try testing.expectEqual(@as(f32, 10), input.events.items[1].value);
     try testing.expectEqual(@as(f32, 5), input.events.items[2].value);
     try testing.expectEqual(Action.drag_end, input.events.items[3].action);
+}
+
+test "ui input: per-pointer capture allows a second pointer beside a held joystick" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const joystick = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(joystick, components.Layout{ .position = .absolute, .left = .{ .px = 10 }, .top = .{ .px = 10 }, .width = .{ .px = 60 }, .height = .{ .px = 60 } });
+    try world.set(joystick, components.Joystick{ .jump = false });
+    try world.setParent(joystick, root);
+
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    try layoutWorld(&world, &input, 220, 120);
+    input.clearEvents();
+    try testing.expect(input.pointerDownTouchId(&world, 40, 40, 0, 1));
+    try testing.expect(input.pointerCaptured(1));
+    try testing.expectEqual(joystick, input.capture.?);
+
+    // An otherwise empty viewport press belongs to its own pointer even while the joystick
+    // holds the legacy single-pointer capture mirror.
+    try testing.expect(!input.pointerDownTouchId(&world, 180, 90, 0, 2));
+    try testing.expect(input.pointerCaptured(1));
+    try testing.expect(!input.pointerCaptured(2));
+    try testing.expect(input.isOverWidget(&world, 40, 40));
+    try testing.expect(!input.isOverWidget(&world, 180, 90));
+
+    _ = input.pointerUpId(&world, 180, 90, 0, 2);
+    try testing.expect(input.pointerCaptured(1));
+    try testing.expect(input.pointerUpId(&world, 40, 40, 0, 1));
+    try testing.expect(!input.pointerCaptured(1));
 }

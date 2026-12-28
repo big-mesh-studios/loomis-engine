@@ -2019,8 +2019,10 @@
     }
     if (playing && !uiHit) {
       const consumed = editorPointerDownTouch(p, event.pointerId);
-      const captured = consumed ||
-        (typeof wasm.loomis_editor_ui_capture_active === "function" && wasm.loomis_editor_ui_capture_active() !== 0);
+      const pointerCaptured = typeof wasm.loomis_editor_ui_capture_active_id === "function"
+        ? wasm.loomis_editor_ui_capture_active_id(event.pointerId) !== 0
+        : (typeof wasm.loomis_editor_ui_capture_active === "function" && wasm.loomis_editor_ui_capture_active() !== 0);
+      const captured = consumed || pointerCaptured;
       if (captured) {
         activePointerButtons.set(event.pointerId, 0);
       } else if (typeof wasm.loomis_editor_pointer_lock_allowed === "function" &&
