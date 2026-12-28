@@ -96,6 +96,7 @@ end
 -- pulses the interaction edge, and Jump requests an edge-triggered hop. The joystick's
 -- authoritative x/y fields are updated so the shared renderer moves the knob.
 local touch_use = false
+local pending_use = false
 local touch_jump_entity = 0
 local touch_joystick = 0
 
@@ -128,6 +129,10 @@ local function bind_touch_controls()
   loomis.on("ui.press", function(entity)
     if entity == use_entity then
       touch_use = true
+      -- Pulse the interaction edge here rather than only sampling touch_use in on_frame:
+      -- a quick tap can deliver ui.press and ui.release in the same frame (for example when
+      -- Android drains several queued motion events before the next render tick).
+      pending_use = true
     elseif entity == touch_jump_entity then
       loomis.jump()
     end
@@ -173,7 +178,6 @@ local patients = {}
 local next_patient_id = 0
 local tick_accumulator = 0
 local tick_count = 0
-local pending_use = false
 local last_use_frame = false
 local photo_shown = false
 local current_photo_timeout_ticks = 0
