@@ -18,6 +18,22 @@ local function yaw_quat(yaw)
   return { 0, math.sin(h), 0, math.cos(h) }
 end
 
+local function x_quat(angle)
+  local h = angle * 0.5
+  return { math.sin(h), 0, 0, math.cos(h) }
+end
+
+local function quat_mul(a, b)
+  local ax, ay, az, aw = a[1], a[2], a[3], a[4]
+  local bx, by, bz, bw = b[1], b[2], b[3], b[4]
+  return {
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+    aw * bw - ax * bx - ay * by - az * bz,
+  }
+end
+
 local WAYPOINTS = Navigation.WAYPOINTS
 local ROOM_PATHS = Navigation.ROOM_PATHS
 
@@ -199,9 +215,44 @@ local label_ui_root = 0
 local label_ui_text = 0
 local update_computer_screen = function() end
 
+local active_ward = 0
+local blood_taken = false
+local dna_running = false
+local dna_elapsed = 0
+local dna_progress = 0
+local dna_done = false
+local diagnosis_shown = false
+local current_problem = nil
+local current_treatment = nil
+local wards = {}
+local refresh_clinical_ui = function() end
+
 local PATIENT_MESH = "patient"
 local COMPUTER_PROCESS_TICKS = 5 * TICKS_PER_SECOND
+local DNA_PROCESS_TICKS = 9 * TICKS_PER_SECOND
 local PHOTO_LABEL = "RECEPTION PHOTO"
+
+-- Diagnoses and treatments from the Roblox Animal Hospital treatment table.
+local DIAGNOSES = {
+  { problem = "Dried Eyes", treatment = "Eye Drops" },
+  { problem = "Dehydration", treatment = "IV Drops" },
+  { problem = "Bruises", treatment = "Medkit" },
+  { problem = "Fever", treatment = "Thermo" },
+  { problem = "Rash", treatment = "Ointment" },
+  { problem = "Bleeding", treatment = "Bandages" },
+  { problem = "Headache", treatment = "Medicine" },
+  { problem = "Stomach Ache", treatment = "Herbs" },
+  { problem = "Low Sugar", treatment = "Maple Syrup" },
+  { problem = "Flu", treatment = "Cough Syrup" },
+}
+
+local WARD_DEFS = {
+  { number = 1, room = "bed-1", bed = "Ward 1 Bed", computer = "Ward 1 Computer", machine = "Ward 1 DNA Machine" },
+  { number = 2, room = "bed-2", bed = "Ward 2 Bed", computer = "Ward 2 Computer", machine = "Ward 2 DNA Machine" },
+  { number = 3, room = "bed-3", bed = "Ward 3 Bed", computer = "Ward 3 Computer", machine = "Ward 3 DNA Machine" },
+  { number = 4, room = "bed-4", bed = "Ward 4 Bed", computer = "Ward 4 Computer", machine = "Ward 4 DNA Machine" },
+  { number = 5, room = "bed-5", bed = "Ward 5 Bed", computer = "Ward 5 Computer", machine = "Ward 5 DNA Machine" },
+}
 
 local function add_prop(id, label, entity)
   local prop = {
@@ -246,6 +297,43 @@ local function bind_fixed_props()
   end
 end
 
+local function find_alive(name)
+  local entity = loomis.find(name)
+  if entity ~= nil and entity ~= 0 and loomis.is_alive(entity) then return entity end
+  return 0
+end
+
+local function bind_wards()
+  wards = {}
+  for _, def in ipairs(WARD_DEFS) do
+    local ward = {
+      number = def.number,
+      room = def.room,
+      bed = find_alive(def.bed),
+      computer = find_alive(def.computer),
+      machine = find_alive(def.machine),
+      screen_percent = find_alive("Ward " .. def.number .. " DNA Screen Percent"),
+      screen_problem = find_alive("Ward " .. def.number .. " Computer Screen Problem"),
+      wall_treatment = find_alive("Ward " .. def.number .. " Wall Treatment"),
+    }
+    wards[def.number] = ward
+    if ward.machine ~= 0 then
+      -- Authored machines only have the render bit set; add the interaction ray layer so
+      -- the Use action can target them (layer 2 = rendered, layer 4 = interactive).
+      loomis.set_field(ward.machine, "render.MeshInstance3D", "layer_mask", 6)
+      add_prop("ward-machine-" .. def.number, "USE DNA MACHINE", ward.machine)
+    end
+    if ward.computer ~= 0 then add_prop("ward-computer-" .. def.number, "USE WARD COMPUTER", ward.computer) end
+  end
+end
+
+local function ward_for_room(room)
+  for _, def in ipairs(WARD_DEFS) do
+    if def.room == room then return wards[def.number] end
+  end
+  return nil
+end
+
 local function patient_name_for_label()
   local fallback = nil
   for _, patient in ipairs(patients) do
@@ -267,6 +355,103 @@ end
 
 local function toast(text)
   set_hud(2, text)
+end
+
+local function refresh_ward_ui(ward_number)
+  local ward = wards[ward_number]
+  if ward == nil then return end
+  if ward.screen_percent ~= 0 then
+    set_text(ward.screen_percent, "ui.Text", tostring(dna_progress) .. "%")
+  end
+  if ward.screen_problem ~= 0 then
+    local problem_text
+    if diagnosis_shown and current_problem ~= nil then
+      problem_text = current_problem
+    elseif dna_done then
+      problem_text = "READY FOR DIAGNOSIS"
+    elseif dna_running then
+      problem_text = "ANALYZING DNA..."
+    elseif blood_taken then
+      problem_text = "SAMPLE RECEIVED"
+    else
+      problem_text = "WAITING FOR SAMPLE"
+    end
+    set_text(ward.screen_problem, "ui.Text", problem_text)
+  end
+  if ward.wall_treatment ~= 0 then
+    local treatment_text = if diagnosis_shown and current_treatment ~= nil then current_treatment else "AWAITING DIAGNOSIS"
+    set_text(ward.wall_treatment, "ui.Text", treatment_text)
+  end
+end
+
+refresh_clinical_ui = function()
+  if active_ward ~= 0 then refresh_ward_ui(active_ward) end
+end
+
+local function begin_patient_care(patient, room)
+  local ward = ward_for_room(room)
+  if ward == nil or ward.bed == 0 then return end
+  patient.room = room
+  active_ward = ward.number
+  blood_taken = false
+  dna_running = false
+  dna_elapsed = 0
+  dna_progress = 0
+  dna_done = false
+  diagnosis_shown = false
+  local diagnosis = DIAGNOSES[math.random(1, #DIAGNOSES)]
+  current_problem = diagnosis.problem
+  current_treatment = diagnosis.treatment
+
+  local bed_x, bed_y, bed_z = loomis.get_position3d(ward.bed)
+  if bed_x ~= nil then
+    -- Lie the upright patient on their back, head along the bed's X axis. The back faces
+    -- local -Z, so X(-90) puts the back down and Y(-90) aligns the body with the bed.
+    local rotation = quat_mul(yaw_quat(-math.pi / 2), x_quat(-math.pi / 2))
+    loomis.set_position3d(patient.entity, bed_x, bed_y + 0.82, bed_z)
+    loomis.set_vector(patient.entity, "render.Transform3D", "rotation", rotation)
+    loomis.set_vector(patient.entity, "render.Scale3D", "scale", { 0.28, 0.28, 0.28 })
+  end
+  refresh_clinical_ui()
+  toast(patient.name .. " IS IN WARD " .. ward.number)
+end
+
+local function use_dna_machine(ward_number)
+  if active_ward == 0 or active_ward ~= ward_number then
+    toast("NO PATIENT IN THIS WARD")
+    return
+  end
+  if dna_done then
+    toast("DNA ANALYSIS COMPLETE")
+  elseif dna_running then
+    toast("DNA ANALYSIS IN PROGRESS")
+  elseif not blood_taken then
+    toast("TAKE A BLOOD SAMPLE FIRST")
+  else
+    dna_running = true
+    dna_elapsed = 0
+    dna_progress = 0
+    refresh_clinical_ui()
+    toast("ANALYZING DNA...")
+    loomis.play_sound(0, 0.25, false)
+  end
+end
+
+local function use_ward_computer(ward_number)
+  if active_ward == 0 or active_ward ~= ward_number then
+    toast("NO PATIENT IN THIS WARD")
+    return
+  end
+  if diagnosis_shown then
+    toast("DIAGNOSIS ALREADY SHOWN")
+  elseif not dna_done then
+    toast(if dna_running then "DNA ANALYSIS STILL RUNNING" else "DNA ANALYSIS NOT READY")
+  else
+    diagnosis_shown = true
+    refresh_clinical_ui()
+    toast("DIAGNOSIS READY")
+    loomis.play_sound(0, 0.25, false)
+  end
 end
 
 local function photograph_reception()
@@ -409,6 +594,16 @@ local function give_label_to_patient(patient)
 end
 
 local function interact_prop(id)
+  local machine_ward = tonumber(string.match(id, "^ward%-machine%-(%d+)$"))
+  if machine_ward ~= nil then
+    use_dna_machine(machine_ward)
+    return
+  end
+  local computer_ward = tonumber(string.match(id, "^ward%-computer%-(%d+)$"))
+  if computer_ward ~= nil then
+    use_ward_computer(computer_ward)
+    return
+  end
   if id == "camera" then
     photograph_reception()
     if not forms_shown and not form_filled_out then
@@ -447,7 +642,17 @@ local function interact_prop(id)
 end
 
 local function interact_patient(patient)
-  if holding_label then
+  if patient.running ~= nil and patient.running.type == "waitInBed" then
+    if not blood_taken then
+      blood_taken = true
+      refresh_clinical_ui()
+      narrate(patient.name, "Ouch")
+      toast("BLOOD SAMPLE TAKEN")
+      loomis.play_sound(0, 0.25, false)
+    else
+      narrate(patient.name, "Please help me, doctor.")
+    end
+  elseif holding_label then
     give_label_to_patient(patient)
   else
     narrate(patient.name, "PLEASE HELP ME CHECK IN.")
@@ -485,10 +690,16 @@ local function update_interaction()
         target = { kind = "prop", id = prop.id, label = prop.label }
       else
         for _, patient in ipairs(patients) do
-          if patient.entity == entity and patient.running ~= nil and patient.running.type == "waitAtCounter" then
-            local label = if holding_label then "GIVE LABEL TO " .. patient.name else "TALK TO " .. patient.name
-            target = { kind = "patient", patient = patient, label = label }
-            break
+          if patient.entity == entity and patient.running ~= nil then
+            if patient.running.type == "waitAtCounter" then
+              local label = if holding_label then "GIVE LABEL TO " .. patient.name else "TALK TO " .. patient.name
+              target = { kind = "patient", patient = patient, label = label }
+              break
+            elseif patient.running.type == "waitInBed" then
+              local label = if blood_taken then "TALK TO " .. patient.name else "TAKE BLOOD FROM " .. patient.name
+              target = { kind = "patient", patient = patient, label = label }
+              break
+            end
           end
         end
       end
@@ -574,6 +785,7 @@ local function beginAction(patient, step)
   elseif name == "waitAtCounter" then
     return { type = name, ticks = 0, beingPatient = false }
   elseif name == "waitInBed" then
+    begin_patient_care(patient, step[2])
     return { type = name }
   end
   error("journey asked for an unknown action " .. tostring(name))
@@ -624,17 +836,18 @@ local function finishValue(running)
   return nil
 end
 
-local function patientJourney()
+local function patientJourney(patient)
   Actions.walkTo(-267.0, -15.0)
   Actions.walkTo(-276.0, -15.0)
   local outcome = Actions.waitAtCounter()
   if outcome == "served" then
     local room = ROOMS[math.random(1, #ROOMS)]
+    narrate(patient.name, "I WILL WAIT IN MY ROOM.")
     for _, waypoint_id in ipairs(ROOM_PATHS[room]) do
       local waypoint = WAYPOINTS[waypoint_id]
       Actions.walkTo(waypoint[1], waypoint[2])
     end
-    narrate("MELTY", "I WILL WAIT IN MY ROOM.")
+    Actions.waitInBed(room)
   end
 end
 
@@ -644,18 +857,18 @@ local function spawn_patient()
   local at = { PATIENT_ENTRY[1], PATIENT_ENTRY[2], PATIENT_ENTRY[3] }
   local gx, gz = wx(at[1]), wz(at[3])
   local entity = spawn_mesh(PATIENT_MESH, gx, PATIENT_Y, gz, 0.35, math.pi)
-  local co = coroutine.create(patientJourney)
   local patient = {
     id = id,
     name = "MELTY",
     entity = entity,
     at = at,
     yaw = math.pi,
-    co = co,
+    co = nil,
     step = nil,
     running = nil,
   }
-  patient.step = stepOf(coroutine.resume(co))
+  patient.co = coroutine.create(function() patientJourney(patient) end)
+  patient.step = stepOf(coroutine.resume(patient.co))
   table.insert(patients, patient)
   return patient
 end
@@ -680,6 +893,22 @@ end
 local function fixed_tick()
   tick_count += 1
   update_patients()
+  if dna_running then
+    dna_elapsed += 1
+    local next_progress = math.floor((dna_elapsed / DNA_PROCESS_TICKS) * 100)
+    if dna_elapsed >= DNA_PROCESS_TICKS then
+      dna_elapsed = DNA_PROCESS_TICKS
+      dna_progress = 100
+      dna_running = false
+      dna_done = true
+      refresh_clinical_ui()
+      toast("DNA ANALYSIS COMPLETE")
+      loomis.play_sound(0, 0.25, false)
+    elseif next_progress ~= dna_progress then
+      dna_progress = next_progress
+      refresh_clinical_ui()
+    end
+  end
   update_interaction()
   if pending_use then
     pending_use = false
@@ -730,6 +959,15 @@ function M.on_save_state(entity)
     holding_label = holding_label,
     label_ui_root = label_ui_root,
     label_ui_text = label_ui_text,
+    active_ward = active_ward,
+    blood_taken = blood_taken,
+    dna_running = dna_running,
+    dna_elapsed = dna_elapsed,
+    dna_progress = dna_progress,
+    dna_done = dna_done,
+    diagnosis_shown = diagnosis_shown,
+    current_problem = current_problem,
+    current_treatment = current_treatment,
   }
 end
 
@@ -764,6 +1002,17 @@ function M.on_load_state(state, entity)
   holding_label = state.holding_label or false
   label_ui_root = state.label_ui_root or 0
   label_ui_text = state.label_ui_text or 0
+  active_ward = state.active_ward or 0
+  blood_taken = state.blood_taken or false
+  dna_running = state.dna_running or false
+  dna_elapsed = state.dna_elapsed or 0
+  dna_progress = state.dna_progress or 0
+  dna_done = state.dna_done or false
+  diagnosis_shown = state.diagnosis_shown or false
+  current_problem = state.current_problem
+  current_treatment = state.current_treatment
+  bind_wards()
+  refresh_clinical_ui()
   update_interaction()
   update_computer_panel()
 end
@@ -790,6 +1039,16 @@ function M.on_start(entity)
   holding_label = false
   label_ui_root = 0
   label_ui_text = 0
+  active_ward = 0
+  blood_taken = false
+  dna_running = false
+  dna_elapsed = 0
+  dna_progress = 0
+  dna_done = false
+  diagnosis_shown = false
+  current_problem = nil
+  current_treatment = nil
+  wards = {}
   bind_hud()
   bind_touch_controls()
   props = {}
@@ -803,6 +1062,7 @@ function M.on_start(entity)
   set_hud_panel("RECEPTION COMPUTER: WAITING FOR FORMS", 0, 100)
 
   bind_fixed_props()
+  bind_wards()
   spawn_patient()
   update_interaction()
   update_computer_panel()

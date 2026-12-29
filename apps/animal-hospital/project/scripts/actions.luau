@@ -12,8 +12,8 @@ function Actions.waitAtCounter()
   return coroutine.yield("waitAtCounter")
 end
 
-function Actions.waitInBed()
-  return coroutine.yield("waitInBed")
+function Actions.waitInBed(room)
+  return coroutine.yield("waitInBed", room)
 end
 
 return Actions
