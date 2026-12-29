@@ -76,13 +76,40 @@ pub fn build(b: *std.Build) void {
     web_step.dependOn(&b.addInstallFileWithDir(web_exe.getEmittedBin(), .prefix, "web/loomis_phase0.wasm").step);
     addWebHostFiles(b, web_step, "web", "spikes/platform/web/host.js", null, "spikes/platform/web/index.html");
 
+    // Build-time CLI tools run on the build host. Termux reports a *-linux-android host
+    // target, for which Zig has no bundled Bionic libc; use a static musl host tool there
+    // (which the Android kernel executes normally) so asset cooking still works.
+    const host = b.graph.host;
+    const host_is_android = host.result.os.tag == .linux and host.result.abi == .android;
+    const tool_target = if (host_is_android)
+        b.resolveTargetQuery(.{
+            .cpu_arch = host.result.cpu.arch,
+            .os_tag = .linux,
+            .abi = .musl,
+        })
+    else
+        host;
+    const tool_loomis = if (target.result.cpu.arch == tool_target.result.cpu.arch and
+        target.result.os.tag == tool_target.result.os.tag and
+        target.result.abi == tool_target.result.abi)
+        loomis
+    else blk: {
+        const module = b.createModule(.{
+            .root_source_file = b.path("src/loomis.zig"),
+            .target = tool_target,
+            .optimize = optimize,
+        });
+        module.addCSourceFile(.{ .file = b.path("src/ui/font_stb.c"), .flags = &.{} });
+        break :blk module;
+    };
+
     // Source asset cooker: native CLI that imports OBJ/PPM files into a runtime pack.
     const assetc_module = b.createModule(.{
         .root_source_file = b.path("tools/assetc.zig"),
-        .target = target,
+        .target = tool_target,
         .optimize = optimize,
     });
-    assetc_module.addImport("loomis", loomis);
+    assetc_module.addImport("loomis", tool_loomis);
     assetc_module.link_libc = true;
     assetc_module.addCSourceFile(.{
         .file = b.path("third_party/stb_vorbis.c"),
@@ -98,10 +125,10 @@ pub fn build(b: *std.Build) void {
     // Generate Luau/LuaLS definitions for the project script API.
     const luau_types_module = b.createModule(.{
         .root_source_file = b.path("tools/luau_types.zig"),
-        .target = target,
+        .target = tool_target,
         .optimize = optimize,
     });
-    luau_types_module.addImport("loomis", loomis);
+    luau_types_module.addImport("loomis", tool_loomis);
     const luau_types_exe = b.addExecutable(.{
         .name = "loomis-luau-types",
         .root_module = luau_types_module,
