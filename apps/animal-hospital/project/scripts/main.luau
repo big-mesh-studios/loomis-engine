@@ -97,72 +97,80 @@ end
 
 -- Shared UI HUD entities authored in the scene. Scripts update these through the normal
 -- ui.Text / ui.Range components so the HUD is visible in editor Play and in standalone hosts.
-local hud_prompt = 0
-local hud_narration = 0
-local hud_toast = 0
-local hud_patience = 0
-local hud_wallet = 0
-local inventory_slots = { 0, 0, 0 }
-local inventory_labels = { 0, 0, 0 }
-local shift_report_overlay = 0
-local shift_report_title = 0
-local shift_report_treated = 0
-local shift_report_walked = 0
-local shift_report_died = 0
-local shift_report_rejected = 0
-local shift_report_anomalies = 0
-local shift_report_reward = 0
-local shift_report_next_button = 0
-local perks_overlay = 0
-local perks_balance = 0
-local perk_fast_forms_button = 0
-local perk_fast_dna_button = 0
-local perk_fast_recovery_button = 0
-local perk_fast_forms_label = 0
-local perk_fast_dna_label = 0
-local perk_fast_recovery_label = 0
-local perks_close_button = 0
-local shutter_entity = 0
-local shutter_button = 0
-local camera_entity = 0
-local computer_screen_status = 0
-local computer_screen_detail = 0
-local computer_screen_progress = 0
+local ui = {
+  hud_prompt = 0,
+  hud_narration = 0,
+  hud_toast = 0,
+  hud_patience = 0,
+  hud_wallet = 0,
+  hud_emergency = 0,
+  sanity_overlay = 0,
+  shift_report_emergency = 0,
+  inventory_slots = { 0, 0, 0 },
+  inventory_labels = { 0, 0, 0 },
+  shift_report_overlay = 0,
+  shift_report_title = 0,
+  shift_report_treated = 0,
+  shift_report_walked = 0,
+  shift_report_died = 0,
+  shift_report_rejected = 0,
+  shift_report_anomalies = 0,
+  shift_report_reward = 0,
+  shift_report_next_button = 0,
+  perks_overlay = 0,
+  perks_balance = 0,
+  perk_fast_forms_button = 0,
+  perk_fast_dna_button = 0,
+  perk_fast_recovery_button = 0,
+  perk_fast_forms_label = 0,
+  perk_fast_dna_label = 0,
+  perk_fast_recovery_label = 0,
+  perks_close_button = 0,
+  shutter_entity = 0,
+  shutter_button = 0,
+  camera_entity = 0,
+  computer_screen_status = 0,
+  computer_screen_detail = 0,
+  computer_screen_progress = 0,
+}
 
 local function bind_hud()
-  camera_entity = loomis.find("Player Camera")
-  hud_prompt = loomis.find("HUD Prompt")
-  hud_narration = loomis.find("HUD Narration")
-  hud_toast = loomis.find("HUD Toast")
-  computer_screen_status = loomis.find("Computer Screen Status")
-  computer_screen_detail = loomis.find("Computer Screen Detail")
-  computer_screen_progress = loomis.find("Computer Screen Progress")
-  hud_patience = loomis.find("HUD Patience")
-  hud_wallet = loomis.find("HUD Wallet")
+  ui.camera_entity = loomis.find("Player Camera")
+  ui.hud_prompt = loomis.find("HUD Prompt")
+  ui.hud_narration = loomis.find("HUD Narration")
+  ui.hud_toast = loomis.find("HUD Toast")
+  ui.computer_screen_status = loomis.find("Computer Screen Status")
+  ui.computer_screen_detail = loomis.find("Computer Screen Detail")
+  ui.computer_screen_progress = loomis.find("Computer Screen Progress")
+  ui.hud_patience = loomis.find("HUD Patience")
+  ui.hud_wallet = loomis.find("HUD Wallet")
+  ui.hud_emergency = loomis.find("HUD Emergency")
+  ui.sanity_overlay = loomis.find("Sanity Overlay")
   for i = 1, 3 do
-    inventory_slots[i] = loomis.find("Inventory Slot " .. i)
-    inventory_labels[i] = loomis.find("Inventory Slot " .. i .. " Label")
+    ui.inventory_slots[i] = loomis.find("Inventory Slot " .. i)
+    ui.inventory_labels[i] = loomis.find("Inventory Slot " .. i .. " Label")
   end
-  shift_report_overlay = loomis.find("Shift Report Overlay")
-  shift_report_title = loomis.find("Shift Report Title")
-  shift_report_treated = loomis.find("Shift Report Treated")
-  shift_report_walked = loomis.find("Shift Report Walked Out")
-  shift_report_died = loomis.find("Shift Report Died")
-  shift_report_rejected = loomis.find("Shift Report Rejected")
-  shift_report_anomalies = loomis.find("Shift Report Anomalies")
-  shift_report_reward = loomis.find("Shift Report Reward")
-  shift_report_next_button = loomis.find("Shift Report Next Button")
-  perks_overlay = loomis.find("Perks Overlay")
-  perks_balance = loomis.find("Perks Balance")
-  perk_fast_forms_button = loomis.find("Perk Fast Forms")
-  perk_fast_dna_button = loomis.find("Perk Fast DNA")
-  perk_fast_recovery_button = loomis.find("Perk Fast Recovery")
-  perk_fast_forms_label = loomis.find("Perk Fast Forms Label")
-  perk_fast_dna_label = loomis.find("Perk Fast DNA Label")
-  perk_fast_recovery_label = loomis.find("Perk Fast Recovery Label")
-  perks_close_button = loomis.find("Perks Close")
-  shutter_entity = loomis.find("Reception Shutter")
-  shutter_button = loomis.find("Shutter Button")
+  ui.shift_report_overlay = loomis.find("Shift Report Overlay")
+  ui.shift_report_title = loomis.find("Shift Report Title")
+  ui.shift_report_treated = loomis.find("Shift Report Treated")
+  ui.shift_report_walked = loomis.find("Shift Report Walked Out")
+  ui.shift_report_died = loomis.find("Shift Report Died")
+  ui.shift_report_emergency = loomis.find("Shift Report Emergency")
+  ui.shift_report_rejected = loomis.find("Shift Report Rejected")
+  ui.shift_report_anomalies = loomis.find("Shift Report Anomalies")
+  ui.shift_report_reward = loomis.find("Shift Report Reward")
+  ui.shift_report_next_button = loomis.find("Shift Report Next Button")
+  ui.perks_overlay = loomis.find("Perks Overlay")
+  ui.perks_balance = loomis.find("Perks Balance")
+  ui.perk_fast_forms_button = loomis.find("Perk Fast Forms")
+  ui.perk_fast_dna_button = loomis.find("Perk Fast DNA")
+  ui.perk_fast_recovery_button = loomis.find("Perk Fast Recovery")
+  ui.perk_fast_forms_label = loomis.find("Perk Fast Forms Label")
+  ui.perk_fast_dna_label = loomis.find("Perk Fast DNA Label")
+  ui.perk_fast_recovery_label = loomis.find("Perk Fast Recovery Label")
+  ui.perks_close_button = loomis.find("Perks Close")
+  ui.shutter_entity = loomis.find("Reception Shutter")
+  ui.shutter_button = loomis.find("Shutter Button")
 end
 
 -- Touch controls are authored HUD entities: a shared ui.Joystick and two round ui.Button
@@ -182,7 +190,29 @@ local active_item = function() return nil end
 local add_inventory_item = function(_: any) return false end
 local remove_active_item = function() return nil end
 local buy_consumable = function(_: string) end
-local shift_phase = "active"
+local update_wallet_hud = function() end
+local update_sanity_feedback = function() end
+local change_sanity = function(_: number) end
+local help_fainted_patient = function() end
+local trigger_sanity_collapse = function() end
+local sh = {
+  phase = "active",
+  number = 1,
+  target = 0,
+  spawned = 0,
+  resolved = 0,
+  treated = 0,
+  walked_out = 0,
+  died = 0,
+  rejected = 0,
+  anomalies_prevented = 0,
+  anomalies_admitted = 0,
+  normal_rejected = 0,
+  normal_walked_out = 0,
+  grade = "",
+  cash_earned = 0,
+  coins_earned = 0,
+}
 
 local function set_joystick_axis(entity, x, y)
   if entity == nil or entity == 0 or not loomis.is_alive(entity) then return end
@@ -229,27 +259,27 @@ local function bind_touch_controls()
   end)
 
   loomis.on("ui.click", function(entity)
-    if entity == shift_report_next_button and shift_phase == "report" then
+    if entity == ui.shift_report_next_button and sh.phase == "report" then
       start_next_shift()
-    elseif entity == inventory_slots[1] then
+    elseif entity == ui.inventory_slots[1] then
       select_inventory_slot(1)
-    elseif entity == inventory_slots[2] then
+    elseif entity == ui.inventory_slots[2] then
       select_inventory_slot(2)
-    elseif entity == inventory_slots[3] then
+    elseif entity == ui.inventory_slots[3] then
       select_inventory_slot(3)
-    elseif entity == perks_close_button then
+    elseif entity == ui.perks_close_button then
       close_perks_shop()
-    elseif entity == perk_fast_forms_button then
+    elseif entity == ui.perk_fast_forms_button then
       buy_perk("forms")
-    elseif entity == perk_fast_dna_button then
+    elseif entity == ui.perk_fast_dna_button then
       buy_perk("dna")
-    elseif entity == perk_fast_recovery_button then
+    elseif entity == ui.perk_fast_recovery_button then
       buy_perk("recovery")
     end
   end)
 
   loomis.on("ui.confirm", function()
-    if shift_phase == "report" then
+    if sh.phase == "report" then
       start_next_shift()
     end
   end)
@@ -263,11 +293,11 @@ end
 
 local function set_hud(slot, text)
   if slot == 0 then
-    set_text(hud_prompt, "ui.Text", text)
+    set_text(ui.hud_prompt, "ui.Text", text)
   elseif slot == 1 then
-    set_text(hud_narration, "ui.Text", text)
+    set_text(ui.hud_narration, "ui.Text", text)
   elseif slot == 2 then
-    set_text(hud_toast, "ui.Text", text)
+    set_text(ui.hud_toast, "ui.Text", text)
   end
 end
 
@@ -297,26 +327,30 @@ local active_slot = 1
 local INVENTORY_CAPACITY = 3
 local player_sanity = 100
 local energy_boost_ticks = 0
+local em = {
+  current = nil,
+  spawned = false,
+  counter = 0,
+  next_tick = 0,
+  drain_ticks = 0,
+  whisper_tick = 0,
+  helped = 0,
+  failed = 0,
+  collapse = false,
+  duration_ticks = 60 * TICKS_PER_SECOND,
+  first_delay_ticks = 18 * TICKS_PER_SECOND,
+  locations = {
+    { waypoint = "corridor-junction", name = "MAIN CORRIDOR" },
+    { waypoint = "right-room-pair-1", name = "WARD HALL" },
+    { waypoint = "right-room-pair-2", name = "WARD HALL" },
+    { waypoint = "left-room-pair", name = "PERKS CORRIDOR" },
+  },
+}
 local wards = {}
 local next_patient_index = 0
 local spawn_patient = nil
 local finish_patient = nil
 
-local shift_number = 1
-local shift_target = 0
-local shift_spawned = 0
-local shift_resolved = 0
-local shift_treated = 0
-local shift_walked_out = 0
-local shift_died = 0
-local shift_rejected = 0
-local shift_anomalies_prevented = 0
-local shift_anomalies_admitted = 0
-local shift_normal_rejected = 0
-local shift_normal_walked_out = 0
-local shift_grade = ""
-local shift_cash_earned = 0
-local shift_coins_earned = 0
 local wallet_cash = 0
 local wallet_coins = 0
 local perks_open = false
@@ -325,7 +359,7 @@ local perk_fast_dna = false
 local perk_fast_recovery = false
 local PERK_PRICES = { forms = 80, dna = 110, recovery = 115 }
 local CONSUMABLE_PRICES = { energy = 35, chocolate = 25 }
-shift_phase = "active"
+sh.phase = "active"
 local counter_patient = nil
 local next_arrival_tick = 0
 local shutter_closed = false
@@ -550,25 +584,25 @@ end
 finish_patient = function(patient, outcome)
   if patient.outcome ~= nil then return end
   patient.outcome = outcome
-  shift_resolved += 1
+  sh.resolved += 1
   if outcome == "treated" then
-    shift_treated += 1
+    sh.treated += 1
   elseif outcome == "walked_out" then
-    shift_walked_out += 1
+    sh.walked_out += 1
     if patient.is_anomaly then
-      shift_anomalies_prevented += 1
+      sh.anomalies_prevented += 1
     else
-      shift_normal_walked_out += 1
+      sh.normal_walked_out += 1
     end
   elseif outcome == "rejected" then
-    shift_rejected += 1
+    sh.rejected += 1
     if patient.is_anomaly then
-      shift_anomalies_prevented += 1
+      sh.anomalies_prevented += 1
     else
-      shift_normal_rejected += 1
+      sh.normal_rejected += 1
     end
   elseif outcome == "died" then
-    shift_died += 1
+    sh.died += 1
   end
 end
 
@@ -780,8 +814,7 @@ local function apply_medicine_to_patient(patient, medicine)
   patient.dead = true
   patient.running = nil
   finish_patient(patient, "died")
-  player_sanity = math.max(0, player_sanity - 20)
-  update_wallet_hud()
+  change_sanity(player_sanity - 20)
   set_hud(1, patient.name .. " DIED AFTER RECEIVING THE WRONG MEDICINE.")
   toast("PATIENT DIED")
   local ward = wards[patient.ward_number]
@@ -917,9 +950,9 @@ end
 local function give_label_to_patient(patient)
   serve_patient(patient)
   if patient.is_anomaly then
-    shift_anomalies_admitted += 1
-    player_sanity = math.max(0, player_sanity - 10)
-    update_wallet_hud()
+    sh.anomalies_admitted += 1
+    patient.admitted_anomaly = true
+    change_sanity(player_sanity - 10)
     reveal_anomaly(patient)
     apply_mouth_scale(patient)
   end
@@ -990,17 +1023,21 @@ local function toggle_shutter()
     next_arrival_tick = tick_count + 15
     toast("SHUTTER OPEN")
   end
-  if shutter_button ~= 0 then
+  if ui.shutter_button ~= 0 then
     if shutter_closed then
-      loomis.set_vector(shutter_button, "render.MeshInstance3D", "tint", { 0.20, 0.72, 0.34, 1 })
+      loomis.set_vector(ui.shutter_button, "render.MeshInstance3D", "tint", { 0.20, 0.72, 0.34, 1 })
     else
-      loomis.set_vector(shutter_button, "render.MeshInstance3D", "tint", { 0.86, 0.16, 0.13, 1 })
+      loomis.set_vector(ui.shutter_button, "render.MeshInstance3D", "tint", { 0.86, 0.16, 0.13, 1 })
     end
   end
   loomis.play_sound(0, 0.2, false)
 end
 
 local function interact_prop(id)
+  if id == "emergency" then
+    help_fainted_patient()
+    return
+  end
   local machine_ward = tonumber(string.match(id, "^ward%-machine%-(%d+)$"))
   if machine_ward ~= nil then
     use_dna_machine(machine_ward)
@@ -1103,12 +1140,12 @@ local INTERACT_LAYER = 4
 local INTERACT_REACH = 4.0
 
 local function camera_ray()
-  if camera_entity == 0 or not loomis.is_alive(camera_entity) then
-    camera_entity = loomis.find("Player Camera")
+  if ui.camera_entity == 0 or not loomis.is_alive(ui.camera_entity) then
+    ui.camera_entity = loomis.find("Player Camera")
   end
-  if camera_entity == 0 or not loomis.is_alive(camera_entity) then return nil end
-  local eye = loomis.get_vector(camera_entity, "render.Camera3D", "eye")
-  local target = loomis.get_vector(camera_entity, "render.Camera3D", "target")
+  if ui.camera_entity == 0 or not loomis.is_alive(ui.camera_entity) then return nil end
+  local eye = loomis.get_vector(ui.camera_entity, "render.Camera3D", "eye")
+  local target = loomis.get_vector(ui.camera_entity, "render.Camera3D", "target")
   if eye == nil or target == nil then return nil end
   local dx = target[1] - eye[1]
   local dy = target[2] - eye[2]
@@ -1119,7 +1156,7 @@ local function camera_ray()
 end
 
 local function update_interaction()
-  if shift_phase ~= "active" or perks_open then
+  if sh.phase ~= "active" or perks_open then
     current_target = nil
     set_hud(0, "")
     return
@@ -1191,10 +1228,10 @@ local function update_computer_panel()
     detail = "Fill out the forms at reception."
     value = 0
   end
-  set_text(computer_screen_status, "ui.Text", label)
-  set_text(computer_screen_detail, "ui.Text", detail)
-  if computer_screen_progress ~= nil and computer_screen_progress ~= 0 and loomis.is_alive(computer_screen_progress) then
-    loomis.set_field(computer_screen_progress, "ui.Range", "value", value)
+  set_text(ui.computer_screen_status, "ui.Text", label)
+  set_text(ui.computer_screen_detail, "ui.Text", detail)
+  if ui.computer_screen_progress ~= nil and ui.computer_screen_progress ~= 0 and loomis.is_alive(ui.computer_screen_progress) then
+    loomis.set_field(ui.computer_screen_progress, "ui.Range", "value", value)
   end
 end
 
@@ -1350,7 +1387,7 @@ spawn_patient = function()
     half_depth = kind.half_depth,
   }
   local entity = spawn_mesh(kind.mesh, gx, pose.stand_y, gz, pose.stand_scale, math.pi)
-  local anomaly_chance = if shift_number <= 1 then 0.0 else 0.45
+  local anomaly_chance = if sh.number <= 1 then 0.0 else 0.45
   local is_anomaly = math.random() < anomaly_chance
   local patient = {
     id = id,
@@ -1378,7 +1415,7 @@ spawn_patient = function()
     recovery_done = false,
     dead = false,
     departed = false,
-    shift = shift_number,
+    shift = sh.number,
     outcome = nil,
     at_counter = false,
     patience_ticks_left = PATIENCE_TICKS,
@@ -1393,7 +1430,7 @@ spawn_patient = function()
     current_scale = pose.stand_scale,
   }
   if is_anomaly then create_mouth_overlay(patient, kind) end
-  shift_spawned += 1
+  sh.spawned += 1
   counter_patient = patient
   patient.co = coroutine.create(function() patientJourney(patient) end)
   patient.step = stepOf(coroutine.resume(patient.co))
@@ -1421,14 +1458,14 @@ end
 
 local function update_patience_hud()
   local patient = counter_patient
-  local waiting = shift_phase == "active" and patient ~= nil and not patient.dead and not patient.departed and
+  local waiting = sh.phase == "active" and patient ~= nil and not patient.dead and not patient.departed and
     patient.at_counter and patient.running ~= nil and patient.running.type == "waitAtCounter" and patient.running.outcome == nil
   if not waiting then
     if patience_hud_visible then
       patience_hud_visible = false
       patience_hud_text = ""
-      if hud_patience ~= 0 then loomis.set_field(hud_patience, "ui.Layout", "visible", false) end
-      set_text(hud_patience, "ui.Text", "")
+      if ui.hud_patience ~= 0 then loomis.set_field(ui.hud_patience, "ui.Layout", "visible", false) end
+      set_text(ui.hud_patience, "ui.Text", "")
     end
     return
   end
@@ -1436,17 +1473,17 @@ local function update_patience_hud()
   local text = string.format("%s IS WAITING  %02d:%02d", patient.name, math.floor(seconds / 60), seconds % 60)
   if not patience_hud_visible then
     patience_hud_visible = true
-    loomis.set_field(hud_patience, "ui.Layout", "visible", true)
+    loomis.set_field(ui.hud_patience, "ui.Layout", "visible", true)
   end
   if text ~= patience_hud_text then
     patience_hud_text = text
-    set_text(hud_patience, "ui.Text", text)
+    set_text(ui.hud_patience, "ui.Text", text)
   end
 end
 
 local function update_inventory_hud()
   for slot = 1, INVENTORY_CAPACITY do
-    local label = inventory_labels[slot]
+    local label = ui.inventory_labels[slot]
     if label ~= nil and label ~= 0 then
       local item = inventory[slot]
       local text
@@ -1489,18 +1526,126 @@ select_inventory_slot = function(slot)
   update_inventory_hud()
 end
 
-local function update_wallet_hud()
-  if hud_wallet ~= 0 then
-    set_text(hud_wallet, "ui.Text", string.format("$%d  AC %d  SAN %d", wallet_cash, wallet_coins, player_sanity))
+update_wallet_hud = function()
+  if ui.hud_wallet ~= 0 then
+    set_text(ui.hud_wallet, "ui.Text", string.format("$%d  AC %d  SAN %d", wallet_cash, wallet_coins, player_sanity))
+  end
+end
+
+update_sanity_feedback = function()
+  if ui.sanity_overlay ~= 0 and loomis.is_alive(ui.sanity_overlay) then
+    if player_sanity >= 60 then
+      loomis.set_field(ui.sanity_overlay, "ui.Layout", "visible", false)
+    else
+      local intensity = math.min(1, (60 - player_sanity) / 60)
+      local pulse = 0.5 + 0.5 * math.sin(tick_count * 0.008)
+      local alpha = 0.05 + intensity * (0.14 + pulse * 0.12)
+      loomis.set_field(ui.sanity_overlay, "ui.Layout", "visible", true)
+      loomis.set_vector(ui.sanity_overlay, "ui.Style", "background", { 0.32, 0.02, 0.12, alpha })
+    end
+  end
+end
+
+change_sanity = function(value)
+  player_sanity = math.max(0, math.min(100, value))
+  update_wallet_hud()
+  update_sanity_feedback()
+  if player_sanity <= 0 then trigger_sanity_collapse() end
+end
+
+local function update_emergency_hud()
+  if ui.hud_emergency == 0 or not loomis.is_alive(ui.hud_emergency) then return end
+  if em.current == nil then
+    loomis.set_field(ui.hud_emergency, "ui.Layout", "visible", false)
+    set_text(ui.hud_emergency, "ui.Text", "")
+    return
+  end
+  local seconds = math.max(0, math.ceil(em.current.ticks_left / TICKS_PER_SECOND))
+  local text = string.format("EMERGENCY: FAINTED PATIENT - %s  %02d:%02d", em.current.location, math.floor(seconds / 60), seconds % 60)
+  loomis.set_field(ui.hud_emergency, "ui.Layout", "visible", true)
+  set_text(ui.hud_emergency, "ui.Text", text)
+end
+
+local function clear_emergency()
+  if em.current == nil then return end
+  remove_prop("emergency")
+  em.current = nil
+  update_emergency_hud()
+end
+
+local function spawn_emergency()
+  if em.current ~= nil or sh.phase ~= "active" then return end
+  em.counter += 1
+  local location = em.locations[math.random(1, #em.locations)]
+  local waypoint = WAYPOINTS[location.waypoint]
+  local kind = PATIENT_TYPES[math.random(1, #PATIENT_TYPES)]
+  local pose = {
+    stand_scale = kind.stand_scale,
+    stand_y = kind.stand_y,
+    lie_scale = kind.lie_scale,
+    half_depth = kind.half_depth,
+  }
+  local gx, gz = wx(waypoint[1]), wz(waypoint[2])
+  local entity = spawn_mesh(kind.mesh, gx, 0.03 + pose.half_depth, gz, pose.lie_scale, 0)
+  local yaw = if math.random() < 0.5 then 0 else math.pi
+  loomis.set_vector(entity, "render.Transform3D", "rotation", quat_mul(yaw_quat(yaw), x_quat(-math.pi / 2)))
+  local label = "HELP FAINTED PATIENT"
+  add_prop("emergency", label, entity)
+  em.current = {
+    entity = entity,
+    label = label,
+    location = location.name,
+    ticks_left = em.duration_ticks,
+    kind = kind.name,
+  }
+  em.spawned = true
+  toast("EMERGENCY: FAINTED PATIENT IN " .. location.name)
+  narrate("", "Reach the fainted patient before time runs out!")
+  loomis.play_sound(2, 0.6, false)
+  update_emergency_hud()
+end
+
+help_fainted_patient = function()
+  if em.current == nil then return end
+  local where = em.current.location
+  clear_emergency()
+  em.helped += 1
+  wallet_cash += 20
+  change_sanity(player_sanity + 5)
+  toast("FAINTED PATIENT STABILIZED IN " .. where .. "  +$20")
+  narrate("", "The fainted patient is stable now. Nice work.")
+  loomis.play_sound(3, 0.5, false)
+end
+
+local function update_emergency()
+  if sh.phase ~= "active" then
+    if em.current ~= nil then clear_emergency() end
+    return
+  end
+  if not em.spawned and tick_count >= em.next_tick and sh.spawned >= 1 then
+    spawn_emergency()
+  end
+  if em.current ~= nil then
+    em.current.ticks_left -= 1
+    if em.current.ticks_left <= 0 then
+      clear_emergency()
+      em.failed += 1
+      toast("FAINTED PATIENT LOST")
+      narrate("", "You were too late. The fainted patient was lost.")
+      loomis.play_sound(0, 0.25, false)
+      change_sanity(player_sanity - 25)
+    else
+      update_emergency_hud()
+    end
   end
 end
 
 local function update_perks_ui()
-  if perks_balance ~= 0 then set_text(perks_balance, "ui.Text", string.format("Cash: $%d   Animal Coins: %d", wallet_cash, wallet_coins)) end
+  if ui.perks_balance ~= 0 then set_text(ui.perks_balance, "ui.Text", string.format("Cash: $%d   Animal Coins: %d", wallet_cash, wallet_coins)) end
   local rows = {
-    { id = "forms", owned = perk_fast_forms, button = perk_fast_forms_button, label = perk_fast_forms_label, text = "Fast Forms - $80" },
-    { id = "dna", owned = perk_fast_dna, button = perk_fast_dna_button, label = perk_fast_dna_label, text = "Fast DNA - $110" },
-    { id = "recovery", owned = perk_fast_recovery, button = perk_fast_recovery_button, label = perk_fast_recovery_label, text = "Fast Recovery - $115" },
+    { id = "forms", owned = perk_fast_forms, button = ui.perk_fast_forms_button, label = ui.perk_fast_forms_label, text = "Fast Forms - $80" },
+    { id = "dna", owned = perk_fast_dna, button = ui.perk_fast_dna_button, label = ui.perk_fast_dna_label, text = "Fast DNA - $110" },
+    { id = "recovery", owned = perk_fast_recovery, button = ui.perk_fast_recovery_button, label = ui.perk_fast_recovery_label, text = "Fast Recovery - $115" },
   }
   for _, row in ipairs(rows) do
     if row.label ~= 0 then set_text(row.label, "ui.Text", if row.owned then "OWNED" else row.text) end
@@ -1509,9 +1654,9 @@ local function update_perks_ui()
 end
 
 toggle_perks_shop = function()
-  if shift_phase ~= "active" then return end
+  if sh.phase ~= "active" then return end
   perks_open = not perks_open
-  loomis.set_field(perks_overlay, "ui.Layout", "visible", perks_open)
+  loomis.set_field(ui.perks_overlay, "ui.Layout", "visible", perks_open)
   if perks_open then
     update_perks_ui()
     set_hud(0, "")
@@ -1522,7 +1667,7 @@ end
 close_perks_shop = function()
   if not perks_open then return end
   perks_open = false
-  loomis.set_field(perks_overlay, "ui.Layout", "visible", false)
+  loomis.set_field(ui.perks_overlay, "ui.Layout", "visible", false)
 end
 
 buy_perk = function(id)
@@ -1579,43 +1724,51 @@ local function consume_active_item()
     toast("ENERGY DRINK - SPEED BOOST!")
     loomis.play_sound(6, 0.4, false)
   elseif item.kind == "chocolate" then
-    player_sanity = math.min(100, player_sanity + 25)
-    update_wallet_hud()
+    change_sanity(player_sanity + 25)
     toast("CHOCOLATE - SANITY RESTORED")
     loomis.play_sound(3, 0.35, false)
   end
 end
 
 local function compute_shift_grade()
-  if shift_died >= 2 then return "Critical" end
-  if shift_died >= 1 or shift_normal_rejected > 0 or shift_normal_walked_out > 0 then return "Poor" end
-  if shift_anomalies_admitted > 0 then return "Good" end
+  if em.collapse then return "Critical" end
+  if sh.died >= 2 then return "Critical" end
+  if sh.died >= 1 or sh.normal_rejected > 0 or sh.normal_walked_out > 0 then return "Poor" end
+  if sh.anomalies_admitted > 0 then return "Good" end
   return "Excellent"
 end
 
 local function update_report_texts()
-  set_text(shift_report_title, "ui.Text", "SHIFT " .. shift_number .. " COMPLETE")
-  set_text(shift_report_treated, "ui.Text", "Patients treated: " .. shift_treated)
-  set_text(shift_report_walked, "ui.Text", "Walked out: " .. shift_walked_out .. "   Turned away: " .. shift_rejected)
-  set_text(shift_report_rejected, "ui.Text", "Anomalies prevented: " .. shift_anomalies_prevented .. "   admitted: " .. shift_anomalies_admitted)
-  set_text(shift_report_anomalies, "ui.Text", "Diagnosis failures / deaths: " .. shift_died)
-  set_text(shift_report_died, "ui.Text", "Grade: " .. shift_grade)
-  set_text(shift_report_reward, "ui.Text", "Reward: $" .. shift_cash_earned .. " + " .. shift_coins_earned .. " AC")
+  set_text(ui.shift_report_title, "ui.Text", "SHIFT " .. sh.number .. " COMPLETE")
+  set_text(ui.shift_report_treated, "ui.Text", "Patients treated: " .. sh.treated)
+  set_text(ui.shift_report_walked, "ui.Text", "Walked out: " .. sh.walked_out .. "   Turned away: " .. sh.rejected)
+  set_text(ui.shift_report_rejected, "ui.Text", "Anomalies prevented: " .. sh.anomalies_prevented .. "   admitted: " .. sh.anomalies_admitted)
+  set_text(ui.shift_report_anomalies, "ui.Text", "Diagnosis failures / deaths: " .. sh.died)
+  set_text(ui.shift_report_died, "ui.Text", "Grade: " .. sh.grade)
+  local emergency_text
+  if em.collapse then
+    emergency_text = "Sanity collapse: you blacked out"
+  else
+    emergency_text = "Fainted patients helped: " .. em.helped .. "   lost: " .. em.failed
+  end
+  set_text(ui.shift_report_emergency, "ui.Text", emergency_text)
+  set_text(ui.shift_report_reward, "ui.Text", "Reward: $" .. sh.cash_earned .. " + " .. sh.coins_earned .. " AC")
 end
 
 local function show_shift_report()
   close_perks_shop()
-  shift_phase = "report"
+  clear_emergency()
+  sh.phase = "report"
   counter_patient = nil
-  shift_grade = compute_shift_grade()
-  local grade_bonus = if shift_grade == "Excellent" then 50 elseif shift_grade == "Good" then 25 elseif shift_grade == "Poor" then 10 else 0
-  shift_coins_earned = if shift_grade == "Excellent" then 5 elseif shift_grade == "Good" then 3 else 1
-  shift_cash_earned = math.max(1, shift_treated * 30 + shift_anomalies_prevented * 10 + grade_bonus)
-  wallet_cash += shift_cash_earned
-  wallet_coins += shift_coins_earned
+  sh.grade = compute_shift_grade()
+  local grade_bonus = if sh.grade == "Excellent" then 50 elseif sh.grade == "Good" then 25 elseif sh.grade == "Poor" then 10 else 0
+  sh.coins_earned = if sh.grade == "Excellent" then 5 elseif sh.grade == "Good" then 3 else 1
+  sh.cash_earned = math.max(1, sh.treated * 30 + sh.anomalies_prevented * 10 + grade_bonus)
+  wallet_cash += sh.cash_earned
+  wallet_coins += sh.coins_earned
   update_wallet_hud()
   update_report_texts()
-  loomis.set_field(shift_report_overlay, "ui.Layout", "visible", true)
+  loomis.set_field(ui.shift_report_overlay, "ui.Layout", "visible", true)
   set_hud(0, "")
   set_hud(1, "")
   set_hud(2, "")
@@ -1624,9 +1777,31 @@ local function show_shift_report()
   loomis.play_sound(2, 0.5, false)
 end
 
+trigger_sanity_collapse = function()
+  if sh.phase ~= "active" then return end
+  em.collapse = true
+  close_perks_shop()
+  if em.current ~= nil then clear_emergency() end
+  for _, patient in ipairs(patients) do
+    if not patient.dead and not patient.departed then
+      patient.dead = true
+      patient.running = nil
+      despawn_patient_entity(patient)
+    end
+  end
+  player_sanity = 35
+  update_wallet_hud()
+  update_sanity_feedback()
+  show_shift_report()
+  toast("YOU COLLAPSED - SHIFT FAILED")
+  narrate("", "Your mind gave out. Chocolate restores sanity.")
+  loomis.play_sound(1, 0.5, false)
+end
+
 local function check_shift_complete()
-  if shift_phase ~= "active" then return end
-  if shift_spawned < shift_target or shift_resolved < shift_target then return end
+  if sh.phase ~= "active" then return end
+  if em.current ~= nil then return end
+  if sh.spawned < sh.target or sh.resolved < sh.target then return end
   for _, patient in ipairs(patients) do
     if not patient.dead and not patient.departed then return end
   end
@@ -1634,29 +1809,38 @@ local function check_shift_complete()
 end
 
 local function begin_shift(number)
-  shift_number = number
-  shift_target = SHIFT_PATIENT_COUNTS[math.min(number, #SHIFT_PATIENT_COUNTS)]
-  shift_spawned = 0
-  shift_resolved = 0
-  shift_treated = 0
-  shift_walked_out = 0
-  shift_died = 0
-  shift_rejected = 0
-  shift_anomalies_prevented = 0
-  shift_anomalies_admitted = 0
-  shift_normal_rejected = 0
-  shift_normal_walked_out = 0
-  shift_grade = ""
-  shift_cash_earned = 0
-  shift_coins_earned = 0
-  shift_phase = "active"
+  sh.number = number
+  sh.target = SHIFT_PATIENT_COUNTS[math.min(number, #SHIFT_PATIENT_COUNTS)]
+  sh.spawned = 0
+  sh.resolved = 0
+  sh.treated = 0
+  sh.walked_out = 0
+  sh.died = 0
+  sh.rejected = 0
+  sh.anomalies_prevented = 0
+  sh.anomalies_admitted = 0
+  sh.normal_rejected = 0
+  sh.normal_walked_out = 0
+  em.helped = 0
+  em.failed = 0
+  em.collapse = false
+  sh.grade = ""
+  sh.cash_earned = 0
+  sh.coins_earned = 0
+  em.current = nil
+  em.spawned = false
+  em.next_tick = tick_count + em.first_delay_ticks
+  em.drain_ticks = 0
+  em.whisper_tick = tick_count + 5 * TICKS_PER_SECOND
+  update_emergency_hud()
+  sh.phase = "active"
   counter_patient = nil
   next_arrival_tick = 0
   shutter_closed = false
   shutter_progress = 0
-  if shutter_entity ~= 0 then loomis.set_position3d(shutter_entity, -0.43, SHUTTER_OPEN_Y, 1.27) end
-  if shutter_button ~= 0 then
-    loomis.set_vector(shutter_button, "render.MeshInstance3D", "tint", { 0.86, 0.16, 0.13, 1 })
+  if ui.shutter_entity ~= 0 then loomis.set_position3d(ui.shutter_entity, -0.43, SHUTTER_OPEN_Y, 1.27) end
+  if ui.shutter_button ~= 0 then
+    loomis.set_vector(ui.shutter_button, "render.MeshInstance3D", "tint", { 0.86, 0.16, 0.13, 1 })
   end
   patience_hud_visible = false
   patience_hud_text = ""
@@ -1664,9 +1848,9 @@ local function begin_shift(number)
   next_patient_id = 0
   next_patient_index = 0
   current_target = nil
-  if shift_report_overlay ~= 0 then loomis.set_field(shift_report_overlay, "ui.Layout", "visible", false) end
-  if hud_patience ~= 0 then loomis.set_field(hud_patience, "ui.Layout", "visible", false) end
-  set_text(hud_patience, "ui.Text", "")
+  if ui.shift_report_overlay ~= 0 then loomis.set_field(ui.shift_report_overlay, "ui.Layout", "visible", false) end
+  if ui.hud_patience ~= 0 then loomis.set_field(ui.hud_patience, "ui.Layout", "visible", false) end
+  set_text(ui.hud_patience, "ui.Text", "")
   reset_reception_flow()
   for _, def in ipairs(WARD_DEFS) do
     local ward = wards[def.number]
@@ -1683,17 +1867,17 @@ local function begin_shift(number)
 end
 
 start_next_shift = function()
-  if shift_phase ~= "report" then return end
-  begin_shift(shift_number + 1)
+  if sh.phase ~= "report" then return end
+  begin_shift(sh.number + 1)
 end
 
 local function fixed_tick()
   tick_count += 1
-  if shift_phase == "active" and not shutter_closed and counter_patient == nil and shift_spawned < shift_target and tick_count >= next_arrival_tick then
+  if sh.phase == "active" and not shutter_closed and counter_patient == nil and sh.spawned < sh.target and tick_count >= next_arrival_tick then
     spawn_patient()
   end
   update_patients()
-  if shift_phase == "active" and shutter_closed then
+  if sh.phase == "active" and shutter_closed then
     reject_counter_patient()
   end
   update_anomaly_clues()
@@ -1740,7 +1924,7 @@ local function fixed_tick()
       end
     end
   end
-  if shift_phase == "active" and counter_patient ~= nil then
+  if sh.phase == "active" and counter_patient ~= nil then
     local patient = counter_patient
     if not patient.dead and not patient.departed and patient.at_counter and patient.running ~= nil and
       patient.running.type == "waitAtCounter" and patient.running.outcome == nil then
@@ -1765,9 +1949,9 @@ local function fixed_tick()
   if shutter_progress ~= shutter_target then
     shutter_progress += (shutter_target - shutter_progress) * 0.28
     if math.abs(shutter_progress - shutter_target) < 0.005 then shutter_progress = shutter_target end
-    if shutter_entity ~= 0 then
+    if ui.shutter_entity ~= 0 then
       local y = SHUTTER_OPEN_Y + (SHUTTER_CLOSED_Y - SHUTTER_OPEN_Y) * shutter_progress
-      loomis.set_position3d(shutter_entity, -0.43, y, 1.27)
+      loomis.set_position3d(ui.shutter_entity, -0.43, y, 1.27)
     end
   end
   if energy_boost_ticks > 0 then
@@ -1777,19 +1961,47 @@ local function fixed_tick()
       toast("SPEED BOOST ENDED")
     end
   end
+  local admitted_anomalies = 0
+  for _, patient in ipairs(patients) do
+    if patient.admitted_anomaly and not patient.dead and not patient.departed and not patient.recovery_done then
+      admitted_anomalies += 1
+    end
+  end
+  if sh.phase == "active" and admitted_anomalies > 0 then
+    em.drain_ticks += admitted_anomalies
+    if em.drain_ticks >= 8 * TICKS_PER_SECOND then
+      em.drain_ticks -= 8 * TICKS_PER_SECOND
+      change_sanity(player_sanity - 1)
+    end
+  else
+    em.drain_ticks = 0
+  end
+  if sh.phase == "active" and player_sanity <= 35 and tick_count >= em.whisper_tick then
+    em.whisper_tick = tick_count + 9 * TICKS_PER_SECOND
+    local whispers = {
+      "YOU HEAR WHISPERING...",
+      "THE LIGHTS SEEM TO FLICKER...",
+      "SOMETHING IS WATCHING YOU.",
+      "STAY CALM. EAT SOMETHING SWEET.",
+    }
+    toast(whispers[math.random(1, #whispers)])
+    loomis.play_sound(0, 0.18, false)
+  end
+  update_sanity_feedback()
+  update_emergency()
   update_patience_hud()
   update_interaction()
   if pending_use then
     pending_use = false
-    if shift_phase == "report" then
+    if sh.phase == "report" then
       start_next_shift()
-    elseif shift_phase == "active" and not perks_open and current_target ~= nil then
+    elseif sh.phase == "active" and not perks_open and current_target ~= nil then
       if current_target.kind == "prop" then
         interact_prop(current_target.id)
       elseif current_target.kind == "patient" then
         interact_patient(current_target.patient)
       end
-    elseif shift_phase == "active" and not perks_open and current_target == nil then
+    elseif sh.phase == "active" and not perks_open and current_target == nil then
       local item = active_item()
       if item ~= nil and item.kind ~= "medicine" then consume_active_item() end
     end
@@ -1837,21 +2049,35 @@ function M.on_save_state(entity)
     active_slot = active_slot,
     player_sanity = player_sanity,
     energy_boost_ticks = energy_boost_ticks,
-    shift_number = shift_number,
-    shift_target = shift_target,
-    shift_spawned = shift_spawned,
-    shift_resolved = shift_resolved,
-    shift_treated = shift_treated,
-    shift_walked_out = shift_walked_out,
-    shift_died = shift_died,
-    shift_rejected = shift_rejected,
-    shift_anomalies_prevented = shift_anomalies_prevented,
-    shift_anomalies_admitted = shift_anomalies_admitted,
-    shift_normal_rejected = shift_normal_rejected,
-    shift_normal_walked_out = shift_normal_walked_out,
-    shift_grade = shift_grade,
-    shift_cash_earned = shift_cash_earned,
-    shift_coins_earned = shift_coins_earned,
+    emergency_state = {
+      current = em.current,
+      spawned = em.spawned,
+      counter = em.counter,
+      next_tick = em.next_tick,
+      drain_ticks = em.drain_ticks,
+      whisper_tick = em.whisper_tick,
+      helped = em.helped,
+      failed = em.failed,
+      collapse = em.collapse,
+    },
+    shift_state = {
+      phase = sh.phase,
+      number = sh.number,
+      target = sh.target,
+      spawned = sh.spawned,
+      resolved = sh.resolved,
+      treated = sh.treated,
+      walked_out = sh.walked_out,
+      died = sh.died,
+      rejected = sh.rejected,
+      anomalies_prevented = sh.anomalies_prevented,
+      anomalies_admitted = sh.anomalies_admitted,
+      normal_rejected = sh.normal_rejected,
+      normal_walked_out = sh.normal_walked_out,
+      grade = sh.grade,
+      cash_earned = sh.cash_earned,
+      coins_earned = sh.coins_earned,
+    },
     wallet_cash = wallet_cash,
     wallet_coins = wallet_coins,
     perk_fast_forms = perk_fast_forms,
@@ -1859,7 +2085,6 @@ function M.on_save_state(entity)
     perk_fast_recovery = perk_fast_recovery,
     shutter_closed = shutter_closed,
     shutter_progress = shutter_progress,
-    shift_phase = shift_phase,
     next_arrival_tick = next_arrival_tick,
     counter_patient_id = if counter_patient ~= nil then counter_patient.id else nil,
   }
@@ -1871,7 +2096,7 @@ function M.on_load_state(state, entity)
     return
   end
   player_entity = entity
-  camera_entity = loomis.find("Player Camera")
+  ui.camera_entity = loomis.find("Player Camera")
   props = state.props or {}
   prop_by_entity = {}
   for _, prop in pairs(props) do
@@ -1899,30 +2124,33 @@ function M.on_load_state(state, entity)
   active_slot = state.active_slot or 1
   player_sanity = state.player_sanity or 100
   energy_boost_ticks = state.energy_boost_ticks or 0
-  shift_number = state.shift_number or 1
-  shift_target = state.shift_target or SHIFT_PATIENT_COUNTS[math.min(shift_number, #SHIFT_PATIENT_COUNTS)]
-  shift_spawned = state.shift_spawned or #patients
-  shift_resolved = state.shift_resolved or 0
-  shift_treated = state.shift_treated or 0
-  shift_walked_out = state.shift_walked_out or 0
-  shift_died = state.shift_died or 0
-  shift_rejected = state.shift_rejected or 0
-  shift_anomalies_prevented = state.shift_anomalies_prevented or 0
-  shift_anomalies_admitted = state.shift_anomalies_admitted or 0
-  shift_normal_rejected = state.shift_normal_rejected or 0
-  shift_normal_walked_out = state.shift_normal_walked_out or 0
-  shift_grade = state.shift_grade or ""
-  shift_cash_earned = state.shift_cash_earned or 0
-  shift_coins_earned = state.shift_coins_earned or 0
-  wallet_cash = state.wallet_cash or 0
-  wallet_coins = state.wallet_coins or 0
-  perk_fast_forms = state.perk_fast_forms or false
-  perk_fast_dna = state.perk_fast_dna or false
-  perk_fast_recovery = state.perk_fast_recovery or false
-  perks_open = false
-  shutter_closed = state.shutter_closed or false
-  shutter_progress = state.shutter_progress or (if shutter_closed then 1.0 else 0.0)
-  shift_phase = state.shift_phase or "active"
+  local saved_emergency = state.emergency_state or {}
+  em.current = saved_emergency.current or state.emergency
+  em.spawned = saved_emergency.spawned or state.emergency_spawned or false
+  em.counter = saved_emergency.counter or state.emergency_counter or 0
+  em.next_tick = saved_emergency.next_tick or state.next_emergency_tick or (tick_count + em.first_delay_ticks)
+  em.drain_ticks = saved_emergency.drain_ticks or state.sanity_drain_ticks or 0
+  em.whisper_tick = saved_emergency.whisper_tick or state.sanity_whisper_tick or (tick_count + 5 * TICKS_PER_SECOND)
+  local saved_shift = state.shift_state or {}
+  sh.phase = saved_shift.phase or state.shift_phase or "active"
+  sh.number = saved_shift.number or state.shift_number or 1
+  sh.target = saved_shift.target or state.shift_target or SHIFT_PATIENT_COUNTS[math.min(sh.number, #SHIFT_PATIENT_COUNTS)]
+  sh.spawned = saved_shift.spawned or state.shift_spawned or #patients
+  sh.resolved = saved_shift.resolved or state.shift_resolved or 0
+  sh.treated = saved_shift.treated or state.shift_treated or 0
+  sh.walked_out = saved_shift.walked_out or state.shift_walked_out or 0
+  sh.died = saved_shift.died or state.shift_died or 0
+  sh.rejected = saved_shift.rejected or state.shift_rejected or 0
+  sh.anomalies_prevented = saved_shift.anomalies_prevented or state.shift_anomalies_prevented or 0
+  sh.anomalies_admitted = saved_shift.anomalies_admitted or state.shift_anomalies_admitted or 0
+  sh.normal_rejected = saved_shift.normal_rejected or state.shift_normal_rejected or 0
+  sh.normal_walked_out = saved_shift.normal_walked_out or state.shift_normal_walked_out or 0
+  em.helped = saved_emergency.helped or state.shift_emergency_helped or 0
+  em.failed = saved_emergency.failed or state.shift_emergency_failed or 0
+  em.collapse = saved_emergency.collapse or state.shift_sanity_collapse or false
+  sh.grade = saved_shift.grade or state.shift_grade or ""
+  sh.cash_earned = saved_shift.cash_earned or state.shift_cash_earned or 0
+  sh.coins_earned = saved_shift.coins_earned or state.shift_coins_earned or 0
   next_arrival_tick = state.next_arrival_tick or 0
   counter_patient = nil
   if state.counter_patient_id ~= nil then
@@ -1934,20 +2162,25 @@ function M.on_load_state(state, entity)
     end
   end
   bind_hud()
-  if shutter_entity ~= 0 then
+  if ui.shutter_entity ~= 0 then
     local y = SHUTTER_OPEN_Y + (SHUTTER_CLOSED_Y - SHUTTER_OPEN_Y) * shutter_progress
-    loomis.set_position3d(shutter_entity, -0.43, y, 1.27)
+    loomis.set_position3d(ui.shutter_entity, -0.43, y, 1.27)
   end
-  if shutter_button ~= 0 then
+  if ui.shutter_button ~= 0 then
     if shutter_closed then
-      loomis.set_vector(shutter_button, "render.MeshInstance3D", "tint", { 0.20, 0.72, 0.34, 1 })
+      loomis.set_vector(ui.shutter_button, "render.MeshInstance3D", "tint", { 0.20, 0.72, 0.34, 1 })
     else
-      loomis.set_vector(shutter_button, "render.MeshInstance3D", "tint", { 0.86, 0.16, 0.13, 1 })
+      loomis.set_vector(ui.shutter_button, "render.MeshInstance3D", "tint", { 0.86, 0.16, 0.13, 1 })
     end
   end
   bind_wards()
   bind_vending_medicines()
   bind_perk_items()
+  if em.current ~= nil and em.current.entity ~= nil and loomis.is_alive(em.current.entity) then
+    add_prop("emergency", em.current.label or "HELP FAINTED PATIENT", em.current.entity)
+  elseif em.current ~= nil then
+    em.current = nil
+  end
   for _, patient in ipairs(patients) do
     if not patient.dead and not patient.departed and patient.running ~= nil and patient.running.type == "waitInBed" then
       local ward = wards[patient.ward_number]
@@ -1959,16 +2192,18 @@ function M.on_load_state(state, entity)
   end
   patience_hud_visible = false
   patience_hud_text = ""
-  if shift_phase == "report" then
+  if sh.phase == "report" then
     update_report_texts()
-    loomis.set_field(shift_report_overlay, "ui.Layout", "visible", true)
+    loomis.set_field(ui.shift_report_overlay, "ui.Layout", "visible", true)
   else
-    loomis.set_field(shift_report_overlay, "ui.Layout", "visible", false)
+    loomis.set_field(ui.shift_report_overlay, "ui.Layout", "visible", false)
   end
-  if perks_overlay ~= 0 then loomis.set_field(perks_overlay, "ui.Layout", "visible", false) end
+  if ui.perks_overlay ~= 0 then loomis.set_field(ui.perks_overlay, "ui.Layout", "visible", false) end
   update_wallet_hud()
   update_perks_ui()
   update_inventory_hud()
+  update_sanity_feedback()
+  update_emergency_hud()
   if energy_boost_ticks > 0 and player_entity ~= nil then
     loomis.insert(player_entity, "first_person.SpeedModifier")
     loomis.set_field(player_entity, "first_person.SpeedModifier", "multiplier", 1.6)
@@ -2003,6 +2238,15 @@ function M.on_start(entity)
   active_slot = 1
   player_sanity = 100
   energy_boost_ticks = 0
+  em.current = nil
+  em.spawned = false
+  em.counter = 0
+  em.next_tick = em.first_delay_ticks
+  em.drain_ticks = 0
+  em.whisper_tick = 0
+  em.helped = 0
+  em.failed = 0
+  em.collapse = false
   wallet_cash = 0
   wallet_coins = 0
   perks_open = false
@@ -2024,7 +2268,7 @@ function M.on_start(entity)
   bind_wards()
   bind_vending_medicines()
   bind_perk_items()
-  if perks_overlay ~= 0 then loomis.set_field(perks_overlay, "ui.Layout", "visible", false) end
+  if ui.perks_overlay ~= 0 then loomis.set_field(ui.perks_overlay, "ui.Layout", "visible", false) end
   begin_shift(1)
   if player_entity ~= nil then
     loomis.set_field(player_entity, "first_person.SpeedModifier", "multiplier", 1.0)
@@ -2032,6 +2276,8 @@ function M.on_start(entity)
   update_wallet_hud()
   update_perks_ui()
   update_inventory_hud()
+  update_sanity_feedback()
+  update_emergency_hud()
   update_interaction()
   update_computer_panel()
 end
