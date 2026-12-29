@@ -165,10 +165,13 @@ UI shell on both native and browser targets.
   focus using the focused field's physical rectangle.
 - **Browser host** (`web/host.js`, `web/index.html`): a minimal nonvisual JS host owns the single
   canvas WebGL2 context, supplies engine GL imports and clipboard hooks, bridges the Emscripten
-  Luau module's typed callbacks, preloads manifest scenes/scripts/textures, and schedules rAF
+  Luau module's typed callbacks through the shared `platform/web/luau_host.js` table (copied into
+  the web build by `build.zig`), preloads manifest scenes/scripts/textures, and schedules rAF
   only when work is pending. The engine wasm module owns the editor chrome and input state; no
   DOM UI is rendered. A lazily created, invisible textarea is positioned over the focused text
-  field as the browser IME/soft-keyboard sink.
+  field as the browser IME/soft-keyboard sink. `zig build test` runs
+  `tools/web_abi_check.zig` to verify the shared Luau callback table, field order, and
+  Emscripten signatures match the Zig/C++ host ABI structs and bridge version.
 - **DPR/IME/clipboard polish**: the canvas backing store renders at physical `devicePixelRatio`
   pixels while UI layout uses logical units scaled by the same ratio (logical viewport sizes
   still drive the mobile layout); copy/cut/paste use the browser Clipboard API with a

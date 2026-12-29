@@ -44,13 +44,20 @@
     <pre id="status" role="alert"></pre>
     <script>
       (() => {
-        const script = document.createElement("script");
-        script.src = `./host.js?v=${Date.now().toString(36)}`;
-        script.onerror = () => {
-          const status = document.getElementById("status");
-          if (status) status.textContent = "Could not load host.js";
-        };
-        document.body.appendChild(script);
+        const loadToken = Date.now().toString(36);
+        const loadScript = (name) => new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src = `./${name}?v=${loadToken}`;
+          script.onload = () => resolve();
+          script.onerror = () => reject(new Error(name));
+          document.body.appendChild(script);
+        });
+        loadScript("luau_host.js")
+          .then(() => loadScript("host.js"))
+          .catch((error) => {
+            const status = document.getElementById("status");
+            if (status) status.textContent = `Could not load ${error.message}`;
+          });
       })();
     </script>
   </body>

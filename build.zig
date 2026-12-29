@@ -38,10 +38,20 @@ pub fn build(b: *std.Build) void {
     });
     const run_editor_ui_tests = b.addRunArtifact(editor_ui_tests);
 
+    const web_abi_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/web_abi_check.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const run_web_abi_tests = b.addRunArtifact(web_abi_tests);
+
     const test_step = b.step("test", "Run the Loomis core and Phase 0 tests");
     test_step.dependOn(&run_tests.step);
     test_step.dependOn(&run_spike_tests.step);
     test_step.dependOn(&run_editor_ui_tests.step);
+    test_step.dependOn(&run_web_abi_tests.step);
 
     // Browser host: a freestanding wasm module with no entry point. The checked-in JS host
     // supplies WebGL2 and canvas input. Node is not part of this build.
@@ -217,6 +227,7 @@ pub fn build(b: *std.Build) void {
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(sandbox_web_exe.getEmittedBin(), .prefix, "sandbox-web/loomis_sandbox.wasm").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/web/index.html"), .prefix, "sandbox-web/index.html").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("platform/web/host.js"), .prefix, "sandbox-web/host.js").step);
+    sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("platform/web/luau_host.js"), .prefix, "sandbox-web/luau_host.js").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(cooked_pack, .prefix, "sandbox-web/sandbox.pack").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/project/scripts/player.luau"), .prefix, "sandbox-web/scripts/player.luau").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/project/scripts/bobber.luau"), .prefix, "sandbox-web/scripts/bobber.luau").step);
@@ -239,6 +250,7 @@ pub fn build(b: *std.Build) void {
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(animal_hospital_web_exe.getEmittedBin(), .prefix, "animal-hospital-web/loomis_animal_hospital.wasm").step);
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/animal-hospital/web/index.html"), .prefix, "animal-hospital-web/index.html").step);
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("platform/web/host.js"), .prefix, "animal-hospital-web/host.js").step);
+    animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("platform/web/luau_host.js"), .prefix, "animal-hospital-web/luau_host.js").step);
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(cooked_animal_hospital_pack, .prefix, "animal-hospital-web/animal_hospital.pack").step);
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/animal-hospital/project/scenes/hospital.scene"), .prefix, "animal-hospital-web/scenes/hospital.scene").step);
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/animal-hospital/project/levels/hospital.llevel"), .prefix, "animal-hospital-web/levels/hospital.llevel").step);
@@ -269,6 +281,7 @@ pub fn build(b: *std.Build) void {
     slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(slime_slasher_web_exe.getEmittedBin(), .prefix, "slime-slasher-web/loomis_slime_slasher.wasm").step);
     slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/slime-slasher/web/index.html"), .prefix, "slime-slasher-web/index.html").step);
     slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(b.path("platform/web/host.js"), .prefix, "slime-slasher-web/host.js").step);
+    slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(b.path("platform/web/luau_host.js"), .prefix, "slime-slasher-web/luau_host.js").step);
     slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(cooked_slime_slasher_pack, .prefix, "slime-slasher-web/slime_slasher.pack").step);
     slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/slime-slasher/project/scenes/slime_glade.scene"), .prefix, "slime-slasher-web/scenes/slime_glade.scene").step);
     slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/slime-slasher/project/assets/glade.tileset"), .prefix, "slime-slasher-web/assets/glade.tileset").step);
@@ -342,6 +355,7 @@ pub fn build(b: *std.Build) void {
     editor_web_step.dependOn(&b.addInstallFileWithDir(editor_web_exe.getEmittedBin(), .prefix, "editor-web/loomis_editor.wasm").step);
     editor_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/editor/web/index.html"), .prefix, "editor-web/index.html").step);
     editor_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/editor/web/host.js"), .prefix, "editor-web/host.js").step);
+    editor_web_step.dependOn(&b.addInstallFileWithDir(b.path("platform/web/luau_host.js"), .prefix, "editor-web/luau_host.js").step);
     editor_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/editor/assets/LatoLatin-Regular.ttf"), .prefix, "editor-web/LatoLatin-Regular.ttf").step);
     const editor_project_install = b.addInstallDirectory(.{
         .source_dir = b.path("apps/editor/project"),

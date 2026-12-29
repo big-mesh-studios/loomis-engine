@@ -22,6 +22,14 @@ zig build test
 zig build web      # Phase 0 WebGL2 spike -> zig-out/web
 ```
 
+`zig build test` also runs `tools/web_abi_check.zig`, which guards the browser Luau host ABI.
+All web Luau callbacks live once in `platform/web/luau_host.js` (copied into each web build by
+`build.zig`) and are checked against `Host` in `src/scripting/luau.zig`, `LoomisScriptHost` in
+`src/scripting/luau_bridge.cpp`, and the C++ bridge ABI version. Adding, reordering, or
+changing a Luau host callback requires updating `platform/web/luau_host.js` (and bumping the
+bridge ABI version when its semantics change), otherwise `zig build test` fails with the
+mismatched field or Emscripten signature.
+
 Install Zig 0.17.1 and put it on `PATH`. Editor builds also need Git, CMake, Ninja, and a C++17
 compiler. Native builds need an OpenGL 3.3 driver; browser builds need Emscripten; Android builds
 need a JDK plus the Android SDK and NDK. Fonts are rasterised by the engine's built-in
@@ -154,7 +162,8 @@ optional browser interaction smoke test.
 - `apps/animal-hospital/` — editor-openable Loomis project port of `animal-hospital`: `.llevel` structural geometry, converted `.3mf` props, authored scene and gameplay/HUD scripts, first-person + touch controls, intake flow, and thin native/web hosts (see `docs/animal-hospital-editor-port-plan.md`).
 - `apps/slime-slasher/` — Phase 8 2D example: editor-openable top-down hack-and-slash project (CC0 Kenney sprites/tiles, layered authored tilemap, `Camera2D` follow, pooled slimes, sword arc combat, waves/score/HUD, shared `ui.Joystick` + `ui.Button` touch controls, Luau modules and scenario), plus thin standalone native (`./build.sh slime-slasher-native`) and browser (`zig build slime-slasher-web`) hosts. See `apps/slime-slasher/README.md` and `docs/sprite-authoring-plan.md` for the recorded future pixel/atlas authoring exploration.
 - `apps/editor/` — Phase 5 editor shell: shared Zig runtime over `EditorState`/`ProjectSession`/`PlaySession`, real RHI viewport, shared ECS UI shell, native SDL3/OpenGL and browser WebGL2 hosts, folder-backed browser projects via File System Access API, and a headless UI smoke test.
-- `platform/` — shared web and native host bindings (WebGL2/WebAudio host script, SDL3/OpenGL/audio wrappers), plus the `android/` EGL/GLES3 NativeActivity host.
+- `platform/` — shared web and native host bindings (WebGL2/WebAudio host script, shared browser Luau callback table in `platform/web/luau_host.js`, SDL3/OpenGL/audio wrappers), plus the `android/` EGL/GLES3 NativeActivity host.
+- `tools/web_abi_check.zig` — `zig build test` guard verifying the shared browser Luau callback table matches the Zig/C++ host ABI structs, ABI version, and web HTML includes.
 - Android: `platform/android/` hosts the compiled editor (`editor_main.zig` + the shared
   `apps/editor/src/runtime.zig`) in a NativeActivity with EGL/GLES3, the shared ECS UI shell
   rendered through the RHI, and Luau scripts. `./bootstrap.sh android` (`tools/build_android_deps.sh`)
