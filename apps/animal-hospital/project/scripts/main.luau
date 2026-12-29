@@ -315,6 +315,7 @@ local function bind_wards()
       screen_percent = find_alive("Ward " .. def.number .. " DNA Screen Percent"),
       screen_problem = find_alive("Ward " .. def.number .. " Computer Screen Problem"),
       wall_treatment = find_alive("Ward " .. def.number .. " Wall Treatment"),
+      wall_detail = find_alive("Ward " .. def.number .. " Wall Detail"),
     }
     wards[def.number] = ward
     if ward.machine ~= 0 then
@@ -379,8 +380,12 @@ local function refresh_ward_ui(ward_number)
     set_text(ward.screen_problem, "ui.Text", problem_text)
   end
   if ward.wall_treatment ~= 0 then
-    local treatment_text = if diagnosis_shown and current_treatment ~= nil then current_treatment else "AWAITING DIAGNOSIS"
-    set_text(ward.wall_treatment, "ui.Text", treatment_text)
+    local wall_problem = if diagnosis_shown and current_problem ~= nil then current_problem else "AWAITING DIAGNOSIS"
+    set_text(ward.wall_treatment, "ui.Text", wall_problem)
+  end
+  if ward.wall_detail ~= 0 then
+    local wall_treatment = if diagnosis_shown and current_treatment ~= nil then "Treatment: " .. current_treatment else "Treatment plan pending."
+    set_text(ward.wall_detail, "ui.Text", wall_treatment)
   end
 end
 
@@ -408,7 +413,12 @@ local function begin_patient_care(patient, room)
     -- Lie the upright patient on their back, head along the bed's X axis. The back faces
     -- local -Z, so X(-90) puts the back down and Y(-90) aligns the body with the bed.
     local rotation = quat_mul(yaw_quat(-math.pi / 2), x_quat(-math.pi / 2))
-    loomis.set_position3d(patient.entity, bed_x, bed_y + 0.82, bed_z)
+    -- bed.3mf's mattress top is local y = 0.11, so at the bed's 0.7 scale it sits
+    -- 0.077 above the bed origin. The patient's back is 0.637 below its origin at 0.28
+    -- scale; add that depth so the back rests on the mattress instead of hovering.
+    local mattress_top = bed_y + 0.11 * 0.7
+    local patient_half_depth = 0.6372 * 0.28
+    loomis.set_position3d(patient.entity, bed_x, mattress_top + patient_half_depth, bed_z)
     loomis.set_vector(patient.entity, "render.Transform3D", "rotation", rotation)
     loomis.set_vector(patient.entity, "render.Scale3D", "scale", { 0.28, 0.28, 0.28 })
   end
