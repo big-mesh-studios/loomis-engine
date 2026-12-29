@@ -2461,13 +2461,13 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
             \\  update = function(self, _dt)
             \\    if moved then return end
             \\    moved = true
-            \\    local hit = loomis.raycast3d(-4, 0, 0, 1, 0, 0, 20, 1)
+            \\    local hit = loomis.raycast3d(96, 50, 50, 1, 0, 0, 20, 1)
             \\    if hit then
             \\      loomis.log("raycast=" .. tostring(hit.kind) .. " d=" .. string.format("%.2f", hit.distance))
             \\    else
             \\      loomis.log("raycast=none")
             \\    end
-            \\    local around = loomis.overlap_sphere3d(1, 0, 0, 0.75, 1)
+            \\    local around = loomis.overlap_sphere3d(101, 50, 50, 0.75, 1)
             \\    loomis.log("overlap=" .. tostring(#around))
             \\    local result = loomis.move_and_slide(self.entity, 5, 0, 0)
             \\    if result then
@@ -2493,21 +2493,21 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
             .parent = root_id,
             .name = "Collision Wall",
             .kind = .group,
-            .transform = .{ .position = .{ 2, 0, 0 } },
+            .transform = .{ .position = .{ 102, 50, 50 } },
         });
         try runtime.state.addNode(runtime.state.document.nodes.items.len, .{
             .id = player_id,
             .parent = root_id,
             .name = "Collision Player",
             .kind = .group,
-            .transform = .{ .position = .{ -3, 1, 0 } },
+            .transform = .{ .position = .{ 97, 51, 50 } },
         });
         try runtime.state.addNode(runtime.state.document.nodes.items.len, .{
             .id = light_id,
             .parent = root_id,
             .name = "Collision Light",
             .kind = .group,
-            .transform = .{ .position = .{ 0, 4, 0 } },
+            .transform = .{ .position = .{ 100, 54, 50 } },
         });
         const box_spec = blk_spec: {
             for (&loomis.editor.component_schema.components) |*spec| {
@@ -2561,7 +2561,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
                 const entry = runtime.scripts.logAt(log_index) orelse continue;
                 if (std.mem.indexOf(u8, entry.message, "raycast=box") != null and std.mem.indexOf(u8, entry.message, "d=5.50") != null) saw_raycast = true;
                 if (std.mem.indexOf(u8, entry.message, "overlap=1") != null) saw_overlap = true;
-                if (std.mem.indexOf(u8, entry.message, "slide x=1.10 collided=true hits=1") != null) saw_slide = true;
+                if (std.mem.indexOf(u8, entry.message, "slide x=101.10 collided=true hits=1") != null) saw_slide = true;
             }
         }
         try smokeExpect(saw_raycast, "smoke: Lua raycast3d hits box collider at expected distance");
