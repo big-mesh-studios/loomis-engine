@@ -28,7 +28,9 @@ All web Luau callbacks live once in `platform/web/luau_host.js` (copied into eac
 `src/scripting/luau_bridge.cpp`, and the C++ bridge ABI version. Adding, reordering, or
 changing a Luau host callback requires updating `platform/web/luau_host.js` (and bumping the
 bridge ABI version when its semantics change), otherwise `zig build test` fails with the
-mismatched field or Emscripten signature.
+mismatched field or Emscripten signature. Web targets also emit browser host scripts under
+content-hashed filenames (`host-<hash>.js`, `luau_host-<hash>.js`) and generate `index.html`
+to reference them, so browsers cannot reuse a stale cached host script after a rebuild.
 
 Install Zig 0.17.1 and put it on `PATH`. Editor builds also need Git, CMake, Ninja, and a C++17
 compiler. Native builds need an OpenGL 3.3 driver; browser builds need Emscripten; Android builds

@@ -189,6 +189,7 @@ test "web Luau host callbacks match Zig and C++ Host ABI" {
     };
     for (html_paths) |path| {
         const html = try readRepoFile(allocator, path);
-        try std.testing.expect(std.mem.indexOf(u8, html, "luau_host.js") != null);
+        try std.testing.expect(std.mem.indexOf(u8, html, "{{HOST_JS}}") != null);
+        try std.testing.expect(std.mem.indexOf(u8, html, "{{LUAU_HOST_JS}}") != null);
     }
 }

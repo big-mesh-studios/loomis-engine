@@ -34,7 +34,8 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory zig-out/web
 # open http://127.0.0.1:8765/index.html
 ```
 
-The web step writes `zig-out/web/index.html`, `host.js`, and `loomis_phase0.wasm`.
+The web step writes `zig-out/web/index.html`, a content-hashed `host-<hash>.js`, and
+`loomis_phase0.wasm`.
 
 Native host (from the repository root):
 
@@ -87,7 +88,7 @@ the top of the file for invocation.
 | `src/main_web.zig` | wasm exports |
 | `src/native_gl.zig` | native GL function-pointer loader and exported wrappers |
 | `src/main_native.zig` | SDL3 window, OpenGL context, event loop |
-| `web/index.html`, `web/host.js` | canvas page and nonvisual browser host |
+| `web/index.html`, `web/host.js` | canvas page template and nonvisual browser host (installed as content-hashed `host-<hash>.js`) |
 
 ## Not in this spike
 

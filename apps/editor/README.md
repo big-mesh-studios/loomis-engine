@@ -169,7 +169,9 @@ UI shell on both native and browser targets.
   the web build by `build.zig`), preloads manifest scenes/scripts/textures, and schedules rAF
   only when work is pending. The engine wasm module owns the editor chrome and input state; no
   DOM UI is rendered. A lazily created, invisible textarea is positioned over the focused text
-  field as the browser IME/soft-keyboard sink. `zig build test` runs
+  field as the browser IME/soft-keyboard sink. The build installs the host scripts under
+  content-hashed filenames (`host-<hash>.js`, `luau_host-<hash>.js`) and generates
+  `index.html` to reference them, preventing stale browser cache reuse. `zig build test` runs
   `tools/web_abi_check.zig` to verify the shared Luau callback table, field order, and
   Emscripten signatures match the Zig/C++ host ABI structs and bridge version.
 - **DPR/IME/clipboard polish**: the canvas backing store renders at physical `devicePixelRatio`
