@@ -28,7 +28,6 @@
   let frameTimeCount = 0;
   let projectDirectoryHandle = null;
   let projectDirectoryName = "";
-  let storedDirectoryHandle = null;
   let httpProjectBase = null;
   let projectSnapshots = new Map();
   let projectFileMap = new Map();
@@ -1757,15 +1756,13 @@
     const printable =
       event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
 
-    if (key !== 0 && !printable) {
+    if (key !== 0 || printable) {
       event.preventDefault();
-      wasm.loomis_editor_key_down(key, modifiers);
-      syncImeInput();
-      requestFrame();
-    } else if (printable) {
-      event.preventDefault();
-      const codepoint = event.key.codePointAt(0);
-      if (codepoint !== undefined) wasm.loomis_editor_text_input_codepoint(codepoint);
+      if (key !== 0) wasm.loomis_editor_key_down(key, modifiers);
+      if (printable) {
+        const codepoint = event.key.codePointAt(0);
+        if (codepoint !== undefined) wasm.loomis_editor_text_input_codepoint(codepoint);
+      }
       syncImeInput();
       requestFrame();
     }
@@ -1974,52 +1971,6 @@
     const writable = await handle.createWritable();
     await writable.write(data);
     await writable.close();
-  }
-
-  let handleDbPromise = null;
-  function openHandleDb() {
-    if (!handleDbPromise) {
-      handleDbPromise = new Promise((resolve, reject) => {
-        const request = indexedDB.open("loomis-editor", 1);
-        request.onupgradeneeded = () => {
-          const db = request.result;
-          if (!db.objectStoreNames.contains("handles")) db.createObjectStore("handles");
-        };
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
-      });
-    }
-    return handleDbPromise;
-  }
-
-  async function storeDirectoryHandle(handle) {
-    if (!("indexedDB" in window)) return;
-    try {
-      const db = await openHandleDb();
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction("handles", "readwrite");
-        tx.objectStore("handles").put(handle, "project");
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-    } catch (error) {
-      console.warn("[loomis] could not persist folder handle", error);
-    }
-  }
-
-  async function loadStoredDirectoryHandle() {
-    if (!("indexedDB" in window)) return null;
-    try {
-      const db = await openHandleDb();
-      return await new Promise((resolve) => {
-        const tx = db.transaction("handles", "readonly");
-        const request = tx.objectStore("handles").get("project");
-        request.onsuccess = () => resolve(request.result || null);
-        request.onerror = () => resolve(null);
-      });
-    } catch {
-      return null;
-    }
   }
 
   async function fetchOptionalPack(url) {
@@ -2409,8 +2360,6 @@
       projectDirectoryHandle = handle;
       projectDirectoryName = handle.name || "project";
       fallbackActive = false;
-      storedDirectoryHandle = handle;
-      await storeDirectoryHandle(handle);
       notifyHostStatus(`Opened folder ${projectDirectoryName}`);
       requestFrame();
       return true;
@@ -2427,20 +2376,9 @@
         notifyHostStatus("File System Access API unavailable; use Import Files or Download ZIP");
         return;
       }
-      let handle = null;
-      if (storedDirectoryHandle) {
-        try {
-          const options = { mode: "readwrite" };
-          let permission = await storedDirectoryHandle.queryPermission(options);
-          if (permission === "prompt") permission = await storedDirectoryHandle.requestPermission(options);
-          if (permission === "granted") handle = storedDirectoryHandle;
-        } catch {
-          handle = null;
-        }
-      }
-      if (!handle) {
-        handle = await window.showDirectoryPicker({ id: "loomis-project", mode: "readwrite" });
-      }
+      // Always show the picker so Open Folder can switch to a different project; never
+      // silently reuse a previously selected (or IndexedDB-restored) folder handle.
+      const handle = await window.showDirectoryPicker({ mode: "readwrite" });
       if (handle) await connectProjectDirectory(handle);
     } catch (error) {
       if (error && error.name === "AbortError") {
@@ -2449,39 +2387,6 @@
       }
       console.error("[loomis] folder picker failed", error);
       notifyHostStatus(`Folder picker failed: ${(error && error.message) || error}`);
-    }
-  }
-
-  async function tryReconnectStoredFolder() {
-    if (!ready) return false;
-    storedDirectoryHandle = await loadStoredDirectoryHandle();
-    if (!storedDirectoryHandle) return false;
-    try {
-      const permission = await storedDirectoryHandle.queryPermission({ mode: "readwrite" });
-      if (permission === "granted") {
-        await connectProjectDirectory(storedDirectoryHandle);
-      } else {
-        notifyHostStatus("Stored project folder ready — press Connect Folder to reconnect");
-      }
-      return true;
-    } catch {
-      storedDirectoryHandle = null;
-      return false;
-    }
-  }
-
-  async function clearStoredDirectoryHandle() {
-    if (!("indexedDB" in window)) return;
-    try {
-      const db = await openHandleDb();
-      await new Promise((resolve) => {
-        const tx = db.transaction("handles", "readwrite");
-        tx.objectStore("handles").delete("project");
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-      });
-    } catch {
-      // Best-effort cleanup.
     }
   }
 
@@ -2559,9 +2464,7 @@
     applyProjectData(data);
     projectDirectoryHandle = null;
     projectDirectoryName = "browser storage";
-    storedDirectoryHandle = null;
     fallbackActive = true;
-    await clearStoredDirectoryHandle();
     if (dir) {
       for (const [path, dataBytes] of projectFileMap) {
         await writeDirectoryFile(dir, path, dataBytes);
@@ -3285,8 +3188,7 @@
       canvas.focus();
       startProjectWatchers();
       void (async () => {
-        const hadStoredFolder = await tryReconnectStoredFolder();
-        if (!hadStoredFolder) await tryLoadFallbackProject();
+        await tryLoadFallbackProject();
       })();
       requestFrame();
     } catch (error) {

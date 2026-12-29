@@ -157,7 +157,8 @@ UI shell on both native and browser targets.
   and script input is cleared), single-step advances one fixed simulation step and forces
   paused, slow motion cycles 1x -> 0.5x -> 0.25x -> 1x, and restart rebuilds a fresh fork with
   reset timing. The viewport mode pill reports EDIT MODE / PLAYING / PAUSED, and continuous
-  redraw/scheduling follows the run only while it is running (not while paused).
+  redraw/scheduling follows the run only while it is running (not while paused). In native
+  Play mode, Escape releases captured pointer lock; Space jumps when no text field is active.
 - **Native host** (`src/main_native.zig`): SDL3 window + one OpenGL 3.3 context shared by the
   Loomis RHI wrappers and UI renderer. Edits redraw on input/resize; the run schedules
   continuous frames only while playing and not paused. SDL clipboard hooks and IME text-editing
@@ -185,7 +186,8 @@ UI shell on both native and browser targets.
 - **Folder-backed browser projects**: `Connect Folder` in the File panel uses the browser File
   System Access API (`showDirectoryPicker`) to read a real project folder, reopens the live
   editor on that project, writes Save/Save All/typings changes back through directory handles,
-  remembers the handle in IndexedDB, and watches directory handles for script/model/texture/mesh
+  always shows the picker on Open Folder (it does not auto-reconnect a cached handle, so another
+  project folder can be chosen), and watches directory handles for script/model/texture/mesh
   hot reload. Browsers without the directory picker use a complete fallback workflow: Save/Save
   All/typings writes persist the project snapshot in origin-private browser storage (OPFS) and
   reopen it on reload, `Import Files` loads a project folder through a hidden nonvisual directory

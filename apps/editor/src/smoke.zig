@@ -702,6 +702,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeExpect(runtime.debugNodeCount() == 8, "smoke: reopened project restores authored scene data");
     try smokeExpect(runtime.debugSceneCount() == 3, "smoke: reopened project restores project scenes");
     try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Opened project from folder"), "smoke: reopened project reports status");
+    try smokeExpect(runtime.scripts.collision_mesh_bounds != null and runtime.scripts.collision_mesh_ray != null, "smoke: reopened project keeps script mesh collision providers");
 
     // 2D authoring end-to-end: work on a temporary project copy so save/reopen exercises disk
     // persistence without modifying apps/editor/project.

@@ -209,6 +209,16 @@ fn dispatchEvent(
         },
         sdl.SDL_EVENT_KEY_DOWN => {
             const key = mapKey(event.key.key);
+            if (key == key_escape and pointer_captured.*) {
+                pointer_captured.* = false;
+                _ = sdl.SDL_SetWindowRelativeMouseMode(window, false);
+            }
+            if (event.key.key == sdl.SDLK_SPACE and !event.key.repeat and !runtime.debugTextInputActive()) {
+                // Space is gameplay jump when no text field is active; SDL text input handles
+                // space insertion while editing a field.
+                runtime.textInputCodepoint(' ');
+                return;
+            }
             if (key != 0) runtime.keyDown(key, mapModifiers(event.key.mod));
         },
         sdl.SDL_EVENT_KEY_UP => {

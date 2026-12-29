@@ -1292,6 +1292,8 @@ pub const Runtime = struct {
         try self.loadPrefabFiles(prefab_files);
         try self.loadDataFiles(data_files);
         self.scripts.setDataStore(&self.project.data);
+        self.scripts.setCollisionMeshProvider(self, scriptMeshBounds);
+        self.scripts.setCollisionMeshRayProvider(self, scriptMeshRay);
 
         for (tile_files) |tile_file| {
             if (tile_file.name.len == 0) continue;
@@ -3452,8 +3454,6 @@ pub const Runtime = struct {
             shell.input.clipboard_read = runtimeClipboardRead;
         }
 
-        self.scripts.setCollisionMeshProvider(self, scriptMeshBounds);
-        self.scripts.setCollisionMeshRayProvider(self, scriptMeshRay);
         if (gpu) {
             try self.renderer.init();
             self.scene_renderer = scene_renderer.SceneRenderer.init(allocator, &self.renderer, &self.assets);
