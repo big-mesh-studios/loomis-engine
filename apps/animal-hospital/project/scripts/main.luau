@@ -44,7 +44,6 @@ local ROOMS = Navigation.ROOMS
 local PATIENT_ENTRY = Navigation.PATIENT_ENTRY
 local PATIENT_STEP = 0.3
 local PATIENT_TURN_STEP = 0.1
-local PHOTO_DISAPPEAR_TIMEOUT_TICKS = 1000
 
 local NAG_LINES = {
   [0] = "Hello!",
@@ -92,9 +91,6 @@ end
 local hud_prompt = 0
 local hud_narration = 0
 local hud_toast = 0
-local hud_photo = 0
-local hud_panel_label = 0
-local hud_panel_progress = 0
 local camera_entity = 0
 local computer_screen_status = 0
 local computer_screen_detail = 0
@@ -105,9 +101,6 @@ local function bind_hud()
   hud_prompt = loomis.find("HUD Prompt")
   hud_narration = loomis.find("HUD Narration")
   hud_toast = loomis.find("HUD Toast")
-  hud_photo = loomis.find("HUD Photo Label")
-  hud_panel_label = loomis.find("HUD Computer Label")
-  hud_panel_progress = loomis.find("HUD Computer Progress")
   computer_screen_status = loomis.find("Computer Screen Status")
   computer_screen_detail = loomis.find("Computer Screen Detail")
   computer_screen_progress = loomis.find("Computer Screen Progress")
@@ -180,15 +173,6 @@ local function set_hud(slot, text)
     set_text(hud_narration, "ui.Text", text)
   elseif slot == 2 then
     set_text(hud_toast, "ui.Text", text)
-  elseif slot == 3 then
-    set_text(hud_photo, "ui.Text", text)
-  end
-end
-
-local function set_hud_panel(label, value, max)
-  set_text(hud_panel_label, "ui.Text", label)
-  if hud_panel_progress ~= nil and hud_panel_progress ~= 0 and loomis.is_alive(hud_panel_progress) then
-    loomis.set_field(hud_panel_progress, "ui.Range", "value", value)
   end
 end
 
@@ -201,8 +185,6 @@ local next_patient_id = 0
 local tick_accumulator = 0
 local tick_count = 0
 local last_use_frame = false
-local photo_shown = false
-local current_photo_timeout_ticks = 0
 local forms_shown = false
 local form_filled_out = false
 local computer_processed_forms = false
@@ -230,7 +212,6 @@ local refresh_clinical_ui = function() end
 local PATIENT_MESH = "patient"
 local COMPUTER_PROCESS_TICKS = 5 * TICKS_PER_SECOND
 local DNA_PROCESS_TICKS = 9 * TICKS_PER_SECOND
-local PHOTO_LABEL = "RECEPTION PHOTO"
 
 -- Diagnoses and treatments from the Roblox Animal Hospital treatment table.
 local DIAGNOSES = {
@@ -464,26 +445,6 @@ local function use_ward_computer(ward_number)
   end
 end
 
-local function photograph_reception()
-  photo_shown = true
-  current_photo_timeout_ticks = 0
-  set_hud(3, PHOTO_LABEL)
-end
-
-local function clear_photo()
-  set_hud(3, "")
-  photo_shown = false
-  current_photo_timeout_ticks = 0
-end
-
-local function update_photo_timeout()
-  if not photo_shown then return end
-  current_photo_timeout_ticks += 1
-  if current_photo_timeout_ticks >= PHOTO_DISAPPEAR_TIMEOUT_TICKS then
-    clear_photo()
-  end
-end
-
 local function show_forms()
   if forms_shown then return end
   local x, y, z = wx(FORMS_LOCATION[1]), wy(FORMS_LOCATION[2]), wz(FORMS_LOCATION[3])
@@ -589,7 +550,6 @@ end
 
 local function give_label_to_patient(patient)
   serve_patient(patient)
-  clear_photo()
   form_filled_out = false
   computer_processed_forms = false
   computer_processing = false
@@ -615,7 +575,6 @@ local function interact_prop(id)
     return
   end
   if id == "camera" then
-    photograph_reception()
     if not forms_shown and not form_filled_out then
       show_forms()
     end
@@ -742,7 +701,6 @@ local function update_computer_panel()
     detail = "Fill out the forms at reception."
     value = 0
   end
-  set_hud_panel("RECEPTION COMPUTER: " .. label, value, 100)
   set_text(computer_screen_status, "ui.Text", label)
   set_text(computer_screen_detail, "ui.Text", detail)
   if computer_screen_progress ~= nil and computer_screen_progress ~= 0 and loomis.is_alive(computer_screen_progress) then
@@ -930,7 +888,6 @@ local function fixed_tick()
       end
     end
   end
-  update_photo_timeout()
   if computer_processing then
     computer_process_elapsed += 1
     computer_process_progress = math.floor((computer_process_elapsed / COMPUTER_PROCESS_TICKS) * 100)
@@ -957,8 +914,6 @@ function M.on_save_state(entity)
     tick_count = tick_count,
     pending_use = pending_use,
     last_use_frame = last_use_frame,
-    photo_shown = photo_shown,
-    current_photo_timeout_ticks = current_photo_timeout_ticks,
     forms_shown = forms_shown,
     form_filled_out = form_filled_out,
     computer_processed_forms = computer_processed_forms,
@@ -1000,8 +955,6 @@ function M.on_load_state(state, entity)
   tick_count = state.tick_count or 0
   pending_use = state.pending_use or false
   last_use_frame = state.last_use_frame or false
-  photo_shown = state.photo_shown or false
-  current_photo_timeout_ticks = state.current_photo_timeout_ticks or 0
   forms_shown = state.forms_shown or false
   form_filled_out = state.form_filled_out or false
   computer_processed_forms = state.computer_processed_forms or false
@@ -1037,8 +990,6 @@ function M.on_start(entity)
   tick_count = 0
   pending_use = false
   last_use_frame = false
-  photo_shown = false
-  current_photo_timeout_ticks = 0
   forms_shown = false
   form_filled_out = false
   computer_processed_forms = false
@@ -1068,8 +1019,6 @@ function M.on_start(entity)
   set_hud(0, "")
   set_hud(1, "")
   set_hud(2, "")
-  set_hud(3, "")
-  set_hud_panel("RECEPTION COMPUTER: WAITING FOR FORMS", 0, 100)
 
   bind_fixed_props()
   bind_wards()
