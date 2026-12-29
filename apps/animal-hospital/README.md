@@ -55,6 +55,16 @@ apps/animal-hospital/
   web/index.html            -- standalone browser page with fullscreen control
 ```
 
+Convert or regenerate a prop from its `.sdfmod` source with the repo-root Node script:
+
+```sh
+node tools/sdfmod-to-3mf.mjs apps/animal-hospital/project/assets/models/<name>.sdfmod
+```
+
+It meshes through the `sdf-modeller` TypeScript libraries at high resolution, then runs an
+exact coplanar triangle decimation pass before writing the Loomis `.3mf` convention. The
+sibling `big-mesh-studios` checkout is required (override with `BMS_ROOT`).
+
 The editor project is authoritative. The standalone hosts load the same cooked pack, scene
 document, level asset, player controller, shared `ui.*` HUD, and Luau scripts that the editor
 uses for preview and Play mode.
