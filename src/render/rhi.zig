@@ -305,6 +305,23 @@ fn queryBackendInfo() BackendInfo {
     return info;
 }
 
+pub const BlendMode = enum {
+    off,
+    straight,
+    /// Straight-alpha sources blended into a transparent target, leaving premultiplied colour.
+    premultiplied_source,
+    /// Already-premultiplied source composited over the destination.
+    premultiplied,
+};
+
+/// Offscreen colour texture and framebuffer owned by the renderer.
+pub const RenderTarget = struct {
+    framebuffer: u32 = 0,
+    texture: TextureHandle = .{},
+    width: u32 = 0,
+    height: u32 = 0,
+};
+
 pub const GpuMesh = struct {
     vertex_array: u32,
     vertex_buffer: u32,
@@ -337,7 +354,8 @@ pub const Renderer = struct {
     light_color_uniforms: [types.max_lights]i32 = @splat(-1),
     light_params_uniforms: [types.max_lights]i32 = @splat(-1),
     depth_enabled: bool = false,
-    blend_enabled: bool = false,
+    blend_mode: BlendMode = .straight,
+    active_framebuffer: u32 = 0,
     cull_enabled: bool = false,
     frame_width: i32 = 1,
     frame_height: i32 = 1,
@@ -434,7 +452,7 @@ pub const Renderer = struct {
         configureShapeVertexAttributes();
 
         gl.enableBlend();
-        self.blend_enabled = true;
+        self.blend_mode = .straight;
         const white = [4]u8{ 255, 255, 255, 255 };
         self.solid_texture = try self.createTextureRgba(1, 1, &white);
         self.initialized = true;
@@ -456,6 +474,72 @@ pub const Renderer = struct {
         gl.bindTexture2d(handle.id);
         gl.uploadRgbaTexture(@intCast(width), @intCast(height), pixels.ptr);
         gl.textureNearestClamp();
+    }
+
+    /// Create an RGBA colour-only render target with linear, mipmapped sampling.
+    pub fn createRenderTarget(self: *Renderer, width: u32, height: u32) !RenderTarget {
+        if (!self.initialized) return error.RendererNotInitialized;
+        if (width == 0 or height == 0 or width > 8192 or height > 8192) return error.InvalidRenderTargetSize;
+        if (!textureFitsLimit(width, height, self.backend.max_texture_size)) return error.TextureTooLarge;
+        gl.activeTextureZero();
+        const texture: TextureHandle = .{ .id = gl.createTexture() };
+        if (texture.id == 0) return error.TextureCreationFailed;
+        gl.bindTexture2d(texture.id);
+        gl.allocateRgbaTexture(@intCast(width), @intCast(height));
+        gl.textureLinearMipmapClamp();
+        const framebuffer = gl.createFramebuffer();
+        if (framebuffer == 0) {
+            gl.deleteTexture(texture.id);
+            return error.FramebufferCreationFailed;
+        }
+        gl.bindFramebuffer(framebuffer);
+        if (!gl.attachColorTexture(texture.id)) {
+            gl.bindFramebuffer(0);
+            gl.deleteFramebuffer(framebuffer);
+            gl.deleteTexture(texture.id);
+            return error.IncompleteFramebuffer;
+        }
+        gl.bindFramebuffer(0);
+        return .{ .framebuffer = framebuffer, .texture = texture, .width = width, .height = height };
+    }
+
+    pub fn deleteRenderTarget(self: *Renderer, target: *RenderTarget) void {
+        if (target.framebuffer != 0) {
+            if (self.active_framebuffer == target.framebuffer) {
+                gl.bindFramebuffer(0);
+                self.active_framebuffer = 0;
+            }
+            gl.deleteFramebuffer(target.framebuffer);
+        }
+        if (target.texture.id != 0) gl.deleteTexture(target.texture.id);
+        target.* = .{};
+    }
+
+    /// Bind a target for a transparent UI pass, clearing it to transparent black.
+    pub fn beginRenderTarget(self: *Renderer, target: RenderTarget) void {
+        gl.activeTextureZero();
+        gl.bindFramebuffer(target.framebuffer);
+        self.active_framebuffer = target.framebuffer;
+        self.frame_width = @intCast(@max(target.width, 1));
+        self.frame_height = @intCast(@max(target.height, 1));
+        gl.clearScissor();
+        gl.viewport(self.frame_width, self.frame_height);
+        self.setDepth(false);
+        self.setCull(false);
+        gl.clear(0, 0, 0, 0);
+    }
+
+    /// Restore the default framebuffer and refresh mipmaps for the finished target texture.
+    pub fn endRenderTarget(self: *Renderer, target: RenderTarget) void {
+        gl.clearScissor();
+        self.setDepth(false);
+        gl.bindFramebuffer(0);
+        self.active_framebuffer = 0;
+        if (target.texture.id != 0) {
+            gl.activeTextureZero();
+            gl.bindTexture2d(target.texture.id);
+            gl.generateMipmap();
+        }
     }
 
     /// Upload an indexed CPU mesh into a dedicated VAO/VBO/EBO.
@@ -524,6 +608,10 @@ pub const Renderer = struct {
         region_height: i32,
         clear: Color,
     ) void {
+        if (self.active_framebuffer != 0) {
+            gl.bindFramebuffer(0);
+            self.active_framebuffer = 0;
+        }
         self.frame_width = @max(width, 1);
         self.frame_height = @max(height, 1);
         gl.clearScissor();
@@ -548,9 +636,20 @@ pub const Renderer = struct {
         view_projection: Mat4,
         use_depth: bool,
     ) void {
+        self.drawBatchWithBlend(vertices, texture, view_projection, use_depth, .straight);
+    }
+
+    pub fn drawBatchWithBlend(
+        self: *Renderer,
+        vertices: []const Vertex,
+        texture: TextureHandle,
+        view_projection: Mat4,
+        use_depth: bool,
+        blend: BlendMode,
+    ) void {
         if (!self.initialized or vertices.len == 0) return;
         self.setDepth(use_depth);
-        self.setBlend(true);
+        self.setBlendMode(blend);
         self.setCull(false);
         gl.useProgram(self.program);
         gl.uniformMat4(self.view_projection_uniform, &view_projection);
@@ -577,10 +676,38 @@ pub const Renderer = struct {
         model: Mat4,
         lighting: Lighting,
     ) void {
+        self.drawMeshWithBlend(mesh, material, view_projection, model, lighting, .off, false);
+    }
+
+    /// Draw an alpha-composited surface after opaque geometry. The caller selects the blend
+    /// mode matching the texture's alpha convention; depth testing stays on without depth writes.
+    pub fn drawMeshTransparent(
+        self: *Renderer,
+        mesh: GpuMesh,
+        material: Material,
+        view_projection: Mat4,
+        model: Mat4,
+        lighting: Lighting,
+        blend: BlendMode,
+    ) void {
+        self.drawMeshWithBlend(mesh, material, view_projection, model, lighting, blend, true);
+    }
+
+    fn drawMeshWithBlend(
+        self: *Renderer,
+        mesh: GpuMesh,
+        material: Material,
+        view_projection: Mat4,
+        model: Mat4,
+        lighting: Lighting,
+        blend: BlendMode,
+        transparent: bool,
+    ) void {
         if (!self.initialized or mesh.index_count == 0) return;
         self.setDepth(true);
-        self.setBlend(false);
-        self.setCull(true);
+        self.setBlendMode(if (transparent) blend else .off);
+        self.setCull(!transparent);
+        if (transparent) gl.depthMask(0);
         gl.useProgram(self.program);
         gl.uniformMat4(self.view_projection_uniform, &view_projection);
         gl.uniformMat4(self.model_uniform, &model);
@@ -648,6 +775,11 @@ pub const Renderer = struct {
 
         gl.bindVertexArray(mesh.vertex_array);
         gl.drawElementsTriangles(@intCast(mesh.index_count));
+        if (transparent) {
+            gl.depthMask(1);
+            self.setCull(true);
+            self.setBlendMode(.off);
+        }
     }
 
     pub fn endFrame(self: *Renderer) void {
@@ -656,6 +788,7 @@ pub const Renderer = struct {
             gl.disableDepth();
             self.depth_enabled = false;
         }
+        gl.depthMask(1);
     }
 
     /// Draw antialiased rounded/bordered rectangles through the dedicated UI shape shader.
@@ -664,9 +797,18 @@ pub const Renderer = struct {
         vertices: []const UiShapeVertex,
         view_projection: Mat4,
     ) void {
+        self.drawUiShapesWithBlend(vertices, view_projection, .straight);
+    }
+
+    pub fn drawUiShapesWithBlend(
+        self: *Renderer,
+        vertices: []const UiShapeVertex,
+        view_projection: Mat4,
+        blend: BlendMode,
+    ) void {
         if (!self.initialized or vertices.len == 0) return;
         self.setDepth(false);
-        self.setBlend(true);
+        self.setBlendMode(blend);
         self.setCull(false);
         gl.useProgram(self.shape_program);
         gl.uniformMat4(self.shape_view_projection_uniform, &view_projection);
@@ -699,10 +841,15 @@ pub const Renderer = struct {
         self.depth_enabled = use_depth;
     }
 
-    fn setBlend(self: *Renderer, use_blend: bool) void {
-        if (use_blend == self.blend_enabled) return;
-        if (use_blend) gl.enableBlend() else gl.disableBlend();
-        self.blend_enabled = use_blend;
+    fn setBlendMode(self: *Renderer, mode: BlendMode) void {
+        if (mode == self.blend_mode) return;
+        switch (mode) {
+            .off => gl.disableBlend(),
+            .straight => gl.enableBlend(),
+            .premultiplied_source => gl.enableBlendPremultipliedSource(),
+            .premultiplied => gl.enableBlendPremultiplied(),
+        }
+        self.blend_mode = mode;
     }
 
     fn setCull(self: *Renderer, use_cull: bool) void {

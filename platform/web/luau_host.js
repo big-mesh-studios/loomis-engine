@@ -9,7 +9,7 @@
 (() => {
   "use strict";
 
-  const EXPECTED_ABI_VERSION = 4;
+  const EXPECTED_ABI_VERSION = 5;
 
   function installLuauHostBridge(options) {
     const luau = options && options.luau;
@@ -426,6 +426,10 @@
     }],
     ["request_jump", "vi", (_userdata) => {
       if (getWasm() && getWasm().loomis_script_jump) getWasm().loomis_script_jump();
+    }],
+    ["set_parent", "iidd", (_userdata, child, parent) => {
+      if (!getWasm() || !getWasm().loomis_script_set_parent) return 0;
+      return getWasm().loomis_script_set_parent(child, parent);
     }],
     ];
 

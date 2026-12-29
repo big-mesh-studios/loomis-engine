@@ -35,6 +35,15 @@ pub const Transform3D = struct {
     }
 };
 
+/// Optional local-space transform. When present, the runtime transform system derives the
+/// entity's world `Transform3D` and `Scale3D` from its parent's world transform. Rotation is
+/// a quaternion in the same x, y, z, w order as `Transform3D`. Owned shear is not inherited.
+pub const LocalTransform3D = struct {
+    position: [3]f32 = .{ 0, 0, 0 },
+    rotation: math.Quat = .{},
+    scale: [3]f32 = .{ 1, 1, 1 },
+};
+
 /// Optional component. Entities without it use unit scale.
 pub const Scale3D = struct {
     scale: [3]f32 = .{ 1, 1, 1 },

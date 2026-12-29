@@ -21,7 +21,7 @@ extern "C" {
 
 // Increment when the host<->Luau C ABI structs or semantics change. The browser host checks
 // this before parsing behavior declarations so a stale cached luau_web.mjs fails clearly.
-int loomis_luau_bridge_abi_version(void) { return 4; }
+int loomis_luau_bridge_abi_version(void) { return 5; }
 
 typedef struct LoomisScriptHost {
     void* userdata;
@@ -60,6 +60,7 @@ typedef struct LoomisScriptHost {
     int (*move_and_slide3d)(void* userdata, double entity, double dx, double dy, double dz, double* out_values, int max_values);
     void (*set_move_input)(void* userdata, double x, double y);
     void (*request_jump)(void* userdata);
+    int (*set_parent)(void* userdata, double child, double parent);
 } LoomisScriptHost;
 
 typedef struct LoomisBehaviorParamMeta {
@@ -696,6 +697,15 @@ static int script_request_jump(lua_State* state) {
         context->host.request_jump(context->host.userdata);
     }
     return 0;
+}
+
+static int script_set_parent(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    int ok = (context && context->host.set_parent)
+        ? context->host.set_parent(context->host.userdata, lua_tonumber(state, 1), lua_tonumber(state, 2))
+        : 0;
+    lua_pushboolean(state, ok);
+    return 1;
 }
 
 static int script_query(lua_State* state) {
@@ -1387,6 +1397,7 @@ void* loomis_luau_context_create(
     register_function(state, context, "input_axis", script_input_axis);
     register_function(state, context, "set_move_input", script_set_move_input);
     register_function(state, context, "jump", script_request_jump);
+    register_function(state, context, "set_parent", script_set_parent);
     register_function(state, context, "move_player", script_move_player);
     register_function(state, context, "orbit_camera", script_orbit_camera);
     register_function(state, context, "find", script_find);

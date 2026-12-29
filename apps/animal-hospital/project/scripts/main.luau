@@ -80,6 +80,9 @@ local hud_photo = 0
 local hud_panel_label = 0
 local hud_panel_progress = 0
 local camera_entity = 0
+local computer_screen_status = 0
+local computer_screen_detail = 0
+local computer_screen_progress = 0
 
 local function bind_hud()
   camera_entity = loomis.find("Player Camera")
@@ -89,6 +92,9 @@ local function bind_hud()
   hud_photo = loomis.find("HUD Photo Label")
   hud_panel_label = loomis.find("HUD Computer Label")
   hud_panel_progress = loomis.find("HUD Computer Progress")
+  computer_screen_status = loomis.find("Computer Screen Status")
+  computer_screen_detail = loomis.find("Computer Screen Detail")
+  computer_screen_progress = loomis.find("Computer Screen Progress")
 end
 
 -- Touch controls are authored HUD entities: a shared ui.Joystick and two round ui.Button
@@ -184,11 +190,17 @@ local current_photo_timeout_ticks = 0
 local forms_shown = false
 local form_filled_out = false
 local computer_processed_forms = false
+local computer_processing = false
+local computer_process_elapsed = 0
+local computer_process_progress = 0
 local label_printed = false
 local holding_label = false
+local label_ui_root = 0
+local label_ui_text = 0
+local update_computer_screen = function() end
 
 local PATIENT_MESH = "patient"
-local COMPUTER_PANEL_PERIOD_MS = 8000
+local COMPUTER_PROCESS_TICKS = 5 * TICKS_PER_SECOND
 local PHOTO_LABEL = "RECEPTION PHOTO"
 
 local function add_prop(id, label, entity)
@@ -312,11 +324,48 @@ local function fill_out_forms()
   loomis.play_sound(0, 0.25, false)
 end
 
+local function clear_label_ui()
+  if label_ui_text ~= 0 and loomis.is_alive(label_ui_text) then loomis.despawn(label_ui_text) end
+  if label_ui_root ~= 0 and loomis.is_alive(label_ui_root) then loomis.despawn(label_ui_root) end
+  label_ui_root = 0
+  label_ui_text = 0
+end
+
+-- A floating 3D UI attached to the printed label through a local transform. The label mesh is
+-- authored at scale LABEL_SCALE, so the UI root counter-scales to keep a readable physical
+-- size, and lies flat on the paper facing local +Y.
+local function spawn_label_ui(label_entity, patient_name)
+  local root = loomis.spawn()
+  if root == 0 then return end
+  loomis.insert(root, "ui.Root3D")
+  loomis.set_field(root, "ui.Root3D", "width", 0.18)
+  loomis.set_field(root, "ui.Root3D", "height", 0.05)
+  loomis.set_field(root, "ui.Root3D", "pixels_per_unit", 700)
+  loomis.insert(root, "render.LocalTransform3D")
+  local inverse_scale = 1 / LABEL_SCALE
+  loomis.set_vector(root, "render.LocalTransform3D", "position", { 0, 0.075, 0 })
+  loomis.set_vector(root, "render.LocalTransform3D", "rotation", { -0.70710678, 0, 0, 0.70710678 })
+  loomis.set_vector(root, "render.LocalTransform3D", "scale", { inverse_scale, inverse_scale, inverse_scale })
+  loomis.set_parent(root, label_entity)
+
+  local text = loomis.spawn()
+  if text == 0 then return end
+  loomis.insert(text, "ui.Layout")
+  loomis.insert(text, "ui.Text")
+  loomis.set_field(text, "ui.Text", "pixel_size", 24)
+  loomis.set_vector(text, "ui.Text", "color", { 0.03, 0.07, 0.08, 1 })
+  loomis.set_text(text, "ui.Text", "text", patient_name)
+  loomis.set_parent(text, root)
+  label_ui_root = root
+  label_ui_text = text
+end
+
 local function print_label()
   if label_printed or not computer_processed_forms then return end
   local x, y, z = wx(LABEL_LOCATION[1]), wy(LABEL_LOCATION[2]), wz(LABEL_LOCATION[3])
   local entity = spawn_mesh("label", x, y, z, LABEL_SCALE, LABEL_YAW)
   add_prop("label", "PICK UP LABEL", entity)
+  spawn_label_ui(entity, patient_name_for_label())
   label_printed = true
   toast("LABEL PRINTED FOR " .. patient_name_for_label())
   loomis.play_sound(0, 0.3, false)
@@ -324,6 +373,7 @@ end
 
 local function take_label()
   if not label_printed then return end
+  clear_label_ui()
   remove_prop("label")
   holding_label = true
   toast("LABEL IN HAND")
@@ -341,8 +391,12 @@ local function give_label_to_patient(patient)
   clear_photo()
   form_filled_out = false
   computer_processed_forms = false
+  computer_processing = false
+  computer_process_elapsed = 0
+  computer_process_progress = 0
   label_printed = false
   holding_label = false
+  update_computer_screen()
   toast("LABEL GIVEN TO " .. patient.name)
   narrate(patient.name, "THANK YOU!")
   loomis.play_sound(0, 0.45, false)
@@ -359,12 +413,25 @@ local function interact_prop(id)
   elseif id == "forms" then
     fill_out_forms()
   elseif id == "computer" then
-    computer_processed_forms = true
-    toast("FORMS PROCESSED")
-    loomis.play_sound(0, 0.25, false)
+    if computer_processed_forms then
+      toast("FORMS ALREADY PROCESSED")
+    elseif computer_processing then
+      toast("FORMS ARE STILL PROCESSING")
+    elseif not form_filled_out then
+      toast("FILL OUT THE FORMS FIRST")
+    else
+      computer_processing = true
+      computer_process_elapsed = 0
+      computer_process_progress = 0
+      update_computer_screen()
+      toast("PROCESSING FORMS...")
+      loomis.play_sound(0, 0.25, false)
+    end
   elseif id == "printer" then
     if computer_processed_forms then
       print_label()
+    elseif computer_processing then
+      toast("FORMS ARE STILL PROCESSING")
     else
       toast("COMPUTER HAS NOT PROCESSED FORMS YET")
     end
@@ -430,12 +497,33 @@ local function update_interaction()
 end
 
 local function update_computer_panel()
-  local now_ms = tick_count * (1000 / TICKS_PER_SECOND)
-  local phase = (now_ms % COMPUTER_PANEL_PERIOD_MS) / COMPUTER_PANEL_PERIOD_MS
-  local value = math.floor(phase * 100)
-  local label = if value < 15 then "WAITING FOR FORMS" elseif value < 95 then "PROCESSING FORMS" else "FORMS READY"
+  local label, detail, value
+  if computer_processed_forms then
+    label = "FORMS READY"
+    detail = "Use the label printer."
+    value = 100
+  elseif computer_processing then
+    label = "PROCESSING FORMS"
+    detail = "Please wait..."
+    value = computer_process_progress
+  elseif form_filled_out then
+    label = "READY TO PROCESS"
+    detail = "Press E on the computer."
+    value = 0
+  else
+    label = "WAITING FOR FORMS"
+    detail = "Fill out the forms at reception."
+    value = 0
+  end
   set_hud_panel("RECEPTION COMPUTER: " .. label, value, 100)
+  set_text(computer_screen_status, "ui.Text", label)
+  set_text(computer_screen_detail, "ui.Text", detail)
+  if computer_screen_progress ~= nil and computer_screen_progress ~= 0 and loomis.is_alive(computer_screen_progress) then
+    loomis.set_field(computer_screen_progress, "ui.Range", "value", value)
+  end
 end
+
+update_computer_screen = update_computer_panel
 
 local function stepOf(ok, first, ...)
   if not ok then error("journey threw: " .. tostring(first), 0) end
@@ -598,6 +686,18 @@ local function fixed_tick()
     end
   end
   update_photo_timeout()
+  if computer_processing then
+    computer_process_elapsed += 1
+    computer_process_progress = math.floor((computer_process_elapsed / COMPUTER_PROCESS_TICKS) * 100)
+    if computer_process_elapsed >= COMPUTER_PROCESS_TICKS then
+      computer_process_elapsed = COMPUTER_PROCESS_TICKS
+      computer_process_progress = 100
+      computer_processing = false
+      computer_processed_forms = true
+      toast("FORMS PROCESSED")
+      loomis.play_sound(0, 0.25, false)
+    end
+  end
   update_computer_panel()
 end
 
@@ -617,8 +717,13 @@ function M.on_save_state(entity)
     forms_shown = forms_shown,
     form_filled_out = form_filled_out,
     computer_processed_forms = computer_processed_forms,
+    computer_processing = computer_processing,
+    computer_process_elapsed = computer_process_elapsed,
+    computer_process_progress = computer_process_progress,
     label_printed = label_printed,
     holding_label = holding_label,
+    label_ui_root = label_ui_root,
+    label_ui_text = label_ui_text,
   }
 end
 
@@ -646,8 +751,13 @@ function M.on_load_state(state, entity)
   forms_shown = state.forms_shown or false
   form_filled_out = state.form_filled_out or false
   computer_processed_forms = state.computer_processed_forms or false
+  computer_processing = state.computer_processing or false
+  computer_process_elapsed = state.computer_process_elapsed or 0
+  computer_process_progress = state.computer_process_progress or 0
   label_printed = state.label_printed or false
   holding_label = state.holding_label or false
+  label_ui_root = state.label_ui_root or 0
+  label_ui_text = state.label_ui_text or 0
   update_interaction()
   update_computer_panel()
 end
@@ -667,8 +777,13 @@ function M.on_start(entity)
   forms_shown = false
   form_filled_out = false
   computer_processed_forms = false
+  computer_processing = false
+  computer_process_elapsed = 0
+  computer_process_progress = 0
   label_printed = false
   holding_label = false
+  label_ui_root = 0
+  label_ui_text = 0
   bind_hud()
   bind_touch_controls()
   props = {}

@@ -109,6 +109,7 @@ const ComponentIds = struct {
     transform3d: ComponentId,
     transform2d: ComponentId,
     scale3d: ComponentId,
+    local_transform3d: ComponentId,
     shear3d: ComponentId,
     camera3d: ComponentId,
     camera2d: ComponentId,
@@ -125,6 +126,7 @@ const ComponentIds = struct {
     visibility: ComponentId,
     name: ComponentId,
     ui_root: ComponentId,
+    ui_root3d: ComponentId,
     ui_layout: ComponentId,
     ui_style: ComponentId,
     ui_text: ComponentId,
@@ -137,6 +139,7 @@ const ComponentIds = struct {
     ui_splitter: ComponentId,
     ui_joystick: ComponentId,
     ui_bounds: ComponentId,
+    ui_bounds3d: ComponentId,
     collision_box3d: ComponentId,
     collision_sphere3d: ComponentId,
     collision_box2d: ComponentId,
@@ -165,6 +168,7 @@ pub const SceneRuntime = struct {
             .transform3d = try world.registerComponent(render.Transform3D, "render.Transform3D"),
             .transform2d = try world.registerComponent(render.Transform2D, "render.Transform2D"),
             .scale3d = try world.registerComponent(render.Scale3D, "render.Scale3D"),
+            .local_transform3d = try world.registerComponent(render.LocalTransform3D, "render.LocalTransform3D"),
             .shear3d = try world.registerComponent(render.Shear3D, "render.Shear3D"),
             .camera3d = try world.registerComponent(render.Camera3D, "render.Camera3D"),
             .camera2d = try world.registerComponent(render.Camera2D, "render.Camera2D"),
@@ -181,6 +185,7 @@ pub const SceneRuntime = struct {
             .visibility = try world.registerComponent(Visibility, "loomis.scene.Visibility"),
             .name = try world.registerComponent(SceneName, "loomis.scene.SceneName"),
             .ui_root = try world.registerComponent(ui_components.Root, "ui.Root"),
+            .ui_root3d = try world.registerComponent(ui_components.Root3D, "ui.Root3D"),
             .ui_layout = try world.registerComponent(ui_components.Layout, "ui.Layout"),
             .ui_style = try world.registerComponent(ui_components.Style, "ui.Style"),
             .ui_text = try world.registerComponent(ui_components.Text, "ui.Text"),
@@ -193,6 +198,7 @@ pub const SceneRuntime = struct {
             .ui_splitter = try world.registerComponent(ui_components.Splitter, "ui.Splitter"),
             .ui_joystick = try world.registerComponent(ui_components.Joystick, "ui.Joystick"),
             .ui_bounds = try world.registerRuntimeComponent(ui_components.Bounds, "ui.Bounds"),
+            .ui_bounds3d = try world.registerRuntimeComponent(ui_components.Bounds3D, "ui.Bounds3D"),
             .collision_box3d = try world.registerComponent(collision_mod.BoxCollider3D, "collision.Box3D"),
             .collision_sphere3d = try world.registerComponent(collision_mod.SphereCollider3D, "collision.Sphere3D"),
             .collision_box2d = try world.registerComponent(collision_mod.BoxCollider2D, "collision.Box2D"),
@@ -568,6 +574,8 @@ pub const SceneRuntime = struct {
             writeStructBytes(scratch, SceneName.fromSlice(spec.name));
         } else if (component_id == self.ids.scale3d) {
             writeStructBytes(scratch, render.Scale3D{ .scale = spec.scale });
+        } else if (component_id == self.ids.local_transform3d) {
+            writeStructBytes(scratch, render.LocalTransform3D{});
         } else if (component_id == self.ids.material) {
             if (spec.material) |material| writeStructBytes(scratch, scene.MaterialName.fromSlice(material));
         } else if (component_id == self.ids.camera3d) {
@@ -592,6 +600,8 @@ pub const SceneRuntime = struct {
             writeStructBytes(scratch, render.Light3D{});
         } else if (component_id == self.ids.ui_root) {
             writeStructBytes(scratch, ui_components.Root{});
+        } else if (component_id == self.ids.ui_root3d) {
+            writeStructBytes(scratch, ui_components.Root3D{});
         } else if (component_id == self.ids.ui_layout) {
             writeStructBytes(scratch, ui_components.Layout{});
         } else if (component_id == self.ids.ui_style) {

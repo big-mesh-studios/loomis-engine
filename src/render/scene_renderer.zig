@@ -18,6 +18,7 @@ const terrain_renderer = @import("terrain_renderer.zig");
 const sdf_renderer = @import("sdf_renderer.zig");
 const voxel_renderer = @import("voxel_renderer.zig");
 const tile_assets = @import("../tile_assets.zig");
+const ui_components = @import("../ui/components.zig");
 const MeshData = mesh_data.MeshData;
 
 const Allocator = std.mem.Allocator;
@@ -259,6 +260,7 @@ pub const RenderStats = struct {
     voxel_triangles: u32 = 0,
     voxel_lods: [3]u32 = .{ 0, 0, 0 },
     voxel_resident_lods: [3]u32 = .{ 0, 0, 0 },
+    ui_surfaces_drawn: u32 = 0,
 };
 
 pub const Frustum = struct {
@@ -337,10 +339,13 @@ pub const SceneRenderer = struct {
     assets: *const RenderAssets,
     scratch: ArrayList(Vertex) = .empty,
     mesh_draws: ArrayList(MeshDraw) = .empty,
+    ui_draws: ArrayList(types.UiSurface) = .empty,
     stats: RenderStats = .{},
     terrain: terrain_renderer.TerrainRenderer,
     sdf: sdf_renderer.SdfRenderer,
     voxel: voxel_renderer.VoxelRenderer,
+    ui_surfaces: []const types.UiSurface = &.{},
+    ui_quad: ?rhi.GpuMesh = null,
 
     pub fn init(allocator: Allocator, renderer: *rhi.Renderer, assets: *const RenderAssets) SceneRenderer {
         return .{
@@ -353,11 +358,17 @@ pub const SceneRenderer = struct {
         };
     }
 
+    pub fn setUiSurfaces(self: *SceneRenderer, surfaces: []const types.UiSurface) void {
+        self.ui_surfaces = surfaces;
+    }
+
     pub fn deinit(self: *SceneRenderer) void {
+        if (self.ui_quad) |quad| self.renderer.deleteMesh(quad);
         self.voxel.deinit();
         self.sdf.deinit();
         self.terrain.deinit();
         self.mesh_draws.deinit(self.allocator);
+        self.ui_draws.deinit(self.allocator);
         self.scratch.deinit(self.allocator);
         self.* = undefined;
     }
@@ -681,6 +692,69 @@ pub const SceneRenderer = struct {
         self.stats.voxel_lods = self.voxel.stats.lod_drawn;
         self.stats.voxel_resident_lods = self.voxel.stats.lod_resident;
         self.stats.draw_calls += self.voxel.stats.chunks_drawn;
+
+        try self.drawUiSurfaces(world, camera, view_projection, lighting);
+    }
+
+    fn drawUiSurfaces(
+        self: *SceneRenderer,
+        world: *const World,
+        camera: components.Camera3D,
+        view_projection: math.Mat4,
+        lighting: rhi.Lighting,
+    ) !void {
+        if (self.ui_surfaces.len == 0) return;
+        if (self.ui_quad == null) {
+            // Unit quad in local XY. The UI target uses GL texture orientation, so the top
+            // edge of the rectangle samples v=1 to display the rendered canvas upright.
+            const quad_vertices = [_]Vertex{
+                .{ .position = .{ -0.5, -0.5, 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ 0, 0 }, .color = types.white },
+                .{ .position = .{ 0.5, -0.5, 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ 1, 0 }, .color = types.white },
+                .{ .position = .{ 0.5, 0.5, 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ 1, 1 }, .color = types.white },
+                .{ .position = .{ -0.5, 0.5, 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ 0, 1 }, .color = types.white },
+            };
+            const quad_indices = [_]u32{ 0, 1, 2, 0, 2, 3 };
+            self.ui_quad = try self.renderer.createMesh(&.{ .vertices = &quad_vertices, .indices = &quad_indices });
+        }
+
+        // Draw far-to-near because these alpha-blended surfaces do not write depth.
+        self.ui_draws.clearRetainingCapacity();
+        for (self.ui_surfaces) |surface| {
+            if (!world.has(surface.entity, ui_components.Root3D)) continue;
+            try self.ui_draws.append(self.allocator, surface);
+        }
+        const Context = struct {
+            world: *const World,
+            camera_eye: [3]f32,
+            fn depth(ctx: @This(), surface: types.UiSurface) f32 {
+                const transform = ctx.world.get(surface.entity, components.Transform3D) orelse return 0;
+                const dx = transform.position[0] - ctx.camera_eye[0];
+                const dy = transform.position[1] - ctx.camera_eye[1];
+                const dz = transform.position[2] - ctx.camera_eye[2];
+                return dx * dx + dy * dy + dz * dz;
+            }
+            fn lessThan(ctx: @This(), a: types.UiSurface, b: types.UiSurface) bool {
+                return ctx.depth(a) > ctx.depth(b);
+            }
+        };
+        std.mem.sort(types.UiSurface, self.ui_draws.items, Context{ .world = world, .camera_eye = camera.eye }, Context.lessThan);
+        for (self.ui_draws.items) |surface| {
+            const transform = if (world.get(surface.entity, components.Transform3D)) |value| value.* else components.Transform3D{};
+            const entity_scale = if (world.get(surface.entity, components.Scale3D)) |value| value.scale else [3]f32{ 1, 1, 1 };
+            const shear = if (world.get(surface.entity, components.Shear3D)) |value| value.* else components.Shear3D{};
+            const model = transform.modelMatrixWithShear(.{
+                entity_scale[0] * surface.width,
+                entity_scale[1] * surface.height,
+                entity_scale[2],
+            }, shear);
+            const material = rhi.Material{
+                .texture = surface.texture,
+                .unlit = true,
+            };
+            self.renderer.drawMeshTransparent(self.ui_quad.?, material, view_projection, model, lighting, .premultiplied);
+            self.stats.ui_surfaces_drawn += 1;
+            self.stats.draw_calls += 1;
+        }
     }
 
     fn flush(self: *SceneRenderer, texture: TextureHandle, view_projection: math.Mat4, use_depth: bool) void {

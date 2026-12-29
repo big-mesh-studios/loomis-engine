@@ -19,6 +19,27 @@ pub const Root = struct {
     enabled: bool = true,
 };
 
+/// Root of a UI tree rendered to an offscreen texture and displayed on a quad in 3D space.
+/// `width` and `height` are world units along the owning entity's local X and Y axes; the
+/// rectangle is centred on the entity origin and faces local +Z. `pixels_per_unit` selects
+/// the texture resolution, clamped to the renderer's maximum texture size. Children are the
+/// ordinary `ui.*` entities laid out against the resulting pixel canvas.
+pub const Root3D = struct {
+    enabled: bool = true,
+    width: f32 = 1.0,
+    height: f32 = 0.5,
+    pixels_per_unit: f32 = 512,
+};
+
+/// Derived layout output for a `ui.Root3D` subtree, in target-texture pixels. Runtime-only.
+pub const Bounds3D = struct {
+    rect: layout.Rect = .{},
+    content_rect: layout.Rect = .{},
+    clip: layout.Rect = .{},
+    laid_out: bool = false,
+    visible: bool = false,
+};
+
 /// Layout input for a UI node.
 pub const Layout = layout.Layout;
 
@@ -238,6 +259,7 @@ test "ui text is fixed-capacity plain data with bounded UTF-8 writes" {
     try testing.expect(comptime ecs.isPlainData(Scroll));
     try testing.expect(comptime ecs.isPlainData(Splitter));
     try testing.expect(comptime ecs.isPlainData(Joystick));
+    try testing.expect(comptime ecs.isPlainData(Root3D));
     var label: Text = .{};
     label.set("Hello HUD");
     try testing.expectEqualStrings("Hello HUD", label.asSlice());

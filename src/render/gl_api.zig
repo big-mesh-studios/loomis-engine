@@ -68,13 +68,24 @@ extern fn loomis_gl_set_attribute(
 ) void;
 
 extern fn loomis_gl_create_texture() u32;
+extern fn loomis_gl_delete_texture(texture: u32) void;
 extern fn loomis_gl_bind_texture_2d(texture: u32) void;
 extern fn loomis_gl_upload_rgba_texture(width: i32, height: i32, pixels: [*]const u8) void;
+extern fn loomis_gl_allocate_rgba_texture(width: i32, height: i32) void;
 extern fn loomis_gl_texture_nearest_clamp() void;
+extern fn loomis_gl_texture_linear_mipmap_clamp() void;
+extern fn loomis_gl_generate_mipmap() void;
+extern fn loomis_gl_create_framebuffer() u32;
+extern fn loomis_gl_delete_framebuffer(framebuffer: u32) void;
+extern fn loomis_gl_bind_framebuffer(framebuffer: u32) void;
+extern fn loomis_gl_attach_color_texture(texture: u32) u32;
 extern fn loomis_gl_active_texture_zero() void;
 
 extern fn loomis_gl_enable_blend() void;
+extern fn loomis_gl_enable_blend_premultiplied_source() void;
+extern fn loomis_gl_enable_blend_premultiplied() void;
 extern fn loomis_gl_disable_blend() void;
+extern fn loomis_gl_depth_mask(write: u32) void;
 extern fn loomis_gl_enable_cull() void;
 extern fn loomis_gl_disable_cull() void;
 extern fn loomis_gl_enable_depth() void;
@@ -223,6 +234,10 @@ pub fn createTexture() u32 {
     return loomis_gl_create_texture();
 }
 
+pub fn deleteTexture(texture: u32) void {
+    loomis_gl_delete_texture(texture);
+}
+
 pub fn bindTexture2d(texture: u32) void {
     loomis_gl_bind_texture_2d(texture);
 }
@@ -231,8 +246,38 @@ pub fn uploadRgbaTexture(width: i32, height: i32, pixels: [*]const u8) void {
     loomis_gl_upload_rgba_texture(width, height, pixels);
 }
 
+/// Allocate an empty RGBA texture that will be rendered into through a framebuffer.
+pub fn allocateRgbaTexture(width: i32, height: i32) void {
+    loomis_gl_allocate_rgba_texture(width, height);
+}
+
 pub fn textureNearestClamp() void {
     loomis_gl_texture_nearest_clamp();
+}
+
+pub fn textureLinearMipmapClamp() void {
+    loomis_gl_texture_linear_mipmap_clamp();
+}
+
+pub fn generateMipmap() void {
+    loomis_gl_generate_mipmap();
+}
+
+pub fn createFramebuffer() u32 {
+    return loomis_gl_create_framebuffer();
+}
+
+pub fn deleteFramebuffer(framebuffer: u32) void {
+    loomis_gl_delete_framebuffer(framebuffer);
+}
+
+pub fn bindFramebuffer(framebuffer: u32) void {
+    loomis_gl_bind_framebuffer(framebuffer);
+}
+
+/// Attach `texture` to the currently bound framebuffer's colour slot and report completeness.
+pub fn attachColorTexture(texture: u32) bool {
+    return loomis_gl_attach_color_texture(texture) != 0;
 }
 
 pub fn activeTextureZero() void {
@@ -243,8 +288,23 @@ pub fn enableBlend() void {
     loomis_gl_enable_blend();
 }
 
+/// Blend straight-alpha source colours into a transparent render target while accumulating
+/// alpha correctly, leaving premultiplied colour in the target.
+pub fn enableBlendPremultipliedSource() void {
+    loomis_gl_enable_blend_premultiplied_source();
+}
+
+/// Composite an already-premultiplied texture onto the destination.
+pub fn enableBlendPremultiplied() void {
+    loomis_gl_enable_blend_premultiplied();
+}
+
 pub fn disableBlend() void {
     loomis_gl_disable_blend();
+}
+
+pub fn depthMask(write: u32) void {
+    loomis_gl_depth_mask(write);
 }
 
 pub fn enableCull() void {

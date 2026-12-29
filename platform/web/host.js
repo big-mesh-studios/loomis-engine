@@ -25,6 +25,7 @@
   const vertexArrays = new Map();
   const buffers = new Map();
   const textures = new Map();
+  const framebuffers = new Map();
   const uniformLocations = new Map();
   const audioBuffers = new Map();
   let nextAudioHandle = 1;
@@ -266,6 +267,12 @@
       return own(textures, texture);
     },
 
+    loomis_gl_delete_texture(handle) {
+      const texture = get(textures, handle, "texture");
+      gl.deleteTexture(texture);
+      textures.delete(handle);
+    },
+
     loomis_gl_bind_texture_2d(handle) {
       gl.bindTexture(gl.TEXTURE_2D, get(textures, handle, "texture"));
     },
@@ -284,11 +291,48 @@
       );
     },
 
+    loomis_gl_allocate_rgba_texture(width, height) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    },
+
     loomis_gl_texture_nearest_clamp() {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    },
+
+    loomis_gl_texture_linear_mipmap_clamp() {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    },
+
+    loomis_gl_generate_mipmap() {
+      gl.generateMipmap(gl.TEXTURE_2D);
+    },
+
+    loomis_gl_create_framebuffer() {
+      const framebuffer = gl.createFramebuffer();
+      if (!framebuffer) throw new Error("could not create framebuffer");
+      return own(framebuffers, framebuffer);
+    },
+
+    loomis_gl_delete_framebuffer(handle) {
+      const framebuffer = get(framebuffers, handle, "framebuffer");
+      gl.deleteFramebuffer(framebuffer);
+      framebuffers.delete(handle);
+    },
+
+    loomis_gl_bind_framebuffer(handle) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, handle === 0 ? null : get(framebuffers, handle, "framebuffer"));
+    },
+
+    loomis_gl_attach_color_texture(textureHandle) {
+      const texture = get(textures, textureHandle, "texture");
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+      return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE ? 1 : 0;
     },
 
     loomis_gl_active_texture_zero() {
@@ -298,6 +342,20 @@
     loomis_gl_enable_blend() {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    },
+
+    loomis_gl_enable_blend_premultiplied_source() {
+      gl.enable(gl.BLEND);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    },
+
+    loomis_gl_enable_blend_premultiplied() {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    },
+
+    loomis_gl_depth_mask(write) {
+      gl.depthMask(write !== 0);
     },
 
     loomis_gl_disable_blend() {

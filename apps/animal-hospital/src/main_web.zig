@@ -298,6 +298,10 @@ export fn loomis_script_set_text(
     return @intFromBool(runtime.scriptSetText(entity, component[0..component_length], field[0..field_length], text[0..text_length]));
 }
 
+export fn loomis_script_set_parent(child: f64, parent: f64) u32 {
+    return @intFromBool(runtime.scriptSetParent(child, parent));
+}
+
 export fn loomis_script_raycast3d(
     ox: f64,
     oy: f64,

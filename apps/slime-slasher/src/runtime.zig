@@ -517,6 +517,10 @@ pub const Runtime = struct {
         return self.scripts.setText(bits, component_name, field_name, text);
     }
 
+    pub fn scriptSetParent(self: *Runtime, child: f64, parent: f64) bool {
+        return self.scripts.setParent(child, parent);
+    }
+
     pub fn scriptGetText(self: *Runtime, bits: f64, component_name: []const u8, field_name: []const u8, out: [*]u8, capacity: c_int) c_int {
         return self.scripts.getText(bits, component_name, field_name, out, capacity);
     }

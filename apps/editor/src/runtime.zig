@@ -1081,6 +1081,7 @@ pub const Runtime = struct {
     ui_textures: loomis.ui.texture.TextureProvider = undefined,
     ui_previews: ?loomis.ui.texture.PreviewCache = null,
     ui_input: loomis.ui.input.InputState = undefined,
+    spatial_ui: loomis.ui.spatial.Manager = undefined,
     editor_shell: ?editor_ui_mod.Shell = null,
     clipboard: [1024]u8 = @splat(0),
     clipboard_len: usize = 0,
@@ -3442,6 +3443,7 @@ pub const Runtime = struct {
         self.ui_textures = loomis.ui.texture.TextureProvider.init(allocator);
         self.ui_previews = loomis.ui.texture.PreviewCache.init(allocator, &self.ui_textures) catch null;
         self.ui_input = loomis.ui.input.InputState.init(allocator);
+        self.spatial_ui = loomis.ui.spatial.Manager.init(allocator);
         self.ui_input.fonts = &self.ui_fonts;
         self.ui_input.clipboard_context = self;
         self.ui_input.clipboard_write = runtimeClipboardWrite;
@@ -3615,6 +3617,7 @@ pub const Runtime = struct {
             self.play.deinit();
             self.preview.deinit();
             self.overlay_vertices.deinit(self.allocator);
+            if (self.renderer.initialized) self.spatial_ui.deinit(&self.renderer);
             if (self.gpu) self.scene_renderer.deinit();
             self.assets.deinit();
             if (self.ui_previews) |*previews| previews.deinit();
@@ -16552,6 +16555,7 @@ pub const Runtime = struct {
         self.resolveSpriteTextures(world);
         // Lay out UI trees in the selected world (play world or preview world), so the
         // HUD is updated in non-playing mode as well.
+        _ = loomis.render.local_transform.updateWorld(self.allocator, world) catch {};
         self.updateUiLayout(world);
         if (!is_play_world) {
             const camera_entity = self.previewCameraEntity() orelse return;
@@ -16574,6 +16578,12 @@ pub const Runtime = struct {
         // Lay out UI trees in the selected world (play world or preview world), so the
         // HUD is updated in non-playing mode as well.
         self.updateUiLayout(world);
+        _ = loomis.render.local_transform.updateWorld(self.allocator, world) catch {};
+        self.spatial_ui.prepare(&self.renderer, self.allocator, world, .{
+            .fonts = &self.ui_fonts,
+            .textures = &self.ui_textures,
+        }) catch {};
+        self.scene_renderer.setUiSurfaces(self.spatial_ui.surfaceSlice());
         const rx = self.viewport_rect[0];
         const ry = self.viewport_rect[1];
         const rw = self.viewport_rect[2];

@@ -1044,6 +1044,10 @@ export fn loomis_script_set_text(
     ));
 }
 
+export fn loomis_script_set_parent(child: f64, parent: f64) u32 {
+    return @intFromBool(runtime.scripts.setParent(child, parent));
+}
+
 export fn loomis_script_raycast3d(
     ox: f64,
     oy: f64,

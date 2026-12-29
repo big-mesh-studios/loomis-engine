@@ -72,6 +72,16 @@ pub const ComponentSpec = struct {
 
 pub const components = [_]ComponentSpec{
     .{
+        .name = "render.LocalTransform3D",
+        .label = "Local Transform 3D",
+        .category = "Rendering",
+        .fields = &.{
+            .{ .name = "position", .label = "Local position", .kind = .vector, .default_vector = &.{ 0, 0, 0 }, .step = 0.1 },
+            .{ .name = "rotation", .label = "Local rotation quaternion x, y, z, w", .kind = .vector, .default_vector = &.{ 0, 0, 0, 1 }, .min = -1, .max = 1, .step = 0.01 },
+            .{ .name = "scale", .label = "Local scale", .kind = .vector, .default_vector = &.{ 1, 1, 1 }, .min = 0.001, .step = 0.05 },
+        },
+    },
+    .{
         .name = "render.Shear3D",
         .label = "Shear 3D",
         .category = "Rendering",
@@ -306,6 +316,17 @@ pub const components = [_]ComponentSpec{
         .category = "UI",
         .fields = &.{
             .{ .name = "enabled", .label = "Enabled", .kind = .boolean, .default_boolean = true },
+        },
+    },
+    .{
+        .name = "ui.Root3D",
+        .label = "UI Root 3D",
+        .category = "UI",
+        .fields = &.{
+            .{ .name = "enabled", .label = "Enabled", .kind = .boolean, .default_boolean = true },
+            .{ .name = "width", .label = "Width (world units)", .kind = .number, .default_number = 1, .min = 0.001, .max = 1000, .step = 0.05 },
+            .{ .name = "height", .label = "Height (world units)", .kind = .number, .default_number = 0.5, .min = 0.001, .max = 1000, .step = 0.05 },
+            .{ .name = "pixels_per_unit", .label = "Pixels per world unit", .kind = .number, .default_number = 512, .min = 1, .max = 8192, .step = 16 },
         },
     },
     .{
@@ -898,6 +919,7 @@ const testing = std.testing;
 
 test "component catalogue matches runtime reflection field names and storage" {
     const checks = [_]struct { spec: []const u8, T: type }{
+        .{ .spec = "render.LocalTransform3D", .T = render.LocalTransform3D },
         .{ .spec = "render.Shear3D", .T = render.Shear3D },
         .{ .spec = "render.MeshInstance3D", .T = render.MeshInstance3D },
         .{ .spec = "render.Sprite", .T = render.Sprite },
@@ -915,6 +937,7 @@ test "component catalogue matches runtime reflection field names and storage" {
         .{ .spec = "animation.Animator", .T = animation.Animator },
         .{ .spec = "data.RecordRef", .T = render.DataRecordRef },
         .{ .spec = "ui.Root", .T = ui_components.Root },
+        .{ .spec = "ui.Root3D", .T = ui_components.Root3D },
         .{ .spec = "ui.Style", .T = ui_components.Style },
         .{ .spec = "ui.Text", .T = ui_components.Text },
         .{ .spec = "ui.Image", .T = ui_components.Image },
@@ -997,9 +1020,10 @@ test "component schema formats, parses, validates, and round-trips defaults" {
 
 test "ui components are registered in the authoring catalogue" {
     const ui_names = [_][]const u8{
-        "ui.Root",   "ui.Style",    "ui.Text",     "ui.Image",
-        "ui.Button", "ui.Toggle",   "ui.Range",    "ui.TextInput",
-        "ui.Scroll", "ui.Splitter", "ui.Joystick", "ui.Layout",
+        "ui.Root",      "ui.Root3D", "ui.Style",    "ui.Text",
+        "ui.Image",     "ui.Button", "ui.Toggle",   "ui.Range",
+        "ui.TextInput", "ui.Scroll", "ui.Splitter", "ui.Joystick",
+        "ui.Layout",
     };
     for (ui_names) |name| {
         if (componentIndex(name) == null) {

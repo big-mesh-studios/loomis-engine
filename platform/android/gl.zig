@@ -21,10 +21,13 @@ const gl_unsigned_byte: u32 = 0x1401;
 const gl_texture_min_filter: u32 = 0x2801;
 const gl_texture_mag_filter: u32 = 0x2800;
 const gl_nearest: i32 = 0x2600;
+const gl_linear: i32 = 0x2601;
+const gl_linear_mipmap_linear: i32 = 0x2703;
 const gl_texture_wrap_s: u32 = 0x2802;
 const gl_texture_wrap_t: u32 = 0x2803;
 const gl_clamp_to_edge: i32 = 0x812F;
 const gl_blend: u32 = 0x0BE2;
+const gl_one: u32 = 1;
 const gl_src_alpha: u32 = 0x0302;
 const gl_one_minus_src_alpha: u32 = 0x0303;
 const gl_triangles: u32 = 0x0004;
@@ -42,6 +45,9 @@ const gl_max_vertex_uniform_vectors: u32 = 0x8DFB;
 const gl_max_fragment_uniform_vectors: u32 = 0x8DFD;
 const gl_vendor: u32 = 0x1F00;
 const gl_renderer: u32 = 0x1F01;
+const gl_framebuffer: u32 = 0x8D40;
+const gl_color_attachment0: u32 = 0x8CE0;
+const gl_framebuffer_complete: u32 = 0x8CD5;
 const gl_version: u32 = 0x1F02;
 const gl_shading_language_version: u32 = 0x8B8C;
 
@@ -76,6 +82,15 @@ extern fn glBufferData(target: u32, size: isize, data: ?*const anyopaque, usage:
 extern fn glEnableVertexAttribArray(index: u32) callconv(.c) void;
 extern fn glVertexAttribPointer(index: u32, size: i32, kind: u32, normalized: u8, stride: i32, pointer: ?*const anyopaque) callconv(.c) void;
 extern fn glGenTextures(count: i32, textures: [*]u32) callconv(.c) void;
+extern fn glDeleteTextures(count: i32, textures: [*]const u32) callconv(.c) void;
+extern fn glGenerateMipmap(target: u32) callconv(.c) void;
+extern fn glGenFramebuffers(count: i32, framebuffers: [*]u32) callconv(.c) void;
+extern fn glDeleteFramebuffers(count: i32, framebuffers: [*]const u32) callconv(.c) void;
+extern fn glBindFramebuffer(target: u32, framebuffer: u32) callconv(.c) void;
+extern fn glFramebufferTexture2D(target: u32, attachment: u32, textarget: u32, texture: u32, level: i32) callconv(.c) void;
+extern fn glCheckFramebufferStatus(target: u32) callconv(.c) u32;
+extern fn glBlendFuncSeparate(src_rgb: u32, dst_rgb: u32, src_alpha: u32, dst_alpha: u32) callconv(.c) void;
+extern fn glDepthMask(flag: u8) callconv(.c) void;
 extern fn glBindTexture(target: u32, texture: u32) callconv(.c) void;
 extern fn glTexImage2D(target: u32, level: i32, internal_format: i32, width: i32, height: i32, border: i32, format: u32, kind: u32, pixels: ?*const anyopaque) callconv(.c) void;
 extern fn glTexParameteri(target: u32, pname: u32, value: i32) callconv(.c) void;
@@ -263,12 +278,21 @@ export fn loomis_gl_create_texture() callconv(.c) u32 {
     return texture;
 }
 
+export fn loomis_gl_delete_texture(texture: u32) callconv(.c) void {
+    const textures = [1]u32{texture};
+    glDeleteTextures(1, @ptrCast(&textures));
+}
+
 export fn loomis_gl_bind_texture_2d(texture: u32) callconv(.c) void {
     glBindTexture(gl_texture_2d, texture);
 }
 
 export fn loomis_gl_upload_rgba_texture(width: i32, height: i32, pixels: [*]const u8) callconv(.c) void {
     glTexImage2D(gl_texture_2d, 0, gl_rgba8, width, height, 0, gl_rgba, gl_unsigned_byte, @ptrCast(pixels));
+}
+
+export fn loomis_gl_allocate_rgba_texture(width: i32, height: i32) callconv(.c) void {
+    glTexImage2D(gl_texture_2d, 0, gl_rgba8, width, height, 0, gl_rgba, gl_unsigned_byte, null);
 }
 
 export fn loomis_gl_texture_nearest_clamp() callconv(.c) void {
@@ -278,6 +302,37 @@ export fn loomis_gl_texture_nearest_clamp() callconv(.c) void {
     glTexParameteri(gl_texture_2d, gl_texture_wrap_t, gl_clamp_to_edge);
 }
 
+export fn loomis_gl_texture_linear_mipmap_clamp() callconv(.c) void {
+    glTexParameteri(gl_texture_2d, gl_texture_min_filter, gl_linear_mipmap_linear);
+    glTexParameteri(gl_texture_2d, gl_texture_mag_filter, gl_linear);
+    glTexParameteri(gl_texture_2d, gl_texture_wrap_s, gl_clamp_to_edge);
+    glTexParameteri(gl_texture_2d, gl_texture_wrap_t, gl_clamp_to_edge);
+}
+
+export fn loomis_gl_generate_mipmap() callconv(.c) void {
+    glGenerateMipmap(gl_texture_2d);
+}
+
+export fn loomis_gl_create_framebuffer() callconv(.c) u32 {
+    var framebuffer: u32 = 0;
+    glGenFramebuffers(1, @ptrCast(&framebuffer));
+    return framebuffer;
+}
+
+export fn loomis_gl_delete_framebuffer(framebuffer: u32) callconv(.c) void {
+    const framebuffers = [1]u32{framebuffer};
+    glDeleteFramebuffers(1, @ptrCast(&framebuffers));
+}
+
+export fn loomis_gl_bind_framebuffer(framebuffer: u32) callconv(.c) void {
+    glBindFramebuffer(gl_framebuffer, framebuffer);
+}
+
+export fn loomis_gl_attach_color_texture(texture: u32) callconv(.c) u32 {
+    glFramebufferTexture2D(gl_framebuffer, gl_color_attachment0, gl_texture_2d, texture, 0);
+    return if (glCheckFramebufferStatus(gl_framebuffer) == gl_framebuffer_complete) 1 else 0;
+}
+
 export fn loomis_gl_active_texture_zero() callconv(.c) void {
     glActiveTexture(gl_texture0);
 }
@@ -285,6 +340,20 @@ export fn loomis_gl_active_texture_zero() callconv(.c) void {
 export fn loomis_gl_enable_blend() callconv(.c) void {
     glEnable(gl_blend);
     glBlendFunc(gl_src_alpha, gl_one_minus_src_alpha);
+}
+
+export fn loomis_gl_enable_blend_premultiplied_source() callconv(.c) void {
+    glEnable(gl_blend);
+    glBlendFuncSeparate(gl_src_alpha, gl_one_minus_src_alpha, gl_one, gl_one_minus_src_alpha);
+}
+
+export fn loomis_gl_enable_blend_premultiplied() callconv(.c) void {
+    glEnable(gl_blend);
+    glBlendFunc(gl_one, gl_one_minus_src_alpha);
+}
+
+export fn loomis_gl_depth_mask(write: u32) callconv(.c) void {
+    glDepthMask(if (write != 0) 1 else 0);
 }
 
 export fn loomis_gl_disable_blend() callconv(.c) void {

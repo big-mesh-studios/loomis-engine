@@ -22,10 +22,14 @@ const gl_unsigned_byte: u32 = 0x1401;
 const gl_texture_min_filter: u32 = 0x2801;
 const gl_texture_mag_filter: u32 = 0x2800;
 const gl_nearest: i32 = 0x2600;
+const gl_linear: i32 = 0x2601;
+const gl_linear_mipmap_linear: i32 = 0x2703;
+const gl_rgba8: u32 = 0x8058;
 const gl_texture_wrap_s: u32 = 0x2802;
 const gl_texture_wrap_t: u32 = 0x2803;
 const gl_clamp_to_edge: i32 = 0x812F;
 const gl_blend: u32 = 0x0BE2;
+const gl_one: u32 = 1;
 const gl_src_alpha: u32 = 0x0302;
 const gl_one_minus_src_alpha: u32 = 0x0303;
 const gl_triangles: u32 = 0x0004;
@@ -45,6 +49,9 @@ const gl_vendor: u32 = 0x1F00;
 const gl_renderer: u32 = 0x1F01;
 const gl_version: u32 = 0x1F02;
 const gl_shading_language_version: u32 = 0x8B8C;
+const gl_framebuffer: u32 = 0x8D40;
+const gl_color_attachment0: u32 = 0x8CE0;
+const gl_framebuffer_complete: u32 = 0x8CD5;
 
 const GlClearColor = *const fn (f32, f32, f32, f32) callconv(.c) void;
 const GlClear = *const fn (u32) callconv(.c) void;
@@ -80,12 +87,21 @@ const GlGenTextures = *const fn (i32, [*]u32) callconv(.c) void;
 const GlBindTexture = *const fn (u32, u32) callconv(.c) void;
 const GlTexImage2D = *const fn (u32, i32, i32, i32, i32, i32, u32, u32, ?*const anyopaque) callconv(.c) void;
 const GlTexParameteri = *const fn (u32, u32, i32) callconv(.c) void;
+const GlDeleteTextures = *const fn (i32, [*]const u32) callconv(.c) void;
+const GlGenerateMipmap = *const fn (u32) callconv(.c) void;
+const GlGenFramebuffers = *const fn (i32, [*]u32) callconv(.c) void;
+const GlDeleteFramebuffers = *const fn (i32, [*]const u32) callconv(.c) void;
+const GlBindFramebuffer = *const fn (u32, u32) callconv(.c) void;
+const GlFramebufferTexture2D = *const fn (u32, u32, u32, u32, i32) callconv(.c) void;
+const GlCheckFramebufferStatus = *const fn (u32) callconv(.c) u32;
 const GlActiveTexture = *const fn (u32) callconv(.c) void;
 const GlEnable = *const fn (u32) callconv(.c) void;
 const GlDisable = *const fn (u32) callconv(.c) void;
 const GlDepthFunc = *const fn (u32) callconv(.c) void;
 const GlClearDepth = *const fn (f64) callconv(.c) void;
 const GlBlendFunc = *const fn (u32, u32) callconv(.c) void;
+const GlBlendFuncSeparate = *const fn (u32, u32, u32, u32) callconv(.c) void;
+const GlDepthMask = *const fn (u8) callconv(.c) void;
 const GlDrawArrays = *const fn (u32, i32, i32) callconv(.c) void;
 const GlDrawElements = *const fn (u32, i32, u32, ?*const anyopaque) callconv(.c) void;
 const GlScissor = *const fn (i32, i32, i32, i32) callconv(.c) void;
@@ -125,12 +141,21 @@ const Functions = struct {
     bind_texture: GlBindTexture,
     tex_image_2d: GlTexImage2D,
     tex_parameteri: GlTexParameteri,
+    delete_textures: GlDeleteTextures,
+    generate_mipmap: GlGenerateMipmap,
+    gen_framebuffers: GlGenFramebuffers,
+    delete_framebuffers: GlDeleteFramebuffers,
+    bind_framebuffer: GlBindFramebuffer,
+    framebuffer_texture_2d: GlFramebufferTexture2D,
+    check_framebuffer_status: GlCheckFramebufferStatus,
     active_texture: GlActiveTexture,
     enable: GlEnable,
     disable: GlDisable,
     depth_func: GlDepthFunc,
     clear_depth: GlClearDepth,
     blend_func: GlBlendFunc,
+    blend_func_separate: GlBlendFuncSeparate,
+    depth_mask: GlDepthMask,
     draw_arrays: GlDrawArrays,
     draw_elements: GlDrawElements,
     scissor: GlScissor,
@@ -182,12 +207,21 @@ pub fn load() !void {
     functions.bind_texture = try loadProc(GlBindTexture, "glBindTexture");
     functions.tex_image_2d = try loadProc(GlTexImage2D, "glTexImage2D");
     functions.tex_parameteri = try loadProc(GlTexParameteri, "glTexParameteri");
+    functions.delete_textures = try loadProc(GlDeleteTextures, "glDeleteTextures");
+    functions.generate_mipmap = try loadProc(GlGenerateMipmap, "glGenerateMipmap");
+    functions.gen_framebuffers = try loadProc(GlGenFramebuffers, "glGenFramebuffers");
+    functions.delete_framebuffers = try loadProc(GlDeleteFramebuffers, "glDeleteFramebuffers");
+    functions.bind_framebuffer = try loadProc(GlBindFramebuffer, "glBindFramebuffer");
+    functions.framebuffer_texture_2d = try loadProc(GlFramebufferTexture2D, "glFramebufferTexture2D");
+    functions.check_framebuffer_status = try loadProc(GlCheckFramebufferStatus, "glCheckFramebufferStatus");
     functions.active_texture = try loadProc(GlActiveTexture, "glActiveTexture");
     functions.enable = try loadProc(GlEnable, "glEnable");
     functions.disable = try loadProc(GlDisable, "glDisable");
     functions.depth_func = try loadProc(GlDepthFunc, "glDepthFunc");
     functions.clear_depth = try loadProc(GlClearDepth, "glClearDepth");
     functions.blend_func = try loadProc(GlBlendFunc, "glBlendFunc");
+    functions.blend_func_separate = try loadProc(GlBlendFuncSeparate, "glBlendFuncSeparate");
+    functions.depth_mask = try loadProc(GlDepthMask, "glDepthMask");
     functions.draw_arrays = try loadProc(GlDrawArrays, "glDrawArrays");
     functions.draw_elements = try loadProc(GlDrawElements, "glDrawElements");
     functions.scissor = try loadProc(GlScissor, "glScissor");
@@ -378,6 +412,11 @@ export fn loomis_gl_create_texture() callconv(.c) u32 {
     return texture;
 }
 
+export fn loomis_gl_delete_texture(texture: u32) callconv(.c) void {
+    const textures = [1]u32{texture};
+    functions.delete_textures(1, @ptrCast(&textures));
+}
+
 export fn loomis_gl_bind_texture_2d(texture: u32) callconv(.c) void {
     functions.bind_texture(gl_texture_2d, texture);
 }
@@ -396,11 +435,56 @@ export fn loomis_gl_upload_rgba_texture(width: i32, height: i32, pixels: [*]cons
     );
 }
 
+export fn loomis_gl_allocate_rgba_texture(width: i32, height: i32) callconv(.c) void {
+    functions.tex_image_2d(
+        gl_texture_2d,
+        0,
+        @intCast(gl_rgba8),
+        width,
+        height,
+        0,
+        gl_rgba,
+        gl_unsigned_byte,
+        null,
+    );
+}
+
 export fn loomis_gl_texture_nearest_clamp() callconv(.c) void {
     functions.tex_parameteri(gl_texture_2d, gl_texture_min_filter, gl_nearest);
     functions.tex_parameteri(gl_texture_2d, gl_texture_mag_filter, gl_nearest);
     functions.tex_parameteri(gl_texture_2d, gl_texture_wrap_s, gl_clamp_to_edge);
     functions.tex_parameteri(gl_texture_2d, gl_texture_wrap_t, gl_clamp_to_edge);
+}
+
+export fn loomis_gl_texture_linear_mipmap_clamp() callconv(.c) void {
+    functions.tex_parameteri(gl_texture_2d, gl_texture_min_filter, gl_linear_mipmap_linear);
+    functions.tex_parameteri(gl_texture_2d, gl_texture_mag_filter, gl_linear);
+    functions.tex_parameteri(gl_texture_2d, gl_texture_wrap_s, gl_clamp_to_edge);
+    functions.tex_parameteri(gl_texture_2d, gl_texture_wrap_t, gl_clamp_to_edge);
+}
+
+export fn loomis_gl_generate_mipmap() callconv(.c) void {
+    functions.generate_mipmap(gl_texture_2d);
+}
+
+export fn loomis_gl_create_framebuffer() callconv(.c) u32 {
+    var framebuffer: u32 = 0;
+    functions.gen_framebuffers(1, @ptrCast(&framebuffer));
+    return framebuffer;
+}
+
+export fn loomis_gl_delete_framebuffer(framebuffer: u32) callconv(.c) void {
+    const framebuffers = [1]u32{framebuffer};
+    functions.delete_framebuffers(1, @ptrCast(&framebuffers));
+}
+
+export fn loomis_gl_bind_framebuffer(framebuffer: u32) callconv(.c) void {
+    functions.bind_framebuffer(gl_framebuffer, framebuffer);
+}
+
+export fn loomis_gl_attach_color_texture(texture: u32) callconv(.c) u32 {
+    functions.framebuffer_texture_2d(gl_framebuffer, gl_color_attachment0, gl_texture_2d, texture, 0);
+    return if (functions.check_framebuffer_status(gl_framebuffer) == gl_framebuffer_complete) 1 else 0;
 }
 
 export fn loomis_gl_active_texture_zero() callconv(.c) void {
@@ -410,6 +494,20 @@ export fn loomis_gl_active_texture_zero() callconv(.c) void {
 export fn loomis_gl_enable_blend() callconv(.c) void {
     functions.enable(gl_blend);
     functions.blend_func(gl_src_alpha, gl_one_minus_src_alpha);
+}
+
+export fn loomis_gl_enable_blend_premultiplied_source() callconv(.c) void {
+    functions.enable(gl_blend);
+    functions.blend_func_separate(gl_src_alpha, gl_one_minus_src_alpha, gl_one, gl_one_minus_src_alpha);
+}
+
+export fn loomis_gl_enable_blend_premultiplied() callconv(.c) void {
+    functions.enable(gl_blend);
+    functions.blend_func(gl_one, gl_one_minus_src_alpha);
+}
+
+export fn loomis_gl_depth_mask(write: u32) callconv(.c) void {
+    functions.depth_mask(if (write != 0) 1 else 0);
 }
 
 export fn loomis_gl_disable_blend() callconv(.c) void {

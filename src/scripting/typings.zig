@@ -373,12 +373,15 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\---"bob")). Tracks target @self or a node by SceneName.
         \\
         \\---Shared ECS UI components usable by game HUDs:
-        \\---  ui.Root { enabled }, ui.Layout { width, height, min/max, position, insets, anchor,
+        \\---  ui.Root { enabled }, ui.Root3D { enabled, width, height, pixels_per_unit },
+        \\---  ui.Layout { width, height, min/max, position, insets, anchor,
         \\---  offset, flex_direction, justify_content, align_items, align_self, flex_grow,
         \\---  flex_shrink, flex_basis, padding, margin, gap, overflow, visible }
         \\---  ui.Style { background, border, border_width, corner_radius }
         \\---  ui.Text { text, font, pixel_size, line_height, color, alignment, wrap, overflow }
         \\---  ui.Image { texture, tint, uv, fit }
+        \\---render.LocalTransform3D { position, rotation (x,y,z,w), scale } is parent-relative;
+        \\---the local-transform system derives world Transform3D and Scale3D each frame.
         \\---  ui.Button { kind, disabled, selected, toggle }
         \\---  ui.Toggle { checked, disabled }
         \\---  ui.Range { value, min, max, step, disabled }
@@ -413,6 +416,13 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\---Reserve a new entity handle. It becomes visible after this frame's command flush.
         \\---@return LoomisEntity
         \\function loomis.spawn() end
+        \\
+        \\---Queue attaching `child` under `parent` in the ECS hierarchy. Used to attach runtime
+        \\---UI roots to moving scene objects. Requires both handles to be alive or reserved.
+        \\---@param child LoomisEntity
+        \\---@param parent LoomisEntity
+        \\---@return boolean
+        \\function loomis.set_parent(child, parent) end
         \\
         \\---Queue inserting a zero-initialised component on an entity. Chain with set_field or
         \\---position setters before the frame ends to populate it.

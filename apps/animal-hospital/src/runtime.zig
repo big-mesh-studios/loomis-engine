@@ -23,6 +23,7 @@ const script_runtime_mod = loomis.editor.script_runtime;
 const level_geometry = loomis.level_geometry;
 const first_person = loomis.first_person;
 const collision_mod = loomis.collision;
+const ui_components = loomis.ui.components;
 
 const Entity = ecs.Entity;
 const ComponentId = ecs.ComponentId;
@@ -48,6 +49,7 @@ pub const Runtime = struct {
     ui_fonts: loomis.ui.text.FontProvider = undefined,
     ui_textures: loomis.ui.texture.TextureProvider = undefined,
     ui_input: loomis.ui.input.InputState = undefined,
+    spatial_ui: loomis.ui.spatial.Manager = undefined,
     blip_sound: u32 = 0,
     initialized: bool = false,
     has_document: bool = false,
@@ -72,6 +74,7 @@ pub const Runtime = struct {
             .assets = scene_renderer.RenderAssets.init(allocator),
             .play = project_session.PlaySession.init(allocator),
             .scripts = script_runtime_mod.ScriptRuntime.init(allocator),
+            .spatial_ui = loomis.ui.spatial.Manager.init(allocator),
         };
         errdefer self.deinit();
 
@@ -123,8 +126,9 @@ pub const Runtime = struct {
         self.scripts.beginPlay();
         try self.play.start(&self.document, &.{}, &.{}, self.scripts.binder());
         if (self.play.world()) |world| {
-            try self.scripts.bindWorld(world);
             self.applySceneWorld(world);
+            self.spawnComputerScreenUi(world);
+            try self.scripts.bindWorld(world);
         }
         if (self.play.sceneRuntime()) |scene_rt| {
             self.controller = first_person.Controller.bind(&self.document, scene_rt);
@@ -139,6 +143,109 @@ pub const Runtime = struct {
             }
         }
         self.initialized = true;
+    }
+
+    /// Floating 3D UI panel in front of the reception computer's screen. The screen is a
+    /// runtime-only demo entity tree so the Luau script can drive its text and progress through
+    /// `loomis.find` / `set_text` exactly like the HUD panels.
+    fn spawnComputerScreenUi(self: *Runtime, world: *World) void {
+        const scene_rt = self.play.sceneRuntime() orelse return;
+        var computer_entity: ?Entity = null;
+        for (self.document.nodes.items) |node| {
+            if (!std.mem.eql(u8, node.name, "Reception Computer")) continue;
+            computer_entity = scene_rt.entityFor(node.id);
+            break;
+        }
+        const computer = computer_entity orelse return;
+        const parent_scale = if (world.get(computer, comp.Scale3D)) |scale| scale.scale else [3]f32{ 1, 1, 1 };
+        const root = world.spawn() catch return;
+        world.set(root, scene_runtime.SceneName.fromSlice("Computer Screen")) catch return;
+        world.setParent(root, computer) catch return;
+        world.set(root, comp.LocalTransform3D{
+            .position = .{ 0, 0.16, 0.36 },
+            // Keep the floating screen at a readable physical size despite the computer mesh's
+            // authored scale; position and rotation still follow the parent transform.
+            .scale = .{
+                if (parent_scale[0] != 0) 1 / parent_scale[0] else 1,
+                if (parent_scale[1] != 0) 1 / parent_scale[1] else 1,
+                if (parent_scale[2] != 0) 1 / parent_scale[2] else 1,
+            },
+        }) catch return;
+        world.set(root, ui_components.Root3D{
+            .width = 0.46,
+            .height = 0.28,
+            .pixels_per_unit = 700,
+        }) catch return;
+
+        const panel = world.spawn() catch return;
+        world.set(panel, scene_runtime.SceneName.fromSlice("Computer Screen Panel")) catch return;
+        world.setParent(panel, root) catch return;
+        world.set(panel, ui_components.Layout{
+            .width = .{ .percent = 100 },
+            .height = .{ .percent = 100 },
+            .flex_direction = .column,
+            .gap = 7,
+            .padding = .{
+                .left = .{ .px = 18 },
+                .right = .{ .px = 18 },
+                .top = .{ .px = 16 },
+                .bottom = .{ .px = 16 },
+            },
+            .overflow = .hidden,
+        }) catch return;
+        world.set(panel, ui_components.Style{
+            .background = .{ .r = 0.035, .g = 0.11, .b = 0.14, .a = 0.98 },
+            .border = .{ .r = 0.20, .g = 0.62, .b = 0.66, .a = 1 },
+            .border_width = 2,
+            .corner_radius = 14,
+        }) catch return;
+
+        const header = world.spawn() catch return;
+        world.set(header, scene_runtime.SceneName.fromSlice("Computer Screen Header")) catch return;
+        world.setParent(header, panel) catch return;
+        world.set(header, ui_components.Layout{ .width = .{ .percent = 100 }, .height = .{ .px = 20 } }) catch return;
+        var header_text = ui_components.Text{
+            .pixel_size = 14,
+            .color = .{ .r = 0.45, .g = 0.84, .b = 0.82, .a = 1 },
+        };
+        header_text.set("RECEPTION COMPUTER");
+        world.set(header, header_text) catch return;
+
+        const status = world.spawn() catch return;
+        world.set(status, scene_runtime.SceneName.fromSlice("Computer Screen Status")) catch return;
+        world.setParent(status, panel) catch return;
+        world.set(status, ui_components.Layout{ .width = .{ .percent = 100 }, .height = .{ .px = 38 } }) catch return;
+        var status_text = ui_components.Text{
+            .pixel_size = 28,
+            .color = .{ .r = 0.93, .g = 0.98, .b = 0.95, .a = 1 },
+            .wrap = false,
+            .overflow = .ellipsis,
+        };
+        status_text.set("WAITING FOR FORMS");
+        world.set(status, status_text) catch return;
+
+        const detail = world.spawn() catch return;
+        world.set(detail, scene_runtime.SceneName.fromSlice("Computer Screen Detail")) catch return;
+        world.setParent(detail, panel) catch return;
+        world.set(detail, ui_components.Layout{ .width = .{ .percent = 100 }, .height = .{ .px = 20 } }) catch return;
+        var detail_text = ui_components.Text{
+            .pixel_size = 14,
+            .color = .{ .r = 0.68, .g = 0.78, .b = 0.78, .a = 1 },
+            .wrap = false,
+            .overflow = .ellipsis,
+        };
+        detail_text.set("Fill out the forms at reception.");
+        world.set(detail, detail_text) catch return;
+
+        const progress = world.spawn() catch return;
+        world.set(progress, scene_runtime.SceneName.fromSlice("Computer Screen Progress")) catch return;
+        world.setParent(progress, panel) catch return;
+        world.set(progress, ui_components.Layout{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 28 },
+            .margin = .{ .top = .{ .px = 6 } },
+        }) catch return;
+        world.set(progress, ui_components.Range{ .value = 0, .min = 0, .max = 100, .step = 1 }) catch return;
     }
 
     fn applySceneWorld(self: *Runtime, world: *World) void {
@@ -219,6 +326,7 @@ pub const Runtime = struct {
             self.document.deinit();
             self.has_document = false;
         }
+        if (self.renderer.initialized) self.spatial_ui.deinit(&self.renderer);
         self.ui_input.deinit();
         self.ui_textures.deinit();
         self.ui_fonts.deinit();
@@ -389,6 +497,15 @@ pub const Runtime = struct {
             self.play.advance(dt);
             self.scripts.frame(dt);
         }
+        _ = loomis.render.local_transform.updateWorld(self.allocator, world) catch {};
+        self.spatial_ui.prepare(&self.renderer, self.allocator, world, .{
+            .fonts = &self.ui_fonts,
+            .textures = &self.ui_textures,
+        }) catch |err| {
+            self.last_error_code = @intFromError(err);
+            return;
+        };
+        self.scene_renderer.setUiSurfaces(self.spatial_ui.surfaceSlice());
         if (self.camera_entity) |camera_entity| {
             self.scene_renderer.renderCamera(world, camera_entity, self.width, self.height) catch |err| {
                 self.last_error_code = @intFromError(err);
@@ -568,6 +685,10 @@ pub const Runtime = struct {
 
     pub fn scriptSetText(self: *Runtime, bits: f64, component_name: []const u8, field_name: []const u8, text: []const u8) bool {
         return self.scripts.setText(bits, component_name, field_name, text);
+    }
+
+    pub fn scriptSetParent(self: *Runtime, child: f64, parent: f64) bool {
+        return self.scripts.setParent(child, parent);
     }
 
     pub fn scriptGetText(self: *Runtime, bits: f64, component_name: []const u8, field_name: []const u8, out: [*]u8, capacity: c_int) c_int {

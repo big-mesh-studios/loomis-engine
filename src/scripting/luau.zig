@@ -41,6 +41,7 @@ pub const Host = extern struct {
     move_and_slide3d: ?*const fn (?*anyopaque, f64, f64, f64, f64, [*]f64, c_int) callconv(.c) c_int = null,
     set_move_input: ?*const fn (?*anyopaque, f64, f64) callconv(.c) void = null,
     request_jump: ?*const fn (?*anyopaque) callconv(.c) void = null,
+    set_parent: ?*const fn (?*anyopaque, f64, f64) callconv(.c) c_int = null,
 };
 
 pub const BehaviorParamMeta = extern struct {

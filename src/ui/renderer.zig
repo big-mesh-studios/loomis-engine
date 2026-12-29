@@ -346,10 +346,11 @@ fn textOffsetX(fonts: *text_mod.FontProvider, label: *const components.Text, tex
 }
 
 fn emitTextInputVisuals(
+    comptime BoundsType: type,
     allocator: Allocator,
     world: *const World,
     entity: Entity,
-    bounds: *const components.Bounds,
+    bounds: *const BoundsType,
     options: BuildOptions,
     palette: *const theme_mod.Theme,
     list: *DrawList,
@@ -429,10 +430,11 @@ fn emitTextInputVisuals(
 }
 
 fn emitRangeVisuals(
+    comptime BoundsType: type,
     allocator: Allocator,
     world: *const World,
     entity: Entity,
-    bounds: *const components.Bounds,
+    bounds: *const BoundsType,
     input: ?*const input_mod.InputState,
     palette: *const theme_mod.Theme,
     list: *DrawList,
@@ -491,10 +493,11 @@ fn emitRangeVisuals(
 }
 
 fn emitScrollVisuals(
+    comptime BoundsType: type,
     allocator: Allocator,
     world: *const World,
     entity: Entity,
-    bounds: *const components.Bounds,
+    bounds: *const BoundsType,
     input: ?*const input_mod.InputState,
     palette: *const theme_mod.Theme,
     list: *DrawList,
@@ -553,17 +556,18 @@ fn emitScrollVisuals(
     }
 }
 
-fn joystickDisplayRect(bounds: *const components.Bounds) Rect {
+fn joystickDisplayRect(comptime BoundsType: type, bounds: *const BoundsType) Rect {
     return if (bounds.content_rect.width > 0 and bounds.content_rect.height > 0) bounds.content_rect else bounds.rect;
 }
 
 fn joystickBaseCenter(
+    comptime BoundsType: type,
     entity: Entity,
-    bounds: *const components.Bounds,
+    bounds: *const BoundsType,
     input: ?*const input_mod.InputState,
     jump: bool,
 ) [2]f32 {
-    const rect = joystickDisplayRect(bounds);
+    const rect = joystickDisplayRect(BoundsType, bounds);
     const default_center = [2]f32{ rect.x + rect.width * 0.5, rect.y + rect.height * 0.5 };
     if (!jump) return default_center;
     const state = input orelse return default_center;
@@ -571,16 +575,17 @@ fn joystickBaseCenter(
 }
 
 fn emitJoystickVisuals(
+    comptime BoundsType: type,
     allocator: Allocator,
     world: *const World,
     entity: Entity,
-    bounds: *const components.Bounds,
+    bounds: *const BoundsType,
     input: ?*const input_mod.InputState,
     palette: *const theme_mod.Theme,
     list: *DrawList,
 ) !void {
     const joystick = world.get(entity, components.Joystick) orelse return;
-    const rect = joystickDisplayRect(bounds);
+    const rect = joystickDisplayRect(BoundsType, bounds);
     if (rect.width <= 0 or rect.height <= 0) return;
     // A jumping stick can move outside its layout hit box while held, so clip to the
     // parent/viewport clip instead of the stick's own rect.
@@ -591,7 +596,7 @@ fn emitJoystickVisuals(
     const axis = if (joystick.disabled) [2]f32{ 0, 0 } else joystick.axis();
     const knob_radius = radius * 0.38;
     const travel = @max(radius - knob_radius, 0);
-    const center = joystickBaseCenter(entity, bounds, input, joystick.jump);
+    const center = joystickBaseCenter(BoundsType, entity, bounds, input, joystick.jump);
     var knob_color = palette.range_knob;
     if (active) knob_color = theme_mod.mix(knob_color, palette.accent_active, 0.25) else if (hovered) knob_color = theme_mod.mix(knob_color, palette.accent_hover, 0.25);
     if (joystick.disabled) knob_color = theme_mod.mix(knob_color, palette.control_disabled, 0.7);
@@ -616,10 +621,11 @@ fn emitNode(
     allocator: Allocator,
     world: *const World,
     entity: Entity,
+    comptime BoundsType: type,
     options: BuildOptions,
     list: *DrawList,
 ) !void {
-    const bounds = world.get(entity, components.Bounds) orelse return;
+    const bounds = world.get(entity, BoundsType) orelse return;
     if (!bounds.laid_out or !bounds.visible) return;
     const palette = options.theme orelse &theme_mod.default;
     const clip = Rect.intersect(bounds.clip, bounds.rect);
@@ -713,9 +719,9 @@ fn emitNode(
             try appendShape(list, allocator, bounds.rect, clip, fill, border_color, border_width, radius);
         }
     } else if (joystick_comp) |joystick| {
-        const display = joystickDisplayRect(bounds);
+        const display = joystickDisplayRect(BoundsType, bounds);
         const default_center = [2]f32{ display.x + display.width * 0.5, display.y + display.height * 0.5 };
-        const center = joystickBaseCenter(entity, bounds, options.input, joystick.jump);
+        const center = joystickBaseCenter(BoundsType, entity, bounds, options.input, joystick.jump);
         const base_rect = Rect{
             .x = bounds.rect.x + center[0] - default_center[0],
             .y = bounds.rect.y + center[1] - default_center[1],
@@ -737,10 +743,10 @@ fn emitNode(
     }
 
     if (joystick_comp != null) {
-        try emitJoystickVisuals(allocator, world, entity, bounds, options.input, palette, list);
+        try emitJoystickVisuals(BoundsType, allocator, world, entity, bounds, options.input, palette, list);
     }
     if (range_comp) |range| {
-        try emitRangeVisuals(allocator, world, entity, bounds, options.input, palette, list);
+        try emitRangeVisuals(BoundsType, allocator, world, entity, bounds, options.input, palette, list);
         if (focused and !range.disabled) {
             const radius = if (style) |s| (if (s.corner_radius > 0) s.corner_radius else palette.radius_small) else palette.radius_small;
             try appendShape(list, allocator, bounds.rect, clip, transparent, palette.focus_ring, 2, radius);
@@ -775,10 +781,10 @@ fn emitNode(
     }
 
     if (text_input_comp != null) {
-        try emitTextInputVisuals(allocator, world, entity, bounds, options, palette, list);
+        try emitTextInputVisuals(BoundsType, allocator, world, entity, bounds, options, palette, list);
     }
     if (world.has(entity, components.Scroll)) {
-        try emitScrollVisuals(allocator, world, entity, bounds, options.input, palette, list);
+        try emitScrollVisuals(BoundsType, allocator, world, entity, bounds, options.input, palette, list);
     }
 
     if (world.get(entity, components.Image)) |image| {
@@ -804,7 +810,7 @@ fn emitNode(
 
     for (world.childrenOf(entity)) |child| {
         if (!world.has(child, components.Layout)) continue;
-        try emitNode(allocator, world, child, options, list);
+        try emitNode(allocator, world, child, BoundsType, options, list);
     }
 }
 
@@ -830,7 +836,24 @@ pub fn buildDrawList(allocator: Allocator, world: *const World, options: BuildOp
     }.lessThan);
 
     for (roots.items) |root| {
-        try emitNode(allocator, world, root, options, &list);
+        try emitNode(allocator, world, root, components.Bounds, options, &list);
+    }
+    return list;
+}
+
+/// Extract a draw list for the child entities of a `ui.Root3D`. The root has no screen-space
+/// bounds; its laid-out children carry target-local `ui.Bounds3D` output.
+pub fn buildSpatialDrawList(
+    allocator: Allocator,
+    world: *const World,
+    root: Entity,
+    options: BuildOptions,
+) !DrawList {
+    var list = DrawList{ .allocator = allocator };
+    errdefer list.deinit();
+    for (world.childrenOf(root)) |child| {
+        if (!world.has(child, components.Layout)) continue;
+        try emitNode(allocator, world, child, components.Bounds3D, options, &list);
     }
     return list;
 }
@@ -897,9 +920,10 @@ fn flushQuads(
     quads: *ArrayList(Vertex),
     texture: types.TextureHandle,
     projection: math.Mat4,
+    blend: rhi.BlendMode,
 ) void {
     if (quads.items.len == 0) return;
-    renderer.drawBatch(quads.items, texture, projection, false);
+    renderer.drawBatchWithBlend(quads.items, texture, projection, false, blend);
     quads.clearRetainingCapacity();
     _ = allocator;
 }
@@ -921,6 +945,20 @@ pub fn draw(
         .input = input,
     });
     defer list.deinit();
+    return drawList(allocator, renderer, &list, viewport, fonts, textures, .straight);
+}
+
+/// Submit an already-extracted draw list. `blend` is `.straight` for screen overlays and
+/// `.premultiplied_source` when rendering into a transparent 3D UI target.
+pub fn drawList(
+    allocator: Allocator,
+    renderer: *rhi.Renderer,
+    list: *const DrawList,
+    viewport: Viewport,
+    fonts: ?*text_mod.FontProvider,
+    textures: ?*texture_mod.TextureProvider,
+    blend: rhi.BlendMode,
+) !void {
     if (list.commands.items.len == 0) return;
 
     // Draw-list extraction creates any missing glyphs/atlas entries, so upload pages after
@@ -960,7 +998,7 @@ pub fn draw(
         const clip_changed = active_clip == null or active_clip.?.x != physical.x or active_clip.?.y != physical.y or
             active_clip.?.width != physical.width or active_clip.?.height != physical.height;
         if (clip_changed) {
-            flushQuads(allocator, renderer, &quad_vertices, active_texture, projection);
+            flushQuads(allocator, renderer, &quad_vertices, active_texture, projection, blend);
             have_texture = false;
             renderer.setScissor(physical.x, physical.y, physical.width, physical.height);
             active_clip = physical;
@@ -968,7 +1006,7 @@ pub fn draw(
 
         switch (command) {
             .shape => |shape| {
-                flushQuads(allocator, renderer, &quad_vertices, active_texture, projection);
+                flushQuads(allocator, renderer, &quad_vertices, active_texture, projection, blend);
                 have_texture = false;
                 const x0 = vx + shape.rect.x * scale;
                 const y0 = vy + shape.rect.y * scale;
@@ -977,13 +1015,13 @@ pub fn draw(
                 if (x1 <= x0 or y1 <= y0) continue;
                 shape_vertices.clearRetainingCapacity();
                 try appendShapeVertices(&shape_vertices, allocator, x0, y0, x1, y1, shape, scale);
-                renderer.drawUiShapes(shape_vertices.items, projection);
+                renderer.drawUiShapesWithBlend(shape_vertices.items, projection, blend);
             },
             .image => |image| {
                 const handle = if (textures) |provider| provider.handle(image.texture) else types.TextureHandle{};
                 if (handle.id == 0) continue;
                 if (!have_texture or active_texture.id != handle.id) {
-                    flushQuads(allocator, renderer, &quad_vertices, active_texture, projection);
+                    flushQuads(allocator, renderer, &quad_vertices, active_texture, projection, blend);
                     active_texture = handle;
                     have_texture = true;
                 }
@@ -1001,7 +1039,7 @@ pub fn draw(
                     const handle = font_provider.pageTexture(glyph.page);
                     if (handle.id == 0) continue;
                     if (!have_texture or active_texture.id != handle.id) {
-                        flushQuads(allocator, renderer, &quad_vertices, active_texture, projection);
+                        flushQuads(allocator, renderer, &quad_vertices, active_texture, projection, blend);
                         active_texture = handle;
                         have_texture = true;
                     }
@@ -1015,7 +1053,7 @@ pub fn draw(
             },
         }
     }
-    flushQuads(allocator, renderer, &quad_vertices, active_texture, projection);
+    flushQuads(allocator, renderer, &quad_vertices, active_texture, projection, blend);
     renderer.clearScissor();
 }
 

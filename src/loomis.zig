@@ -120,6 +120,7 @@ pub const ui = struct {
     pub const theme = @import("ui/theme.zig");
     pub const world = @import("ui/world.zig");
     pub const renderer = @import("ui/renderer.zig");
+    pub const spatial = @import("ui/spatial.zig");
 };
 pub const render = struct {
     pub const math = @import("render/math.zig");
@@ -131,6 +132,7 @@ pub const render = struct {
     pub const components = @import("render/components.zig");
     pub const shading = @import("render/shading.zig");
     pub const scene_renderer = @import("render/scene_renderer.zig");
+    pub const local_transform = @import("render/local_transform.zig");
 };
 
 test {
@@ -200,11 +202,13 @@ test {
     _ = @import("ui/theme.zig");
     _ = @import("ui/world.zig");
     _ = @import("ui/renderer.zig");
+    _ = @import("ui/spatial.zig");
     _ = @import("render/math.zig");
     _ = @import("render/rhi.zig");
     _ = @import("render/components.zig");
     _ = @import("render/shading.zig");
     _ = @import("render/scene_renderer.zig");
+    _ = @import("render/local_transform.zig");
     _ = @import("render/font.zig");
     _ = @import("render/ui.zig");
 }

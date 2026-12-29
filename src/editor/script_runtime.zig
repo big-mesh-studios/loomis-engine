@@ -280,6 +280,7 @@ const ScriptCommand = union(enum) {
     set_scale3d: struct { entity: u64, x: f32, y: f32, z: f32 },
     set_position2d: struct { entity: u64, x: f32, y: f32 },
     set_position3d: struct { entity: u64, x: f32, y: f32, z: f32 },
+    set_parent: struct { child: u64, parent: u64 },
 };
 
 pub const ScriptEventLogEntry = struct {
@@ -1535,6 +1536,12 @@ pub const ScriptRuntime = struct {
                     if (field_meta.kind != .bytes or field_meta.size > op.bytes.len) continue;
                     world.setField(entity, op.component, op.field, .{ .bytes = op.bytes[0..field_meta.size] }) catch {};
                 },
+                .set_parent => |op| {
+                    const child = Entity.fromBits(op.child);
+                    const parent = Entity.fromBits(op.parent);
+                    if (!world.isAlive(child) or !world.isAlive(parent)) continue;
+                    world.setParent(child, parent) catch {};
+                },
                 .set_scale3d => |op| {
                     const entity = Entity.fromBits(op.entity);
                     if (!world.isAlive(entity)) continue;
@@ -1759,6 +1766,15 @@ pub const ScriptRuntime = struct {
             .field = field_meta.name,
             .bytes = stored,
         } });
+    }
+
+    /// Reparent one script-visible entity under another through the command queue. This is
+    /// how scripts build runtime UI trees for `ui.Root3D` and attach them to moving objects.
+    pub fn setParent(self: *ScriptRuntime, child_bits: f64, parent_bits: f64) bool {
+        const child = self.entityForCommand(child_bits) orelse return false;
+        const parent = self.entityForCommand(parent_bits) orelse return false;
+        if (child.eql(parent)) return false;
+        return self.queueCommand(.{ .set_parent = .{ .child = child.toBits(), .parent = parent.toBits() } });
     }
 
     pub fn isAlive(self: *ScriptRuntime, bits: f64) bool {
@@ -2057,6 +2073,7 @@ fn scriptHost(self: *ScriptRuntime) luau.Host {
         .move_and_slide3d = cbMoveAndSlide3D,
         .set_move_input = cbSetMoveInput,
         .request_jump = cbRequestJump,
+        .set_parent = cbSetParent,
     };
 }
 
@@ -2113,6 +2130,11 @@ fn cbQueryCount(userdata: ?*anyopaque, c1: ?[*:0]const u8, c2: ?[*:0]const u8, c
 fn cbQueryEntity(userdata: ?*anyopaque, c1: ?[*:0]const u8, c2: ?[*:0]const u8, c3: ?[*:0]const u8, index: c_int) callconv(.c) f64 {
     const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
     return self.queryEntity(optionalCName(c1), optionalCName(c2), optionalCName(c3), index);
+}
+
+fn cbSetParent(userdata: ?*anyopaque, child: f64, parent: f64) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
+    return @intFromBool(self.setParent(child, parent));
 }
 
 fn cbDespawn(userdata: ?*anyopaque, entity: f64) callconv(.c) c_int {

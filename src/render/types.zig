@@ -38,6 +38,16 @@ pub const TextureHandle = struct {
     id: u32 = 0,
 };
 
+/// One prepared `ui.Root3D` surface ready for the scene's transparent 3D pass. `texture`
+/// holds premultiplied-alpha UI pixels; the scene renderer reads the physical rectangle size
+/// and transform from the referenced entity.
+pub const UiSurface = struct {
+    entity: @import("../ecs/entity.zig").Entity,
+    texture: TextureHandle,
+    width: f32,
+    height: f32,
+};
+
 /// Per-draw material inputs for the lit 3D shader. Tint and texture multiply the vertex
 /// colour; roughness/metallic control the specular response; emissive adds self-lit colour.
 pub const Material = struct {
