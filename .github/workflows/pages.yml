@@ -63,14 +63,25 @@ jobs:
         run: ./zig-out/loomis_editor_headless_smoke apps/editor/project apps/editor/assets/LatoLatin-Regular.ttf
 
       - name: Build browser editor
+        run: ./build.sh web
+
+      - name: Build browser Animal Hospital demo
+        run: ./build.sh animal-hospital-web
+
+      - name: Stage GitHub Pages site
         run: |
-          ./build.sh web
-          touch zig-out/editor-web/.nojekyll
+          rm -rf zig-out/pages
+          mkdir -p zig-out/pages/animal-hospital
+          cp -R zig-out/editor-web/. zig-out/pages/
+          cp -R zig-out/animal-hospital-web/. zig-out/pages/animal-hospital/
+          touch zig-out/pages/.nojekyll
+          test -f zig-out/pages/index.html
+          test -f zig-out/pages/animal-hospital/index.html
 
       - name: Deploy to gh-pages branch
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./zig-out/editor-web
+          publish_dir: ./zig-out/pages
           publish_branch: gh-pages
           force_orphan: true

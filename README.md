@@ -110,11 +110,12 @@ Override the cache with `LOOMIS_DEPS_PREFIX`, `LOOMIS_WEB_DEPS_PREFIX`, or
 `LOOMIS_ANDROID_DEPS_PREFIX`. `build.zig` also accepts a single `-Ddeps-prefix=/path` or the
 individual `-Dsdl3-prefix`, `-Dluau-prefix`, and `-Dluau-wasm-lib` options for manual setups.
 
-Pushes to `main` build and publish `zig-out/editor-web` to the `gh-pages` branch through
+Pushes to `main` build and publish the browser editor to the root of the `gh-pages` branch and
+the standalone Animal Hospital web build under `/animal-hospital/`, through
 `.github/workflows/pages.yml` (enable **Settings → Pages → Deploy from a branch → `gh-pages` /
 `/ (root)`** once in the repository). The workflow bootstraps the editor dependencies, runs the
-headless smoke test, builds `editor-web`, and publishes the static site with
-`peaceiris/actions-gh-pages`.
+headless smoke test, builds `editor-web` and `animal-hospital-web`, stages both into one site,
+and publishes it with `peaceiris/actions-gh-pages`.
 
 The native hosts additionally need an OpenGL 3.3 driver; `./bootstrap.sh` builds and caches
 the pinned SDL3 3.4.22 shared library and Luau 0.751 prefixes. No Vulkan context is required. The browser Luau static libraries must be compiled with `-fexceptions` (and the bridge
