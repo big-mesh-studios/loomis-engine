@@ -111,6 +111,15 @@ local shift_report_rejected = 0
 local shift_report_anomalies = 0
 local shift_report_reward = 0
 local shift_report_next_button = 0
+local perks_overlay = 0
+local perks_balance = 0
+local perk_fast_forms_button = 0
+local perk_fast_dna_button = 0
+local perk_fast_recovery_button = 0
+local perk_fast_forms_label = 0
+local perk_fast_dna_label = 0
+local perk_fast_recovery_label = 0
+local perks_close_button = 0
 local shutter_entity = 0
 local shutter_button = 0
 local camera_entity = 0
@@ -137,6 +146,15 @@ local function bind_hud()
   shift_report_anomalies = loomis.find("Shift Report Anomalies")
   shift_report_reward = loomis.find("Shift Report Reward")
   shift_report_next_button = loomis.find("Shift Report Next Button")
+  perks_overlay = loomis.find("Perks Overlay")
+  perks_balance = loomis.find("Perks Balance")
+  perk_fast_forms_button = loomis.find("Perk Fast Forms")
+  perk_fast_dna_button = loomis.find("Perk Fast DNA")
+  perk_fast_recovery_button = loomis.find("Perk Fast Recovery")
+  perk_fast_forms_label = loomis.find("Perk Fast Forms Label")
+  perk_fast_dna_label = loomis.find("Perk Fast DNA Label")
+  perk_fast_recovery_label = loomis.find("Perk Fast Recovery Label")
+  perks_close_button = loomis.find("Perks Close")
   shutter_entity = loomis.find("Reception Shutter")
   shutter_button = loomis.find("Shutter Button")
 end
@@ -150,6 +168,9 @@ local pending_use = false
 local touch_jump_entity = 0
 local touch_joystick = 0
 local start_next_shift = function() end
+local toggle_perks_shop = function() end
+local close_perks_shop = function() end
+local buy_perk = function(_: string) end
 local shift_phase = "active"
 
 local function set_joystick_axis(entity, x, y)
@@ -199,6 +220,14 @@ local function bind_touch_controls()
   loomis.on("ui.click", function(entity)
     if entity == shift_report_next_button and shift_phase == "report" then
       start_next_shift()
+    elseif entity == perks_close_button then
+      close_perks_shop()
+    elseif entity == perk_fast_forms_button then
+      buy_perk("forms")
+    elseif entity == perk_fast_dna_button then
+      buy_perk("dna")
+    elseif entity == perk_fast_recovery_button then
+      buy_perk("recovery")
     end
   end)
 
@@ -269,6 +298,11 @@ local shift_cash_earned = 0
 local shift_coins_earned = 0
 local wallet_cash = 0
 local wallet_coins = 0
+local perks_open = false
+local perk_fast_forms = false
+local perk_fast_dna = false
+local perk_fast_recovery = false
+local PERK_PRICES = { forms = 80, dna = 110, recovery = 115 }
 shift_phase = "active"
 local counter_patient = nil
 local next_arrival_tick = 0
@@ -374,6 +408,7 @@ local function bind_fixed_props()
     { id = "computer", label = "USE COMPUTER", node = "Reception Computer" },
     { id = "printer", label = "USE PRINTER", node = "Reception Printer" },
     { id = "shutter", label = "USE SHUTTER", node = "Shutter Button" },
+    { id = "perks", label = "USE PERKS COUNTER", node = "Perks Counter" },
   }
   for _, entry in ipairs(fixed) do
     local entity = loomis.find(entry.node)
@@ -439,6 +474,24 @@ local function ward_for_room(room)
     if def.room == room then return wards[def.number] end
   end
   return nil
+end
+
+local function bind_perk_items()
+  local items = {
+    { id = "forms", owned = perk_fast_forms, node = "Perk Item Fast Forms", label = "BUY FAST FORMS - $80" },
+    { id = "dna", owned = perk_fast_dna, node = "Perk Item Fast DNA", label = "BUY FAST DNA - $110" },
+    { id = "recovery", owned = perk_fast_recovery, node = "Perk Item Fast Recovery", label = "BUY FAST RECOVERY - $115" },
+  }
+  for _, item in ipairs(items) do
+    local entity = find_alive(item.node)
+    if entity ~= 0 then
+      if item.owned then
+        loomis.despawn(entity)
+      else
+        add_prop("perk-" .. item.id, item.label, entity)
+      end
+    end
+  end
 end
 
 local function patient_name_for_label()
@@ -682,9 +735,10 @@ end
 local function apply_medicine_to_patient(patient, medicine)
   holding_medicine = nil
   if patient.treatment ~= nil and medicine == patient.treatment then
+    local recovery_total = if perk_fast_recovery then 40 * TICKS_PER_SECOND else RECOVERY_TICKS
     patient.recovery_running = true
-    patient.recovery_ticks_left = RECOVERY_TICKS
-    patient.recovery_last_second = math.ceil(RECOVERY_TICKS / TICKS_PER_SECOND)
+    patient.recovery_ticks_left = recovery_total
+    patient.recovery_last_second = math.ceil(recovery_total / TICKS_PER_SECOND)
     refresh_ward_ui(patient.ward_number)
     narrate(patient.name, "I FEEL BETTER ALREADY!")
     toast("RECOVERY STARTED - 1 MINUTE")
@@ -924,6 +978,11 @@ local function interact_prop(id)
     use_ward_computer(computer_ward)
     return
   end
+  local perk_id = string.match(id, "^perk%-(forms|dna|recovery)$")
+  if perk_id ~= nil then
+    buy_perk(perk_id)
+    return
+  end
   local picked_medicine = string.match(id, "^medicine:(.+):%d+%-%d+$")
   if picked_medicine ~= nil then
     holding_medicine = picked_medicine
@@ -973,6 +1032,8 @@ local function interact_prop(id)
     take_label()
   elseif id == "shutter" then
     toggle_shutter()
+  elseif id == "perks" then
+    toggle_perks_shop()
   end
 end
 
@@ -1018,7 +1079,7 @@ local function camera_ray()
 end
 
 local function update_interaction()
-  if shift_phase ~= "active" then
+  if shift_phase ~= "active" or perks_open then
     current_target = nil
     set_hud(0, "")
     return
@@ -1344,6 +1405,56 @@ local function update_wallet_hud()
   end
 end
 
+local function update_perks_ui()
+  if perks_balance ~= 0 then set_text(perks_balance, "ui.Text", string.format("Cash: $%d   Animal Coins: %d", wallet_cash, wallet_coins)) end
+  local rows = {
+    { id = "forms", owned = perk_fast_forms, button = perk_fast_forms_button, label = perk_fast_forms_label, text = "Fast Forms - $80" },
+    { id = "dna", owned = perk_fast_dna, button = perk_fast_dna_button, label = perk_fast_dna_label, text = "Fast DNA - $110" },
+    { id = "recovery", owned = perk_fast_recovery, button = perk_fast_recovery_button, label = perk_fast_recovery_label, text = "Fast Recovery - $115" },
+  }
+  for _, row in ipairs(rows) do
+    if row.label ~= 0 then set_text(row.label, "ui.Text", if row.owned then "OWNED" else row.text) end
+    if row.button ~= 0 then loomis.set_field(row.button, "ui.Button", "disabled", row.owned) end
+  end
+end
+
+toggle_perks_shop = function()
+  if shift_phase ~= "active" then return end
+  perks_open = not perks_open
+  loomis.set_field(perks_overlay, "ui.Layout", "visible", perks_open)
+  if perks_open then
+    update_perks_ui()
+    set_hud(0, "")
+    set_joystick_axis(touch_joystick, 0, 0)
+  end
+end
+
+close_perks_shop = function()
+  if not perks_open then return end
+  perks_open = false
+  loomis.set_field(perks_overlay, "ui.Layout", "visible", false)
+end
+
+buy_perk = function(id)
+  local price = PERK_PRICES[id] or 0
+  local owned = (id == "forms" and perk_fast_forms) or (id == "dna" and perk_fast_dna) or (id == "recovery" and perk_fast_recovery)
+  if owned then return end
+  if wallet_cash < price then
+    toast("NOT ENOUGH CASH")
+    loomis.play_sound(0, 0.2, false)
+    return
+  end
+  wallet_cash -= price
+  if id == "forms" then perk_fast_forms = true end
+  if id == "dna" then perk_fast_dna = true end
+  if id == "recovery" then perk_fast_recovery = true end
+  remove_prop("perk-" .. id)
+  update_wallet_hud()
+  update_perks_ui()
+  toast("PERK PURCHASED")
+  loomis.play_sound(3, 0.4, false)
+end
+
 local function compute_shift_grade()
   if shift_died >= 2 then return "Critical" end
   if shift_died >= 1 or shift_normal_rejected > 0 or shift_normal_walked_out > 0 then return "Poor" end
@@ -1362,6 +1473,7 @@ local function update_report_texts()
 end
 
 local function show_shift_report()
+  close_perks_shop()
   shift_phase = "report"
   counter_patient = nil
   shift_grade = compute_shift_grade()
@@ -1459,10 +1571,11 @@ local function fixed_tick()
     if not patient.dead and not patient.departed then
       update_patient_mouth(patient)
       if patient.dna_running then
+        local dna_ticks = if perk_fast_dna then 4 * TICKS_PER_SECOND else DNA_PROCESS_TICKS
         patient.dna_elapsed += 1
-        local next_progress = math.floor((patient.dna_elapsed / DNA_PROCESS_TICKS) * 100)
-        if patient.dna_elapsed >= DNA_PROCESS_TICKS then
-          patient.dna_elapsed = DNA_PROCESS_TICKS
+        local next_progress = math.floor((patient.dna_elapsed / dna_ticks) * 100)
+        if patient.dna_elapsed >= dna_ticks then
+          patient.dna_elapsed = dna_ticks
           patient.dna_progress = 100
           patient.dna_running = false
           patient.dna_done = true
@@ -1533,7 +1646,7 @@ local function fixed_tick()
     pending_use = false
     if shift_phase == "report" then
       start_next_shift()
-    elseif shift_phase == "active" and current_target ~= nil then
+    elseif shift_phase == "active" and not perks_open and current_target ~= nil then
       if current_target.kind == "prop" then
         interact_prop(current_target.id)
       elseif current_target.kind == "patient" then
@@ -1542,10 +1655,11 @@ local function fixed_tick()
     end
   end
   if computer_processing then
+    local form_ticks = if perk_fast_forms then 2 * TICKS_PER_SECOND else COMPUTER_PROCESS_TICKS
     computer_process_elapsed += 1
-    computer_process_progress = math.floor((computer_process_elapsed / COMPUTER_PROCESS_TICKS) * 100)
-    if computer_process_elapsed >= COMPUTER_PROCESS_TICKS then
-      computer_process_elapsed = COMPUTER_PROCESS_TICKS
+    computer_process_progress = math.floor((computer_process_elapsed / form_ticks) * 100)
+    if computer_process_elapsed >= form_ticks then
+      computer_process_elapsed = form_ticks
       computer_process_progress = 100
       computer_processing = false
       computer_processed_forms = true
@@ -1597,6 +1711,9 @@ function M.on_save_state(entity)
     shift_coins_earned = shift_coins_earned,
     wallet_cash = wallet_cash,
     wallet_coins = wallet_coins,
+    perk_fast_forms = perk_fast_forms,
+    perk_fast_dna = perk_fast_dna,
+    perk_fast_recovery = perk_fast_recovery,
     shutter_closed = shutter_closed,
     shutter_progress = shutter_progress,
     shift_phase = shift_phase,
@@ -1653,6 +1770,10 @@ function M.on_load_state(state, entity)
   shift_coins_earned = state.shift_coins_earned or 0
   wallet_cash = state.wallet_cash or 0
   wallet_coins = state.wallet_coins or 0
+  perk_fast_forms = state.perk_fast_forms or false
+  perk_fast_dna = state.perk_fast_dna or false
+  perk_fast_recovery = state.perk_fast_recovery or false
+  perks_open = false
   shutter_closed = state.shutter_closed or false
   shutter_progress = state.shutter_progress or (if shutter_closed then 1.0 else 0.0)
   shift_phase = state.shift_phase or "active"
@@ -1680,6 +1801,7 @@ function M.on_load_state(state, entity)
   end
   bind_wards()
   bind_vending_medicines()
+  bind_perk_items()
   for _, patient in ipairs(patients) do
     if not patient.dead and not patient.departed and patient.running ~= nil and patient.running.type == "waitInBed" then
       local ward = wards[patient.ward_number]
@@ -1697,7 +1819,9 @@ function M.on_load_state(state, entity)
   else
     loomis.set_field(shift_report_overlay, "ui.Layout", "visible", false)
   end
+  if perks_overlay ~= 0 then loomis.set_field(perks_overlay, "ui.Layout", "visible", false) end
   update_wallet_hud()
+  update_perks_ui()
   update_patience_hud()
   update_interaction()
   update_computer_panel()
@@ -1727,6 +1851,10 @@ function M.on_start(entity)
   holding_medicine = nil
   wallet_cash = 0
   wallet_coins = 0
+  perks_open = false
+  perk_fast_forms = false
+  perk_fast_dna = false
+  perk_fast_recovery = false
   wards = {}
   bind_hud()
   bind_touch_controls()
@@ -1741,8 +1869,11 @@ function M.on_start(entity)
   bind_fixed_props()
   bind_wards()
   bind_vending_medicines()
+  bind_perk_items()
+  if perks_overlay ~= 0 then loomis.set_field(perks_overlay, "ui.Layout", "visible", false) end
   begin_shift(1)
   update_wallet_hud()
+  update_perks_ui()
   update_interaction()
   update_computer_panel()
 end

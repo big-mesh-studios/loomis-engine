@@ -37,6 +37,8 @@ export const MEDICINE_ICONS = [
   "cough_syrup",
 ] as const;
 
+export const PERK_ICONS = ["fast_forms", "fast_dna", "fast_recovery"] as const;
+
 function readRgba(path: string): Uint8Array {
   const png = decode(readFileSync(path));
   if (png.width !== SIZE || png.height !== SIZE) {
@@ -141,13 +143,17 @@ export interface GenerateOptions {
   heightMm?: number;
 }
 
-export async function generateMedicineModels(options: GenerateOptions): Promise<string[]> {
-  const iconDir = join(options.repoRoot, "apps/animal-hospital/project/assets/icons/medicines");
-  const outDir = join(options.repoRoot, "apps/animal-hospital/project/assets/models/medicines");
+async function generateSet(
+  options: GenerateOptions,
+  icons: readonly string[],
+  folder: string,
+): Promise<string[]> {
+  const iconDir = join(options.repoRoot, `apps/animal-hospital/project/assets/icons/${folder}`);
+  const outDir = join(options.repoRoot, `apps/animal-hospital/project/assets/models/${folder}`);
   mkdirSync(outDir, { recursive: true });
   const written: string[] = [];
 
-  for (const name of MEDICINE_ICONS) {
+  for (const name of icons) {
     const source = readRgba(join(iconDir, `${name}.png`));
     const figure = buildFigure(name, outline(source));
     const solid = printFigure(figure, { height: options.heightMm ?? 48 });
@@ -158,4 +164,12 @@ export async function generateMedicineModels(options: GenerateOptions): Promise<
     written.push(target);
   }
   return written;
+}
+
+export async function generateMedicineModels(options: GenerateOptions): Promise<string[]> {
+  return generateSet(options, MEDICINE_ICONS, "medicines");
+}
+
+export async function generatePerkModels(options: GenerateOptions): Promise<string[]> {
+  return generateSet(options, PERK_ICONS, "perks");
 }
