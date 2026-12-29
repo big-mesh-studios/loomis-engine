@@ -11,3 +11,6 @@ by the same pipeline as the medicine icons.
 | `fast_recovery.png` | Fast Recovery | ❤️ `2764` |
 | `energy_drink.png` | Energy Drink | 🥤 `1f964` |
 | `chocolate.png` | Chocolate | 🍫 `1f36b` |
+| `fire_extinguisher.png` | Fire Extinguisher | 🧯 `1f9ef` |
+| `fire.png` | Fire | 🔥 `1f525` |
+| `bracket.png` | Fire Extinguisher Bracket | Original pixel art |

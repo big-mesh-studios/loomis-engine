@@ -193,7 +193,7 @@ local buy_consumable = function(_: string) end
 local update_wallet_hud = function() end
 local update_sanity_feedback = function() end
 local change_sanity = function(_: number) end
-local help_fainted_patient = function() end
+local handle_emergency_use = function() end
 local trigger_sanity_collapse = function() end
 local sh = {
   phase = "active",
@@ -337,6 +337,7 @@ local em = {
   helped = 0,
   failed = 0,
   collapse = false,
+  extinguisher_mounted = true,
   duration_ticks = 60 * TICKS_PER_SECOND,
   first_delay_ticks = 18 * TICKS_PER_SECOND,
   locations = {
@@ -481,6 +482,32 @@ local function find_alive(name)
   local entity = loomis.find(name)
   if entity ~= nil and entity ~= 0 and loomis.is_alive(entity) then return entity end
   return 0
+end
+
+local function set_extinguisher_mounted(mounted)
+  em.extinguisher_mounted = mounted
+  local mount = find_alive("Fire Extinguisher Mount")
+  local bracket = find_alive("Fire Extinguisher Bracket")
+  local old_extinguisher = props["extinguisher"]
+  if old_extinguisher ~= nil then
+    prop_by_entity[old_extinguisher.entity] = nil
+    props["extinguisher"] = nil
+  end
+  local old_bracket = props["bracket"]
+  if old_bracket ~= nil then
+    prop_by_entity[old_bracket.entity] = nil
+    props["bracket"] = nil
+  end
+  if mount ~= 0 then
+    local mount_mask = if mounted then 6 else 0
+    loomis.set_field(mount, "render.MeshInstance3D", "layer_mask", mount_mask)
+    if mounted then add_prop("extinguisher", "TAKE FIRE EXTINGUISHER (FREE)", mount) end
+  end
+  if bracket ~= 0 then
+    local bracket_mask = if mounted then 2 else 6
+    loomis.set_field(bracket, "render.MeshInstance3D", "layer_mask", bracket_mask)
+    if not mounted then add_prop("bracket", "EMPTY FIRE EXTINGUISHER BRACKET", bracket) end
+  end
 end
 
 local function bind_wards()
@@ -1035,7 +1062,34 @@ end
 
 local function interact_prop(id)
   if id == "emergency" then
-    help_fainted_patient()
+    handle_emergency_use()
+    return
+  end
+  if id == "extinguisher" then
+    if add_inventory_item({ kind = "extinguisher", label = "Fire Extinguisher", short = "Extinguisher" }) then
+      set_extinguisher_mounted(false)
+      toast("TOOK FIRE EXTINGUISHER FROM THE BRACKET")
+      loomis.play_sound(0, 0.2, false)
+    end
+    return
+  end
+  if id == "bracket" then
+    local extinguisher_slot = nil
+    for index, item in ipairs(inventory) do
+      if item.kind == "extinguisher" then
+        extinguisher_slot = index
+        break
+      end
+    end
+    if extinguisher_slot == nil then
+      toast("NOTHING TO PUT BACK")
+      return
+    end
+    active_slot = extinguisher_slot
+    remove_active_item()
+    set_extinguisher_mounted(true)
+    toast("RETURNED FIRE EXTINGUISHER - SLOT FREED")
+    loomis.play_sound(0, 0.2, false)
     return
   end
   local machine_ward = tonumber(string.match(id, "^ward%-machine%-(%d+)$"))
@@ -1169,7 +1223,21 @@ local function update_interaction()
       local entity = hit.entity
       local prop = prop_by_entity[entity]
       if prop ~= nil and loomis.is_alive(entity) then
-        target = { kind = "prop", id = prop.id, label = prop.label }
+        local label = prop.label
+        if prop.id == "emergency" and em.current ~= nil and em.current.kind == "fire" then
+          local has_extinguisher = false
+          for _, item in ipairs(inventory) do
+            if item.kind == "extinguisher" then has_extinguisher = true break end
+          end
+          label = if has_extinguisher then "EXTINGUISH FIRE" else "FIRE - TAKE WALL EXTINGUISHER"
+        elseif prop.id == "bracket" and not em.extinguisher_mounted then
+          local has_extinguisher = false
+          for _, item in ipairs(inventory) do
+            if item.kind == "extinguisher" then has_extinguisher = true break end
+          end
+          label = if has_extinguisher then "PUT BACK FIRE EXTINGUISHER (FREE SLOT)" else "EMPTY FIRE EXTINGUISHER BRACKET"
+        end
+        target = { kind = "prop", id = prop.id, label = label }
       else
         for _, patient in ipairs(patients) do
           if patient.entity == entity and patient.running ~= nil then
@@ -1201,7 +1269,7 @@ local function update_interaction()
     set_hud(0, "E / CLICK: " .. target.label)
   else
     local item = active_item()
-    if item ~= nil and item.kind ~= "medicine" then
+    if item ~= nil and (item.kind == "energy" or item.kind == "chocolate") then
       set_hud(0, "E / CLICK: USE " .. string.upper(item.label))
     else
       set_hud(0, "")
@@ -1561,7 +1629,8 @@ local function update_emergency_hud()
     return
   end
   local seconds = math.max(0, math.ceil(em.current.ticks_left / TICKS_PER_SECOND))
-  local text = string.format("EMERGENCY: FAINTED PATIENT - %s  %02d:%02d", em.current.location, math.floor(seconds / 60), seconds % 60)
+  local kind_label = if em.current.kind == "fire" then "FIRE" else "FAINTED PATIENT"
+  local text = string.format("EMERGENCY: %s - %s  %02d:%02d", kind_label, em.current.location, math.floor(seconds / 60), seconds % 60)
   loomis.set_field(ui.hud_emergency, "ui.Layout", "visible", true)
   set_text(ui.hud_emergency, "ui.Text", text)
 end
@@ -1578,6 +1647,27 @@ local function spawn_emergency()
   em.counter += 1
   local location = em.locations[math.random(1, #em.locations)]
   local waypoint = WAYPOINTS[location.waypoint]
+  local gx, gz = wx(waypoint[1]), wz(waypoint[2])
+  local emergency_kind = "fainted"
+  if sh.number == 2 or (sh.number > 2 and math.random() >= 0.5) then emergency_kind = "fire" end
+  if emergency_kind == "fire" then
+    local entity = spawn_mesh("fire", gx, -0.02, gz, 12.0, math.pi / 2)
+    local label = "EXTINGUISH FIRE"
+    add_prop("emergency", label, entity)
+    em.current = {
+      entity = entity,
+      label = label,
+      location = location.name,
+      ticks_left = em.duration_ticks,
+      kind = "fire",
+    }
+    em.spawned = true
+    toast("EMERGENCY: FIRE IN " .. location.name)
+    narrate("", "Grab the wall-mounted fire extinguisher and put out the fire!")
+    loomis.play_sound(2, 0.6, false)
+    update_emergency_hud()
+    return
+  end
   local kind = PATIENT_TYPES[math.random(1, #PATIENT_TYPES)]
   local pose = {
     stand_scale = kind.stand_scale,
@@ -1585,7 +1675,6 @@ local function spawn_emergency()
     lie_scale = kind.lie_scale,
     half_depth = kind.half_depth,
   }
-  local gx, gz = wx(waypoint[1]), wz(waypoint[2])
   local entity = spawn_mesh(kind.mesh, gx, 0.03 + pose.half_depth, gz, pose.lie_scale, 0)
   local yaw = if math.random() < 0.5 then 0 else math.pi
   loomis.set_vector(entity, "render.Transform3D", "rotation", quat_mul(yaw_quat(yaw), x_quat(-math.pi / 2)))
@@ -1596,7 +1685,7 @@ local function spawn_emergency()
     label = label,
     location = location.name,
     ticks_left = em.duration_ticks,
-    kind = kind.name,
+    kind = "fainted",
   }
   em.spawned = true
   toast("EMERGENCY: FAINTED PATIENT IN " .. location.name)
@@ -1605,9 +1694,33 @@ local function spawn_emergency()
   update_emergency_hud()
 end
 
-help_fainted_patient = function()
+handle_emergency_use = function()
   if em.current == nil then return end
   local where = em.current.location
+  local current_kind = em.current.kind or "fainted"
+  if current_kind == "fire" then
+    local extinguisher_slot = nil
+    for index, item in ipairs(inventory) do
+      if item.kind == "extinguisher" then
+        extinguisher_slot = index
+        break
+      end
+    end
+    if extinguisher_slot == nil then
+      toast("NEED FIRE EXTINGUISHER - TAKE THE WALL ONE")
+      loomis.play_sound(0, 0.2, false)
+      return
+    end
+    select_inventory_slot(extinguisher_slot)
+    clear_emergency()
+    em.helped += 1
+    wallet_cash += 25
+    change_sanity(player_sanity + 5)
+    toast("FIRE EXTINGUISHED IN " .. where .. "  +$25")
+    narrate("", "Fire out. Return the extinguisher to the wall bracket when done.")
+    loomis.play_sound(3, 0.5, false)
+    return
+  end
   clear_emergency()
   em.helped += 1
   wallet_cash += 20
@@ -1628,12 +1741,20 @@ local function update_emergency()
   if em.current ~= nil then
     em.current.ticks_left -= 1
     if em.current.ticks_left <= 0 then
+      local timed_out_kind = em.current.kind or "fainted"
       clear_emergency()
       em.failed += 1
-      toast("FAINTED PATIENT LOST")
-      narrate("", "You were too late. The fainted patient was lost.")
-      loomis.play_sound(0, 0.25, false)
-      change_sanity(player_sanity - 25)
+      if timed_out_kind == "fire" then
+        toast("FIRE OUT OF CONTROL")
+        narrate("", "You were too late. The fire spread through the room.")
+        loomis.play_sound(0, 0.25, false)
+        change_sanity(player_sanity - 30)
+      else
+        toast("FAINTED PATIENT LOST")
+        narrate("", "You were too late. The fainted patient was lost.")
+        loomis.play_sound(0, 0.25, false)
+        change_sanity(player_sanity - 25)
+      end
     else
       update_emergency_hud()
     end
@@ -1713,8 +1834,9 @@ buy_consumable = function(id)
 end
 
 local function consume_active_item()
-  local item = remove_active_item()
-  if item == nil then return end
+  local item = active_item()
+  if item == nil or (item.kind ~= "energy" and item.kind ~= "chocolate") then return end
+  remove_active_item()
   if item.kind == "energy" then
     energy_boost_ticks = 20 * TICKS_PER_SECOND
     if player_entity ~= nil then
@@ -1749,7 +1871,7 @@ local function update_report_texts()
   if em.collapse then
     emergency_text = "Sanity collapse: you blacked out"
   else
-    emergency_text = "Fainted patients helped: " .. em.helped .. "   lost: " .. em.failed
+    emergency_text = "Emergencies handled: " .. em.helped .. "   failed: " .. em.failed
   end
   set_text(ui.shift_report_emergency, "ui.Text", emergency_text)
   set_text(ui.shift_report_reward, "ui.Text", "Reward: $" .. sh.cash_earned .. " + " .. sh.coins_earned .. " AC")
@@ -2003,7 +2125,7 @@ local function fixed_tick()
       end
     elseif sh.phase == "active" and not perks_open and current_target == nil then
       local item = active_item()
-      if item ~= nil and item.kind ~= "medicine" then consume_active_item() end
+      if item ~= nil and (item.kind == "energy" or item.kind == "chocolate") then consume_active_item() end
     end
   end
   if computer_processing then
@@ -2059,6 +2181,7 @@ function M.on_save_state(entity)
       helped = em.helped,
       failed = em.failed,
       collapse = em.collapse,
+      extinguisher_mounted = em.extinguisher_mounted,
     },
     shift_state = {
       phase = sh.phase,
@@ -2148,6 +2271,8 @@ function M.on_load_state(state, entity)
   em.helped = saved_emergency.helped or state.shift_emergency_helped or 0
   em.failed = saved_emergency.failed or state.shift_emergency_failed or 0
   em.collapse = saved_emergency.collapse or state.shift_sanity_collapse or false
+  local saved_mounted = saved_emergency.extinguisher_mounted
+  em.extinguisher_mounted = if saved_mounted == nil then true else saved_mounted
   sh.grade = saved_shift.grade or state.shift_grade or ""
   sh.cash_earned = saved_shift.cash_earned or state.shift_cash_earned or 0
   sh.coins_earned = saved_shift.coins_earned or state.shift_coins_earned or 0
@@ -2176,6 +2301,7 @@ function M.on_load_state(state, entity)
   bind_wards()
   bind_vending_medicines()
   bind_perk_items()
+  set_extinguisher_mounted(em.extinguisher_mounted)
   if em.current ~= nil and em.current.entity ~= nil and loomis.is_alive(em.current.entity) then
     add_prop("emergency", em.current.label or "HELP FAINTED PATIENT", em.current.entity)
   elseif em.current ~= nil then
@@ -2247,6 +2373,7 @@ function M.on_start(entity)
   em.helped = 0
   em.failed = 0
   em.collapse = false
+  em.extinguisher_mounted = true
   wallet_cash = 0
   wallet_coins = 0
   perks_open = false
@@ -2268,6 +2395,7 @@ function M.on_start(entity)
   bind_wards()
   bind_vending_medicines()
   bind_perk_items()
+  set_extinguisher_mounted(true)
   if ui.perks_overlay ~= 0 then loomis.set_field(ui.perks_overlay, "ui.Layout", "visible", false) end
   begin_shift(1)
   if player_entity ~= nil then

@@ -45,3 +45,6 @@ mesh = perk-fast-dna = assets/models/perks/fast_dna.3mf
 mesh = perk-fast-recovery = assets/models/perks/fast_recovery.3mf
 mesh = perk-energy-drink = assets/models/perks/energy_drink.3mf
 mesh = perk-chocolate = assets/models/perks/chocolate.3mf
+mesh = fire-extinguisher = assets/models/perks/fire_extinguisher.3mf
+mesh = fire = assets/models/perks/fire.3mf
+mesh = fire-extinguisher-bracket = assets/models/perks/bracket.3mf
