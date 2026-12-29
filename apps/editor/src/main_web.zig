@@ -13,6 +13,7 @@ const allocator = std.heap.page_allocator;
 
 var runtime: runtime_mod.Runtime = undefined;
 var initialized = false;
+var initializing = false;
 var pending_dp_ratio: f32 = 1.0;
 var error_buffer: [128]u8 = @splat(0);
 var error_length: usize = 0;
@@ -507,6 +508,8 @@ export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8,
     for (preload_data_files.items, 0..) |data_file, index| {
         data_files[index] = .{ .kind = data_file.kind, .name = data_file.name, .path = data_file.path, .bytes = data_file.bytes };
     }
+    initializing = true;
+    defer initializing = false;
     runtime.init(
         width,
         height,
@@ -1224,7 +1227,8 @@ export fn loomis_script_name_length(index: u32) u32 {
 }
 
 export fn loomis_script_source(name_pointer: [*]const u8, name_length: usize, output: ?[*]u8, capacity: u32) i32 {
-    if (!initialized) return -1;
+    // Script validation during runtime.init can call require() before `initialized` is set.
+    if (!initialized and !initializing) return -1;
     const source = runtime.scripts.scriptSource(name_pointer[0..name_length]) orelse return -1;
     if (source.len > std.math.maxInt(i32)) return -1;
     if (output == null or capacity == 0) return @intCast(source.len);

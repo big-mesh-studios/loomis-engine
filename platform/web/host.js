@@ -902,7 +902,7 @@
       }
       wasm.loomis_free(outputInEngine, 64);
       return entity;
-    }, "idddddddiiii");
+    }, "didddddddiii");
     const overlapSphere3dFunction = luau.addFunction((_userdata, x, y, z, radius, layerMask, outEntitiesPointer, maxCount) => {
       if (!wasm || !wasm.loomis_script_overlap_sphere3d || maxCount <= 0) return 0;
       const capacity = Math.min(maxCount, 128);
@@ -916,7 +916,7 @@
       }
       wasm.loomis_free(outputInEngine, capacity * 8);
       return capped;
-    }, "iddddiiii");
+    }, "iiddddiii");
     const moveAndSlide3dFunction = luau.addFunction((_userdata, entity, dx, dy, dz, outValuesPointer, maxValues) => {
       if (!wasm || !wasm.loomis_script_move_and_slide3d || maxValues < 6) return 0;
       const outputInEngine = wasm.loomis_alloc(48);
@@ -928,7 +928,7 @@
       }
       wasm.loomis_free(outputInEngine, 48);
       return ok;
-    }, "iddddiii");
+    }, "iiddddii");
 
     const setMoveInputFunction = luau.addFunction((_userdata, x, y) => {
       if (wasm && wasm.loomis_script_set_move_input) wasm.loomis_script_set_move_input(x, y);
@@ -975,7 +975,7 @@
     // find_entity, get/set_position2d, get/set_position3d, play_sound, get_field, set_field,
     // query_count, query_entity, despawn, is_alive, spawn, insert, remove, get_vector,
     // set_vector, get_scale3d, set_scale3d, emit_event, mesh_handle, set_hud, set_hud_panel,
-    // load_module, get_text, set_text, raycast3d, overlap_sphere3d, move_and_slide3d (34 fields).
+    // load_module, get_text, set_text, raycast3d, overlap_sphere3d, move_and_slide3d, set_move_input, request_jump (36 fields).
     luauHostPointer = luau._malloc(144);
     const words = luauHostPointer >> 2;
     luau.HEAP32[words] = 0;
