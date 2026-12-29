@@ -19,3 +19,14 @@ mesh = forms = assets/models/forms.3mf
 mesh = label = assets/models/label.3mf
 mesh = dna-machine = assets/models/dna-machine.3mf
 sound = blip = assets/blip.ogg
+mesh = vending-machine = assets/models/vending-machine.3mf
+mesh = medicine-eye-drops = assets/models/medicines/eye_drops.3mf
+mesh = medicine-iv-drops = assets/models/medicines/iv_drops.3mf
+mesh = medicine-medkit = assets/models/medicines/medkit.3mf
+mesh = medicine-thermo = assets/models/medicines/thermo.3mf
+mesh = medicine-ointment = assets/models/medicines/ointment.3mf
+mesh = medicine-bandages = assets/models/medicines/bandages.3mf
+mesh = medicine-medicine = assets/models/medicines/medicine.3mf
+mesh = medicine-herbs = assets/models/medicines/herbs.3mf
+mesh = medicine-maple-syrup = assets/models/medicines/maple_syrup.3mf
+mesh = medicine-cough-syrup = assets/models/medicines/cough_syrup.3mf
