@@ -5,7 +5,9 @@ script = actions = scripts/actions.luau
 script = navigation = scripts/navigation.luau
 script = level_data = scripts/level_data.luau
 script = main = scripts/main.luau
+scenario = hospital_play = scenarios/hospital_play.lscenario
 texture = font = assets/font.pgm
+level = hospital = levels/hospital.llevel
 mesh = cube = assets/cube.obj
 mesh = bed = assets/models/bed.3mf
 mesh = camera = assets/models/camera.3mf
@@ -15,6 +17,5 @@ mesh = printer = assets/models/printer.3mf
 mesh = patient = assets/models/patient.3mf
 mesh = forms = assets/models/forms.3mf
 mesh = label = assets/models/label.3mf
-level = hospital = levels/hospital.llevel
-scenario = hospital_play = scenarios/hospital_play.lscenario
+mesh = dna-machine = assets/models/dna-machine.3mf
 sound = blip = assets/blip.ogg
