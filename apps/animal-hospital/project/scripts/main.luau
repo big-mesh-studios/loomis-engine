@@ -54,6 +54,15 @@ local NAG_LINES = {
   [1500] = "Hello Hello Hello!!! Does anybody work here!!!",
 }
 
+local ANOMALY_LINES = {
+  [0] = "Hello... it is cold inside my mouth.",
+  [240] = "Do you like my new teeth?",
+  [600] = "",
+  [780] = "We have been waiting for a very long time.",
+  [1140] = "Please do not take my picture.",
+  [1500] = "Open the shutter. Let us in. Let us in.",
+}
+
 local MESH_CACHE = {}
 local WHITE_TINT = { 1, 1, 1, 1 }
 
@@ -97,7 +106,11 @@ local shift_report_title = 0
 local shift_report_treated = 0
 local shift_report_walked = 0
 local shift_report_died = 0
+local shift_report_rejected = 0
+local shift_report_anomalies = 0
 local shift_report_next_button = 0
+local shutter_entity = 0
+local shutter_button = 0
 local camera_entity = 0
 local computer_screen_status = 0
 local computer_screen_detail = 0
@@ -117,7 +130,11 @@ local function bind_hud()
   shift_report_treated = loomis.find("Shift Report Treated")
   shift_report_walked = loomis.find("Shift Report Walked Out")
   shift_report_died = loomis.find("Shift Report Died")
+  shift_report_rejected = loomis.find("Shift Report Rejected")
+  shift_report_anomalies = loomis.find("Shift Report Anomalies")
   shift_report_next_button = loomis.find("Shift Report Next Button")
+  shutter_entity = loomis.find("Reception Shutter")
+  shutter_button = loomis.find("Shutter Button")
 end
 
 -- Touch controls are authored HUD entities: a shared ui.Joystick and two round ui.Button
@@ -238,9 +255,15 @@ local shift_resolved = 0
 local shift_treated = 0
 local shift_walked_out = 0
 local shift_died = 0
+local shift_rejected = 0
+local shift_anomalies_rejected = 0
 shift_phase = "active"
 local counter_patient = nil
 local next_arrival_tick = 0
+local shutter_closed = false
+local shutter_progress = 0
+local SHUTTER_OPEN_Y = 2.60
+local SHUTTER_CLOSED_Y = 1.35
 local patience_hud_visible = false
 local patience_hud_text = ""
 local SHIFT_PATIENT_COUNTS = { 2, 3, 4, 5 }
@@ -254,6 +277,8 @@ local PATIENT_TYPES = {
     stand_y = 0.39,
     lie_scale = 0.28,
     half_depth = 0.6372 * 0.28,
+    mouth_pos = { 0, 0.25, 0.62 },
+    mouth_scale = 1.0,
   },
   {
     mesh = "solid",
@@ -262,6 +287,8 @@ local PATIENT_TYPES = {
     stand_y = 0.605,
     lie_scale = 0.16,
     half_depth = 0.7100 * 0.16,
+    mouth_pos = { 0, 0.80, 0.55 },
+    mouth_scale = 0.80,
   },
 }
 
@@ -334,6 +361,7 @@ local function bind_fixed_props()
     { id = "camera", label = "USE CAMERA", node = "Reception Camera Prop" },
     { id = "computer", label = "USE COMPUTER", node = "Reception Computer" },
     { id = "printer", label = "USE PRINTER", node = "Reception Printer" },
+    { id = "shutter", label = "USE SHUTTER", node = "Shutter Button" },
   }
   for _, entry in ipairs(fixed) do
     local entity = loomis.find(entry.node)
@@ -432,8 +460,73 @@ finish_patient = function(patient, outcome)
     shift_treated += 1
   elseif outcome == "walked_out" then
     shift_walked_out += 1
+  elseif outcome == "rejected" then
+    shift_rejected += 1
+    if patient.is_anomaly then shift_anomalies_rejected += 1 end
   elseif outcome == "died" then
     shift_died += 1
+  end
+end
+
+local function create_mouth_overlay(patient, kind)
+  local entity = spawn_mesh("anomaly-mouth", 0, 0, 0, 0.0001, 0)
+  if entity == 0 then return end
+  loomis.set_field(entity, "render.MeshInstance3D", "layer_mask", 2)
+  loomis.insert(entity, "render.LocalTransform3D")
+  loomis.set_vector(entity, "render.LocalTransform3D", "position", kind.mouth_pos)
+  loomis.set_vector(entity, "render.LocalTransform3D", "rotation", { 0, 0, 0, 1 })
+  loomis.set_vector(entity, "render.LocalTransform3D", "scale", { 0.0001, 0.0001, 0.0001 })
+  loomis.set_parent(entity, patient.entity)
+  patient.mouth_entity = entity
+  patient.mouth_base_scale = kind.mouth_scale
+  patient.mouth_open = 0
+end
+
+local function despawn_patient_entity(patient)
+  if patient.mouth_entity ~= nil and patient.mouth_entity ~= 0 and loomis.is_alive(patient.mouth_entity) then
+    loomis.despawn(patient.mouth_entity)
+  end
+  patient.mouth_entity = 0
+  if loomis.is_alive(patient.entity) then loomis.despawn(patient.entity) end
+end
+
+local function apply_mouth_scale(patient)
+  if patient.mouth_entity == nil or patient.mouth_entity == 0 or not loomis.is_alive(patient.mouth_entity) then return end
+  local open = math.max(patient.mouth_open or 0, 0.0001)
+  local base = patient.mouth_base_scale / math.max(patient.current_scale or 1, 0.0001)
+  local sx = base * open
+  local sy = base * open
+  local sz = base * open
+  loomis.set_vector(patient.mouth_entity, "render.LocalTransform3D", "scale", { sx, sy, sz })
+end
+
+local function reveal_anomaly(patient)
+  if not patient.is_anomaly then return end
+  patient.anomaly_revealed = true
+  patient.mouth_until = tick_count + 1000000000
+end
+
+local function update_patient_mouth(patient)
+  if not patient.is_anomaly or patient.mouth_entity == nil or patient.mouth_entity == 0 then return end
+  local target = 0.0
+  if patient.anomaly_revealed or (patient.mouth_until or 0) > tick_count then target = 1.0 end
+  local open = patient.mouth_open or 0.0
+  if open ~= target then
+    open += (target - open) * 0.35
+    if math.abs(open - target) < 0.01 then open = target end
+    patient.mouth_open = open
+    apply_mouth_scale(patient)
+  end
+end
+
+local function update_anomaly_clues()
+  local patient = counter_patient
+  if patient == nil or not patient.is_anomaly or patient.anomaly_revealed then return end
+  if not patient.at_counter or patient.running == nil or patient.running.type ~= "waitAtCounter" or patient.running.outcome ~= nil then return end
+  patient.next_clue_tick = patient.next_clue_tick or (tick_count + 120)
+  if tick_count >= patient.next_clue_tick then
+    patient.mouth_until = tick_count + 14
+    patient.next_clue_tick = tick_count + math.random(150, 270)
   end
 end
 
@@ -515,6 +608,11 @@ local function begin_patient_care(patient, room)
     loomis.set_position3d(patient.entity, bed_x, mattress_top + pose.half_depth, bed_z)
     loomis.set_vector(patient.entity, "render.Transform3D", "rotation", rotation)
     loomis.set_vector(patient.entity, "render.Scale3D", "scale", { pose.lie_scale, pose.lie_scale, pose.lie_scale })
+    patient.current_scale = pose.lie_scale
+  end
+  if patient.is_anomaly then
+    reveal_anomaly(patient)
+    apply_mouth_scale(patient)
   end
   refresh_ward_ui(ward.number)
   toast(patient.name .. " IS IN WARD " .. ward.number)
@@ -586,7 +684,7 @@ local function apply_medicine_to_patient(patient, medicine)
     if ward.wall_treatment ~= 0 then set_text(ward.wall_treatment, "ui.Text", "PATIENT DECEASED") end
     if ward.wall_detail ~= 0 then set_text(ward.wall_detail, "ui.Text", "Wrong medicine: " .. medicine) end
   end
-  if loomis.is_alive(patient.entity) then loomis.despawn(patient.entity) end
+  despawn_patient_entity(patient)
   loomis.play_sound(0, 0.2, false)
 end
 
@@ -747,6 +845,48 @@ local function reset_reception_flow()
   update_computer_screen()
 end
 
+local function reject_counter_patient()
+  local patient = counter_patient
+  if patient == nil or patient.dead or patient.departed then return false end
+  if not patient.at_counter or patient.running == nil or patient.running.type ~= "waitAtCounter" or patient.running.outcome ~= nil then
+    return false
+  end
+  patient.running.outcome = "rejected"
+  finish_patient(patient, "rejected")
+  counter_patient = nil
+  next_arrival_tick = tick_count + 30
+  reset_reception_flow()
+  if patient.is_anomaly then
+    reveal_anomaly(patient)
+    apply_mouth_scale(patient)
+    narrate(patient.name, "WE WILL FIND ANOTHER WAY IN.")
+    toast("ANOMALY TURNED AWAY")
+  else
+    narrate(patient.name, "I WILL GO SOMEWHERE ELSE.")
+    toast("PATIENT TURNED AWAY")
+  end
+  loomis.play_sound(0, 0.25, false)
+  return true
+end
+
+local function toggle_shutter()
+  shutter_closed = not shutter_closed
+  if shutter_closed then
+    toast("SHUTTER CLOSED")
+  else
+    next_arrival_tick = tick_count + 15
+    toast("SHUTTER OPEN")
+  end
+  if shutter_button ~= 0 then
+    if shutter_closed then
+      loomis.set_vector(shutter_button, "render.MeshInstance3D", "tint", { 0.20, 0.72, 0.34, 1 })
+    else
+      loomis.set_vector(shutter_button, "render.MeshInstance3D", "tint", { 0.86, 0.16, 0.13, 1 })
+    end
+  end
+  loomis.play_sound(0, 0.2, false)
+end
+
 local function interact_prop(id)
   local machine_ward = tonumber(string.match(id, "^ward%-machine%-(%d+)$"))
   if machine_ward ~= nil then
@@ -768,6 +908,13 @@ local function interact_prop(id)
   if id == "camera" then
     if not forms_shown and not form_filled_out then
       show_forms()
+    end
+    if counter_patient ~= nil and not counter_patient.dead and not counter_patient.departed then
+      if counter_patient.photo_clue then
+        set_hud(1, "RECEPTION PHOTO: THE PATIENT CASTS TWO SHADOWS.")
+      else
+        set_hud(1, "RECEPTION PHOTO: NOTHING UNUSUAL.")
+      end
     end
     toast("PHOTOGRAPHED RECEPTION")
     loomis.play_sound(0, 0.2, false)
@@ -798,6 +945,8 @@ local function interact_prop(id)
     end
   elseif id == "label" then
     take_label()
+  elseif id == "shutter" then
+    toggle_shutter()
   end
 end
 
@@ -939,6 +1088,12 @@ local function move_patient(patient)
   local gx, gz = patient_world_position(patient)
   loomis.set_position3d(patient.entity, gx, patient.pose.stand_y, gz)
   loomis.set_vector(patient.entity, "render.Transform3D", "rotation", yaw_quat(patient.yaw))
+  if patient.current_scale ~= patient.pose.stand_scale then
+    local scale = patient.pose.stand_scale
+    patient.current_scale = scale
+    loomis.set_vector(patient.entity, "render.Scale3D", "scale", { scale, scale, scale })
+    apply_mouth_scale(patient)
+  end
 end
 
 local function turnToward(patient, target_yaw)
@@ -998,7 +1153,8 @@ local function tickAction(patient, running)
       end
       return false
     end
-    local line = NAG_LINES[running.ticks]
+    local lines = if patient.is_anomaly then ANOMALY_LINES else NAG_LINES
+    local line = lines[running.ticks]
     if line ~= nil then narrate(patient.name, line) end
     running.ticks += 1
     return false
@@ -1038,13 +1194,13 @@ local function patientJourney(patient)
       Actions.walkTo(PATIENT_ENTRY[1], PATIENT_ENTRY[3])
       narrate(patient.name, "THANK YOU! GOODBYE!")
       patient.departed = true
-      if loomis.is_alive(patient.entity) then loomis.despawn(patient.entity) end
-    elseif outcome == "walked_out" then
-      Actions.walkTo(-267.0, -15.0)
-      Actions.walkTo(PATIENT_ENTRY[1], PATIENT_ENTRY[3])
-      patient.departed = true
-      if loomis.is_alive(patient.entity) then loomis.despawn(patient.entity) end
+      despawn_patient_entity(patient)
     end
+  elseif outcome == "walked_out" or outcome == "rejected" then
+    Actions.walkTo(-267.0, -15.0)
+    Actions.walkTo(PATIENT_ENTRY[1], PATIENT_ENTRY[3])
+    patient.departed = true
+    despawn_patient_entity(patient)
   end
 end
 
@@ -1062,6 +1218,8 @@ spawn_patient = function()
     half_depth = kind.half_depth,
   }
   local entity = spawn_mesh(kind.mesh, gx, pose.stand_y, gz, pose.stand_scale, math.pi)
+  local anomaly_chance = if shift_number <= 1 then 0.0 else 0.45
+  local is_anomaly = math.random() < anomaly_chance
   local patient = {
     id = id,
     name = kind.name,
@@ -1092,7 +1250,17 @@ spawn_patient = function()
     outcome = nil,
     at_counter = false,
     patience_ticks_left = PATIENCE_TICKS,
+    is_anomaly = is_anomaly,
+    photo_clue = is_anomaly and math.random() < 0.65,
+    anomaly_revealed = false,
+    mouth_entity = 0,
+    mouth_base_scale = kind.mouth_scale,
+    mouth_open = 0,
+    mouth_until = 0,
+    next_clue_tick = nil,
+    current_scale = pose.stand_scale,
   }
+  if is_anomaly then create_mouth_overlay(patient, kind) end
   shift_spawned += 1
   counter_patient = patient
   patient.co = coroutine.create(function() patientJourney(patient) end)
@@ -1150,6 +1318,8 @@ local function show_shift_report()
   set_text(shift_report_title, "ui.Text", "SHIFT " .. shift_number .. " COMPLETE")
   set_text(shift_report_treated, "ui.Text", "Patients treated: " .. shift_treated)
   set_text(shift_report_walked, "ui.Text", "Walked out: " .. shift_walked_out)
+  set_text(shift_report_rejected, "ui.Text", "Turned away: " .. shift_rejected)
+  set_text(shift_report_anomalies, "ui.Text", "Anomalies prevented: " .. shift_anomalies_rejected)
   set_text(shift_report_died, "ui.Text", "Died: " .. shift_died)
   loomis.set_field(shift_report_overlay, "ui.Layout", "visible", true)
   set_hud(0, "")
@@ -1177,9 +1347,17 @@ local function begin_shift(number)
   shift_treated = 0
   shift_walked_out = 0
   shift_died = 0
+  shift_rejected = 0
+  shift_anomalies_rejected = 0
   shift_phase = "active"
   counter_patient = nil
   next_arrival_tick = 0
+  shutter_closed = false
+  shutter_progress = 0
+  if shutter_entity ~= 0 then loomis.set_position3d(shutter_entity, -0.43, SHUTTER_OPEN_Y, 1.27) end
+  if shutter_button ~= 0 then
+    loomis.set_vector(shutter_button, "render.MeshInstance3D", "tint", { 0.86, 0.16, 0.13, 1 })
+  end
   patience_hud_visible = false
   patience_hud_text = ""
   patients = {}
@@ -1212,12 +1390,17 @@ end
 
 local function fixed_tick()
   tick_count += 1
-  if shift_phase == "active" and counter_patient == nil and shift_spawned < shift_target and tick_count >= next_arrival_tick then
+  if shift_phase == "active" and not shutter_closed and counter_patient == nil and shift_spawned < shift_target and tick_count >= next_arrival_tick then
     spawn_patient()
   end
   update_patients()
+  if shift_phase == "active" and shutter_closed then
+    reject_counter_patient()
+  end
+  update_anomaly_clues()
   for _, patient in ipairs(patients) do
     if not patient.dead and not patient.departed then
+      update_patient_mouth(patient)
       if patient.dna_running then
         patient.dna_elapsed += 1
         local next_progress = math.floor((patient.dna_elapsed / DNA_PROCESS_TICKS) * 100)
@@ -1265,6 +1448,10 @@ local function fixed_tick()
       if patient.patience_ticks_left <= 0 then
         patient.running.outcome = "walked_out"
         finish_patient(patient, "walked_out")
+        if patient.is_anomaly then
+          reveal_anomaly(patient)
+          apply_mouth_scale(patient)
+        end
         counter_patient = nil
         next_arrival_tick = tick_count + 30
         reset_reception_flow()
@@ -1272,6 +1459,15 @@ local function fixed_tick()
         toast(patient.name .. " LEFT THE WAITING ROOM")
         loomis.play_sound(0, 0.2, false)
       end
+    end
+  end
+  local shutter_target = if shutter_closed then 1.0 else 0.0
+  if shutter_progress ~= shutter_target then
+    shutter_progress += (shutter_target - shutter_progress) * 0.28
+    if math.abs(shutter_progress - shutter_target) < 0.005 then shutter_progress = shutter_target end
+    if shutter_entity ~= 0 then
+      local y = SHUTTER_OPEN_Y + (SHUTTER_CLOSED_Y - SHUTTER_OPEN_Y) * shutter_progress
+      loomis.set_position3d(shutter_entity, -0.43, y, 1.27)
     end
   end
   update_patience_hud()
@@ -1334,6 +1530,10 @@ function M.on_save_state(entity)
     shift_treated = shift_treated,
     shift_walked_out = shift_walked_out,
     shift_died = shift_died,
+    shift_rejected = shift_rejected,
+    shift_anomalies_rejected = shift_anomalies_rejected,
+    shutter_closed = shutter_closed,
+    shutter_progress = shutter_progress,
     shift_phase = shift_phase,
     next_arrival_tick = next_arrival_tick,
     counter_patient_id = if counter_patient ~= nil then counter_patient.id else nil,
@@ -1378,6 +1578,10 @@ function M.on_load_state(state, entity)
   shift_treated = state.shift_treated or 0
   shift_walked_out = state.shift_walked_out or 0
   shift_died = state.shift_died or 0
+  shift_rejected = state.shift_rejected or 0
+  shift_anomalies_rejected = state.shift_anomalies_rejected or 0
+  shutter_closed = state.shutter_closed or false
+  shutter_progress = state.shutter_progress or (if shutter_closed then 1.0 else 0.0)
   shift_phase = state.shift_phase or "active"
   next_arrival_tick = state.next_arrival_tick or 0
   counter_patient = nil
@@ -1390,6 +1594,17 @@ function M.on_load_state(state, entity)
     end
   end
   bind_hud()
+  if shutter_entity ~= 0 then
+    local y = SHUTTER_OPEN_Y + (SHUTTER_CLOSED_Y - SHUTTER_OPEN_Y) * shutter_progress
+    loomis.set_position3d(shutter_entity, -0.43, y, 1.27)
+  end
+  if shutter_button ~= 0 then
+    if shutter_closed then
+      loomis.set_vector(shutter_button, "render.MeshInstance3D", "tint", { 0.20, 0.72, 0.34, 1 })
+    else
+      loomis.set_vector(shutter_button, "render.MeshInstance3D", "tint", { 0.86, 0.16, 0.13, 1 })
+    end
+  end
   bind_wards()
   bind_vending_medicines()
   for _, patient in ipairs(patients) do
@@ -1407,6 +1622,8 @@ function M.on_load_state(state, entity)
     set_text(shift_report_title, "ui.Text", "SHIFT " .. shift_number .. " COMPLETE")
     set_text(shift_report_treated, "ui.Text", "Patients treated: " .. shift_treated)
     set_text(shift_report_walked, "ui.Text", "Walked out: " .. shift_walked_out)
+    set_text(shift_report_rejected, "ui.Text", "Turned away: " .. shift_rejected)
+    set_text(shift_report_anomalies, "ui.Text", "Anomalies prevented: " .. shift_anomalies_rejected)
     set_text(shift_report_died, "ui.Text", "Died: " .. shift_died)
     loomis.set_field(shift_report_overlay, "ui.Layout", "visible", true)
   else

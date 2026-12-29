@@ -31,3 +31,4 @@ mesh = medicine-herbs = assets/models/medicines/herbs.3mf
 mesh = medicine-maple-syrup = assets/models/medicines/maple_syrup.3mf
 mesh = medicine-cough-syrup = assets/models/medicines/cough_syrup.3mf
 mesh = solid = assets/models/solid.3mf
+mesh = anomaly-mouth = assets/models/anomaly-mouth.3mf
