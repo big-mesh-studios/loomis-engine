@@ -89,11 +89,13 @@ uses for preview and Play mode.
   (`hospital.llevel`), including collision AABBs matching the visible structural mesh.
 - Chair, bed, and reception prop placement/yaw/scale from the reference level, transformed by
   `-290.9141, -56.4033, -25.3969` and scale `0.1`.
-- Converted SDF props/patient at the reference runtime mesh budget (marching cubes,
-  `FIGURE_MESH_BUDGET` in spacescape: max 48 samples on the longest axis, per-instance/derived
-  resolutions chair `0.12`, bed `0.1`, computer/camera `0.01`, printer `0.1074`, Melty `0.02`,
-  forms `0.075`, label `0.115`) as checked-in `.3mf` meshes. The eight meshes total 52,260
-  triangles / 506 KB of `.3mf` files (the cooked project pack is ~8.2 MB).
+- Converted SDF props/patient as checked-in `.3mf` meshes regenerated from the spacescape
+  `.sdfmod` files with `tools/sdfmod-to-3mf.mjs`, using per-prop voxel sizes tuned to the
+  previous reference triangle budgets (bed `0.051292`, camera `0.067604`, chair `0.040777`,
+  computer `0.043081`, printer `0.042963`, Melty `0.178058`, label `0.066134`) plus exact
+  coplanar decimation. The eight reference prop meshes total 45,784 triangles / ~474 KB of
+  `.3mf` files; `forms.3mf` is two boxes and decimates exactly to 244 triangles regardless of
+  voxel size, while `dna-machine.3mf` adds 1,512 triangles / 16 KB.
 - All hospital renderables (level, authored props, and script-spawned Melty/forms/label) use
   `render.Material3D.simple` fixed normal-based directional/ambient shading instead of the
   full 8-light loop; authored `render.Light3D` entities remain in the scene for lighting
