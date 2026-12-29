@@ -206,12 +206,30 @@ local dna_done = false
 local diagnosis_shown = false
 local current_problem = nil
 local current_treatment = nil
+local holding_medicine = nil
+local recovery_running = false
+local recovery_ticks_left = 0
+local recovery_last_second = -1
+local recovering_patient = nil
 local wards = {}
 local refresh_clinical_ui = function() end
 
 local PATIENT_MESH = "patient"
 local COMPUTER_PROCESS_TICKS = 5 * TICKS_PER_SECOND
 local DNA_PROCESS_TICKS = 9 * TICKS_PER_SECOND
+local RECOVERY_TICKS = 60 * TICKS_PER_SECOND
+local VENDING_MEDICINES = {
+  "Eye Drops",
+  "IV Drops",
+  "Medkit",
+  "Thermo",
+  "Ointment",
+  "Bandages",
+  "Medicine",
+  "Herbs",
+  "Maple Syrup",
+  "Cough Syrup",
+}
 
 -- Diagnoses and treatments from the Roblox Animal Hospital treatment table.
 local DIAGNOSES = {
@@ -309,6 +327,23 @@ local function bind_wards()
   end
 end
 
+local function bind_vending_medicines()
+  for _, medicine in ipairs(VENDING_MEDICINES) do
+    for row = 1, 3 do
+      for col = 1, 4 do
+        local name = "Vending Machine " .. medicine .. " Stock " .. row .. "-" .. col
+        local entity = find_alive(name)
+        if entity ~= 0 then
+          -- Make the visible stock item itself the crosshair target; the model is never
+          -- removed, so every vending machine has an unlimited supply.
+          loomis.set_field(entity, "render.MeshInstance3D", "layer_mask", 6)
+          add_prop("medicine:" .. medicine .. ":" .. row .. "-" .. col, "TAKE " .. string.upper(medicine), entity)
+        end
+      end
+    end
+  end
+end
+
 local function ward_for_room(room)
   for _, def in ipairs(WARD_DEFS) do
     if def.room == room then return wards[def.number] end
@@ -365,8 +400,16 @@ local function refresh_ward_ui(ward_number)
     set_text(ward.wall_treatment, "ui.Text", wall_problem)
   end
   if ward.wall_detail ~= 0 then
-    local wall_treatment = if diagnosis_shown and current_treatment ~= nil then "Treatment: " .. current_treatment else "Treatment plan pending."
-    set_text(ward.wall_detail, "ui.Text", wall_treatment)
+    local wall_detail
+    if recovery_running then
+      local seconds = math.max(0, math.ceil(recovery_ticks_left / TICKS_PER_SECOND))
+      wall_detail = string.format("Recovering  %02d:%02d", math.floor(seconds / 60), seconds % 60)
+    elseif diagnosis_shown and current_treatment ~= nil then
+      wall_detail = "Treatment: " .. current_treatment
+    else
+      wall_detail = "Treatment plan pending."
+    end
+    set_text(ward.wall_detail, "ui.Text", wall_detail)
   end
 end
 
@@ -385,6 +428,13 @@ local function begin_patient_care(patient, room)
   dna_progress = 0
   dna_done = false
   diagnosis_shown = false
+  recovery_running = false
+  recovery_ticks_left = 0
+  recovery_last_second = -1
+  recovering_patient = nil
+  patient.recovery_done = false
+  patient.dead = false
+  patient.departed = false
   local diagnosis = DIAGNOSES[math.random(1, #DIAGNOSES)]
   current_problem = diagnosis.problem
   current_treatment = diagnosis.treatment
@@ -443,6 +493,41 @@ local function use_ward_computer(ward_number)
     toast("DIAGNOSIS READY")
     loomis.play_sound(0, 0.25, false)
   end
+end
+
+local function apply_medicine_to_patient(patient, medicine)
+  holding_medicine = nil
+  if current_treatment ~= nil and medicine == current_treatment then
+    recovering_patient = patient
+    recovery_running = true
+    recovery_ticks_left = RECOVERY_TICKS
+    recovery_last_second = math.ceil(RECOVERY_TICKS / TICKS_PER_SECOND)
+    refresh_clinical_ui()
+    narrate(patient.name, "I FEEL BETTER ALREADY!")
+    toast("RECOVERY STARTED - 1 MINUTE")
+    loomis.play_sound(0, 0.3, false)
+    return
+  end
+
+  recovery_running = false
+  recovery_ticks_left = 0
+  recovering_patient = nil
+  patient.dead = true
+  patient.running = nil
+  set_hud(1, patient.name .. " DIED AFTER RECEIVING THE WRONG MEDICINE.")
+  toast("PATIENT DIED")
+  local ward = wards[active_ward]
+  if ward ~= nil then
+    if ward.wall_treatment ~= 0 then set_text(ward.wall_treatment, "ui.Text", "PATIENT DECEASED") end
+    if ward.wall_detail ~= 0 then set_text(ward.wall_detail, "ui.Text", "Wrong medicine: " .. medicine) end
+  end
+  if loomis.is_alive(patient.entity) then loomis.despawn(patient.entity) end
+  active_ward = 0
+  blood_taken = false
+  dna_running = false
+  dna_done = false
+  diagnosis_shown = false
+  loomis.play_sound(0, 0.2, false)
 end
 
 local function show_forms()
@@ -574,6 +659,13 @@ local function interact_prop(id)
     use_ward_computer(computer_ward)
     return
   end
+  local picked_medicine = string.match(id, "^medicine:(.+):%d+%-%d+$")
+  if picked_medicine ~= nil then
+    holding_medicine = picked_medicine
+    toast("HOLDING " .. string.upper(picked_medicine))
+    loomis.play_sound(0, 0.2, false)
+    return
+  end
   if id == "camera" then
     if not forms_shown and not form_filled_out then
       show_forms()
@@ -612,7 +704,11 @@ end
 
 local function interact_patient(patient)
   if patient.running ~= nil and patient.running.type == "waitInBed" then
-    if not blood_taken then
+    if recovery_running or patient.recovery_done then
+      narrate(patient.name, "I am starting to feel better.")
+    elseif holding_medicine ~= nil then
+      apply_medicine_to_patient(patient, holding_medicine)
+    elseif not blood_taken then
       blood_taken = true
       refresh_clinical_ui()
       narrate(patient.name, "Ouch")
@@ -665,7 +761,16 @@ local function update_interaction()
               target = { kind = "patient", patient = patient, label = label }
               break
             elseif patient.running.type == "waitInBed" then
-              local label = if blood_taken then "TALK TO " .. patient.name else "TAKE BLOOD FROM " .. patient.name
+              local label
+              if recovery_running or patient.recovery_done then
+                label = "PATIENT RECOVERING"
+              elseif holding_medicine ~= nil then
+                label = "GIVE " .. string.upper(holding_medicine) .. " TO " .. patient.name
+              elseif blood_taken then
+                label = "TALK TO " .. patient.name
+              else
+                label = "TAKE BLOOD FROM " .. patient.name
+              end
               target = { kind = "patient", patient = patient, label = label }
               break
             end
@@ -794,13 +899,14 @@ local function tickAction(patient, running)
     running.ticks += 1
     return false
   elseif running.type == "waitInBed" then
-    return false
+    return patient.recovery_done == true
   end
   error("tickAction: unknown action")
 end
 
 local function finishValue(running)
   if running.type == "waitAtCounter" then return running.outcome end
+  if running.type == "waitInBed" then return "recovered" end
   return nil
 end
 
@@ -815,7 +921,21 @@ local function patientJourney(patient)
       local waypoint = WAYPOINTS[waypoint_id]
       Actions.walkTo(waypoint[1], waypoint[2])
     end
-    Actions.waitInBed(room)
+    local recovery = Actions.waitInBed(room)
+    if recovery == "recovered" then
+      -- Walk the room path backwards, then retrace check-in and leave the hospital.
+      local path = ROOM_PATHS[room]
+      for index = #path, 1, -1 do
+        local waypoint = WAYPOINTS[path[index]]
+        Actions.walkTo(waypoint[1], waypoint[2])
+      end
+      Actions.walkTo(-276.0, -15.0)
+      Actions.walkTo(-267.0, -15.0)
+      Actions.walkTo(PATIENT_ENTRY[1], PATIENT_ENTRY[3])
+      narrate(patient.name, "THANK YOU! GOODBYE!")
+      patient.departed = true
+      if loomis.is_alive(patient.entity) then loomis.despawn(patient.entity) end
+    end
   end
 end
 
@@ -842,6 +962,7 @@ local function spawn_patient()
 end
 
 local function update_patient_journey(patient)
+  if patient.dead or patient.departed then return end
   if coroutine.status(patient.co) == "dead" then return end
   if patient.running == nil then
     patient.running = beginAction(patient, patient.step)
@@ -875,6 +996,30 @@ local function fixed_tick()
     elseif next_progress ~= dna_progress then
       dna_progress = next_progress
       refresh_clinical_ui()
+    end
+  end
+  if recovery_running then
+    recovery_ticks_left = math.max(0, recovery_ticks_left - 1)
+    local seconds = math.ceil(recovery_ticks_left / TICKS_PER_SECOND)
+    if seconds ~= recovery_last_second then
+      recovery_last_second = seconds
+      refresh_clinical_ui()
+    end
+    if recovery_ticks_left <= 0 then
+      recovery_running = false
+      local ward = wards[active_ward]
+      if ward ~= nil and ward.wall_detail ~= 0 then
+        set_text(ward.wall_detail, "ui.Text", "RECOVERED!")
+      end
+      local patient = recovering_patient
+      if patient ~= nil then
+        patient.recovery_done = true
+        toast(patient.name .. " HAS RECOVERED")
+        narrate(patient.name, "I FEEL BETTER! THANK YOU!")
+      end
+      recovering_patient = nil
+      active_ward = 0
+      loomis.play_sound(0, 0.35, false)
     end
   end
   update_interaction()
@@ -933,6 +1078,10 @@ function M.on_save_state(entity)
     diagnosis_shown = diagnosis_shown,
     current_problem = current_problem,
     current_treatment = current_treatment,
+    holding_medicine = holding_medicine,
+    recovery_running = recovery_running,
+    recovery_ticks_left = recovery_ticks_left,
+    recovery_last_second = recovery_last_second,
   }
 end
 
@@ -974,7 +1123,21 @@ function M.on_load_state(state, entity)
   diagnosis_shown = state.diagnosis_shown or false
   current_problem = state.current_problem
   current_treatment = state.current_treatment
+  holding_medicine = state.holding_medicine
+  recovery_running = state.recovery_running or false
+  recovery_ticks_left = state.recovery_ticks_left or 0
+  recovery_last_second = state.recovery_last_second or -1
+  recovering_patient = nil
+  if recovery_running then
+    for _, patient in ipairs(patients) do
+      if patient.running ~= nil and patient.running.type == "waitInBed" and not patient.dead then
+        recovering_patient = patient
+        break
+      end
+    end
+  end
   bind_wards()
+  bind_vending_medicines()
   refresh_clinical_ui()
   update_interaction()
   update_computer_panel()
@@ -1009,6 +1172,11 @@ function M.on_start(entity)
   diagnosis_shown = false
   current_problem = nil
   current_treatment = nil
+  holding_medicine = nil
+  recovery_running = false
+  recovery_ticks_left = 0
+  recovery_last_second = -1
+  recovering_patient = nil
   wards = {}
   bind_hud()
   bind_touch_controls()
@@ -1022,6 +1190,7 @@ function M.on_start(entity)
 
   bind_fixed_props()
   bind_wards()
+  bind_vending_medicines()
   spawn_patient()
   update_interaction()
   update_computer_panel()
