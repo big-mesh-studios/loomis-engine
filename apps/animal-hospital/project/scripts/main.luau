@@ -465,7 +465,6 @@ local function bind_fixed_props()
     { id = "computer", label = "USE COMPUTER", node = "Reception Computer" },
     { id = "printer", label = "USE PRINTER", node = "Reception Printer" },
     { id = "shutter", label = "USE SHUTTER", node = "Shutter Button" },
-    { id = "perks", label = "USE PERKS COUNTER", node = "Perks Counter" },
   }
   for _, entry in ipairs(fixed) do
     local entity = loomis.find(entry.node)
@@ -1102,8 +1101,8 @@ local function interact_prop(id)
     use_ward_computer(computer_ward)
     return
   end
-  local perk_id = string.match(id, "^perk%-(forms|dna|recovery)$")
-  if perk_id ~= nil then
+  local perk_id = string.match(id, "^perk%-(.+)$")
+  if perk_id ~= nil and PERK_PRICES[perk_id] ~= nil then
     buy_perk(perk_id)
     return
   end
@@ -1115,8 +1114,8 @@ local function interact_prop(id)
     end
     return
   end
-  local consumable_id = string.match(id, "^consumable%-(energy|chocolate)$")
-  if consumable_id ~= nil then
+  local consumable_id = string.match(id, "^consumable%-(.+)$")
+  if consumable_id ~= nil and CONSUMABLE_PRICES[consumable_id] ~= nil then
     buy_consumable(consumable_id)
     return
   end
@@ -1162,8 +1161,6 @@ local function interact_prop(id)
     take_label()
   elseif id == "shutter" then
     toggle_shutter()
-  elseif id == "perks" then
-    toggle_perks_shop()
   end
 end
 
@@ -1258,6 +1255,32 @@ local function update_interaction()
               end
               target = { kind = "patient", patient = patient, label = label }
               break
+            end
+          end
+        end
+      end
+    end
+  end
+  if target == nil and ray ~= nil then
+    -- Perk counter items are thin voxel sprites sitting just in front of the counter;
+    -- if the ray clips the counter behind them, fall back to a small cone around the item.
+    local best_dist = 0.28
+    for _, prop in pairs(props) do
+      if string.match(prop.id, "^perk%-") or string.match(prop.id, "^consumable%-") then
+        if loomis.is_alive(prop.entity) then
+          local px, py, pz = loomis.get_position3d(prop.entity)
+          if px ~= nil then
+            local vx, vy, vz = px - ray[1], py - ray[2], pz - ray[3]
+            local along = vx * ray[4] + vy * ray[5] + vz * ray[6]
+            if along > 0 and along <= INTERACT_REACH then
+              local dx = vx - along * ray[4]
+              local dy = vy - along * ray[5]
+              local dz = vz - along * ray[6]
+              local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+              if dist < best_dist then
+                best_dist = dist
+                target = { kind = "prop", id = prop.id, label = prop.label }
+              end
             end
           end
         end
@@ -1775,20 +1798,12 @@ local function update_perks_ui()
 end
 
 toggle_perks_shop = function()
-  if sh.phase ~= "active" then return end
-  perks_open = not perks_open
-  loomis.set_field(ui.perks_overlay, "ui.Layout", "visible", perks_open)
-  if perks_open then
-    update_perks_ui()
-    set_hud(0, "")
-    set_joystick_axis(touch_joystick, 0, 0)
-  end
 end
 
 close_perks_shop = function()
   if not perks_open then return end
   perks_open = false
-  loomis.set_field(ui.perks_overlay, "ui.Layout", "visible", false)
+  if ui.perks_overlay ~= 0 then loomis.set_field(ui.perks_overlay, "ui.Layout", "visible", false) end
 end
 
 buy_perk = function(id)
