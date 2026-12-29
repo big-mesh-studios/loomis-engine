@@ -49,7 +49,7 @@ pub const Runtime = struct {
     ui_textures: loomis.ui.texture.TextureProvider = undefined,
     ui_input: loomis.ui.input.InputState = undefined,
     spatial_ui: loomis.ui.spatial.Manager = undefined,
-    blip_sound: u32 = 0,
+    sound_handles: [8]u32 = @splat(0),
     initialized: bool = false,
     has_document: bool = false,
     has_level: bool = false,
@@ -111,8 +111,20 @@ pub const Runtime = struct {
             const path = std.fmt.bufPrint(&path_buffer, "scripts/{s}.luau", .{script_asset.name}) catch "scripts/script.luau";
             self.scripts.addDefinition(script_asset.name, path, script_asset.source) catch {};
         }
-        if (loaded_pack.findAudio("blip")) |audio| {
-            self.blip_sound = loomis.audio.upload(audio.pcm, audio.sample_rate, audio.channels);
+        const sound_names = [_][]const u8{
+            "blip",
+            "ouch",
+            "hospital-chime",
+            "reception-beep",
+            "computer-beep",
+            "dna-beep",
+            "dna-complete",
+            "camera-flash",
+        };
+        for (sound_names, 0..) |sound_name, index| {
+            if (loaded_pack.findAudio(sound_name)) |audio| {
+                self.sound_handles[index] = loomis.audio.upload(audio.pcm, audio.sample_rate, audio.channels);
+            }
         }
 
         self.level_mesh = try level_geometry.buildMesh(allocator, &self.level_asset);
@@ -486,9 +498,13 @@ pub const Runtime = struct {
     }
 
     pub fn scriptPlaySound(self: *Runtime, sound: i32, volume: f64, loop: bool) void {
-        if (sound != 0 or self.blip_sound == 0) return;
+        if (sound < 0) return;
+        const index: usize = @intCast(sound);
+        if (index >= self.sound_handles.len) return;
+        const handle = self.sound_handles[index];
+        if (handle == 0) return;
         const clamped = @max(0.0, @min(volume, 1.0));
-        loomis.audio.play(self.blip_sound, @floatCast(clamped), loop);
+        loomis.audio.play(handle, @floatCast(clamped), loop);
     }
 
     pub fn scriptGetField(self: *Runtime, bits: f64, component_name: []const u8, field_name: []const u8, out_number: *f64, out_boolean: *c_int) i32 {

@@ -19,6 +19,13 @@ mesh = forms = assets/models/forms.3mf
 mesh = label = assets/models/label.3mf
 mesh = dna-machine = assets/models/dna-machine.3mf
 sound = blip = assets/blip.ogg
+sound = ouch = assets/audio/ouch.ogg
+sound = hospital-chime = assets/audio/hospital_chime.ogg
+sound = reception-beep = assets/audio/reception_beep.ogg
+sound = computer-beep = assets/audio/computer_beep.ogg
+sound = dna-beep = assets/audio/dna_beep.ogg
+sound = dna-complete = assets/audio/dna_complete.ogg
+sound = camera-flash = assets/audio/camera_flash.ogg
 mesh = vending-machine = assets/models/vending-machine.3mf
 mesh = medicine-eye-drops = assets/models/medicines/eye_drops.3mf
 mesh = medicine-iv-drops = assets/models/medicines/iv_drops.3mf

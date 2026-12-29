@@ -657,7 +657,7 @@ local function use_dna_machine(ward_number)
     patient.dna_progress = 0
     refresh_ward_ui(ward_number)
     toast("ANALYZING DNA...")
-    loomis.play_sound(0, 0.25, false)
+    loomis.play_sound(5, 0.35, false)
   end
 end
 
@@ -675,7 +675,7 @@ local function use_ward_computer(ward_number)
     patient.diagnosis_shown = true
     refresh_ward_ui(ward_number)
     toast("DIAGNOSIS READY")
-    loomis.play_sound(0, 0.25, false)
+    loomis.play_sound(4, 0.4, false)
   end
 end
 
@@ -943,7 +943,7 @@ local function interact_prop(id)
       end
     end
     toast("PHOTOGRAPHED RECEPTION")
-    loomis.play_sound(0, 0.2, false)
+    loomis.play_sound(7, 0.55, false)
   elseif id == "forms" then
     fill_out_forms()
   elseif id == "computer" then
@@ -959,7 +959,7 @@ local function interact_prop(id)
       computer_process_progress = 0
       update_computer_screen()
       toast("PROCESSING FORMS...")
-      loomis.play_sound(0, 0.25, false)
+      loomis.play_sound(3, 0.4, false)
     end
   elseif id == "printer" then
     if computer_processed_forms then
@@ -987,7 +987,7 @@ local function interact_patient(patient)
       refresh_ward_ui(patient.ward_number)
       narrate(patient.name, "Ouch")
       toast("BLOOD SAMPLE TAKEN")
-      loomis.play_sound(0, 0.25, false)
+      loomis.play_sound(1, 0.55, false)
     else
       narrate(patient.name, "Please help me, doctor.")
     end
@@ -1378,7 +1378,7 @@ local function show_shift_report()
   set_hud(2, "")
   set_joystick_axis(touch_joystick, 0, 0)
   update_patience_hud()
-  loomis.play_sound(0, 0.4, false)
+  loomis.play_sound(2, 0.5, false)
 end
 
 local function check_shift_complete()
@@ -1468,7 +1468,7 @@ local function fixed_tick()
           patient.dna_done = true
           refresh_ward_ui(patient.ward_number)
           toast(patient.name .. "'S DNA ANALYSIS COMPLETE")
-          loomis.play_sound(0, 0.25, false)
+          loomis.play_sound(6, 0.45, false)
         elseif next_progress ~= patient.dna_progress then
           patient.dna_progress = next_progress
           refresh_ward_ui(patient.ward_number)
@@ -1550,7 +1550,7 @@ local function fixed_tick()
       computer_processing = false
       computer_processed_forms = true
       toast("FORMS PROCESSED")
-      loomis.play_sound(0, 0.25, false)
+      loomis.play_sound(3, 0.45, false)
     end
   end
   update_computer_panel()
