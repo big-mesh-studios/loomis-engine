@@ -101,6 +101,7 @@ local hud_prompt = 0
 local hud_narration = 0
 local hud_toast = 0
 local hud_patience = 0
+local hud_wallet = 0
 local shift_report_overlay = 0
 local shift_report_title = 0
 local shift_report_treated = 0
@@ -108,6 +109,7 @@ local shift_report_walked = 0
 local shift_report_died = 0
 local shift_report_rejected = 0
 local shift_report_anomalies = 0
+local shift_report_reward = 0
 local shift_report_next_button = 0
 local shutter_entity = 0
 local shutter_button = 0
@@ -125,6 +127,7 @@ local function bind_hud()
   computer_screen_detail = loomis.find("Computer Screen Detail")
   computer_screen_progress = loomis.find("Computer Screen Progress")
   hud_patience = loomis.find("HUD Patience")
+  hud_wallet = loomis.find("HUD Wallet")
   shift_report_overlay = loomis.find("Shift Report Overlay")
   shift_report_title = loomis.find("Shift Report Title")
   shift_report_treated = loomis.find("Shift Report Treated")
@@ -132,6 +135,7 @@ local function bind_hud()
   shift_report_died = loomis.find("Shift Report Died")
   shift_report_rejected = loomis.find("Shift Report Rejected")
   shift_report_anomalies = loomis.find("Shift Report Anomalies")
+  shift_report_reward = loomis.find("Shift Report Reward")
   shift_report_next_button = loomis.find("Shift Report Next Button")
   shutter_entity = loomis.find("Reception Shutter")
   shutter_button = loomis.find("Shutter Button")
@@ -256,7 +260,15 @@ local shift_treated = 0
 local shift_walked_out = 0
 local shift_died = 0
 local shift_rejected = 0
-local shift_anomalies_rejected = 0
+local shift_anomalies_prevented = 0
+local shift_anomalies_admitted = 0
+local shift_normal_rejected = 0
+local shift_normal_walked_out = 0
+local shift_grade = ""
+local shift_cash_earned = 0
+local shift_coins_earned = 0
+local wallet_cash = 0
+local wallet_coins = 0
 shift_phase = "active"
 local counter_patient = nil
 local next_arrival_tick = 0
@@ -460,9 +472,18 @@ finish_patient = function(patient, outcome)
     shift_treated += 1
   elseif outcome == "walked_out" then
     shift_walked_out += 1
+    if patient.is_anomaly then
+      shift_anomalies_prevented += 1
+    else
+      shift_normal_walked_out += 1
+    end
   elseif outcome == "rejected" then
     shift_rejected += 1
-    if patient.is_anomaly then shift_anomalies_rejected += 1 end
+    if patient.is_anomaly then
+      shift_anomalies_prevented += 1
+    else
+      shift_normal_rejected += 1
+    end
   elseif outcome == "died" then
     shift_died += 1
   end
@@ -810,6 +831,11 @@ end
 
 local function give_label_to_patient(patient)
   serve_patient(patient)
+  if patient.is_anomaly then
+    shift_anomalies_admitted += 1
+    reveal_anomaly(patient)
+    apply_mouth_scale(patient)
+  end
   form_filled_out = false
   computer_processed_forms = false
   computer_processing = false
@@ -1312,15 +1338,40 @@ local function update_patience_hud()
   end
 end
 
+local function update_wallet_hud()
+  if hud_wallet ~= 0 then
+    set_text(hud_wallet, "ui.Text", string.format("$%d   AC %d", wallet_cash, wallet_coins))
+  end
+end
+
+local function compute_shift_grade()
+  if shift_died >= 2 then return "Critical" end
+  if shift_died >= 1 or shift_normal_rejected > 0 or shift_normal_walked_out > 0 then return "Poor" end
+  if shift_anomalies_admitted > 0 then return "Good" end
+  return "Excellent"
+end
+
+local function update_report_texts()
+  set_text(shift_report_title, "ui.Text", "SHIFT " .. shift_number .. " COMPLETE")
+  set_text(shift_report_treated, "ui.Text", "Patients treated: " .. shift_treated)
+  set_text(shift_report_walked, "ui.Text", "Walked out: " .. shift_walked_out .. "   Turned away: " .. shift_rejected)
+  set_text(shift_report_rejected, "ui.Text", "Anomalies prevented: " .. shift_anomalies_prevented .. "   admitted: " .. shift_anomalies_admitted)
+  set_text(shift_report_anomalies, "ui.Text", "Diagnosis failures / deaths: " .. shift_died)
+  set_text(shift_report_died, "ui.Text", "Grade: " .. shift_grade)
+  set_text(shift_report_reward, "ui.Text", "Reward: $" .. shift_cash_earned .. " + " .. shift_coins_earned .. " AC")
+end
+
 local function show_shift_report()
   shift_phase = "report"
   counter_patient = nil
-  set_text(shift_report_title, "ui.Text", "SHIFT " .. shift_number .. " COMPLETE")
-  set_text(shift_report_treated, "ui.Text", "Patients treated: " .. shift_treated)
-  set_text(shift_report_walked, "ui.Text", "Walked out: " .. shift_walked_out)
-  set_text(shift_report_rejected, "ui.Text", "Turned away: " .. shift_rejected)
-  set_text(shift_report_anomalies, "ui.Text", "Anomalies prevented: " .. shift_anomalies_rejected)
-  set_text(shift_report_died, "ui.Text", "Died: " .. shift_died)
+  shift_grade = compute_shift_grade()
+  local grade_bonus = if shift_grade == "Excellent" then 50 elseif shift_grade == "Good" then 25 elseif shift_grade == "Poor" then 10 else 0
+  shift_coins_earned = if shift_grade == "Excellent" then 5 elseif shift_grade == "Good" then 3 else 1
+  shift_cash_earned = math.max(1, shift_treated * 30 + shift_anomalies_prevented * 10 + grade_bonus)
+  wallet_cash += shift_cash_earned
+  wallet_coins += shift_coins_earned
+  update_wallet_hud()
+  update_report_texts()
   loomis.set_field(shift_report_overlay, "ui.Layout", "visible", true)
   set_hud(0, "")
   set_hud(1, "")
@@ -1348,7 +1399,13 @@ local function begin_shift(number)
   shift_walked_out = 0
   shift_died = 0
   shift_rejected = 0
-  shift_anomalies_rejected = 0
+  shift_anomalies_prevented = 0
+  shift_anomalies_admitted = 0
+  shift_normal_rejected = 0
+  shift_normal_walked_out = 0
+  shift_grade = ""
+  shift_cash_earned = 0
+  shift_coins_earned = 0
   shift_phase = "active"
   counter_patient = nil
   next_arrival_tick = 0
@@ -1531,7 +1588,15 @@ function M.on_save_state(entity)
     shift_walked_out = shift_walked_out,
     shift_died = shift_died,
     shift_rejected = shift_rejected,
-    shift_anomalies_rejected = shift_anomalies_rejected,
+    shift_anomalies_prevented = shift_anomalies_prevented,
+    shift_anomalies_admitted = shift_anomalies_admitted,
+    shift_normal_rejected = shift_normal_rejected,
+    shift_normal_walked_out = shift_normal_walked_out,
+    shift_grade = shift_grade,
+    shift_cash_earned = shift_cash_earned,
+    shift_coins_earned = shift_coins_earned,
+    wallet_cash = wallet_cash,
+    wallet_coins = wallet_coins,
     shutter_closed = shutter_closed,
     shutter_progress = shutter_progress,
     shift_phase = shift_phase,
@@ -1579,7 +1644,15 @@ function M.on_load_state(state, entity)
   shift_walked_out = state.shift_walked_out or 0
   shift_died = state.shift_died or 0
   shift_rejected = state.shift_rejected or 0
-  shift_anomalies_rejected = state.shift_anomalies_rejected or 0
+  shift_anomalies_prevented = state.shift_anomalies_prevented or 0
+  shift_anomalies_admitted = state.shift_anomalies_admitted or 0
+  shift_normal_rejected = state.shift_normal_rejected or 0
+  shift_normal_walked_out = state.shift_normal_walked_out or 0
+  shift_grade = state.shift_grade or ""
+  shift_cash_earned = state.shift_cash_earned or 0
+  shift_coins_earned = state.shift_coins_earned or 0
+  wallet_cash = state.wallet_cash or 0
+  wallet_coins = state.wallet_coins or 0
   shutter_closed = state.shutter_closed or false
   shutter_progress = state.shutter_progress or (if shutter_closed then 1.0 else 0.0)
   shift_phase = state.shift_phase or "active"
@@ -1619,16 +1692,12 @@ function M.on_load_state(state, entity)
   patience_hud_visible = false
   patience_hud_text = ""
   if shift_phase == "report" then
-    set_text(shift_report_title, "ui.Text", "SHIFT " .. shift_number .. " COMPLETE")
-    set_text(shift_report_treated, "ui.Text", "Patients treated: " .. shift_treated)
-    set_text(shift_report_walked, "ui.Text", "Walked out: " .. shift_walked_out)
-    set_text(shift_report_rejected, "ui.Text", "Turned away: " .. shift_rejected)
-    set_text(shift_report_anomalies, "ui.Text", "Anomalies prevented: " .. shift_anomalies_rejected)
-    set_text(shift_report_died, "ui.Text", "Died: " .. shift_died)
+    update_report_texts()
     loomis.set_field(shift_report_overlay, "ui.Layout", "visible", true)
   else
     loomis.set_field(shift_report_overlay, "ui.Layout", "visible", false)
   end
+  update_wallet_hud()
   update_patience_hud()
   update_interaction()
   update_computer_panel()
@@ -1656,6 +1725,8 @@ function M.on_start(entity)
   label_ui_text = 0
   next_patient_index = 0
   holding_medicine = nil
+  wallet_cash = 0
+  wallet_coins = 0
   wards = {}
   bind_hud()
   bind_touch_controls()
@@ -1671,6 +1742,7 @@ function M.on_start(entity)
   bind_wards()
   bind_vending_medicines()
   begin_shift(1)
+  update_wallet_hud()
   update_interaction()
   update_computer_panel()
 end
