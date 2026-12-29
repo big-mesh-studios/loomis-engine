@@ -91,6 +91,13 @@ end
 local hud_prompt = 0
 local hud_narration = 0
 local hud_toast = 0
+local hud_patience = 0
+local shift_report_overlay = 0
+local shift_report_title = 0
+local shift_report_treated = 0
+local shift_report_walked = 0
+local shift_report_died = 0
+local shift_report_next_button = 0
 local camera_entity = 0
 local computer_screen_status = 0
 local computer_screen_detail = 0
@@ -104,6 +111,13 @@ local function bind_hud()
   computer_screen_status = loomis.find("Computer Screen Status")
   computer_screen_detail = loomis.find("Computer Screen Detail")
   computer_screen_progress = loomis.find("Computer Screen Progress")
+  hud_patience = loomis.find("HUD Patience")
+  shift_report_overlay = loomis.find("Shift Report Overlay")
+  shift_report_title = loomis.find("Shift Report Title")
+  shift_report_treated = loomis.find("Shift Report Treated")
+  shift_report_walked = loomis.find("Shift Report Walked Out")
+  shift_report_died = loomis.find("Shift Report Died")
+  shift_report_next_button = loomis.find("Shift Report Next Button")
 end
 
 -- Touch controls are authored HUD entities: a shared ui.Joystick and two round ui.Button
@@ -114,6 +128,8 @@ local touch_use = false
 local pending_use = false
 local touch_jump_entity = 0
 local touch_joystick = 0
+local start_next_shift = function() end
+local shift_phase = "active"
 
 local function set_joystick_axis(entity, x, y)
   if entity == nil or entity == 0 or not loomis.is_alive(entity) then return end
@@ -156,6 +172,12 @@ local function bind_touch_controls()
   loomis.on("ui.release", function(entity)
     if entity == use_entity then
       touch_use = false
+    end
+  end)
+
+  loomis.on("ui.click", function(entity)
+    if entity == shift_report_next_button and shift_phase == "report" then
+      start_next_shift()
     end
   end)
 end
@@ -201,6 +223,22 @@ local holding_medicine = nil
 local wards = {}
 local next_patient_index = 0
 local spawn_patient = nil
+local finish_patient = nil
+
+local shift_number = 1
+local shift_target = 0
+local shift_spawned = 0
+local shift_resolved = 0
+local shift_treated = 0
+local shift_walked_out = 0
+local shift_died = 0
+shift_phase = "active"
+local counter_patient = nil
+local next_arrival_tick = 0
+local patience_hud_visible = false
+local patience_hud_text = ""
+local SHIFT_PATIENT_COUNTS = { 2, 3, 4, 5 }
+local PATIENCE_TICKS = 75 * TICKS_PER_SECOND
 
 local PATIENT_TYPES = {
   {
@@ -380,6 +418,19 @@ local function toast(text)
   set_hud(2, text)
 end
 
+finish_patient = function(patient, outcome)
+  if patient.outcome ~= nil then return end
+  patient.outcome = outcome
+  shift_resolved += 1
+  if outcome == "treated" then
+    shift_treated += 1
+  elseif outcome == "walked_out" then
+    shift_walked_out += 1
+  elseif outcome == "died" then
+    shift_died += 1
+  end
+end
+
 local function ward_patient(ward_number)
   local ward = wards[ward_number]
   return if ward ~= nil then ward.patient else nil
@@ -520,6 +571,7 @@ local function apply_medicine_to_patient(patient, medicine)
   patient.recovery_ticks_left = 0
   patient.dead = true
   patient.running = nil
+  finish_patient(patient, "died")
   set_hud(1, patient.name .. " DIED AFTER RECEIVING THE WRONG MEDICINE.")
   toast("PATIENT DIED")
   local ward = wards[patient.ward_number]
@@ -662,10 +714,31 @@ local function give_label_to_patient(patient)
   label_printed = false
   holding_label = false
   update_computer_screen()
-  spawn_patient()
+  if counter_patient == patient then
+    counter_patient = nil
+    next_arrival_tick = tick_count + 15
+  end
   toast("LABEL GIVEN TO " .. patient.name)
   narrate(patient.name, "THANK YOU!")
   loomis.play_sound(0, 0.45, false)
+end
+
+local function reset_reception_flow()
+  if forms_shown then hide_forms() end
+  if label_printed then
+    clear_label_ui()
+    remove_prop("label")
+  else
+    clear_label_ui()
+  end
+  form_filled_out = false
+  computer_processed_forms = false
+  computer_processing = false
+  computer_process_elapsed = 0
+  computer_process_progress = 0
+  label_printed = false
+  holding_label = false
+  update_computer_screen()
 end
 
 local function interact_prop(id)
@@ -764,6 +837,11 @@ local function camera_ray()
 end
 
 local function update_interaction()
+  if shift_phase ~= "active" then
+    current_target = nil
+    set_hud(0, "")
+    return
+  end
   local target = nil
   local ray = camera_ray()
   if ray ~= nil then
@@ -874,6 +952,8 @@ local function beginAction(patient, step)
   if name == "walkTo" then
     return { type = name, x = step[2], z = step[3], facing = false }
   elseif name == "waitAtCounter" then
+    patient.at_counter = true
+    patient.patience_ticks_left = PATIENCE_TICKS
     return { type = name, ticks = 0, beingPatient = false }
   elseif name == "waitInBed" then
     begin_patient_care(patient, step[2])
@@ -953,6 +1033,11 @@ local function patientJourney(patient)
       narrate(patient.name, "THANK YOU! GOODBYE!")
       patient.departed = true
       if loomis.is_alive(patient.entity) then loomis.despawn(patient.entity) end
+    elseif outcome == "walked_out" then
+      Actions.walkTo(-267.0, -15.0)
+      Actions.walkTo(PATIENT_ENTRY[1], PATIENT_ENTRY[3])
+      patient.departed = true
+      if loomis.is_alive(patient.entity) then loomis.despawn(patient.entity) end
     end
   end
 end
@@ -997,7 +1082,13 @@ spawn_patient = function()
     recovery_done = false,
     dead = false,
     departed = false,
+    shift = shift_number,
+    outcome = nil,
+    at_counter = false,
+    patience_ticks_left = PATIENCE_TICKS,
   }
+  shift_spawned += 1
+  counter_patient = patient
   patient.co = coroutine.create(function() patientJourney(patient) end)
   patient.step = stepOf(coroutine.resume(patient.co))
   table.insert(patients, patient)
@@ -1022,8 +1113,102 @@ local function update_patients()
   end
 end
 
+local function update_patience_hud()
+  local patient = counter_patient
+  local waiting = shift_phase == "active" and patient ~= nil and not patient.dead and not patient.departed and
+    patient.at_counter and patient.running ~= nil and patient.running.type == "waitAtCounter" and patient.running.outcome == nil
+  if not waiting then
+    if patience_hud_visible then
+      patience_hud_visible = false
+      patience_hud_text = ""
+      if hud_patience ~= 0 then loomis.set_field(hud_patience, "ui.Layout", "visible", false) end
+      set_text(hud_patience, "ui.Text", "")
+    end
+    return
+  end
+  local seconds = math.max(0, math.ceil(patient.patience_ticks_left / TICKS_PER_SECOND))
+  local text = string.format("%s IS WAITING  %02d:%02d", patient.name, math.floor(seconds / 60), seconds % 60)
+  if not patience_hud_visible then
+    patience_hud_visible = true
+    loomis.set_field(hud_patience, "ui.Layout", "visible", true)
+  end
+  if text ~= patience_hud_text then
+    patience_hud_text = text
+    set_text(hud_patience, "ui.Text", text)
+  end
+end
+
+local function show_shift_report()
+  shift_phase = "report"
+  counter_patient = nil
+  set_text(shift_report_title, "ui.Text", "SHIFT " .. shift_number .. " COMPLETE")
+  set_text(shift_report_treated, "ui.Text", "Patients treated: " .. shift_treated)
+  set_text(shift_report_walked, "ui.Text", "Walked out: " .. shift_walked_out)
+  set_text(shift_report_died, "ui.Text", "Died: " .. shift_died)
+  loomis.set_field(shift_report_overlay, "ui.Layout", "visible", true)
+  set_hud(0, "")
+  set_hud(1, "")
+  set_hud(2, "")
+  set_joystick_axis(touch_joystick, 0, 0)
+  update_patience_hud()
+  loomis.play_sound(0, 0.4, false)
+end
+
+local function check_shift_complete()
+  if shift_phase ~= "active" then return end
+  if shift_spawned < shift_target or shift_resolved < shift_target then return end
+  for _, patient in ipairs(patients) do
+    if not patient.dead and not patient.departed then return end
+  end
+  show_shift_report()
+end
+
+local function begin_shift(number)
+  shift_number = number
+  shift_target = SHIFT_PATIENT_COUNTS[math.min(number, #SHIFT_PATIENT_COUNTS)]
+  shift_spawned = 0
+  shift_resolved = 0
+  shift_treated = 0
+  shift_walked_out = 0
+  shift_died = 0
+  shift_phase = "active"
+  counter_patient = nil
+  next_arrival_tick = 0
+  patience_hud_visible = false
+  patience_hud_text = ""
+  patients = {}
+  next_patient_id = 0
+  next_patient_index = 0
+  holding_medicine = nil
+  current_target = nil
+  if shift_report_overlay ~= 0 then loomis.set_field(shift_report_overlay, "ui.Layout", "visible", false) end
+  if hud_patience ~= 0 then loomis.set_field(hud_patience, "ui.Layout", "visible", false) end
+  set_text(hud_patience, "ui.Text", "")
+  reset_reception_flow()
+  for _, def in ipairs(WARD_DEFS) do
+    local ward = wards[def.number]
+    if ward ~= nil then
+      ward.patient = nil
+      refresh_ward_ui(def.number)
+    end
+  end
+  set_hud(0, "")
+  set_hud(1, "")
+  set_hud(2, "")
+  spawn_patient()
+  update_patience_hud()
+end
+
+start_next_shift = function()
+  if shift_phase ~= "report" then return end
+  begin_shift(shift_number + 1)
+end
+
 local function fixed_tick()
   tick_count += 1
+  if shift_phase == "active" and counter_patient == nil and shift_spawned < shift_target and tick_count >= next_arrival_tick then
+    spawn_patient()
+  end
   update_patients()
   for _, patient in ipairs(patients) do
     if not patient.dead and not patient.departed then
@@ -1053,6 +1238,7 @@ local function fixed_tick()
         if patient.recovery_ticks_left <= 0 then
           patient.recovery_running = false
           patient.recovery_done = true
+          finish_patient(patient, "treated")
           local ward = wards[patient.ward_number]
           if ward ~= nil then
             if ward.wall_detail ~= 0 then set_text(ward.wall_detail, "ui.Text", "RECOVERED!") end
@@ -1065,10 +1251,28 @@ local function fixed_tick()
       end
     end
   end
+  if shift_phase == "active" and counter_patient ~= nil then
+    local patient = counter_patient
+    if not patient.dead and not patient.departed and patient.at_counter and patient.running ~= nil and
+      patient.running.type == "waitAtCounter" and patient.running.outcome == nil then
+      patient.patience_ticks_left = math.max(0, patient.patience_ticks_left - 1)
+      if patient.patience_ticks_left <= 0 then
+        patient.running.outcome = "walked_out"
+        finish_patient(patient, "walked_out")
+        counter_patient = nil
+        next_arrival_tick = tick_count + 30
+        reset_reception_flow()
+        narrate(patient.name, "I CAN'T WAIT ANY LONGER!")
+        toast(patient.name .. " LEFT THE WAITING ROOM")
+        loomis.play_sound(0, 0.2, false)
+      end
+    end
+  end
+  update_patience_hud()
   update_interaction()
   if pending_use then
     pending_use = false
-    if current_target ~= nil then
+    if shift_phase == "active" and current_target ~= nil then
       if current_target.kind == "prop" then
         interact_prop(current_target.id)
       elseif current_target.kind == "patient" then
@@ -1089,6 +1293,7 @@ local function fixed_tick()
     end
   end
   update_computer_panel()
+  check_shift_complete()
 end
 
 function M.on_save_state(entity)
@@ -1114,6 +1319,16 @@ function M.on_save_state(entity)
     label_ui_text = label_ui_text,
     next_patient_index = next_patient_index,
     holding_medicine = holding_medicine,
+    shift_number = shift_number,
+    shift_target = shift_target,
+    shift_spawned = shift_spawned,
+    shift_resolved = shift_resolved,
+    shift_treated = shift_treated,
+    shift_walked_out = shift_walked_out,
+    shift_died = shift_died,
+    shift_phase = shift_phase,
+    next_arrival_tick = next_arrival_tick,
+    counter_patient_id = if counter_patient ~= nil then counter_patient.id else nil,
   }
 end
 
@@ -1148,6 +1363,25 @@ function M.on_load_state(state, entity)
   label_ui_text = state.label_ui_text or 0
   next_patient_index = state.next_patient_index or 0
   holding_medicine = state.holding_medicine
+  shift_number = state.shift_number or 1
+  shift_target = state.shift_target or SHIFT_PATIENT_COUNTS[math.min(shift_number, #SHIFT_PATIENT_COUNTS)]
+  shift_spawned = state.shift_spawned or #patients
+  shift_resolved = state.shift_resolved or 0
+  shift_treated = state.shift_treated or 0
+  shift_walked_out = state.shift_walked_out or 0
+  shift_died = state.shift_died or 0
+  shift_phase = state.shift_phase or "active"
+  next_arrival_tick = state.next_arrival_tick or 0
+  counter_patient = nil
+  if state.counter_patient_id ~= nil then
+    for _, patient in ipairs(patients) do
+      if patient.id == state.counter_patient_id then
+        counter_patient = patient
+        break
+      end
+    end
+  end
+  bind_hud()
   bind_wards()
   bind_vending_medicines()
   for _, patient in ipairs(patients) do
@@ -1159,6 +1393,18 @@ function M.on_load_state(state, entity)
       end
     end
   end
+  patience_hud_visible = false
+  patience_hud_text = ""
+  if shift_phase == "report" then
+    set_text(shift_report_title, "ui.Text", "SHIFT " .. shift_number .. " COMPLETE")
+    set_text(shift_report_treated, "ui.Text", "Patients treated: " .. shift_treated)
+    set_text(shift_report_walked, "ui.Text", "Walked out: " .. shift_walked_out)
+    set_text(shift_report_died, "ui.Text", "Died: " .. shift_died)
+    loomis.set_field(shift_report_overlay, "ui.Layout", "visible", true)
+  else
+    loomis.set_field(shift_report_overlay, "ui.Layout", "visible", false)
+  end
+  update_patience_hud()
   update_interaction()
   update_computer_panel()
 end
@@ -1199,7 +1445,7 @@ function M.on_start(entity)
   bind_fixed_props()
   bind_wards()
   bind_vending_medicines()
-  spawn_patient()
+  begin_shift(1)
   update_interaction()
   update_computer_panel()
 end
