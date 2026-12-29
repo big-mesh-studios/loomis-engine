@@ -12,6 +12,9 @@ dist/
 spikes/luau/build/
 spikes/luau/build_wasm/
 
+# Local device-testing screenshots
+.dev-screenshots/
+
 # Cooked project outputs
 .loomis/
 apps/sandbox/project/.loomis/

@@ -161,10 +161,14 @@ pub const Runtime = struct {
         const root = world.spawn() catch return;
         world.set(root, scene_runtime.SceneName.fromSlice("Computer Screen")) catch return;
         world.setParent(root, computer) catch return;
+        // The blue screen triangles in computer.3mf (after the 3MF Y-up conversion) span
+        // x [-0.61248, 0.61117], y [-0.41096, 0.41416], with the front face at z = 0.59264
+        // in the computer mesh's local space. Match those bounds and float just ahead of the
+        // front face so the panel sits on the blue part rather than inside the monitor.
         world.set(root, comp.LocalTransform3D{
-            .position = .{ 0, 0.16, 0.36 },
-            // Keep the floating screen at a readable physical size despite the computer mesh's
-            // authored scale; position and rotation still follow the parent transform.
+            .position = .{ -0.00065, 0.00160, 0.60000 },
+            // Keep the panel at its physical world size despite the computer mesh's authored
+            // scale; position and rotation still follow the parent transform.
             .scale = .{
                 if (parent_scale[0] != 0) 1 / parent_scale[0] else 1,
                 if (parent_scale[1] != 0) 1 / parent_scale[1] else 1,
@@ -172,9 +176,9 @@ pub const Runtime = struct {
             },
         }) catch return;
         world.set(root, ui_components.Root3D{
-            .width = 0.46,
-            .height = 0.28,
-            .pixels_per_unit = 700,
+            .width = 1.22365 * 0.225,
+            .height = 0.82512 * 0.225,
+            .pixels_per_unit = 1200,
         }) catch return;
 
         const panel = world.spawn() catch return;

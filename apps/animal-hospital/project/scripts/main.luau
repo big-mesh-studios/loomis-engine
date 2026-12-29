@@ -338,12 +338,17 @@ local function spawn_label_ui(label_entity, patient_name)
   local root = loomis.spawn()
   if root == 0 then return end
   loomis.insert(root, "ui.Root3D")
+  -- insert() zero-initialises components, so explicitly enable the root and layout node.
+  loomis.set_field(root, "ui.Root3D", "enabled", true)
   loomis.set_field(root, "ui.Root3D", "width", 0.18)
-  loomis.set_field(root, "ui.Root3D", "height", 0.05)
+  loomis.set_field(root, "ui.Root3D", "height", 0.06)
   loomis.set_field(root, "ui.Root3D", "pixels_per_unit", 700)
   loomis.insert(root, "render.LocalTransform3D")
   local inverse_scale = 1 / LABEL_SCALE
-  loomis.set_vector(root, "render.LocalTransform3D", "position", { 0, 0.075, 0 })
+  -- label.3mf's white paper area spans local x [-0.533, 0.5606], z [-0.2968, 0.2968]
+  -- and its top surface is at y = 0.0961. Centre the panel over the white area and
+  -- float it just above that top surface so it is not buried inside the paper mesh.
+  loomis.set_vector(root, "render.LocalTransform3D", "position", { 0.0138, 0.0990, 0 })
   loomis.set_vector(root, "render.LocalTransform3D", "rotation", { -0.70710678, 0, 0, 0.70710678 })
   loomis.set_vector(root, "render.LocalTransform3D", "scale", { inverse_scale, inverse_scale, inverse_scale })
   loomis.set_parent(root, label_entity)
@@ -351,6 +356,7 @@ local function spawn_label_ui(label_entity, patient_name)
   local text = loomis.spawn()
   if text == 0 then return end
   loomis.insert(text, "ui.Layout")
+  loomis.set_field(text, "ui.Layout", "visible", true)
   loomis.insert(text, "ui.Text")
   loomis.set_field(text, "ui.Text", "pixel_size", 24)
   loomis.set_vector(text, "ui.Text", "color", { 0.03, 0.07, 0.08, 1 })
