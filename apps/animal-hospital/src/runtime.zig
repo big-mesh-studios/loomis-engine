@@ -281,6 +281,8 @@ pub const Runtime = struct {
             65, 97, 37 => self.scripts.keyEvent('A', down),
             68, 100, 39 => self.scripts.keyEvent('D', down),
             70, 102, 69, 101 => self.scripts.keyEvent('F', down),
+            9 => self.scripts.keyEvent(9, down),
+            49, 50, 51 => self.scripts.keyEvent(code, down),
             else => {},
         }
     }

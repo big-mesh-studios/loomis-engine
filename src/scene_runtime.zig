@@ -145,6 +145,7 @@ const ComponentIds = struct {
     collision_box2d: ComponentId,
     collision_character3d: ComponentId,
     animation_animator: ComponentId,
+    speed_modifier: ComponentId,
 };
 
 pub const SceneRuntime = struct {
@@ -204,6 +205,7 @@ pub const SceneRuntime = struct {
             .collision_box2d = try world.registerComponent(collision_mod.BoxCollider2D, "collision.Box2D"),
             .collision_character3d = try world.registerComponent(collision_mod.CharacterController3D, "collision.Character3D"),
             .animation_animator = try world.registerComponent(animation_mod.Animator, "animation.Animator"),
+            .speed_modifier = try world.registerComponent(@import("first_person.zig").SpeedModifier, "first_person.SpeedModifier"),
         };
         _ = try world.registerComponent(render.DataRecordRef, "data.RecordRef");
         return .{

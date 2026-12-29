@@ -39,6 +39,8 @@ pub const ScriptInput = struct {
     use_held: bool = false,
     use_pulse: bool = false,
     jump_pulse: bool = false,
+    slot_select_pulse: u8 = 0,
+    slot_next_pulse: bool = false,
     script_move_x: f32 = 0,
     script_move_y: f32 = 0,
 };
@@ -1231,6 +1233,12 @@ pub const ScriptRuntime = struct {
             'Q', 'q' => input.turn_left = down,
             'E', 'e' => input.turn_right = down,
             'F', 'f' => input.use_held = down,
+            '1'...'3' => if (down) {
+                input.slot_select_pulse = @intCast(code - '0');
+            },
+            9 => if (down) {
+                input.slot_next_pulse = true;
+            },
             else => {},
         }
     }
@@ -1456,13 +1464,23 @@ pub const ScriptRuntime = struct {
 
     pub fn inputAxis(self: *ScriptRuntime, axis: i32) f64 {
         const world = self.world orelse return 0;
-        const input = world.resource(ScriptInput) orelse return 0;
+        const input = (world.resourceMut(ScriptInput) catch return 0) orelse return 0;
         return switch (axis) {
             0 => std.math.clamp(@as(f64, @floatFromInt(@intFromBool(input.right))) - @as(f64, @floatFromInt(@intFromBool(input.left))) + input.script_move_x, -1.0, 1.0),
             1 => std.math.clamp(@as(f64, @floatFromInt(@intFromBool(input.forward))) - @as(f64, @floatFromInt(@intFromBool(input.back))) + input.script_move_y, -1.0, 1.0),
             2 => @as(f64, @floatFromInt(@intFromBool(input.turn_right))) - @as(f64, @floatFromInt(@intFromBool(input.turn_left))),
             3 => 0,
             4 => if (input.use_held or input.use_pulse) 1 else 0,
+            5 => blk: {
+                const selected = input.slot_select_pulse;
+                input.slot_select_pulse = 0;
+                break :blk @floatFromInt(selected);
+            },
+            6 => blk: {
+                const next = input.slot_next_pulse;
+                input.slot_next_pulse = false;
+                break :blk if (next) 1 else 0;
+            },
             else => 0,
         };
     }

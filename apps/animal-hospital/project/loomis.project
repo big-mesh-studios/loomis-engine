@@ -43,3 +43,5 @@ mesh = fox-mascot = assets/models/fox-mascot.3mf
 mesh = perk-fast-forms = assets/models/perks/fast_forms.3mf
 mesh = perk-fast-dna = assets/models/perks/fast_dna.3mf
 mesh = perk-fast-recovery = assets/models/perks/fast_recovery.3mf
+mesh = perk-energy-drink = assets/models/perks/energy_drink.3mf
+mesh = perk-chocolate = assets/models/perks/chocolate.3mf

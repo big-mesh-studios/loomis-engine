@@ -32,6 +32,10 @@ fn heldKeyCode(key: sdl.SDL_Keycode) ?u32 {
     if (key == sdl.SDLK_D) return 68;
     if (key == sdl.SDLK_E) return 69;
     if (key == sdl.SDLK_F) return 70;
+    if (key == sdl.SDLK_TAB) return 9;
+    if (key == sdl.SDLK_1) return 49;
+    if (key == sdl.SDLK_2) return 50;
+    if (key == sdl.SDLK_3) return 51;
     if (key == sdl.SDLK_UP) return 38;
     if (key == sdl.SDLK_DOWN) return 40;
     if (key == sdl.SDLK_LEFT) return 37;

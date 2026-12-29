@@ -102,6 +102,8 @@ local hud_narration = 0
 local hud_toast = 0
 local hud_patience = 0
 local hud_wallet = 0
+local inventory_slots = { 0, 0, 0 }
+local inventory_labels = { 0, 0, 0 }
 local shift_report_overlay = 0
 local shift_report_title = 0
 local shift_report_treated = 0
@@ -137,6 +139,10 @@ local function bind_hud()
   computer_screen_progress = loomis.find("Computer Screen Progress")
   hud_patience = loomis.find("HUD Patience")
   hud_wallet = loomis.find("HUD Wallet")
+  for i = 1, 3 do
+    inventory_slots[i] = loomis.find("Inventory Slot " .. i)
+    inventory_labels[i] = loomis.find("Inventory Slot " .. i .. " Label")
+  end
   shift_report_overlay = loomis.find("Shift Report Overlay")
   shift_report_title = loomis.find("Shift Report Title")
   shift_report_treated = loomis.find("Shift Report Treated")
@@ -171,6 +177,11 @@ local start_next_shift = function() end
 local toggle_perks_shop = function() end
 local close_perks_shop = function() end
 local buy_perk = function(_: string) end
+local select_inventory_slot = function(_: number) end
+local active_item = function() return nil end
+local add_inventory_item = function(_: any) return false end
+local remove_active_item = function() return nil end
+local buy_consumable = function(_: string) end
 local shift_phase = "active"
 
 local function set_joystick_axis(entity, x, y)
@@ -220,6 +231,12 @@ local function bind_touch_controls()
   loomis.on("ui.click", function(entity)
     if entity == shift_report_next_button and shift_phase == "report" then
       start_next_shift()
+    elseif entity == inventory_slots[1] then
+      select_inventory_slot(1)
+    elseif entity == inventory_slots[2] then
+      select_inventory_slot(2)
+    elseif entity == inventory_slots[3] then
+      select_inventory_slot(3)
     elseif entity == perks_close_button then
       close_perks_shop()
     elseif entity == perk_fast_forms_button then
@@ -275,7 +292,11 @@ local label_ui_root = 0
 local label_ui_text = 0
 local update_computer_screen = function() end
 
-local holding_medicine = nil
+local inventory = {}
+local active_slot = 1
+local INVENTORY_CAPACITY = 3
+local player_sanity = 100
+local energy_boost_ticks = 0
 local wards = {}
 local next_patient_index = 0
 local spawn_patient = nil
@@ -303,6 +324,7 @@ local perk_fast_forms = false
 local perk_fast_dna = false
 local perk_fast_recovery = false
 local PERK_PRICES = { forms = 80, dna = 110, recovery = 115 }
+local CONSUMABLE_PRICES = { energy = 35, chocolate = 25 }
 shift_phase = "active"
 local counter_patient = nil
 local next_arrival_tick = 0
@@ -491,6 +513,14 @@ local function bind_perk_items()
         add_prop("perk-" .. item.id, item.label, entity)
       end
     end
+  end
+  local consumables = {
+    { id = "energy", node = "Perk Item Energy Drink", label = "BUY ENERGY DRINK - $35" },
+    { id = "chocolate", node = "Perk Item Chocolate", label = "BUY CHOCOLATE - $25" },
+  }
+  for _, item in ipairs(consumables) do
+    local entity = find_alive(item.node)
+    if entity ~= 0 then add_prop("consumable-" .. item.id, item.label, entity) end
   end
 end
 
@@ -733,7 +763,6 @@ local function use_ward_computer(ward_number)
 end
 
 local function apply_medicine_to_patient(patient, medicine)
-  holding_medicine = nil
   if patient.treatment ~= nil and medicine == patient.treatment then
     local recovery_total = if perk_fast_recovery then 40 * TICKS_PER_SECOND else RECOVERY_TICKS
     patient.recovery_running = true
@@ -751,6 +780,8 @@ local function apply_medicine_to_patient(patient, medicine)
   patient.dead = true
   patient.running = nil
   finish_patient(patient, "died")
+  player_sanity = math.max(0, player_sanity - 20)
+  update_wallet_hud()
   set_hud(1, patient.name .. " DIED AFTER RECEIVING THE WRONG MEDICINE.")
   toast("PATIENT DIED")
   local ward = wards[patient.ward_number]
@@ -887,6 +918,8 @@ local function give_label_to_patient(patient)
   serve_patient(patient)
   if patient.is_anomaly then
     shift_anomalies_admitted += 1
+    player_sanity = math.max(0, player_sanity - 10)
+    update_wallet_hud()
     reveal_anomaly(patient)
     apply_mouth_scale(patient)
   end
@@ -985,9 +1018,15 @@ local function interact_prop(id)
   end
   local picked_medicine = string.match(id, "^medicine:(.+):%d+%-%d+$")
   if picked_medicine ~= nil then
-    holding_medicine = picked_medicine
-    toast("HOLDING " .. string.upper(picked_medicine))
-    loomis.play_sound(0, 0.2, false)
+    if add_inventory_item({ kind = "medicine", label = picked_medicine, short = picked_medicine }) then
+      toast("PICKED UP " .. string.upper(picked_medicine))
+      loomis.play_sound(0, 0.2, false)
+    end
+    return
+  end
+  local consumable_id = string.match(id, "^consumable%-(energy|chocolate)$")
+  if consumable_id ~= nil then
+    buy_consumable(consumable_id)
     return
   end
   if id == "camera" then
@@ -1041,8 +1080,9 @@ local function interact_patient(patient)
   if patient.running ~= nil and patient.running.type == "waitInBed" then
     if patient.recovery_running or patient.recovery_done then
       narrate(patient.name, "I am starting to feel better.")
-    elseif holding_medicine ~= nil then
-      apply_medicine_to_patient(patient, holding_medicine)
+    elseif active_item() ~= nil and active_item().kind == "medicine" then
+      local item = remove_active_item()
+      apply_medicine_to_patient(patient, item.label)
     elseif not patient.blood_taken then
       patient.blood_taken = true
       refresh_ward_ui(patient.ward_number)
@@ -1104,8 +1144,8 @@ local function update_interaction()
               local label
               if patient.recovery_running or patient.recovery_done then
                 label = "PATIENT RECOVERING"
-              elseif holding_medicine ~= nil then
-                label = "GIVE " .. string.upper(holding_medicine) .. " TO " .. patient.name
+              elseif active_item() ~= nil and active_item().kind == "medicine" then
+                label = "GIVE " .. string.upper(active_item().label) .. " TO " .. patient.name
               elseif patient.blood_taken then
                 label = "TALK TO " .. patient.name
               else
@@ -1123,7 +1163,12 @@ local function update_interaction()
   if target ~= nil then
     set_hud(0, "E / CLICK: " .. target.label)
   else
-    set_hud(0, "")
+    local item = active_item()
+    if item ~= nil and item.kind ~= "medicine" then
+      set_hud(0, "E / CLICK: USE " .. string.upper(item.label))
+    else
+      set_hud(0, "")
+    end
   end
 end
 
@@ -1399,9 +1444,54 @@ local function update_patience_hud()
   end
 end
 
+local function update_inventory_hud()
+  for slot = 1, INVENTORY_CAPACITY do
+    local label = inventory_labels[slot]
+    if label ~= nil and label ~= 0 then
+      local item = inventory[slot]
+      local text
+      if item == nil then
+        text = tostring(slot) .. " EMPTY"
+      else
+        text = (if slot == active_slot then "*" else "") .. tostring(slot) .. " " .. item.short
+      end
+      set_text(label, "ui.Text", text)
+    end
+  end
+end
+
+active_item = function()
+  return inventory[active_slot]
+end
+
+add_inventory_item = function(item)
+  if #inventory >= INVENTORY_CAPACITY then
+    toast("INVENTORY FULL")
+    return false
+  end
+  table.insert(inventory, item)
+  active_slot = #inventory
+  update_inventory_hud()
+  return true
+end
+
+remove_active_item = function()
+  local item = inventory[active_slot]
+  if item == nil then return nil end
+  table.remove(inventory, active_slot)
+  if active_slot > #inventory then active_slot = math.max(1, #inventory) end
+  update_inventory_hud()
+  return item
+end
+
+select_inventory_slot = function(slot)
+  active_slot = math.max(1, math.min(INVENTORY_CAPACITY, slot))
+  update_inventory_hud()
+end
+
 local function update_wallet_hud()
   if hud_wallet ~= 0 then
-    set_text(hud_wallet, "ui.Text", string.format("$%d   AC %d", wallet_cash, wallet_coins))
+    set_text(hud_wallet, "ui.Text", string.format("$%d  AC %d  SAN %d", wallet_cash, wallet_coins, player_sanity))
   end
 end
 
@@ -1453,6 +1543,47 @@ buy_perk = function(id)
   update_perks_ui()
   toast("PERK PURCHASED")
   loomis.play_sound(3, 0.4, false)
+end
+
+buy_consumable = function(id)
+  local price = CONSUMABLE_PRICES[id] or 0
+  if wallet_cash < price then
+    toast("NOT ENOUGH CASH")
+    loomis.play_sound(0, 0.2, false)
+    return
+  end
+  if #inventory >= INVENTORY_CAPACITY then
+    toast("INVENTORY FULL")
+    loomis.play_sound(0, 0.2, false)
+    return
+  end
+  local item = if id == "energy"
+    then { kind = "energy", label = "Energy Drink", short = "Energy" }
+    else { kind = "chocolate", label = "Chocolate", short = "Chocolate" }
+  wallet_cash -= price
+  add_inventory_item(item)
+  update_wallet_hud()
+  toast("BOUGHT " .. string.upper(item.label))
+  loomis.play_sound(3, 0.4, false)
+end
+
+local function consume_active_item()
+  local item = remove_active_item()
+  if item == nil then return end
+  if item.kind == "energy" then
+    energy_boost_ticks = 20 * TICKS_PER_SECOND
+    if player_entity ~= nil then
+      loomis.insert(player_entity, "first_person.SpeedModifier")
+      loomis.set_field(player_entity, "first_person.SpeedModifier", "multiplier", 1.6)
+    end
+    toast("ENERGY DRINK - SPEED BOOST!")
+    loomis.play_sound(6, 0.4, false)
+  elseif item.kind == "chocolate" then
+    player_sanity = math.min(100, player_sanity + 25)
+    update_wallet_hud()
+    toast("CHOCOLATE - SANITY RESTORED")
+    loomis.play_sound(3, 0.35, false)
+  end
 end
 
 local function compute_shift_grade()
@@ -1532,7 +1663,6 @@ local function begin_shift(number)
   patients = {}
   next_patient_id = 0
   next_patient_index = 0
-  holding_medicine = nil
   current_target = nil
   if shift_report_overlay ~= 0 then loomis.set_field(shift_report_overlay, "ui.Layout", "visible", false) end
   if hud_patience ~= 0 then loomis.set_field(hud_patience, "ui.Layout", "visible", false) end
@@ -1640,6 +1770,13 @@ local function fixed_tick()
       loomis.set_position3d(shutter_entity, -0.43, y, 1.27)
     end
   end
+  if energy_boost_ticks > 0 then
+    energy_boost_ticks -= 1
+    if energy_boost_ticks == 0 and player_entity ~= nil then
+      loomis.set_field(player_entity, "first_person.SpeedModifier", "multiplier", 1.0)
+      toast("SPEED BOOST ENDED")
+    end
+  end
   update_patience_hud()
   update_interaction()
   if pending_use then
@@ -1652,6 +1789,9 @@ local function fixed_tick()
       elseif current_target.kind == "patient" then
         interact_patient(current_target.patient)
       end
+    elseif shift_phase == "active" and not perks_open and current_target == nil then
+      local item = active_item()
+      if item ~= nil and item.kind ~= "medicine" then consume_active_item() end
     end
   end
   if computer_processing then
@@ -1693,7 +1833,10 @@ function M.on_save_state(entity)
     label_ui_root = label_ui_root,
     label_ui_text = label_ui_text,
     next_patient_index = next_patient_index,
-    holding_medicine = holding_medicine,
+    inventory = inventory,
+    active_slot = active_slot,
+    player_sanity = player_sanity,
+    energy_boost_ticks = energy_boost_ticks,
     shift_number = shift_number,
     shift_target = shift_target,
     shift_spawned = shift_spawned,
@@ -1752,7 +1895,10 @@ function M.on_load_state(state, entity)
   label_ui_root = state.label_ui_root or 0
   label_ui_text = state.label_ui_text or 0
   next_patient_index = state.next_patient_index or 0
-  holding_medicine = state.holding_medicine
+  inventory = state.inventory or {}
+  active_slot = state.active_slot or 1
+  player_sanity = state.player_sanity or 100
+  energy_boost_ticks = state.energy_boost_ticks or 0
   shift_number = state.shift_number or 1
   shift_target = state.shift_target or SHIFT_PATIENT_COUNTS[math.min(shift_number, #SHIFT_PATIENT_COUNTS)]
   shift_spawned = state.shift_spawned or #patients
@@ -1822,6 +1968,11 @@ function M.on_load_state(state, entity)
   if perks_overlay ~= 0 then loomis.set_field(perks_overlay, "ui.Layout", "visible", false) end
   update_wallet_hud()
   update_perks_ui()
+  update_inventory_hud()
+  if energy_boost_ticks > 0 and player_entity ~= nil then
+    loomis.insert(player_entity, "first_person.SpeedModifier")
+    loomis.set_field(player_entity, "first_person.SpeedModifier", "multiplier", 1.6)
+  end
   update_patience_hud()
   update_interaction()
   update_computer_panel()
@@ -1848,7 +1999,10 @@ function M.on_start(entity)
   label_ui_root = 0
   label_ui_text = 0
   next_patient_index = 0
-  holding_medicine = nil
+  inventory = {}
+  active_slot = 1
+  player_sanity = 100
+  energy_boost_ticks = 0
   wallet_cash = 0
   wallet_coins = 0
   perks_open = false
@@ -1872,8 +2026,12 @@ function M.on_start(entity)
   bind_perk_items()
   if perks_overlay ~= 0 then loomis.set_field(perks_overlay, "ui.Layout", "visible", false) end
   begin_shift(1)
+  if player_entity ~= nil then
+    loomis.set_field(player_entity, "first_person.SpeedModifier", "multiplier", 1.0)
+  end
   update_wallet_hud()
   update_perks_ui()
+  update_inventory_hud()
   update_interaction()
   update_computer_panel()
 end
@@ -1882,6 +2040,9 @@ function M.on_frame(dt)
   local use_now = loomis.input_axis(4) > 0.5 or touch_use
   if use_now and not last_use_frame then pending_use = true end
   last_use_frame = use_now
+  local selected_slot = loomis.input_axis(5)
+  if selected_slot >= 1 and selected_slot <= INVENTORY_CAPACITY then select_inventory_slot(selected_slot) end
+  if loomis.input_axis(6) > 0.5 then select_inventory_slot((active_slot % INVENTORY_CAPACITY) + 1) end
 
   tick_accumulator += dt
   local steps = 0

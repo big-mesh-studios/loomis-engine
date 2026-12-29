@@ -27,6 +27,12 @@ pub const default_gravity: f32 = 18.0;
 pub const default_jump_speed: f32 = 5.6;
 pub const default_look_sensitivity: f32 = 0.005;
 
+/// Optional multiplier on the controller's target walking speed. Scripts may insert and update
+/// this component on the controlled entity, for example while a movement consumable is active.
+pub const SpeedModifier = struct {
+    multiplier: f32 = 1.0,
+};
+
 pub const Controller = struct {
     entity: ?Entity = null,
     camera_id: ?Id = null,
@@ -80,6 +86,10 @@ pub const Controller = struct {
         var half_extents = default_half_extents;
         var collision_mask: u32 = 0xffffffff;
         var eye_offset = default_eye_offset;
+        var speed_multiplier: f32 = 1.0;
+        if (world.get(entity, SpeedModifier)) |modifier| {
+            if (std.math.isFinite(modifier.multiplier) and modifier.multiplier > 0) speed_multiplier = modifier.multiplier;
+        }
         if (world.get(entity, collision_mod.CharacterController3D)) |controller| {
             if (controller.enabled == 0) return;
             half_extents = controller.half_extents;
@@ -100,8 +110,8 @@ pub const Controller = struct {
             target_x /= move_len;
             target_z /= move_len;
         }
-        target_x *= default_speed;
-        target_z *= default_speed;
+        target_x *= default_speed * speed_multiplier;
+        target_z *= default_speed * speed_multiplier;
         const max_delta = default_acceleration * dt;
         self.velocity[0] = moveTowards(self.velocity[0], target_x, max_delta);
         self.velocity[1] = moveTowards(self.velocity[1], target_z, max_delta);

@@ -9,3 +9,5 @@ by the same pipeline as the medicine icons.
 | `fast_forms.png` | Fast Forms | 📝 `1f4dd` |
 | `fast_dna.png` | Fast DNA | 🧬 `1f9ec` |
 | `fast_recovery.png` | Fast Recovery | ❤️ `2764` |
+| `energy_drink.png` | Energy Drink | 🥤 `1f964` |
+| `chocolate.png` | Chocolate | 🍫 `1f36b` |
