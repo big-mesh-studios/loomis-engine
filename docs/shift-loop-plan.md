@@ -1,6 +1,6 @@
 # Animal Hospital shift loop plan
 
-Status: implementing. Scope: finite patient shifts, waiting patience, walkouts, end-of-shift report, and starting the next shift. Anomaly screening, economy, sanity, and hazards are later milestones.
+Status: shift loop, anomaly screening, grades/payouts, and audio are implemented. Next is the perks counter and staff inventory; sanity, hazards, and emergency events come later.
 
 ## Reference-game research
 
@@ -63,12 +63,41 @@ At report time:
 - Every patient contributed exactly one terminal outcome.
 - Ward screens are reset for the new shift; walls show `AWAITING DIAGNOSIS`, computers show `WAITING FOR SAMPLE`, DNA displays show `0%`.
 
+### Completed milestones
+
+1. Finite shifts, counter patience, walkouts, and the end-of-shift report.
+2. Anomaly clues, mouth overlay, shutter rejection, and anomaly reporting.
+3. Shift grades, cash/Animal Coin payouts, and the wallet HUD.
+4. Animal Hospital sound effects and camera flash audio.
+
+### Next milestone: perks counter and staff inventory
+
+Medicine vending machines are **free for staff** and keep unlimited supply, matching the reference game.
+They are how the player obtains treatments; they are not a cash sink.
+
+Shift money is spent at the **perks counter** at the far end of the other corridor, in the last room.
+It sells upgrades and consumables such as:
+
+- Faster reception-computer form processing.
+- Faster DNA analysis and/or patient recovery.
+- A special drink that occupies an inventory slot and grants faster movement when consumed.
+- Chocolate or similar consumables that restore sanity when consumed.
+- Later: permanent upgrades/classes purchased with Animal Coins.
+
+This requires:
+
+- A carried-item inventory shared by medicines and consumables, with a small base capacity.
+- A staff vending interaction that adds free medicine to the inventory without removing machine stock.
+- A perks-counter model and interaction UI in the last room down the other corridor.
+- Cash purchases for consumables/upgrades, and a separate Animal Coin track for permanent unlocks.
+- HUD slots showing carried medicines and consumables.
+- Upgrade effects applied to form processing, DNA/recovery timers, movement speed, or sanity.
+
 ### Later milestones
 
-1. Anomaly screening at the reception shutter; add `anomalies rejected` to the report.
-2. Shift grades and payouts.
-3. Medicine inventory/shop and paid vending.
-4. Sanity, hazards, and emergency events.
+1. Sanity, hazards, and emergency events.
+2. More anomaly types and custom anomaly clues.
+3. Additional rooms, ambulance shifts, and multi-step treatments.
 
 ## Acceptance checks
 
