@@ -154,7 +154,8 @@ pub fn main(init: std.process.Init) !void {
                     }
                     if (event.key.repeat) continue;
                     switch (event.key.key) {
-                        sdl.SDLK_SPACE, sdl.SDLK_RETURN => runtime.charInput(' '),
+                        sdl.SDLK_SPACE => runtime.charInput(' '),
+                        sdl.SDLK_RETURN, sdl.SDLK_KP_ENTER => runtime.confirm(),
                         sdl.SDLK_ESCAPE => {
                             // Escape releases pointer lock and remains available for in-game UI
                             // shortcuts; the window close button ends the game.

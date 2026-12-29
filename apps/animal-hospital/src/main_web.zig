@@ -87,7 +87,7 @@ export fn loomis_char_input(code_point: u32) void {
 }
 
 export fn loomis_special_key(code: u32) void {
-    if (code == 4) runtime.charInput(' ');
+    if (code == 4) runtime.confirm();
 }
 
 export fn loomis_key_event(code: u32, down: u32) void {

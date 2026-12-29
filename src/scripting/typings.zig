@@ -391,7 +391,7 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\---  ui.Joystick { x, y, dead_zone, disabled, jump } (x right, y up, both in [-1, 1])
         \\---Play-mode HUD input emits script events: "ui.click" (entity number),
         \\---"ui.toggle" (boolean), "ui.range" (number), "ui.commit" (string),
-        \\---"ui.cancel", "ui.focus", "ui.blur", "ui.drag_start", "ui.drag" (delta),
+        \\---"ui.cancel", "ui.confirm" (Enter key), "ui.focus", "ui.blur", "ui.drag_start", "ui.drag" (delta),
         \\---"ui.drag_end", "ui.scroll" (vertical offset), and "ui.joystick" (string
         \\---"x,y" in [-1, 1], with y up). Use loomis.on(name, fn) to
         \\---subscribe and update authoritative UI components with set_field/set_text.

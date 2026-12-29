@@ -180,6 +180,12 @@ local function bind_touch_controls()
       start_next_shift()
     end
   end)
+
+  loomis.on("ui.confirm", function()
+    if shift_phase == "report" then
+      start_next_shift()
+    end
+  end)
 end
 
 local function set_text(entity, slot, text)
@@ -1272,7 +1278,9 @@ local function fixed_tick()
   update_interaction()
   if pending_use then
     pending_use = false
-    if shift_phase == "active" and current_target ~= nil then
+    if shift_phase == "report" then
+      start_next_shift()
+    elseif shift_phase == "active" and current_target ~= nil then
       if current_target.kind == "prop" then
         interact_prop(current_target.id)
       elseif current_target.kind == "patient" then

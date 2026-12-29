@@ -278,6 +278,11 @@ pub const Runtime = struct {
         if (code_point == ' ') self.scripts.requestJump();
     }
 
+    pub fn confirm(self: *Runtime) void {
+        if (!self.initialized) return;
+        _ = self.scripts.emitEvent("ui.confirm", 0, 0, false, "");
+    }
+
     pub fn pointerDown(self: *Runtime) void {
         _ = self.pointerDownAt(0, 0);
     }

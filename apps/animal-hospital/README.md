@@ -22,7 +22,9 @@ this slice ports its existing intake loop:
 - `A` / `D` or `Left` / `Right` — strafe left / right
 - Mouse — click the game screen to lock the pointer, then move the mouse to look around
 - `Esc` — release the mouse pointer; use the window close button to exit
-- `E`, `F`, or left click — interact with the interactive object under the centre crosshair
+- `Enter` — start the next shift when the shift report is shown
+- `E`, `F`, or left click — interact with the interactive object under the centre crosshair;
+  `E`/touch `USE` also starts the next shift when the shift report is shown
 - `Space` — jump
 - Touch — the on-screen `ui.Joystick` moves/strafes, drag the game view to look around, the
   round `USE` button (above) interacts, and the round `JUMP` button (bottom-right) jumps. A
