@@ -109,11 +109,13 @@ cxxflags=(
 echo "Compiling Android NativeActivity glue and Luau bridge..."
 "$cc" "${cflags[@]}" -c "$glue_dir/android_native_app_glue.c" -o "$out/obj/native_app_glue.o"
 "$cc" "${cflags[@]}" -c "$root/platform/android/android_main.c" -o "$out/obj/android_main.o"
+"$cc" "${cflags[@]}" -c "$root/platform/android/android_audio.c" -o "$out/obj/android_audio.o"
 "$cxx" "${cxxflags[@]}" -c "$root/src/scripting/luau_bridge.cpp" -o "$out/obj/luau_bridge.o"
 
 echo "Linking libloomis_android.so..."
 "$cxx" -shared -o "$out/lib/arm64-v8a/libloomis_android.so" \
   "$out/obj/android_main.o" \
+  "$out/obj/android_audio.o" \
   "$out/obj/native_app_glue.o" \
   "$out/obj/luau_bridge.o" \
   -Wl,--start-group \
@@ -126,7 +128,7 @@ echo "Linking libloomis_android.so..."
   -Wl,--end-group \
   -Wl,--no-undefined \
   -static-libstdc++ \
-  -landroid -llog -lEGL -lGLESv3 -lm -ldl
+  -landroid -llog -lEGL -lGLESv3 -lOpenSLES -lm -ldl
 
 echo "Staging editor project and font assets..."
 cp -a "$root/apps/editor/project" "$out/assets/project"
