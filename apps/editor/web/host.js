@@ -13,6 +13,8 @@
   const status = document.getElementById("status");
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
+  const playerMode = Boolean(globalThis.LOOMIS_PLAYER_MODE);
+  const heldKeys = new Set();
 
   let gl = null;
   let luau = null;
@@ -447,6 +449,16 @@
   document.addEventListener("fullscreenchange", () => {
     resize();
   });
+  {
+    const fullscreenButton = document.getElementById("fullscreen-button");
+    if (fullscreenButton) {
+      fullscreenButton.addEventListener("click", (event) => {
+        event.preventDefault();
+        requestFullscreenLandscape();
+        requestFrame();
+      });
+    }
+  }
 
   // Engine RHI imports, the engine clipboard bridge, and the Luau wasm module bridge.
   const imports = {
@@ -1949,7 +1961,10 @@
 
     if (key !== 0 || printable) {
       event.preventDefault();
-      if (key !== 0) wasm.loomis_editor_key_down(key, modifiers);
+      if (key !== 0) {
+        wasm.loomis_editor_key_down(key, modifiers);
+        heldKeys.add(key);
+      }
       if (printable) {
         const codepoint = event.key.codePointAt(0);
         if (codepoint !== undefined) wasm.loomis_editor_text_input_codepoint(codepoint);
@@ -1963,9 +1978,22 @@
     if (!ready) return;
     const key = mapKey(event);
     if (key !== 0) {
+      heldKeys.delete(key);
       wasm.loomis_editor_key_up(key, mapModifiers(event));
       requestFrame();
     }
+  });
+
+  const releaseHeldKeys = () => {
+    if (!ready || !wasm) return;
+    for (const key of heldKeys) wasm.loomis_editor_key_up(key, 0);
+    heldKeys.clear();
+    if (typeof wasm.loomis_editor_clear_input === "function") wasm.loomis_editor_clear_input();
+    requestFrame();
+  };
+  window.addEventListener("blur", releaseHeldKeys);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) releaseHeldKeys();
   });
 
   window.addEventListener("paste", (event) => {
@@ -3442,11 +3470,25 @@
       wasm.loomis_editor_set_coarse_pointer(coarse ? 1 : 0);
       watchDpr();
       canvas.focus();
-      startProjectWatchers();
-      void (async () => {
-        await tryLoadFallbackProject();
-      })();
-      requestFrame();
+      if (playerMode) {
+        if (typeof wasm.loomis_editor_start_player !== "function") {
+          throw new Error("this wasm build does not expose the standalone player entry");
+        }
+        if (!wasm.loomis_editor_start_player()) {
+          const message = readEngineString(
+            wasm.loomis_editor_error_pointer(),
+            wasm.loomis_editor_error_length(),
+          );
+          throw new Error(`player start failed: ${message || "unknown error"}`);
+        }
+        requestFrame();
+      } else {
+        startProjectWatchers();
+        void (async () => {
+          await tryLoadFallbackProject();
+        })();
+        requestFrame();
+      }
     } catch (error) {
       fatal(error instanceof Error ? error.stack || error.message : String(error));
     }
@@ -3610,6 +3652,10 @@
         voxelBuilds: wasm.loomis_editor_debug_voxel_mesh_builds(),
         voxelBusy: wasm.loomis_editor_debug_voxel_busy() !== 0,
         textInputActive: wasm.loomis_editor_debug_text_input_active() !== 0,
+        playerMode: typeof wasm.loomis_editor_debug_player_mode === "function"
+          ? wasm.loomis_editor_debug_player_mode() !== 0
+          : false,
+        wasmMemoryBytes: memory ? memory.buffer.byteLength : 0,
         frameAvgMs: frameStats().avgMs,
         frameP95Ms: frameStats().p95Ms,
         frameMaxMs: frameStats().maxMs,
@@ -3707,6 +3753,33 @@
       const value = wasm.loomis_editor_debug_play_entity_y(pointer, bytes.length);
       wasm.loomis_free(pointer, Math.max(bytes.length, 1));
       return value;
+    },
+    playEntity(name) {
+      if (!ready || !wasm) return null;
+      const bytes = encoder.encode(name);
+      const pointer = wasm.loomis_alloc(Math.max(bytes.length, 1));
+      if (!pointer) return null;
+      try {
+        new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
+        const x = typeof wasm.loomis_editor_debug_play_entity_x === "function"
+          ? wasm.loomis_editor_debug_play_entity_x(pointer, bytes.length)
+          : NaN;
+        const y = wasm.loomis_editor_debug_play_entity_y(pointer, bytes.length);
+        return { x, y };
+      } finally {
+        wasm.loomis_free(pointer, Math.max(bytes.length, 1));
+      }
+    },
+    playLogs() {
+      if (!ready || !wasm || typeof wasm.loomis_editor_debug_play_log_count !== "function") return [];
+      const count = wasm.loomis_editor_debug_play_log_count();
+      const logs = [];
+      for (let index = 0; index < count; index += 1) {
+        const pointer = wasm.loomis_editor_debug_play_log_pointer(index);
+        const length = wasm.loomis_editor_debug_play_log_length(index);
+        logs.push(pointer && length ? readEngineString(pointer, length) : "");
+      }
+      return logs;
     },
   };
 

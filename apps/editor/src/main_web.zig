@@ -541,6 +541,24 @@ export fn loomis_editor_init(width: i32, height: i32, font_pointer: [*]const u8,
     return 1;
 }
 
+/// Standalone player entry: run the manifest's first scene as the game root in player
+/// mode (no editor chrome or editor input shortcuts). Used by browser standalone hosts.
+export fn loomis_editor_start_player() i32 {
+    if (!initialized) return 0;
+    if (!runtime.startPlayerMode()) {
+        const message = runtime.debugStatus();
+        const length = @min(message.len, error_buffer.len);
+        if (length > 0) @memcpy(error_buffer[0..length], message[0..length]);
+        error_length = length;
+        return 0;
+    }
+    return 1;
+}
+
+export fn loomis_editor_clear_input() void {
+    if (initialized) runtime.clearPlayInput();
+}
+
 export fn loomis_editor_reopen_project() i32 {
     if (!initialized) return 0;
     if (preload_manifest.len == 0 or preload_scenes.items.len == 0) {
@@ -1354,6 +1372,11 @@ export fn loomis_editor_debug_playing() i32 {
     return @intFromBool(runtime.debugPlaying());
 }
 
+export fn loomis_editor_debug_player_mode() i32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.isPlayerMode());
+}
+
 export fn loomis_editor_debug_dirty() i32 {
     if (!initialized) return 0;
     return @intFromBool(runtime.debugDirty());
@@ -1464,9 +1487,30 @@ export fn loomis_editor_debug_script_instances() i32 {
     return runtime.debugScriptInstances();
 }
 
+export fn loomis_editor_debug_play_log_count() i32 {
+    if (!initialized) return 0;
+    return runtime.debugPlayLogCount();
+}
+
+export fn loomis_editor_debug_play_log_pointer(index: i32) u32 {
+    if (!initialized) return 0;
+    const message = runtime.debugPlayLogMessage(index);
+    return if (message.len > 0) @intCast(@intFromPtr(message.ptr)) else 0;
+}
+
+export fn loomis_editor_debug_play_log_length(index: i32) u32 {
+    if (!initialized) return 0;
+    return @intCast(runtime.debugPlayLogMessage(index).len);
+}
+
 export fn loomis_editor_debug_play_entity_y(name_pointer: [*]const u8, name_length: usize) f64 {
     if (!initialized) return std.math.nan(f64);
     return runtime.debugPlayEntityY(name_pointer[0..name_length]);
+}
+
+export fn loomis_editor_debug_play_entity_x(name_pointer: [*]const u8, name_length: usize) f64 {
+    if (!initialized) return std.math.nan(f64);
+    return runtime.debugPlayEntityX(name_pointer[0..name_length]);
 }
 
 export fn loomis_editor_debug_camera_eye_x() f64 {

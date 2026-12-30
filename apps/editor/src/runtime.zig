@@ -1169,6 +1169,10 @@ pub const Runtime = struct {
     profile_frames: u64 = 0,
     profile_update_elapsed: f32 = 0,
     initialized: bool = false,
+    /// Standalone player hosts run the project through the shared runtime without any
+    /// editor chrome or editor input routing. The root scene is always the manifest's first
+    /// scene and occupies the full window.
+    player_mode: bool = false,
     redraw_requested: bool = true,
     ui_model_dirty: bool = true,
     preview_dirty: bool = false,
@@ -1429,6 +1433,7 @@ pub const Runtime = struct {
                 else => return err,
             };
         }
+        self.scripts.validateAllDefinitions();
 
         try self.preview.start(&self.state.document, self.definitions, self.project.prefabs.items, script_binder);
         self.applyAuthoredTilemapsToSession(&self.preview);
@@ -3752,7 +3757,7 @@ pub const Runtime = struct {
     }
 
     fn zigShellActive(self: *const Runtime) bool {
-        return self.editor_shell != null;
+        return self.editor_shell != null and !self.player_mode;
     }
 
     fn writeClipboard(self: *Runtime, text: []const u8) void {
@@ -6952,6 +6957,7 @@ pub const Runtime = struct {
     }
 
     fn processShellActions(self: *Runtime) void {
+        if (self.player_mode) return;
         if (self.editor_shell) |*shell| {
             if (shell.takeNeedsResync()) self.ui_model_dirty = true;
             if (shell.actions.items.len == 0) return;
@@ -7034,6 +7040,10 @@ pub const Runtime = struct {
     }
 
     fn updateViewportRect(self: *Runtime) void {
+        if (self.player_mode) {
+            self.viewport_rect = .{ 0, 0, @max(self.width, 1), @max(self.height, 1) };
+            return;
+        }
         var rx: i32 = 0;
         var ry: i32 = 0;
         var rw: i32 = self.width;
@@ -7884,6 +7894,13 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.player_mode) {
+            if (self.activeUiWorld()) |world| {
+                const point = self.uiPointerCoords(x, y);
+                _ = self.ui_input.pointerMoveId(world, point[0], point[1], pointer_id);
+            }
+            return;
+        }
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
                 _ = self.codeEditorHandlePointerMove(x, y, pointer_id);
@@ -8012,6 +8029,17 @@ pub const Runtime = struct {
         self.pointer_modifiers = modifiers;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.player_mode) {
+            if (self.activeUiWorld()) |world| {
+                const point = self.uiPointerCoords(x, y);
+                const consumed = if (touch)
+                    self.ui_input.pointerDownTouchId(world, point[0], point[1], button, pointer_id)
+                else
+                    self.ui_input.pointerDownId(world, point[0], point[1], button, pointer_id);
+                if (consumed) self.redraw_requested = true;
+            }
+            return;
+        }
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
                 _ = self.codeEditorHandlePointerDown(x, y, button, pointer_id);
@@ -8191,6 +8219,15 @@ pub const Runtime = struct {
         defer self.pointer_modifiers = 0;
         self.last_pointer = .{ x, y };
         self.markInput();
+        if (self.player_mode) {
+            if (self.activeUiWorld()) |world| {
+                const point = self.uiPointerCoords(x, y);
+                if (self.ui_input.pointerUpId(world, point[0], point[1], button, pointer_id)) {
+                    self.redraw_requested = true;
+                }
+            }
+            return;
+        }
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
                 _ = self.codeEditorHandlePointerUp(x, y, button, pointer_id);
@@ -8268,7 +8305,9 @@ pub const Runtime = struct {
     pub fn pointerLeave(self: *Runtime) void {
         if (!self.initialized) return;
         self.markInput();
-        if (self.editor_shell) |*shell| shell.pointerLeave();
+        if (!self.player_mode) {
+            if (self.editor_shell) |*shell| shell.pointerLeave();
+        }
         if (self.activeUiWorld()) |world| self.ui_input.pointerLeave(world);
     }
 
@@ -8284,6 +8323,16 @@ pub const Runtime = struct {
     pub fn updateUiTouchScroll(self: *Runtime, delta_y: f32) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.player_mode) {
+            if (self.activeUiWorld()) |world| {
+                const point = self.uiPointerCoords(self.last_pointer[0], self.last_pointer[1]);
+                const scale = @max(self.dp_ratio, 0.001);
+                if (self.ui_input.wheel(world, point[0], point[1], 0, delta_y / scale)) {
+                    self.redraw_requested = true;
+                }
+            }
+            return;
+        }
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(self.last_pointer[0], self.last_pointer[1]);
             const scale = @max(self.dp_ratio, 0.001);
@@ -8310,6 +8359,16 @@ pub const Runtime = struct {
     pub fn wheel(self: *Runtime, dx: f32, dy: f32) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.player_mode) {
+            if (self.activeUiWorld()) |world| {
+                const point = self.uiPointerCoords(self.last_pointer[0], self.last_pointer[1]);
+                const scale = @max(self.dp_ratio, 0.001);
+                if (self.ui_input.wheel(world, point[0], point[1], dx / scale, dy / scale)) {
+                    self.redraw_requested = true;
+                }
+            }
+            return;
+        }
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
                 // Scroll the code buffer; one wheel notch ~= 3 lines.
@@ -8508,6 +8567,18 @@ pub const Runtime = struct {
     pub fn keyDown(self: *Runtime, key: c_int, modifiers: c_int) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.player_mode) {
+            if (self.ui_input.focus != null or self.ui_input.edit != null) {
+                if (self.activeUiWorld()) |world| {
+                    if (self.ui_input.keyDown(world, key, modifiers)) {
+                        self.redraw_requested = true;
+                        return;
+                    }
+                }
+            }
+            scriptKey(key, true, self);
+            return;
+        }
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
                 const primary = (modifiers & (loomis.ui.input.modifier_ctrl | loomis.ui.input.modifier_gui)) != 0;
@@ -8692,6 +8763,18 @@ pub const Runtime = struct {
     pub fn keyUp(self: *Runtime, key: c_int, modifiers: c_int) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.player_mode) {
+            if (self.ui_input.focus != null or self.ui_input.edit != null) {
+                if (self.activeUiWorld()) |world| {
+                    if (self.ui_input.keyUp(world, key, modifiers)) {
+                        self.redraw_requested = true;
+                        return;
+                    }
+                }
+            }
+            scriptKey(key, false, self);
+            return;
+        }
         if (self.editor_shell) |*shell| {
             if (shell.keyUp(key, modifiers)) {
                 self.processShellActions();
@@ -8713,6 +8796,16 @@ pub const Runtime = struct {
     pub fn textInputCodepoint(self: *Runtime, codepoint: u32) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.player_mode) {
+            if (self.ui_input.edit != null) {
+                if (self.activeUiWorld()) |world| {
+                    if (self.ui_input.textInputCodepoint(world, @intCast(codepoint & 0x1FFFFF))) {
+                        self.redraw_requested = true;
+                    }
+                }
+            }
+            return;
+        }
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
                 // Control chars are handled by keyDown; ignore DEL/control.
@@ -8753,6 +8846,13 @@ pub const Runtime = struct {
     pub fn imeBegin(self: *Runtime) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.player_mode) {
+            if (self.ui_input.edit != null) {
+                self.ui_input.imeBegin();
+                self.redraw_requested = true;
+            }
+            return;
+        }
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
                 self.redraw_requested = true;
@@ -8775,6 +8875,13 @@ pub const Runtime = struct {
     pub fn imeUpdateUtf8(self: *Runtime, text: []const u8) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.player_mode) {
+            if (self.ui_input.edit != null) {
+                self.ui_input.imeUpdate(text);
+                self.redraw_requested = true;
+            }
+            return;
+        }
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
                 // Preedit not rendered in custom overlay; ignore updates.
@@ -8799,6 +8906,15 @@ pub const Runtime = struct {
     pub fn imeCommitUtf8(self: *Runtime, text: []const u8) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.player_mode) {
+            if (self.ui_input.edit != null) {
+                if (self.activeUiWorld()) |world| {
+                    self.ui_input.imeCommit(world, text);
+                    self.redraw_requested = true;
+                }
+            }
+            return;
+        }
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
                 code_editor.buffer.insertText(text) catch {};
@@ -8829,6 +8945,13 @@ pub const Runtime = struct {
     pub fn imeCancel(self: *Runtime) void {
         if (!self.initialized) return;
         self.markInput();
+        if (self.player_mode) {
+            if (self.ui_input.edit != null) {
+                self.ui_input.imeCancel();
+                self.redraw_requested = true;
+            }
+            return;
+        }
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
                 self.redraw_requested = true;
@@ -8853,6 +8976,13 @@ pub const Runtime = struct {
         _ = cursor_length;
         if (!self.initialized) return;
         self.markInput();
+        if (self.player_mode) {
+            if (self.ui_input.edit != null) {
+                if (text.len > 0) self.ui_input.imeUpdate(text) else self.ui_input.imeCancel();
+                self.redraw_requested = true;
+            }
+            return;
+        }
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
                 self.redraw_requested = true;
@@ -8874,6 +9004,16 @@ pub const Runtime = struct {
 
     pub fn textInputUtf8(self: *Runtime, text: []const u8) void {
         if (!self.initialized) return;
+        if (self.player_mode) {
+            if (self.ui_input.edit != null) {
+                if (self.activeUiWorld()) |world| {
+                    self.ui_input.imeCommit(world, text);
+                    self.markInput();
+                    self.redraw_requested = true;
+                }
+            }
+            return;
+        }
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
                 code_editor.buffer.insertText(text) catch {};
@@ -8956,14 +9096,14 @@ pub const Runtime = struct {
     }
 
     pub fn pointerLook(self: *Runtime, dx: f32, dy: f32) void {
-        if (!self.initialized or !self.state.playing or !self.play.isRunning()) return;
+        if (!self.initialized or self.player_mode or !self.state.playing or !self.play.isRunning()) return;
         self.play_player.look(dx, dy);
         self.markInput();
         self.redraw_requested = true;
     }
 
     pub fn pointerLockActive(self: *const Runtime) bool {
-        return self.initialized and self.state.playing and self.play.isRunning() and !self.play.isPaused() and self.play_player.entity != null;
+        return self.initialized and !self.player_mode and self.state.playing and self.play.isRunning() and !self.play.isPaused() and self.play_player.entity != null;
     }
 
     pub fn pointerLockAllowed(self: *Runtime, x: f32, y: f32) bool {
@@ -8996,6 +9136,43 @@ pub const Runtime = struct {
     /// True while the play is started and running (not paused).
     pub fn playRunning(self: *const Runtime) bool {
         return self.state.playing and self.play.isPlaying() and !self.play.isPaused();
+    }
+
+    /// Standalone player entry: open the manifest's first scene (the game shell) in play mode
+    /// with no editor chrome, input interception, or viewport insets. Returns false when the
+    /// project cannot enter play (for example an invalid tilemap).
+    pub fn startPlayerMode(self: *Runtime) bool {
+        if (!self.initialized) return false;
+        if (self.state.playing) self.stopPlay();
+        self.player_mode = true;
+        if (self.project.active_scene != 0) self.switchScene(0);
+        if (self.project.active_scene != 0) {
+            self.player_mode = false;
+            return false;
+        }
+        self.play_here_camera_id = null;
+        if (!self.startPlayFork()) {
+            self.player_mode = false;
+            return false;
+        }
+        self.state.fullscreen = true;
+        self.ui_model_dirty = false;
+        self.updateViewportRect();
+        self.redraw_requested = true;
+        return true;
+    }
+
+    pub fn isPlayerMode(self: *const Runtime) bool {
+        return self.player_mode;
+    }
+
+    /// Release held gameplay input when the host loses focus so keys/touches that end outside
+    /// the window do not remain stuck down.
+    pub fn clearPlayInput(self: *Runtime) void {
+        if (!self.initialized) return;
+        self.scripts.clearInput();
+        self.ui_input.clearEvents();
+        self.redraw_requested = true;
     }
 
     pub fn frame(self: *Runtime, dt: f32) bool {
@@ -14181,6 +14358,7 @@ pub const Runtime = struct {
             self.setStatusFmt("Script creation failed: {s}", .{@errorName(err)});
             return;
         };
+        self.scripts.validateAllDefinitions();
         const manifest_allocator = self.project.manifest.arena.allocator();
         const owned_name = manifest_allocator.dupe(u8, name) catch return;
         const owned_path = manifest_allocator.dupe(u8, path) catch return;
@@ -15791,6 +15969,7 @@ pub const Runtime = struct {
     }
 
     fn syncUi(self: *Runtime) void {
+        if (self.player_mode) return;
         self.syncEditorShell();
     }
 
@@ -16800,7 +16979,7 @@ pub const Runtime = struct {
     /// that land on editor UI reach the shell input even while the game
     /// is running (for example the stop button or the full screen toggle).
     pub fn uiWidgetHit(self: *const Runtime, x: f32, y: f32) bool {
-        if (!self.initialized) return false;
+        if (!self.initialized or self.player_mode) return false;
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(x, y);
             if (shell.input.hitWidget(&shell.world, point[0], point[1]) != null) return true;
@@ -17816,8 +17995,10 @@ pub const Runtime = struct {
     }
 
     fn activeTextInput(self: *Runtime) ?struct { input: *loomis.ui.input.InputState, world: *ecs.World } {
-        if (self.editor_shell) |*shell| {
-            if (shell.input.edit != null) return .{ .input = &shell.input, .world = &shell.world };
+        if (!self.player_mode) {
+            if (self.editor_shell) |*shell| {
+                if (shell.input.edit != null) return .{ .input = &shell.input, .world = &shell.world };
+            }
         }
         if (self.ui_input.edit != null) {
             if (self.activeUiWorld()) |world| return .{ .input = &self.ui_input, .world = world };
@@ -17841,12 +18022,14 @@ pub const Runtime = struct {
 
     pub fn textInputValueCopy(self: *const Runtime, out: []u8) usize {
         if (out.len == 0) return 0;
-        if (self.editor_shell) |*shell| {
-            if (shell.input.edit) |*edit| {
-                const source = edit.bufferSlice();
-                const length = @min(source.len, out.len);
-                if (length > 0) @memcpy(out[0..length], source[0..length]);
-                return length;
+        if (!self.player_mode) {
+            if (self.editor_shell) |*shell| {
+                if (shell.input.edit) |*edit| {
+                    const source = edit.bufferSlice();
+                    const length = @min(source.len, out.len);
+                    if (length > 0) @memcpy(out[0..length], source[0..length]);
+                    return length;
+                }
             }
         }
         if (self.ui_input.edit) |*edit| {
@@ -18203,15 +18386,24 @@ pub const Runtime = struct {
         return @intCast(self.scripts.instances.items.len);
     }
 
-    pub fn debugPlayEntityY(self: *Runtime, name: []const u8) f64 {
+    fn debugPlayEntityPosition(self: *Runtime, name: []const u8, axis: usize) f64 {
         const world = self.play.world() orelse return std.math.nan(f64);
-        var query = world.query(.{ scene_runtime.SceneName, comp.Transform3D }, .{}) catch return std.math.nan(f64);
+        var query = world.query(.{scene_runtime.SceneName}, .{}) catch return std.math.nan(f64);
         while (query.next()) |item| {
-            if (std.mem.eql(u8, item.values[0].asSlice(), name)) {
-                return item.values[1].position[1];
-            }
+            if (!std.mem.eql(u8, item.values[0].asSlice(), name)) continue;
+            if (world.get(item.entity, comp.Transform2D)) |transform| return transform.position[axis];
+            if (world.get(item.entity, comp.Transform3D)) |transform| return transform.position[axis];
+            return std.math.nan(f64);
         }
         return std.math.nan(f64);
+    }
+
+    pub fn debugPlayEntityY(self: *Runtime, name: []const u8) f64 {
+        return self.debugPlayEntityPosition(name, 1);
+    }
+
+    pub fn debugPlayEntityX(self: *Runtime, name: []const u8) f64 {
+        return self.debugPlayEntityPosition(name, 0);
     }
 
     pub fn debugPlaySelectedName(self: *Runtime) []const u8 {

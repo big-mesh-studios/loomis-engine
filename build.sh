@@ -5,7 +5,8 @@
 #   (no target)       editor-native
 #   native            editor-native
 #   web               editor-web
-#   android           Android arm64 debug APK (tools/build_android.sh)
+#   android           Android arm64 editor debug APK (tools/build_android.sh)
+#   wickhaven-android Android arm64 Wickhaven player debug APK
 #   test|smoke-test   build headless editor smoke
 #   <zig build step>  build that step, bootstrapping native/web deps when it
 #                     ends in -native or -web
@@ -31,7 +32,8 @@ Usage: ./build.sh [target] [zig build arguments...]
 Targets:
   (none), native, editor-native   Build the native editor (default)
   web, editor-web                 Build the browser editor
-  android                         Build the Android arm64 debug APK
+  android                         Build the Android arm64 editor debug APK
+  wickhaven-android               Build the Android arm64 Wickhaven player debug APK
   test, smoke-test                Build headless editor smoke (no SDL/GL)
   <other zig build step>          Build that step; names ending in -native or
                                   -web select the matching dependency set
@@ -166,6 +168,15 @@ case "$target" in
     ensure_deps android
     require_zig
     exec "$root/tools/build_android.sh"
+    ;;
+  wickhaven-android|android-wickhaven)
+    if [ "${#extra[@]}" -gt 0 ]; then
+      echo "the Wickhaven Android target does not accept extra zig build arguments" >&2
+      exit 2
+    fi
+    ensure_deps android
+    require_zig
+    exec "$root/tools/build_android_wickhaven.sh"
     ;;
   test|smoke-test)
     require_zig

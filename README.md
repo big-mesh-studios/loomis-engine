@@ -164,6 +164,7 @@ optional browser interaction smoke test.
 - `apps/sandbox/` — Phase 3 running world: 2D collectible tile mini-game, 3D orbitable lit scene, web/native hosts.
 - `apps/animal-hospital/` — editor-openable Loomis project port of `animal-hospital`: `.llevel` structural geometry, converted `.3mf` props, authored scene and gameplay/HUD scripts, first-person + touch controls, intake flow, and thin native/web hosts (see `docs/animal-hospital-editor-port-plan.md`).
 - `apps/slime-slasher/` — Phase 8 2D example: editor-openable top-down hack-and-slash project (CC0 Kenney sprites/tiles, layered authored tilemap, `Camera2D` follow, pooled slimes, sword arc combat, waves/score/HUD, shared `ui.Joystick` + `ui.Button` touch controls, Luau modules and scenario), plus thin standalone native (`./build.sh slime-slasher-native`) and browser (`zig build slime-slasher-web`) hosts. See `apps/slime-slasher/README.md` and `docs/sprite-authoring-plan.md` for the recorded future pixel/atlas authoring exploration.
+- `apps/wickhaven/` — *Wickhaven's Last Light* original top-down action-adventure vertical slice (Phase 0–3 reference project): locked slice spec, 12 authored rooms/scenes/tilemaps, persistent shell with HUD/title/pause/ending/touch controls, Luau collision/save/rules/content modules, 12 headless scenarios, and standalone native/browser/Android player hosts (`./build.sh wickhaven-native`, `./build.sh wickhaven-web`, `./build.sh wickhaven-android`) reusing the shared runtime in explicit player mode; provenance in `project/assets/CREDITS.md`, delivery status in `docs/action-adventure-demo-plan.md` and the friction log.
 - `apps/editor/` — Phase 5 editor shell: shared Zig runtime over `EditorState`/`ProjectSession`/`PlaySession`, real RHI viewport, shared ECS UI shell, native SDL3/OpenGL and browser WebGL2 hosts, folder-backed browser projects via File System Access API, and a headless UI smoke test.
 - `platform/` — shared web and native host bindings (WebGL2/WebAudio host script, shared browser Luau callback table in `platform/web/luau_host.js`, SDL3/OpenGL/audio wrappers), plus the `android/` EGL/GLES3 NativeActivity host.
 - `tools/web_abi_check.zig` — `zig build test` guard verifying the shared browser Luau callback table matches the Zig/C++ host ABI structs, ABI version, and web HTML includes.
@@ -176,7 +177,11 @@ optional browser interaction smoke test.
   packages a signed debug APK
   (`zig-out/android/loomis-editor-android-debug.apk`). `.github/workflows/android.yml` builds
   the editor APK on pushes to `main` and publishes it as the public `android-latest` prerelease
-  (with the `.so` also kept as a workflow artifact).
+  (with the `.so` also kept as a workflow artifact). `./build.sh wickhaven-android`
+  (`tools/build_android_wickhaven.sh`) reuses the same runtime in player mode for the
+  *Wickhaven's Last Light* standalone APK (`zig-out/android/wickhaven-android-debug.apk`,
+  original placeholder lighthouse icon/version metadata, saves in app-private
+  `project/.loomis/saves/`).
 - `src/loomis.zig` — public module surface.
 - `spikes/platform/` — Phase 0 shared no-DOM UI app with WebGL2 and SDL3/OpenGL hosts.
 - `spikes/luau/` — Phase 0 Luau direct-binding coroutine probe, natively and in wasm/browser.

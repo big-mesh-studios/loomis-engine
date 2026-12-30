@@ -655,8 +655,8 @@ pub const ScriptRuntime = struct {
         }
     }
 
-    fn validateDefinition(self: *ScriptRuntime, definition: *ScriptDefinition) bool {
-        const probe = self.probeSource(definition.name, definition.source, null) catch {
+    fn validateDefinition(self: *ScriptRuntime, definition: *ScriptDefinition, exclude_index: ?usize) bool {
+        const probe = self.probeSource(definition.name, definition.source, exclude_index) catch {
             self.setDiagnostic(definition, "script validation out of memory");
             definition.valid = false;
             return false;
@@ -678,16 +678,25 @@ pub const ScriptRuntime = struct {
         }
     }
 
+    /// Register a script definition. Validation is deferred until all project scripts have
+    /// been added (`validateAllDefinitions`) so `require` can resolve modules declared later in
+    /// the manifest regardless of manifest order.
     pub fn addDefinition(self: *ScriptRuntime, name: []const u8, path: []const u8, source: []const u8) !void {
         if (self.definitionIndex(name) != null) return error.DuplicateScriptName;
         var definition = ScriptDefinition{
+            .valid = false,
             .name = try self.allocator.dupe(u8, name),
             .path = try self.allocator.dupe(u8, path),
             .source = try self.allocator.dupe(u8, source),
         };
         errdefer definition.deinit(self.allocator);
-        _ = self.validateDefinition(&definition);
         try self.definitions.append(self.allocator, definition);
+    }
+
+    pub fn validateAllDefinitions(self: *ScriptRuntime) void {
+        for (self.definitions.items, 0..) |*definition, index| {
+            _ = self.validateDefinition(definition, index);
+        }
     }
 
     pub fn addMeshName(self: *ScriptRuntime, name: []const u8, handle: u32) !void {

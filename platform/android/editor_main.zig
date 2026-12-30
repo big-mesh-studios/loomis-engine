@@ -352,20 +352,21 @@ fn syncSoftKeyboard() void {
     if (active) loomis_android_ime_show() else loomis_android_ime_hide();
 }
 
-export fn loomis_android_editor_init(
+fn initAndroidHost(
     project_dir_ptr: [*:0]const u8,
     font_path_ptr: [*:0]const u8,
     width: i32,
     height: i32,
     dp_ratio: f32,
-) callconv(.c) i32 {
+    player_mode: bool,
+) i32 {
     if (initialized) return 1;
     const allocator = std.heap.page_allocator;
     const io = threaded_io.io();
     const project_dir = std.mem.span(project_dir_ptr);
     const font_path = std.mem.span(font_path_ptr);
     loadProject(allocator, io, project_dir, font_path) catch |err| {
-        std.debug.print("loomis-editor-android: project load failed: {s}\n", .{@errorName(err)});
+        std.debug.print("loomis-android: project load failed: {s}\n", .{@errorName(err)});
         return 0;
     };
     const scene_files = sceneSlices(allocator) catch return 0;
@@ -396,13 +397,41 @@ export fn loomis_android_editor_init(
         &.{},
         font_bytes,
     ) catch |err| {
-        std.debug.print("loomis-editor-android: runtime init failed: {s}\n", .{@errorName(err)});
+        std.debug.print("loomis-android: runtime init failed: {s}\n", .{@errorName(err)});
         return 0;
     };
     runtime.setProcessIo(io);
     runtime.setCoarsePointer(true);
+    if (player_mode and !runtime.startPlayerMode()) {
+        std.debug.print("loomis-android: player start failed: {s}\n", .{runtime.debugStatus()});
+        runtime.deinit();
+        clearLoadedProject(allocator);
+        return 0;
+    }
     initialized = true;
     return 1;
+}
+
+export fn loomis_android_editor_init(
+    project_dir_ptr: [*:0]const u8,
+    font_path_ptr: [*:0]const u8,
+    width: i32,
+    height: i32,
+    dp_ratio: f32,
+) callconv(.c) i32 {
+    return initAndroidHost(project_dir_ptr, font_path_ptr, width, height, dp_ratio, false);
+}
+
+/// Standalone player entry for the Wickhaven Android host: load the bundled project and
+/// start its root scene directly in player mode (no editor chrome or folder picker).
+export fn loomis_android_player_init(
+    project_dir_ptr: [*:0]const u8,
+    font_path_ptr: [*:0]const u8,
+    width: i32,
+    height: i32,
+    dp_ratio: f32,
+) callconv(.c) i32 {
+    return initAndroidHost(project_dir_ptr, font_path_ptr, width, height, dp_ratio, true);
 }
 
 export fn loomis_android_editor_shutdown() callconv(.c) void {
@@ -414,6 +443,11 @@ export fn loomis_android_editor_shutdown() callconv(.c) void {
     runtime.deinit();
     clearLoadedProject(std.heap.page_allocator);
     initialized = false;
+}
+
+export fn loomis_android_editor_clear_input() callconv(.c) void {
+    if (!initialized) return;
+    runtime.clearPlayInput();
 }
 
 export fn loomis_android_editor_resize(width: i32, height: i32) callconv(.c) void {

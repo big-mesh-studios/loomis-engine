@@ -1,0 +1,36 @@
+# Headless check: facing contact blocks with the Lamp-Shield, then two sword hits defeat a Crawler.
+loomis_scenario = 1
+name = slice_shield_combat
+scene = scenes/game.scene
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 4
+assert_log = entered room room.village start
+
+emit = test.warp | string | room.cliff_path,west
+advance = 4
+assert_log = entered room room.cliff_path west
+emit = test.set | string | has_shield=true;health=3;x=11.9;y=4.6;fx=1;fy=0
+advance = 45
+assert_log = shield blocked
+assert_field = HUD Stats | ui.Text | text | HP 3/3  KEYS 0  FLARES 0/8
+
+# Reset the room to a fresh Crawler and defeat it with two forward sword swings.
+emit = test.warp | string | room.cliff_path,west
+advance = 4
+emit = test.set | string | x=11.5;y=4.6;fx=1;fy=0
+advance = 1
+key = F | down
+advance = 1
+key = F | up
+advance = 10
+assert_log = attack hit
+advance = 10
+emit = test.set | string | x=11.5;y=4.6;fx=1;fy=0
+key = F | down
+advance = 1
+key = F | up
+advance = 8
+assert_log = enemy defeated crawler

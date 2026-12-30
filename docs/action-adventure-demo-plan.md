@@ -1,15 +1,15 @@
 # Original top-down action-adventure demo plan
 
-Status: **Phase 1/2 slice implemented in editor + headless; host/delivery items open** —
-slice spec locked for *Wickhaven's Last Light* in
-[`action-adventure-slice-spec.md`](action-adventure-slice-spec.md); friction log in
-[`action-adventure-friction-log.md`](action-adventure-friction-log.md); review in
-[`action-adventure-suitability-review.md`](action-adventure-suitability-review.md).
+Status: **Phases 0–2 slice complete; standalone hosts implemented and headless-verified;
+real-device visual/touch/audio verification and profiling pending** — slice spec locked for
+*Wickhaven's Last Light* in [`action-adventure-slice-spec.md`](action-adventure-slice-spec.md);
+friction log in [`action-adventure-friction-log.md`](action-adventure-friction-log.md); review
+in [`action-adventure-suitability-review.md`](action-adventure-suitability-review.md).
 FL-001/FL-002, room lifecycle, tile collision/controller, Y-sorting/foreground layers, modal
-flow, the 12-room slice, save/continue schema + storage callbacks, touch overlay, and
-headless scenarios are implemented. Open: standalone Wickhaven hosts/builds and real-device/softlock/visual verification
-(FL-005). Durable save adapters and named audio
-playback are implemented for editor/headless/web editor hosts.
+flow, the 12-room slice, save/continue schema + durable storage adapters, named audio, touch
+overlay, 12 headless scenarios, and standalone native/browser/Android player hosts are
+implemented. Open: real-device visual/touch/audio/orientation/focus verification and
+profiling measurements (FL-005); final art/audio replacement remains post-slice production.
 
 This plan describes an original 16-bit-style top-down action-adventure demo for Loomis,
 inspired by the structure and feel of classic top-down adventure games such as *The Legend
@@ -344,7 +344,9 @@ provenance ledger with every planned asset accounted for.
 Exit gate: in a throwaway two-room test project, the player walks through a door, is blocked
 by a solid tile and a tree, walks behind and in front of that tree correctly, opens a chest,
 saves, restarts the build, continues with the chest still open, and hears music plus a
-named SFX on native, browser, and Android.
+named SFX on native, browser, and Android. (Wickhaven's equivalent flow is verified by the
+12 headless scenarios + standalone player/browser host smokes; real-device visual/touch/audio
+checks on native, browser, and Android hardware remain under FL-005.)
 
 ### Phase 2 — Playable vertical slice
 
@@ -377,34 +379,57 @@ at least one working save/continue loop and an item that matters to the boss or 
 
 - [ ] Tune movement, attack feel, enemy telegraphs, knockback, camera/room transitions, and
       pacing; add a brief opening hook and readable feedback for damage, low health, and
-      locked doors.
-- [ ] Run a softlock pass: every door, key, item, boss retry, save/load, and room re-entry
-      path; confirm the player cannot lose a required item or get stuck.
-- [ ] Add headless scenarios for collision/movement, door transfer, chest/state persistence,
+      locked doors. (Opening dialogue hook, HUD health, invulnerability flash, locked/cracked-
+      wall banners, and Crawler stand-off spacing for readable shield blocks are in place;
+      final feel tuning is left for the device pass.)
+- [x] Run a softlock pass: every door, key, item, boss retry, save/load, and room re-entry
+      path; confirm the player cannot lose a required item or get stuck. (Reviewed all 12
+      rooms and door reciprocity/reachability validation; key chest persists and hub key door
+      consumes a key only once while setting the unlock flag; Signal Flare wall and boss
+      checks have the refillable rack in the Flare Vault; boss room/ending cannot save but
+      post-boss/post-Everflame auto-saves and retry/Continue restore safely; boss defeat
+      flags suppress boss respawn on Continue. Crawler overlap that broke shield direction was
+      fixed in `game.luau` and covered by `slice_shield_combat`.)
+- [x] Add headless scenarios for collision/movement, door transfer, chest/state persistence,
       dialogue blocking input, save/load roundtrip, boss defeat, and ending flow; validate
-      room links and item/flag references at load. (Implemented scenarios: pipeline art,
-      room lifecycle, title/new game, Pell dialogue/shield, pause/save, continue, content/
-      room-link validation, key-driven door transfer. Chest persistence, combat/shield,
-      boss defeat, and full ending-flow scenarios remain.)
-- [ ] Complete the credits/licence screen and `CREDITS.md`; confirm no Zelda/Nintendo names,
-      logos, sprites, maps, music, or other protected material are present. (Placeholder
-      `CREDITS.md` ledger updated; in-game ending includes a short credits line; final
-      asset/licence pass remains.)
+      room links and item/flag references at load. (12 scenarios pass: pipeline art, room
+      lifecycle, title/new game, Pell dialogue/shield, pause/save, continue, content/room-link
+      validation, key-driven door transfer, chest persistence across room re-entry,
+      shield/combat, two-phase boss/Everflame/ending flow, and dialogue movement blocking;
+      room links, dialogue refs, layouts, save parser, and sprite clips are validated at
+      start-up.)
+- [x] Complete the credits/licence screen and `CREDITS.md`; confirm no Zelda/Nintendo names,
+      logos, sprites, maps, music, or other protected material are present. (`CREDITS.md`
+      finalized as a placeholder-slice ledger covering textures, fonts including host Lato
+      OFL, audio, tools, and the Android launcher icon; in-game ending includes a short
+      credits line; project/scripts/assets/hosts scanned clean for Nintendo/Zelda names or
+      protected material; final art/audio replacement is recorded as post-slice production.)
 - [x] Write a short engine suitability review from the friction log: what worked, which
       capabilities required workarounds or game-specific Luau code, and which gaps merit
       general engine/editor work; link reproducible cases where possible.
       (`docs/action-adventure-suitability-review.md`)
 - [ ] Produce native, Android, and optional browser builds of the same project without a
       bundled Chromium/NW.js/Electron runtime in the native build; add icons/version
-      metadata and document the save location. (Editor Play Here/headless only so far —
-      FL-005.)
+      metadata and document the save location. (Native/browser standalone player builds are
+      produced and run/verified headlessly via shared runtime player mode; `wickhaven-native`,
+      `wickhaven-web`, `wickhaven-cook`, and Android `wickhaven-android` APK script + icon/
+      version metadata + save paths are implemented. Local environment has no Android
+      SDK/NDK, so the APK itself was not built here; native desktop `zig build wickhaven-native`
+      target is standard SDL3/Luau and was compile/link/run checked locally on Termux with its
+      Bionic manual-link fallback — FL-005.)
 - [ ] Test on real devices: keyboard desktop, touch Android/browser, audio unlock, focus
       changes, storage quota, rotation/orientation, and resume. (Blocked locally by
-      Termux headless SwiftShader WebGL context loss; real device/desktop needed — FL-005.)
+      Termux headless SwiftShader WebGL context loss and no attached device; real
+      device/desktop needed — FL-005; checklist in `apps/wickhaven/README.md`.)
 - [ ] Profile room load time, Y-sort/batching cost, draw calls/sprites, and save size; record
       startup time, memory, and package size beside a comparable browser-shell build where
       one can be measured. Report measurements rather than assuming a performance lead.
-      (Not measured yet; save JSON is small text, no profiling run.)
+      (Initial measurements recorded in `docs/action-adventure-profiling.md`: authored
+      project 828 KB, save JSON 324 bytes, web player bundle 4.1 MB (wasm 1.77 MB, Luau VM
+      964 KB), native binary 3.38 MB, headless player smoke 133 ms, Node-host boot 391 ms,
+      wasm linear memory 12.4 MiB, CPU-side frame avg 3.54 ms / p95 7.87 ms under stub
+      GL/WebAudio; real GPU draw calls/Y-sort batching/room-load timings remain pending
+      hardware profiling.)
 
 ## 8. Acceptance criteria
 

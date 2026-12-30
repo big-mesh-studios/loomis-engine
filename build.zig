@@ -264,6 +264,16 @@ pub fn build(b: *std.Build) void {
     slime_slasher_cook_step.dependOn(&run_cook_slime_slasher.step);
     slime_slasher_cook_step.dependOn(&b.addInstallFileWithDir(cooked_slime_slasher_pack, .prefix, "slime-slasher-project/slime_slasher.pack").step);
 
+    // Cook the Wickhaven action-adventure slice project.
+    const run_cook_wickhaven = b.addRunArtifact(assetc_exe);
+    run_cook_wickhaven.addArg("cook");
+    run_cook_wickhaven.addDirectoryArg(b.path("apps/wickhaven/project"));
+    addProjectTreeInputs(b, run_cook_wickhaven, "apps/wickhaven/project");
+    const cooked_wickhaven_pack = run_cook_wickhaven.addOutputFileArg("wickhaven.pack");
+    const wickhaven_cook_step = b.step("wickhaven-cook", "Cook apps/wickhaven/project into a runtime pack");
+    wickhaven_cook_step.dependOn(&run_cook_wickhaven.step);
+    wickhaven_cook_step.dependOn(&b.addInstallFileWithDir(cooked_wickhaven_pack, .prefix, "wickhaven-project/wickhaven.pack").step);
+
     // Phase 3 sandbox: the engine world runs in wasm, with the host supplying WebGL2.
     const engine_web = b.createModule(.{
         .root_source_file = b.path("src/loomis.zig"),
@@ -351,6 +361,27 @@ pub fn build(b: *std.Build) void {
         ).step);
     }
 
+    // Wickhaven's Last Light standalone browser player: the shared editor runtime in
+    // player mode (no editor chrome), loading the same authored project tree.
+    const wickhaven_web_module = b.createModule(.{
+        .root_source_file = b.path("apps/editor/src/main_web.zig"),
+        .target = wasm_target,
+        .optimize = .ReleaseSmall,
+    });
+    wickhaven_web_module.addImport("loomis", engine_web);
+    const wickhaven_web_exe = b.addExecutable(.{
+        .name = "loomis_wickhaven",
+        .root_module = wickhaven_web_module,
+    });
+    wickhaven_web_exe.entry = .disabled;
+    wickhaven_web_exe.export_memory = true;
+    wickhaven_web_exe.rdynamic = true;
+    const wickhaven_web_step = b.step("wickhaven-web", "Build the Wickhaven standalone browser player");
+    wickhaven_web_step.dependOn(&b.addInstallFileWithDir(wickhaven_web_exe.getEmittedBin(), .prefix, "wickhaven-web/loomis_editor.wasm").step);
+    addWebHostFiles(b, wickhaven_web_step, "wickhaven-web", "apps/editor/web/host.js", "platform/web/luau_host.js", "apps/wickhaven/web/index.html");
+    wickhaven_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/editor/assets/LatoLatin-Regular.ttf"), .prefix, "wickhaven-web/LatoLatin-Regular.ttf").step);
+    addInstallProjectTree(b, wickhaven_web_step, "apps/wickhaven/project", "wickhaven-web/project");
+
     // Optional browser Luau VM module (Emscripten). Without the options the host uses its
     // no-op stub and the shared runtime falls back to built-in player/camera systems.
     var luau_web_output: ?std.Build.LazyPath = null;
@@ -388,6 +419,8 @@ pub fn build(b: *std.Build) void {
         animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(luau_web_module, .prefix, "animal-hospital-web/luau_web.mjs").step);
         slime_slasher_web_step.dependOn(&web_luau.step);
         slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(luau_web_module, .prefix, "slime-slasher-web/luau_web.mjs").step);
+        wickhaven_web_step.dependOn(&web_luau.step);
+        wickhaven_web_step.dependOn(&b.addInstallFileWithDir(luau_web_module, .prefix, "wickhaven-web/luau_web.mjs").step);
     }
 
     const editor_web_step = b.step("editor-web", "Build the Loomis editor for the browser");
@@ -424,6 +457,9 @@ pub fn build(b: *std.Build) void {
         editor_web_step.dependOn(&b.addFail(
             "the editor web build needs em++ and the Luau wasm libraries; run ./bootstrap.sh web (or pass -Demxx=... -Ddeps-prefix=...)",
         ).step);
+        wickhaven_web_step.dependOn(&b.addFail(
+            "the Wickhaven web build needs em++ and the Luau wasm libraries; run ./bootstrap.sh web (or pass -Demxx=... -Ddeps-prefix=...)",
+        ).step);
     }
 
     // Native host: SDL3 provides the window, GL context, and input events. Dependencies
@@ -433,6 +469,7 @@ pub fn build(b: *std.Build) void {
     const sandbox_native_step = b.step("sandbox-native", "Build the sandbox natively with SDL3 + OpenGL + Luau");
     const animal_hospital_native_step = b.step("animal-hospital-native", "Build the Animal Hospital proof slice natively");
     const slime_slasher_native_step = b.step("slime-slasher-native", "Build the Slime Slasher 2D example natively");
+    const wickhaven_native_step = b.step("wickhaven-native", "Build the Wickhaven standalone native player");
     if (sdl3_prefix) |prefix| {
         const native_module = b.createModule(.{
             .root_source_file = b.path("spikes/platform/src/main_native.zig"),
@@ -451,6 +488,9 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         });
         sdl_translate.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "include" }) });
+        if (target.result.os.tag == .linux and target.result.abi == .android) {
+            sdl_translate.addCFlags(&.{"-D__ANDROID_MIN_SDK_VERSION__=24"});
+        }
         const sdl3_module = sdl_translate.createModule();
         native_module.addImport("sdl3", sdl3_module);
 
@@ -569,6 +609,47 @@ pub fn build(b: *std.Build) void {
             }
             addCxxRuntime(b, cxx, slime_slasher_native_module);
             slime_slasher_native_module.linkSystemLibrary("m", .{});
+
+            const wickhaven_runtime_module = b.createModule(.{
+                .root_source_file = b.path("apps/editor/src/runtime.zig"),
+                .target = target,
+                .optimize = optimize,
+            });
+            wickhaven_runtime_module.addImport("loomis", loomis);
+            const wickhaven_native_module = b.createModule(.{
+                .root_source_file = b.path("apps/wickhaven/src/main_native.zig"),
+                .target = target,
+                .optimize = optimize,
+            });
+            wickhaven_native_module.addImport("loomis", loomis);
+            wickhaven_native_module.addImport("sdl3", sdl3_module);
+            wickhaven_native_module.addImport("native_platform", native_platform_module);
+            wickhaven_native_module.addImport("editor_runtime", wickhaven_runtime_module);
+            wickhaven_native_module.link_libc = true;
+            wickhaven_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
+            wickhaven_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
+            wickhaven_native_module.linkSystemLibrary("SDL3", .{});
+            wickhaven_native_module.addObjectFile(bridge_object);
+            for ([_][]const u8{ "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {
+                wickhaven_native_module.addObjectFile(.{
+                    .cwd_relative = b.pathJoin(&.{ lp, "lib", b.fmt("libLuau.{s}.a", .{library}) }),
+                });
+            }
+            addCxxRuntime(b, cxx, wickhaven_native_module);
+            if (target.result.os.tag == .linux and target.result.abi == .android) {
+                wickhaven_native_module.addLibraryPath(.{ .cwd_relative = "/data/data/com.termux/files/usr/lib" });
+                wickhaven_native_module.addLibraryPath(.{ .cwd_relative = "/system/lib64" });
+            } else {
+                wickhaven_native_module.linkSystemLibrary("m", .{});
+                wickhaven_native_module.linkSystemLibrary("dl", .{});
+            }
+            const wickhaven_native_exe = b.addExecutable(.{
+                .name = "loomis_wickhaven_native",
+                .root_module = wickhaven_native_module,
+            });
+            wickhaven_native_step.dependOn(&b.addInstallArtifact(wickhaven_native_exe, .{
+                .dest_dir = .{ .override = .prefix },
+            }).step);
         } else {
             sandbox_native_step.dependOn(&b.addFail(
                 "the native sandbox needs a Luau prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
@@ -578,6 +659,9 @@ pub fn build(b: *std.Build) void {
             ).step);
             slime_slasher_native_step.dependOn(&b.addFail(
                 "the native slime-slasher app needs a Luau prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
+            ).step);
+            wickhaven_native_step.dependOn(&b.addFail(
+                "the native Wickhaven player needs a Luau prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
             ).step);
         }
         if (luau_prefix) |lp| {
@@ -635,6 +719,9 @@ pub fn build(b: *std.Build) void {
         ).step);
         slime_slasher_native_step.dependOn(&b.addFail(
             "the native slime-slasher app needs an SDL3 prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
+        ).step);
+        wickhaven_native_step.dependOn(&b.addFail(
+            "the native Wickhaven player needs an SDL3 prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
         ).step);
         editor_native_step.dependOn(&b.addFail(
             "the native editor needs SDL3 and Luau prefixes; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
@@ -766,6 +853,59 @@ fn webContentHash(b: *std.Build, path: []const u8) []const u8 {
     std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
     const hex = std.fmt.bytesToHex(digest, .lower);
     return b.fmt("{s}", .{hex[0..16]});
+}
+
+/// Installs every authored project file except local runtime state (.loomis saves/recoveries)
+/// under `install_subdir/`. Used by standalone hosts that serve/package the source project.
+fn addInstallProjectTree(
+    b: *std.Build,
+    step: *std.Build.Step,
+    source_subdir: []const u8,
+    install_subdir: []const u8,
+) void {
+    const io = b.graph.io;
+    var dir = std.Io.Dir.cwd().openDir(io, source_subdir, .{ .iterate = true }) catch |err| {
+        std.debug.panic("failed to open project directory {s}: {s}", .{ source_subdir, @errorName(err) });
+    };
+    defer dir.close(io);
+    var walker = dir.walk(b.allocator) catch @panic("OOM");
+    defer walker.deinit();
+    while (true) {
+        const maybe_entry = walker.next(io) catch |err| {
+            std.debug.panic("failed to walk project directory {s}: {s}", .{ source_subdir, @errorName(err) });
+        };
+        const entry = maybe_entry orelse break;
+        if (entry.kind != .file) continue;
+        const relative = entry.path;
+        if (std.mem.startsWith(u8, relative, ".loomis/") or std.mem.indexOf(u8, relative, "/.loomis/") != null) continue;
+        const relative_copy = b.dupe(relative);
+        const source_path = b.fmt("{s}/{s}", .{ source_subdir, relative_copy });
+        step.dependOn(&b.addInstallFileWithDir(
+            b.path(source_path),
+            .prefix,
+            b.fmt("{s}/{s}", .{ install_subdir, relative_copy }),
+        ).step);
+    }
+}
+
+fn addProjectTreeInputs(b: *std.Build, run: *std.Build.Step.Run, source_subdir: []const u8) void {
+    const io = b.graph.io;
+    var dir = std.Io.Dir.cwd().openDir(io, source_subdir, .{ .iterate = true }) catch |err| {
+        std.debug.panic("failed to open project directory {s}: {s}", .{ source_subdir, @errorName(err) });
+    };
+    defer dir.close(io);
+    var walker = dir.walk(b.allocator) catch @panic("OOM");
+    defer walker.deinit();
+    while (true) {
+        const maybe_entry = walker.next(io) catch |err| {
+            std.debug.panic("failed to walk project directory {s}: {s}", .{ source_subdir, @errorName(err) });
+        };
+        const entry = maybe_entry orelse break;
+        if (entry.kind != .file) continue;
+        const relative = entry.path;
+        if (std.mem.startsWith(u8, relative, ".loomis/") or std.mem.indexOf(u8, relative, "/.loomis/") != null) continue;
+        run.addFileInput(b.path(b.fmt("{s}/{s}", .{ source_subdir, relative })));
+    }
 }
 
 /// Installs the browser host script(s) under content-hashed filenames and writes an

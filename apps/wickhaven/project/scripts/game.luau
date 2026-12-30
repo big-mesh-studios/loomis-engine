@@ -841,7 +841,9 @@ local function update_enemies(dt)
       local dy = state.y - enemy.y
       local distance = math.sqrt(dx * dx + dy * dy)
       if enemy.kind == "crawler" then
-        if distance < 6.5 and distance > 0.001 then
+        -- Stop just outside contact range so the strike keeps a readable direction for
+        -- the facing-based shield instead of overlapping the player.
+        if distance < 6.5 and distance > 0.72 then
           local nx, ny = dx / distance, dy / distance
           local move = Rules.CRAWLER_SPEED * dt
           enemy.x, enemy.y = move_actor(enemy.x, enemy.y, nx * move, ny * move, 0.28, 0.22, extra_blocked_fn())
@@ -1370,6 +1372,49 @@ local function bind_events()
     if state.mode == "title" then
       state.mode = "title"
     end
+  end)
+  -- Deterministic scenario setup hooks. Normal play never emits `test.*` events; headless
+  -- scenarios use them only to jump to a room/flag combination before exercising real input.
+  loomis.on("test.warp", function(payload)
+    if not state then state = fresh_state() end
+    local room_id, entry = string.match(tostring(payload), "^([^,]+),(.+)$")
+    if not room_id or not Rooms[room_id] then return end
+    log("test warp " .. room_id .. " " .. entry)
+    state.mode = "play"
+    state.dialog = nil
+    state.transition = 0
+    state.restoring = false
+    state.restore_x = nil
+    state.restore_y = nil
+    state.pending_room = room_id
+    state.pending_entry = entry
+    apply_ui()
+    set_visible(refs.title_panel, false)
+    if not loomis.enter_room(Rooms[room_id].scene, entry) then
+      state.pending_room = nil
+      log("test warp failed " .. tostring(room_id))
+    end
+  end)
+  loomis.on("test.set", function(payload)
+    if not state then state = fresh_state() end
+    for pair in string.gmatch(tostring(payload), "([^;]+)") do
+      local key, value = string.match(pair, "^([^=]+)=(.+)$")
+      if key == "health" then state.health = tonumber(value) or state.health
+      elseif key == "max_health" then state.max_health = tonumber(value) or state.max_health
+      elseif key == "flares" then state.flares = tonumber(value) or state.flares
+      elseif key == "keys" then state.keys = tonumber(value) or state.keys
+      elseif key == "has_flares" then state.has_flares = value == "true"
+      elseif key == "has_shield" then state.has_shield = value == "true"
+      elseif key == "x" then state.x = tonumber(value) or state.x
+      elseif key == "y" then state.y = tonumber(value) or state.y
+      elseif key == "fx" then state.fx = tonumber(value) or state.fx
+      elseif key == "fy" then state.fy = tonumber(value) or state.fy
+      elseif key == "flag" then set_flag(value)
+      end
+    end
+    refresh_stats()
+    refresh_visuals()
+    log("test set " .. tostring(payload))
   end)
 end
 

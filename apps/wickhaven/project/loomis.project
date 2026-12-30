@@ -57,9 +57,9 @@ script = content/rooms = scripts/content/rooms.luau
 script = content/dialogue = scripts/content/dialogue.luau
 script = lib/collision = scripts/lib/collision.luau
 script = lib/save = scripts/lib/save.luau
-script = content/validate = scripts/content/validate.luau
 script = content/animations = scripts/content/animations.luau
 script = lib/sprite_anim = scripts/lib/sprite_anim.luau
+script = content/validate = scripts/content/validate.luau
 script = game = scripts/game.luau
 script = room_test = scripts/room_test.luau
 script = probe_a = scripts/probe_a.luau
@@ -72,3 +72,7 @@ scenario = slice_save = scenarios/slice_save.lscenario
 scenario = slice_continue = scenarios/slice_continue.lscenario
 scenario = slice_content = scenarios/slice_content.lscenario
 scenario = slice_room_transfer = scenarios/slice_room_transfer.lscenario
+scenario = slice_chest_persistence = scenarios/slice_chest_persistence.lscenario
+scenario = slice_shield_combat = scenarios/slice_shield_combat.lscenario
+scenario = slice_boss_ending = scenarios/slice_boss_ending.lscenario
+scenario = slice_dialogue_blocking = scenarios/slice_dialogue_blocking.lscenario

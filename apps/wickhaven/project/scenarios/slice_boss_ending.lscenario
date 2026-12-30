@@ -1,0 +1,101 @@
+# Headless check: Signal Flares break the Snuffer's coat and cocoon, sword hits clear both
+# phases, the Everflame unlocks the north door, and the Beacon Chamber ending returns to title.
+loomis_scenario = 1
+name = slice_boss_ending
+scene = scenes/game.scene
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 4
+assert_log = entered room room.village start
+
+emit = test.warp | string | room.lantern_boss,south
+advance = 4
+assert_log = entered room room.lantern_boss south
+emit = test.set | string | has_shield=true;has_flares=true
+emit = test.set | string | flares=8;health=5;max_health=5
+emit = test.set | string | x=8.8;y=8.0;fx=1;fy=0
+advance = 1
+
+# Break the ash coat with a flare, then strike while stunned.
+key = Q | down
+advance = 1
+key = Q | up
+advance = 46
+assert_log = boss flare hit hp 12
+emit = test.set | string | x=9.0;y=8.0;fx=1;fy=0
+advance = 1
+key = F | down
+advance = 1
+key = F | up
+advance = 20
+key = F | down
+advance = 1
+key = F | up
+advance = 20
+key = F | down
+advance = 1
+key = F | up
+advance = 20
+assert_log = boss phase 2
+
+# Crack the phase-two cocoon with a second flare, then finish it.
+emit = test.set | string | x=8.8;y=8.0;fx=1;fy=0
+advance = 1
+key = Q | down
+advance = 1
+key = Q | up
+advance = 46
+assert_log = boss flare hit hp 6
+emit = test.set | string | x=9.0;y=8.0;fx=1;fy=0
+advance = 1
+key = F | down
+advance = 1
+key = F | up
+advance = 20
+key = F | down
+advance = 1
+key = F | up
+advance = 20
+key = F | down
+advance = 1
+key = F | up
+advance = 20
+assert_log = boss defeated
+key = E | down
+advance = 1
+key = E | up
+advance = 2
+assert_log = progress saved room.lantern_boss
+
+# Collect the Everflame, dismiss its banner, and walk through the unlocked north door.
+emit = test.set | string | x=10;y=8.0
+advance = 2
+assert_log = pickup pickup.everflame
+key = E | down
+advance = 1
+key = E | up
+advance = 2
+assert_log = ending ready save true
+emit = test.set | string | x=10;y=11.2
+advance = 4
+assert_log = entered room room.lantern_ending south
+assert_field = Ending Panel | ui.Layout | visible | true
+
+# Advance all three ending pages and return to the title.
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 2
+assert_log = ending complete
+assert_field = Title Panel | ui.Layout | visible | true
+assert_field = Ending Panel | ui.Layout | visible | false

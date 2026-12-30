@@ -1,0 +1,38 @@
+# Headless check: opening the key chest persists across leaving and re-entering the room.
+loomis_scenario = 1
+name = slice_chest_persistence
+scene = scenes/game.scene
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 4
+assert_log = entered room room.village start
+
+emit = test.warp | string | room.lantern_key_room,south
+advance = 4
+assert_log = entered room room.lantern_key_room south
+emit = test.set | string | x=10;y=6.6;fx=0;fy=1
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 2
+assert_log = chest opened chest.key_room
+assert_field = HUD Stats | ui.Text | text | HP 3/3  KEYS 1  FLARES 0/8
+
+# Leave the room and return; the opened chest and key count stay solved.
+emit = test.warp | string | room.lantern_hub,south
+advance = 4
+assert_log = entered room room.lantern_hub south
+emit = test.warp | string | room.lantern_key_room,south
+advance = 4
+assert_log = entered room room.lantern_key_room south
+emit = test.set | string | x=10;y=6.6
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 2
+assert_field = HUD Stats | ui.Text | text | HP 3/3  KEYS 1  FLARES 0/8
+assert_field = Title Panel | ui.Layout | visible | false

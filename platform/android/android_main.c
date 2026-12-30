@@ -28,9 +28,16 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
+#ifdef LOOMIS_PLAYER
+extern int loomis_android_player_init(const char *project_dir, const char *font_path, int width, int height, float dp_ratio);
+#define LOOMIS_HOST_INIT loomis_android_player_init
+#else
 extern int loomis_android_editor_init(const char *project_dir, const char *font_path, int width, int height, float dp_ratio);
+#define LOOMIS_HOST_INIT loomis_android_editor_init
+#endif
 extern void loomis_android_editor_shutdown(void);
 extern void loomis_android_editor_poll(void);
+extern void loomis_android_editor_clear_input(void);
 extern void loomis_android_editor_resize(int width, int height);
 extern void loomis_android_editor_set_dp_ratio(float ratio);
 extern void loomis_android_editor_set_safe_area(int left, int top, int right, int bottom);
@@ -392,7 +399,11 @@ static void prepare_assets(struct engine_state *state) {
     snprintf(imported_dir, sizeof(imported_dir), "%s/opened_project", internal);
     snprintf(imported_manifest, sizeof(imported_manifest), "%s/loomis.project", imported_dir);
     struct stat imported_stat;
+#ifdef LOOMIS_PLAYER
+    const int has_imported = 0;
+#else
     const int has_imported = stat(imported_manifest, &imported_stat) == 0 && S_ISREG(imported_stat.st_mode);
+#endif
     state->project_is_imported = has_imported;
     if (has_imported) {
         snprintf(state->project_dir, sizeof(state->project_dir), "%s", imported_dir);
@@ -410,7 +421,7 @@ static void prepare_assets(struct engine_state *state) {
         LOGE("asset manager unavailable");
     }
     state->assets_ready = 1;
-    LOGI("editor project at %s%s", state->project_dir, has_imported ? " (imported)" : "");
+    LOGI("project at %s%s", state->project_dir, has_imported ? " (imported)" : "");
 }
 
 static float current_dp_ratio(struct android_app *app) {
@@ -492,7 +503,8 @@ static int create_egl(struct engine_state *state) {
     if (state->height <= 0) state->height = 720;
     state->dp_ratio = current_dp_ratio(state->app);
     prepare_assets(state);
-    int init_ok = loomis_android_editor_init(state->project_dir, state->font_path, state->width, state->height, state->dp_ratio);
+    int init_ok = LOOMIS_HOST_INIT(state->project_dir, state->font_path, state->width, state->height, state->dp_ratio);
+#ifndef LOOMIS_PLAYER
     if (!init_ok && state->project_is_imported) {
         LOGE("imported project failed to load; falling back to bundled project");
         char manifest[1200];
@@ -500,10 +512,11 @@ static int create_egl(struct engine_state *state) {
         remove(manifest);
         state->assets_ready = 0;
         prepare_assets(state);
-        init_ok = loomis_android_editor_init(state->project_dir, state->font_path, state->width, state->height, state->dp_ratio);
+        init_ok = LOOMIS_HOST_INIT(state->project_dir, state->font_path, state->width, state->height, state->dp_ratio);
     }
+#endif
     if (!init_ok) {
-        LOGE("loomis_android_editor_init failed");
+        LOGE("loomis Android host init failed");
         return 0;
     }
     state->engine_initialized = 1;
@@ -532,6 +545,7 @@ static void handle_cmd(struct android_app *app, int32_t cmd) {
             break;
         case APP_CMD_LOST_FOCUS:
             state->animating = 0;
+            if (state->engine_initialized) loomis_android_editor_clear_input();
             break;
         case APP_CMD_CONFIG_CHANGED: {
             float ratio = current_dp_ratio(app);

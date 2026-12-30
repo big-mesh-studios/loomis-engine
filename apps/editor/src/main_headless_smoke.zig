@@ -10,6 +10,7 @@ pub fn main(init: std.process.Init) !void {
     var positional: [2][]const u8 = undefined;
     var positional_count: usize = 0;
     var run_scenarios_only = false;
+    var player_smoke = false;
     var pack_path: ?[]const u8 = null;
     var cook_output: ?[]const u8 = null;
     var arg_index: usize = 1;
@@ -18,6 +19,10 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.eql(u8, argument, "--smoke")) continue;
         if (std.mem.eql(u8, argument, "--scenarios")) {
             run_scenarios_only = true;
+            continue;
+        }
+        if (std.mem.eql(u8, argument, "--player-smoke")) {
+            player_smoke = true;
             continue;
         }
         if (std.mem.eql(u8, argument, "--pack")) {
@@ -173,6 +178,11 @@ pub fn main(init: std.process.Init) !void {
     defer runtime.deinit();
     runtime.setProcessIo(init.io);
 
+    if (player_smoke) {
+        try runPlayerSmoke(&runtime);
+        return;
+    }
+
     if (run_scenarios_only) {
         runtime.debugRunAllScenarios();
         if (runtime.debugScenarioReport().len > 0) std.debug.print("{s}", .{runtime.debugScenarioReport()});
@@ -184,4 +194,52 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("editor headless smoke failed: {s}\n", .{@errorName(err)});
         return err;
     };
+}
+
+fn playerLogContains(runtime: *runtime_mod.Runtime, needle: []const u8) bool {
+    const count = runtime.debugPlayLogCount();
+    var index: i32 = 0;
+    while (index < count) : (index += 1) {
+        if (std.mem.indexOf(u8, runtime.debugPlayLogMessage(index), needle) != null) return true;
+    }
+    return false;
+}
+
+fn playerSmokeKey(runtime: *runtime_mod.Runtime, letter: u8, frames: usize) void {
+    const code: c_int = 32 + @as(c_int, @intCast(letter - 'A'));
+    runtime.keyDown(code, 0);
+    _ = runtime.frame(1.0 / 60.0);
+    runtime.keyUp(code, 0);
+    var index: usize = 0;
+    while (index < frames) : (index += 1) _ = runtime.frame(1.0 / 60.0);
+}
+
+fn runPlayerSmoke(runtime: *runtime_mod.Runtime) !void {
+    try std.testing.expect(runtime.startPlayerMode());
+    try std.testing.expect(runtime.isPlayerMode());
+    try std.testing.expect(runtime.debugPlaying());
+    _ = runtime.frame(1.0 / 60.0);
+    try std.testing.expectEqual(@as(i32, 0), runtime.debugViewportX());
+    try std.testing.expectEqual(@as(i32, 1280), runtime.debugViewportWidth());
+    try std.testing.expectEqual(@as(i32, 800), runtime.debugViewportHeight());
+    try std.testing.expect(!runtime.uiWidgetHit(8, 8));
+    try std.testing.expect(playerLogContains(runtime, "wickhaven start"));
+    playerSmokeKey(runtime, 'E', 20);
+    try std.testing.expect(playerLogContains(runtime, "new game"));
+    try std.testing.expect(playerLogContains(runtime, "entered room room.village start"));
+    playerSmokeKey(runtime, 'P', 4);
+    playerSmokeKey(runtime, 'Q', 4);
+    try std.testing.expect(playerLogContains(runtime, "progress saved room.village start"));
+    playerSmokeKey(runtime, 'E', 4);
+    // A held direction key moves the player through the same script input path used by
+    // keyboard hosts; no editor shortcut consumes the key.
+    const right_code: c_int = 32 + @as(c_int, @intCast('D' - 'A'));
+    const before_x = runtime.debugPlayEntityX("Player");
+    runtime.keyDown(right_code, 0);
+    var frame_index: usize = 0;
+    while (frame_index < 30) : (frame_index += 1) _ = runtime.frame(1.0 / 60.0);
+    runtime.keyUp(right_code, 0);
+    const after_x = runtime.debugPlayEntityX("Player");
+    try std.testing.expect(after_x > before_x);
+    std.debug.print("PASS  standalone player mode starts, routes keyboard input, pauses, saves, and moves\n", .{});
 }
