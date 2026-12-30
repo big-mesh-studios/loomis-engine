@@ -174,6 +174,21 @@ local ui = {
   operating_header = 0,
   operating_prompt = 0,
   operating_detail = 0,
+  minigame_overlay = 0,
+  minigame_xray_panel = 0,
+  minigame_xray_status = 0,
+  minigame_xray_detail = 0,
+  minigame_xray_buttons = { 0, 0, 0, 0 },
+  minigame_xray_labels = { 0, 0, 0, 0 },
+  minigame_heart_panel = 0,
+  minigame_heart_status = 0,
+  minigame_heart_progress = 0,
+  minigame_heart_buttons = { 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+  minigame_heart_labels = { 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+  minigame_cancel_button = 0,
+  game_over_overlay = 0,
+  game_over_stats = 0,
+  game_over_restart_button = 0,
 }
 
 local function bind_hud()
@@ -187,6 +202,25 @@ local function bind_hud()
   ui.operating_header = loomis.find("Operating Screen Header")
   ui.operating_prompt = loomis.find("Operating Screen Prompt")
   ui.operating_detail = loomis.find("Operating Screen Detail")
+  ui.minigame_overlay = loomis.find("Minigame Overlay")
+  ui.minigame_xray_panel = loomis.find("Minigame Xray Panel")
+  ui.minigame_xray_status = loomis.find("Minigame Xray Status")
+  ui.minigame_xray_detail = loomis.find("Minigame Xray Detail")
+  ui.minigame_heart_panel = loomis.find("Minigame Heart Panel")
+  ui.minigame_heart_status = loomis.find("Minigame Heart Status")
+  ui.minigame_heart_progress = loomis.find("Minigame Heart Progress")
+  ui.minigame_cancel_button = loomis.find("Minigame Cancel Button")
+  for i = 1, 4 do
+    ui.minigame_xray_buttons[i] = loomis.find("Minigame Xray Button " .. i)
+    ui.minigame_xray_labels[i] = loomis.find("Minigame Xray Button " .. i .. " Label")
+  end
+  for i = 1, 9 do
+    ui.minigame_heart_buttons[i] = loomis.find("Minigame Heart Button " .. i)
+    ui.minigame_heart_labels[i] = loomis.find("Minigame Heart Button " .. i .. " Label")
+  end
+  ui.game_over_overlay = loomis.find("Game Over Overlay")
+  ui.game_over_stats = loomis.find("Game Over Stats")
+  ui.game_over_restart_button = loomis.find("Game Over Restart Button")
   ui.hud_patience = loomis.find("HUD Patience")
   ui.hud_wallet = loomis.find("HUD Wallet")
   ui.hud_emergency = loomis.find("HUD Emergency")
@@ -240,6 +274,7 @@ local update_sanity_feedback = function() end
 local change_sanity = function(_: number) end
 local handle_emergency_use = function() end
 local trigger_sanity_collapse = function() end
+local restart_game = function() end
 local sh = {
   phase = "active",
   number = 1,
@@ -257,6 +292,27 @@ local sh = {
   grade = "",
   cash_earned = 0,
   coins_earned = 0,
+}
+
+local mg = {
+  kind = nil,
+  patient = nil,
+  stage = nil,
+  sequence = nil,
+  seq_pos = 1,
+  input_pos = 1,
+  flash_button = nil,
+  flash_until = 0,
+  next_event = 0,
+  cells = {},
+  progress = 0,
+  next_spawn = 0,
+  decay_ticks = 0,
+  handle_click = function(_: any) return false end,
+  close = function() end,
+  start_xray = function(_: any) end,
+  start_heart = function(_: any) end,
+  update = function() end,
 }
 
 local function set_joystick_axis(entity, x, y)
@@ -304,7 +360,12 @@ local function bind_touch_controls()
   end)
 
   loomis.on("ui.click", function(entity)
-    if entity == ui.shift_report_next_button and sh.phase == "report" then
+    if mg.handle_click(entity) then
+      return
+    end
+    if entity == ui.game_over_restart_button then
+      restart_game()
+    elseif entity == ui.shift_report_next_button and sh.phase == "report" then
       start_next_shift()
     elseif entity == ui.inventory_slots[1] then
       select_inventory_slot(1)
@@ -326,6 +387,8 @@ local function bind_touch_controls()
   loomis.on("ui.confirm", function()
     if sh.phase == "report" then
       start_next_shift()
+    elseif sh.phase == "gameover" then
+      restart_game()
     end
   end)
 end
@@ -479,6 +542,8 @@ local WARD_DEFS = {
   { number = 3, room = "bed-3", bed = "Ward 3 Bed", computer = "Ward 3 Computer", machine = "Ward 3 DNA Machine" },
   { number = 4, room = "bed-4", bed = "Ward 4 Bed", computer = "Ward 4 Computer", machine = "Ward 4 DNA Machine" },
   { number = 5, room = "bed-5", bed = "Ward 5 Bed", computer = "Ward 5 Computer", machine = "Ward 5 DNA Machine" },
+  { number = 6, room = "bed-6", bed = "Ward 6 Bed", computer = "", machine = "" },
+  { number = 7, room = "bed-7", bed = "Ward 7 Bed", computer = "", machine = "" },
   { number = 8, room = "bed-8", bed = "Operating Table", computer = "", machine = "" },
 }
 
@@ -514,6 +579,8 @@ local function bind_fixed_props()
     { id = "computer", label = "USE COMPUTER", node = "Reception Computer" },
     { id = "printer", label = "USE PRINTER", node = "Reception Printer" },
     { id = "shutter", label = "USE SHUTTER", node = "Shutter Button" },
+    { id = "xray-machine", label = "USE X-RAY MACHINE", node = "Ward 6 X-Ray Machine" },
+    { id = "heart-monitor", label = "USE HEART MONITOR", node = "Ward 7 Heart Monitor" },
   }
   for _, entry in ipairs(fixed) do
     local entity = loomis.find(entry.node)
@@ -627,8 +694,9 @@ local function bind_perk_items()
     local entity = find_alive(item.node)
     if entity ~= 0 then
       if item.owned then
-        loomis.despawn(entity)
+        loomis.set_field(entity, "render.MeshInstance3D", "layer_mask", 0)
       else
+        loomis.set_field(entity, "render.MeshInstance3D", "layer_mask", 6)
         add_prop("perk-" .. item.id, item.label, entity)
       end
     end
@@ -801,6 +869,261 @@ end
 local function ward_patient(ward_number)
   local ward = wards[ward_number]
   return if ward ~= nil then ward.patient else nil
+end
+
+mg.set_xray_button = function(index, active)
+  local button = ui.minigame_xray_buttons[index]
+  if button == nil or button == 0 then return end
+  local colors = {
+    { 0.85, 0.18, 0.18 },
+    { 0.92, 0.72, 0.12 },
+    { 0.18, 0.5, 0.9 },
+    { 0.18, 0.78, 0.4 },
+  }
+  local color = colors[index]
+  loomis.set_vector(button, "ui.Style", "background", { color[1], color[2], color[3], if active then 1.0 else 0.35 })
+end
+
+mg.clear_xray_buttons = function()
+  for i = 1, 4 do mg.set_xray_button(i, false) end
+end
+
+mg.set_heart_cell = function(index, kind)
+  local button = ui.minigame_heart_buttons[index]
+  local label = ui.minigame_heart_labels[index]
+  if button == nil or button == 0 then return end
+  if kind == "good" then
+    loomis.set_vector(button, "ui.Style", "background", { 0.12, 0.62, 0.32, 0.95 })
+    set_text(label, "ui.Text", "HEART")
+  elseif kind == "bad" then
+    loomis.set_vector(button, "ui.Style", "background", { 0.72, 0.12, 0.14, 0.95 })
+    set_text(label, "ui.Text", "SKULL")
+  else
+    loomis.set_vector(button, "ui.Style", "background", { 0.10, 0.12, 0.16, 0.95 })
+    set_text(label, "ui.Text", "")
+  end
+end
+
+mg.close = function()
+  mg.kind = nil
+  mg.patient = nil
+  mg.stage = nil
+  mg.sequence = nil
+  mg.seq_pos = 1
+  mg.input_pos = 1
+  mg.flash_button = nil
+  mg.flash_until = 0
+  mg.next_event = 0
+  mg.cells = {}
+  mg.progress = 0
+  mg.next_spawn = 0
+  mg.decay_ticks = 0
+  if ui.minigame_overlay ~= 0 then loomis.set_field(ui.minigame_overlay, "ui.Layout", "visible", false) end
+  if ui.minigame_xray_panel ~= 0 then loomis.set_field(ui.minigame_xray_panel, "ui.Layout", "visible", false) end
+  if ui.minigame_heart_panel ~= 0 then loomis.set_field(ui.minigame_heart_panel, "ui.Layout", "visible", false) end
+  mg.clear_xray_buttons()
+  for i = 1, 9 do mg.set_heart_cell(i, nil) end
+end
+
+mg.start_xray = function(patient)
+  if patient == nil then
+    toast("NO PATIENT IN ROOM 6")
+    return
+  end
+  if patient.xray_done then
+    toast("X-RAY ALREADY COMPLETE")
+    return
+  end
+  if patient.recovery_running or patient.recovery_done then
+    toast("PATIENT IS RECOVERING")
+    return
+  end
+  mg.kind = "xray"
+  mg.patient = patient
+  mg.stage = "show"
+  mg.sequence = {}
+  for i = 1, 4 do mg.sequence[i] = math.random(1, 4) end
+  mg.seq_pos = 1
+  mg.input_pos = 1
+  mg.flash_button = nil
+  mg.flash_until = 0
+  mg.next_event = tick_count + 20
+  if ui.minigame_overlay ~= 0 then loomis.set_field(ui.minigame_overlay, "ui.Layout", "visible", true) end
+  if ui.minigame_xray_panel ~= 0 then loomis.set_field(ui.minigame_xray_panel, "ui.Layout", "visible", true) end
+  if ui.minigame_heart_panel ~= 0 then loomis.set_field(ui.minigame_heart_panel, "ui.Layout", "visible", false) end
+  set_text(ui.minigame_xray_status, "ui.Text", "WATCH THE SEQUENCE")
+  set_text(ui.minigame_xray_detail, "ui.Text", "REPEAT THE 4-COLOR SEQUENCE")
+  mg.clear_xray_buttons()
+  loomis.play_sound(5, 0.35, false)
+end
+
+mg.start_heart = function(patient)
+  if patient == nil then
+    toast("NO PATIENT IN ROOM 7")
+    return
+  end
+  if patient.cardio_done then
+    toast("HEART SCAN ALREADY COMPLETE")
+    return
+  end
+  if patient.recovery_running or patient.recovery_done then
+    toast("PATIENT IS RECOVERING")
+    return
+  end
+  mg.kind = "heart"
+  mg.patient = patient
+  mg.stage = "active"
+  mg.cells = {}
+  for i = 1, 9 do mg.cells[i] = nil end
+  mg.progress = 0
+  mg.next_spawn = tick_count + 12
+  mg.decay_ticks = tick_count + 20
+  if ui.minigame_overlay ~= 0 then loomis.set_field(ui.minigame_overlay, "ui.Layout", "visible", true) end
+  if ui.minigame_xray_panel ~= 0 then loomis.set_field(ui.minigame_xray_panel, "ui.Layout", "visible", false) end
+  if ui.minigame_heart_panel ~= 0 then loomis.set_field(ui.minigame_heart_panel, "ui.Layout", "visible", true) end
+  set_text(ui.minigame_heart_status, "ui.Text", "TAP HEART TARGETS - AVOID SKULLS")
+  set_text(ui.minigame_heart_progress, "ui.Text", "HEART RATE 0%")
+  for i = 1, 9 do mg.set_heart_cell(i, nil) end
+  loomis.play_sound(5, 0.35, false)
+end
+
+mg.finish_room = function(patient, kind)
+  mg.close()
+  if patient == nil then return end
+  patient.minigame_done = true
+  patient.diagnosis_shown = true
+  if kind == "xray" then
+    patient.xray_done = true
+    toast(patient.name .. " - X-RAY READY: " .. patient.problem .. " - " .. patient.treatment)
+    narrate(patient.name, "Diagnosis: " .. patient.problem .. ". Please bring " .. patient.treatment .. ".")
+  else
+    patient.cardio_done = true
+    toast(patient.name .. " - HEART SCAN READY: " .. patient.problem .. " - " .. patient.treatment)
+    narrate(patient.name, "Diagnosis: " .. patient.problem .. ". Please bring " .. patient.treatment .. ".")
+  end
+  loomis.play_sound(6, 0.45, false)
+end
+
+mg.update = function()
+  if mg.kind == "xray" then
+    if mg.flash_button ~= nil and tick_count >= mg.flash_until then
+      mg.set_xray_button(mg.flash_button, false)
+      mg.flash_button = nil
+    end
+    if mg.stage == "show" and mg.flash_button == nil and tick_count >= mg.next_event then
+      if mg.seq_pos <= #mg.sequence then
+        local idx = mg.sequence[mg.seq_pos]
+        mg.seq_pos += 1
+        mg.flash_button = idx
+        mg.flash_until = tick_count + 16
+        mg.next_event = tick_count + 24
+        mg.set_xray_button(idx, true)
+        loomis.play_sound(5, 0.25, false)
+      else
+        mg.stage = "input"
+        mg.input_pos = 1
+        set_text(ui.minigame_xray_status, "ui.Text", "YOUR TURN - REPEAT THE SEQUENCE")
+      end
+    end
+  elseif mg.kind == "heart" and mg.stage == "active" then
+    for i = 1, 9 do
+      local cell = mg.cells[i]
+      if cell ~= nil and cell.expires <= tick_count then
+        mg.cells[i] = nil
+        mg.set_heart_cell(i, nil)
+      end
+    end
+    if tick_count >= mg.next_spawn then
+      local empty = {}
+      for i = 1, 9 do
+        if mg.cells[i] == nil then table.insert(empty, i) end
+      end
+      if #empty > 0 then
+        local idx = empty[math.random(1, #empty)]
+        local kind = if math.random() < 0.25 then "bad" else "good"
+        mg.cells[idx] = { kind = kind, expires = tick_count + 50 }
+        mg.set_heart_cell(idx, kind)
+      end
+      mg.next_spawn = tick_count + math.random(16, 24)
+    end
+    if tick_count >= mg.decay_ticks then
+      mg.decay_ticks = tick_count + 20
+      if mg.progress > 0 then
+        mg.progress = math.max(0, mg.progress - 1)
+        set_text(ui.minigame_heart_progress, "ui.Text", string.format("HEART RATE %d%%", math.floor(mg.progress)))
+      end
+    end
+  end
+end
+
+mg.handle_click = function(entity)
+  if mg.kind == nil then return false end
+  if entity == ui.minigame_cancel_button then
+    mg.close()
+    toast("MINIGAME CANCELLED")
+    return true
+  end
+  if mg.kind == "xray" then
+    local idx = nil
+    for i = 1, 4 do
+      if ui.minigame_xray_buttons[i] == entity then
+        idx = i
+        break
+      end
+    end
+    if idx == nil then return false end
+    if mg.stage ~= "input" then return true end
+    local expected = mg.sequence[mg.input_pos]
+    if idx == expected then
+      loomis.play_sound(0, 0.3, false)
+      mg.flash_button = idx
+      mg.flash_until = tick_count + 6
+      mg.set_xray_button(idx, true)
+      mg.input_pos += 1
+      if mg.input_pos > #mg.sequence then
+        mg.finish_room(mg.patient, "xray")
+      end
+    else
+      mg.flash_button = nil
+      mg.clear_xray_buttons()
+      mg.sequence = {}
+      for i = 1, 4 do mg.sequence[i] = math.random(1, 4) end
+      mg.stage = "show"
+      mg.seq_pos = 1
+      mg.input_pos = 1
+      mg.next_event = tick_count + 20
+      set_text(ui.minigame_xray_status, "ui.Text", "WRONG - WATCH AGAIN")
+      toast("WRONG SEQUENCE - WATCH AGAIN")
+      loomis.play_sound(0, 0.25, false)
+    end
+    return true
+  elseif mg.kind == "heart" then
+    local idx = nil
+    for i = 1, 9 do
+      if ui.minigame_heart_buttons[i] == entity then
+        idx = i
+        break
+      end
+    end
+    if idx == nil then return false end
+    local cell = mg.cells[idx]
+    if cell == nil then return true end
+    mg.cells[idx] = nil
+    mg.set_heart_cell(idx, nil)
+    if cell.kind == "good" then
+      mg.progress = math.min(100, mg.progress + 14)
+      loomis.play_sound(0, 0.3, false)
+    else
+      mg.progress = math.max(0, mg.progress - 12)
+      loomis.play_sound(1, 0.3, false)
+    end
+    set_text(ui.minigame_heart_progress, "ui.Text", string.format("HEART RATE %d%%", math.floor(mg.progress)))
+    if mg.progress >= 100 then
+      mg.finish_room(mg.patient, "heart")
+    end
+    return true
+  end
+  return false
 end
 
 local function make_surgery_sequence()
@@ -1042,6 +1365,9 @@ local function begin_patient_care(patient, room)
   patient.surgery_ticks_left = 0
   patient.surgery_last_second = -1
   patient.surgery_done = false
+  patient.minigame_done = false
+  patient.xray_done = false
+  patient.cardio_done = false
   patient.stretch_factor = 1
   patient.stretch_until = 0
   patient.track_yaw = nil
@@ -1263,7 +1589,8 @@ local function assign_patient_room(patient)
   end
   local available = {}
   for _, room in ipairs(ROOMS) do
-    if not (room == "bed-8" and sh.number < 3) and not used[room] then table.insert(available, room) end
+    local emergency_room = room == "bed-6" or room == "bed-7" or room == "bed-8"
+    if not (emergency_room and sh.number < 3) and not used[room] then table.insert(available, room) end
   end
   if #available == 0 then return false end
   patient.room = available[math.random(1, #available)]
@@ -1395,6 +1722,14 @@ local function interact_prop(id)
     loomis.play_sound(0, 0.2, false)
     return
   end
+  if id == "xray-machine" then
+    mg.start_xray(ward_patient(6))
+    return
+  end
+  if id == "heart-monitor" then
+    mg.start_heart(ward_patient(7))
+    return
+  end
   local machine_ward = tonumber(string.match(id, "^ward%-machine%-(%d+)$"))
   if machine_ward ~= nil then
     use_dna_machine(machine_ward)
@@ -1487,6 +1822,23 @@ local function interact_patient(patient)
   if patient.running ~= nil and patient.running.type == "waitInBed" then
     if patient.is_surgery then
       handle_surgery_patient(patient)
+    elseif patient.ward_number == 6 or patient.ward_number == 7 then
+      if patient.recovery_running or patient.recovery_done then
+        narrate(patient.name, "I am starting to feel better.")
+      elseif not patient.minigame_done then
+        if patient.ward_number == 6 then
+          narrate(patient.name, "Please run the X-ray first.")
+          toast("USE THE X-RAY MACHINE")
+        else
+          narrate(patient.name, "Please connect the heart monitor first.")
+          toast("USE THE HEART MONITOR")
+        end
+      elseif active_item() ~= nil and active_item().kind == "medicine" then
+        local item = remove_active_item()
+        apply_medicine_to_patient(patient, item.label)
+      else
+        narrate(patient.name, "Please bring me " .. (patient.treatment or "my treatment") .. ".")
+      end
     elseif patient.recovery_running or patient.recovery_done then
       narrate(patient.name, "I am starting to feel better.")
     elseif active_item() ~= nil and active_item().kind == "medicine" then
@@ -1528,7 +1880,7 @@ local function camera_ray()
 end
 
 local function update_interaction()
-  if sh.phase ~= "active" or perks_open then
+  if sh.phase ~= "active" or perks_open or mg.kind ~= nil then
     current_target = nil
     set_hud(0, "")
     return
@@ -1583,6 +1935,19 @@ local function update_interaction()
                 end
               elseif patient.recovery_running or patient.recovery_done then
                 label = "PATIENT RECOVERING"
+              elseif patient.ward_number == 6 or patient.ward_number == 7 then
+                local item = active_item()
+                if not patient.minigame_done then
+                  if patient.ward_number == 6 then
+                    label = "X-RAY REQUIRED - USE MACHINE"
+                  else
+                    label = "HEART SCAN REQUIRED - USE MONITOR"
+                  end
+                elseif item ~= nil and item.kind == "medicine" then
+                  label = "GIVE " .. string.upper(item.label) .. " TO " .. patient.name
+                else
+                  label = "TREAT " .. string.upper(patient.problem or "PATIENT")
+                end
               elseif active_item() ~= nil and active_item().kind == "medicine" then
                 label = "GIVE " .. string.upper(active_item().label) .. " TO " .. patient.name
               elseif patient.blood_taken then
@@ -1983,7 +2348,7 @@ end
 
 update_sanity_feedback = function()
   if ui.sanity_overlay ~= 0 and loomis.is_alive(ui.sanity_overlay) then
-    if player_sanity >= 60 then
+    if sh.phase ~= "active" or player_sanity >= 60 then
       loomis.set_field(ui.sanity_overlay, "ui.Layout", "visible", false)
     else
       local intensity = math.min(1, (60 - player_sanity) / 60)
@@ -2177,7 +2542,14 @@ buy_perk = function(id)
   if id == "forms" then perk_fast_forms = true end
   if id == "dna" then perk_fast_dna = true end
   if id == "recovery" then perk_fast_recovery = true end
-  remove_prop("perk-" .. id)
+  local perk_prop = props["perk-" .. id]
+  if perk_prop ~= nil then
+    prop_by_entity[perk_prop.entity] = nil
+    props["perk-" .. id] = nil
+    if loomis.is_alive(perk_prop.entity) then
+      loomis.set_field(perk_prop.entity, "render.MeshInstance3D", "layer_mask", 0)
+    end
+  end
   update_wallet_hud()
   update_perks_ui()
   toast("PERK PURCHASED")
@@ -2252,6 +2624,7 @@ end
 
 local function show_shift_report()
   close_perks_shop()
+  mg.close()
   clear_emergency()
   sh.phase = "report"
   counter_patient = nil
@@ -2275,8 +2648,11 @@ end
 trigger_sanity_collapse = function()
   if sh.phase ~= "active" then return end
   em.collapse = true
+  sh.phase = "gameover"
   close_perks_shop()
-  if em.current ~= nil then clear_emergency() end
+  mg.close()
+  clear_emergency()
+  reset_reception_flow()
   for _, patient in ipairs(patients) do
     if not patient.dead and not patient.departed then
       patient.dead = true
@@ -2284,13 +2660,32 @@ trigger_sanity_collapse = function()
       despawn_patient_entity(patient)
     end
   end
-  player_sanity = 35
+  player_sanity = 0
   update_wallet_hud()
   update_sanity_feedback()
-  show_shift_report()
-  toast("YOU COLLAPSED - SHIFT FAILED")
-  narrate("", "Your mind gave out. Chocolate restores sanity.")
+  update_patience_hud()
+  current_target = nil
+  if ui.shift_report_overlay ~= 0 then loomis.set_field(ui.shift_report_overlay, "ui.Layout", "visible", false) end
+  if ui.game_over_stats ~= 0 then
+    set_text(ui.game_over_stats, "ui.Text", string.format("SHIFT %d   |   TREATED: %d   |   EMERGENCIES: %d", sh.number, sh.treated, em.helped))
+  end
+  if ui.game_over_overlay ~= 0 then loomis.set_field(ui.game_over_overlay, "ui.Layout", "visible", true) end
+  set_hud(0, "")
+  set_hud(1, "")
+  set_hud(2, "")
+  set_joystick_axis(touch_joystick, 0, 0)
   loomis.play_sound(1, 0.5, false)
+end
+
+restart_game = function()
+  if ui.game_over_overlay ~= 0 then loomis.set_field(ui.game_over_overlay, "ui.Layout", "visible", false) end
+  reset_reception_flow()
+  clear_emergency()
+  mg.close()
+  if player_entity ~= nil and loomis.is_alive(player_entity) then
+    loomis.set_position3d(player_entity, -1.90, 0.50, 1.80)
+  end
+  M.on_start(player_entity)
 end
 
 local function check_shift_complete()
@@ -2304,6 +2699,7 @@ local function check_shift_complete()
 end
 
 local function begin_shift(number)
+  mg.close()
   sh.number = number
   sh.target = SHIFT_PATIENT_COUNTS[math.min(number, #SHIFT_PATIENT_COUNTS)]
   sh.spawned = 0
@@ -2498,19 +2894,20 @@ local function fixed_tick()
   end
   update_sanity_feedback()
   update_emergency()
+  mg.update()
   update_patience_hud()
   update_interaction()
   if pending_use then
     pending_use = false
     if sh.phase == "report" then
       start_next_shift()
-    elseif sh.phase == "active" and not perks_open and current_target ~= nil then
+    elseif sh.phase == "active" and not perks_open and mg.kind == nil and current_target ~= nil then
       if current_target.kind == "prop" then
         interact_prop(current_target.id)
       elseif current_target.kind == "patient" then
         interact_patient(current_target.patient)
       end
-    elseif sh.phase == "active" and not perks_open and current_target == nil then
+    elseif sh.phase == "active" and not perks_open and mg.kind == nil and current_target == nil then
       local item = active_item()
       if item ~= nil and (item.kind == "energy" or item.kind == "chocolate") then consume_active_item() end
     end
@@ -2674,6 +3071,7 @@ function M.on_load_state(state, entity)
     end
   end
   bind_hud()
+  mg.close()
   if ui.shutter_entity ~= 0 then
     local y = SHUTTER_OPEN_Y + (SHUTTER_CLOSED_Y - SHUTTER_OPEN_Y) * shutter_progress
     loomis.set_position3d(ui.shutter_entity, -0.43, y, 1.27)
@@ -2771,6 +3169,8 @@ function M.on_start(entity)
   perk_fast_recovery = false
   wards = {}
   bind_hud()
+  mg.close()
+  if ui.game_over_overlay ~= 0 then loomis.set_field(ui.game_over_overlay, "ui.Layout", "visible", false) end
   bind_touch_controls()
   props = {}
   prop_by_entity = {}
