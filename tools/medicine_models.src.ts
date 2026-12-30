@@ -39,6 +39,8 @@ export const MEDICINE_ICONS = [
 
 export const PERK_ICONS = ["fast_forms", "fast_dna", "fast_recovery", "energy_drink", "chocolate", "fire_extinguisher", "fire", "bracket"] as const;
 
+export const SURGERY_ICONS = ["scalpel", "scissors", "organ", "transplant", "antibiotics"] as const;
+
 function readRgba(path: string): Uint8Array {
   const png = decode(readFileSync(path));
   if (png.width !== SIZE || png.height !== SIZE) {
@@ -172,4 +174,8 @@ export async function generateMedicineModels(options: GenerateOptions): Promise<
 
 export async function generatePerkModels(options: GenerateOptions): Promise<string[]> {
   return generateSet(options, PERK_ICONS, "perks");
+}
+
+export async function generateSurgeryModels(options: GenerateOptions): Promise<string[]> {
+  return generateSet(options, SURGERY_ICONS, "surgery");
 }

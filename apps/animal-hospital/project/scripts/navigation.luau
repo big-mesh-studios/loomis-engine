@@ -37,11 +37,12 @@ local ROOM_PATHS = {
   ["bed-3"] = { "corridor-junction", "right-room-pair-2", "in-room-3-1", "in-room-3-2", "in-room-3-bed" },
   ["bed-4"] = { "corridor-junction", "right-room-pair-2", "in-room-4-1", "in-room-4-2", "in-room-4-bed" },
   ["bed-5"] = { "corridor-junction", "right-room-pair-2", "in-room-5-1", "in-room-5-2", "in-room-5-3", "in-room-5-bed" },
+  ["bed-8"] = { "corridor-junction", "left-room-pair", "in-room-8-bed" },
 }
 
 Navigation.WAYPOINTS = WAYPOINTS
 Navigation.ROOM_PATHS = ROOM_PATHS
-Navigation.ROOMS = { "bed-1", "bed-2", "bed-3", "bed-4", "bed-5" }
+Navigation.ROOMS = { "bed-1", "bed-2", "bed-3", "bed-4", "bed-5", "bed-8" }
 Navigation.PATIENT_ENTRY = { -267.0, -52.5, 85.0 }
 
 function Navigation.pathForRoom(room)

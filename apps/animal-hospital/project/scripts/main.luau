@@ -132,6 +132,9 @@ local ui = {
   computer_screen_status = 0,
   computer_screen_detail = 0,
   computer_screen_progress = 0,
+  operating_header = 0,
+  operating_prompt = 0,
+  operating_detail = 0,
 }
 
 local function bind_hud()
@@ -142,6 +145,9 @@ local function bind_hud()
   ui.computer_screen_status = loomis.find("Computer Screen Status")
   ui.computer_screen_detail = loomis.find("Computer Screen Detail")
   ui.computer_screen_progress = loomis.find("Computer Screen Progress")
+  ui.operating_header = loomis.find("Operating Screen Header")
+  ui.operating_prompt = loomis.find("Operating Screen Prompt")
+  ui.operating_detail = loomis.find("Operating Screen Detail")
   ui.hud_patience = loomis.find("HUD Patience")
   ui.hud_wallet = loomis.find("HUD Wallet")
   ui.hud_emergency = loomis.find("HUD Emergency")
@@ -371,6 +377,9 @@ local patience_hud_visible = false
 local patience_hud_text = ""
 local SHIFT_PATIENT_COUNTS = { 2, 3, 4, 5 }
 local PATIENCE_TICKS = 75 * TICKS_PER_SECOND
+local SURGERY_TICKS = 45 * TICKS_PER_SECOND
+local SURGERY_ITEMS = { "IV Drops", "Medkit", "Bandages", "Medicine", "Scalpel", "Scissors", "Organ", "Transplant", "Antibiotics" }
+local SURGERY_POOL = { "Medkit", "Bandages", "Medicine", "Scalpel", "Scissors", "Organ", "Transplant", "Antibiotics" }
 
 local PATIENT_TYPES = {
   {
@@ -431,6 +440,7 @@ local WARD_DEFS = {
   { number = 3, room = "bed-3", bed = "Ward 3 Bed", computer = "Ward 3 Computer", machine = "Ward 3 DNA Machine" },
   { number = 4, room = "bed-4", bed = "Ward 4 Bed", computer = "Ward 4 Computer", machine = "Ward 4 DNA Machine" },
   { number = 5, room = "bed-5", bed = "Ward 5 Bed", computer = "Ward 5 Computer", machine = "Ward 5 DNA Machine" },
+  { number = 8, room = "bed-8", bed = "Operating Table", computer = "", machine = "" },
 }
 
 local function add_prop(id, label, entity)
@@ -516,8 +526,8 @@ local function bind_wards()
       number = def.number,
       room = def.room,
       bed = find_alive(def.bed),
-      computer = find_alive(def.computer),
-      machine = find_alive(def.machine),
+      computer = if def.computer ~= "" then find_alive(def.computer) else 0,
+      machine = if def.machine ~= "" then find_alive(def.machine) else 0,
       screen_percent = find_alive("Ward " .. def.number .. " DNA Screen Percent"),
       screen_problem = find_alive("Ward " .. def.number .. " Computer Screen Problem"),
       wall_treatment = find_alive("Ward " .. def.number .. " Wall Treatment"),
@@ -547,6 +557,16 @@ local function bind_vending_medicines()
           add_prop("medicine:" .. medicine .. ":" .. row .. "-" .. col, "TAKE " .. string.upper(medicine), entity)
         end
       end
+    end
+  end
+end
+
+local function bind_surgery_items()
+  for _, item_name in ipairs(SURGERY_ITEMS) do
+    local entity = find_alive("Surgery Item " .. item_name)
+    if entity ~= 0 then
+      loomis.set_field(entity, "render.MeshInstance3D", "layer_mask", 6)
+      add_prop("surgery-item:" .. item_name, "TAKE " .. string.upper(item_name), entity)
     end
   end
 end
@@ -699,10 +719,180 @@ local function ward_patient(ward_number)
   return if ward ~= nil then ward.patient else nil
 end
 
+local function make_surgery_sequence()
+  local seq = { "IV Drops" }
+  for _ = 1, 3 do
+    table.insert(seq, SURGERY_POOL[math.random(1, #SURGERY_POOL)])
+  end
+  local pool = {}
+  for _, item_name in ipairs(SURGERY_ITEMS) do table.insert(pool, item_name) end
+  local combo = {}
+  for _ = 1, 3 do
+    table.insert(combo, table.remove(pool, math.random(1, #pool)))
+  end
+  seq[5] = combo
+  return seq
+end
+
+local function update_surgery_screen(patient)
+  if ui.operating_header == 0 then return end
+  if patient == nil then
+    set_text(ui.operating_header, "ui.Text", "OPERATING THEATER - ROOM 8")
+    set_text(ui.operating_prompt, "ui.Text", "WAITING FOR SURGERY PATIENT")
+    set_text(ui.operating_detail, "ui.Text", "SURGERY ITEMS ARE ARRANGED AROUND THE TABLE")
+    return
+  end
+  if patient.recovery_running then
+    local seconds = math.max(0, math.ceil(patient.recovery_ticks_left / TICKS_PER_SECOND))
+    set_text(ui.operating_header, "ui.Text", "SURGERY COMPLETE")
+    set_text(ui.operating_prompt, "ui.Text", "PATIENT RECOVERING")
+    set_text(ui.operating_detail, "ui.Text", string.format("Recovery  %02d:%02d", math.floor(seconds / 60), seconds % 60))
+    return
+  end
+  if patient.recovery_done then
+    set_text(ui.operating_header, "ui.Text", "SURGERY COMPLETE")
+    set_text(ui.operating_prompt, "ui.Text", "PATIENT RECOVERED")
+    set_text(ui.operating_detail, "ui.Text", "ROOM 8 READY FOR THE NEXT PATIENT")
+    return
+  end
+  if not patient.surgery_started then
+    set_text(ui.operating_header, "ui.Text", "OPERATING THEATER - ROOM 8")
+    set_text(ui.operating_prompt, "ui.Text", "GIVE IV DROPS TO START SURGERY")
+    set_text(ui.operating_detail, "ui.Text", "45 SECOND LIMIT STARTS AFTER IV DROPS")
+    return
+  end
+  local seconds = math.max(0, math.ceil((patient.surgery_ticks_left or 0) / TICKS_PER_SECOND))
+  set_text(ui.operating_header, "ui.Text", string.format("SURGERY IN PROGRESS  %02d:%02d", math.floor(seconds / 60), seconds % 60))
+  local stage = patient.surgery_stage or 2
+  if stage <= 4 then
+    local sequence = patient.surgery_sequence or {}
+    local required = sequence[stage] or "IV Drops"
+    set_text(ui.operating_prompt, "ui.Text", "GIVE " .. string.upper(required))
+    set_text(ui.operating_detail, "ui.Text", string.format("STEP %d / 5  -  MATCH THE SEQUENCE", stage))
+  else
+    local parts = {}
+    for _, item_name in ipairs(patient.surgery_remaining or {}) do
+      table.insert(parts, string.upper(item_name))
+    end
+    set_text(ui.operating_prompt, "ui.Text", "FINAL: " .. table.concat(parts, " + "))
+    set_text(ui.operating_detail, "ui.Text", "GIVE ALL THREE ITEMS - ANY ORDER")
+  end
+end
+
+local function fail_surgery(patient, reason)
+  if patient.dead or patient.departed then return end
+  patient.surgery_done = false
+  patient.recovery_running = false
+  patient.recovery_ticks_left = 0
+  patient.dead = true
+  patient.running = nil
+  finish_patient(patient, "died")
+  change_sanity(player_sanity - 20)
+  set_hud(1, patient.name .. " DIED ON THE OPERATING TABLE.")
+  toast("SURGERY FAILED - " .. reason)
+  local ward = wards[patient.ward_number]
+  if ward ~= nil then ward.patient = nil end
+  despawn_patient_entity(patient)
+  loomis.play_sound(0, 0.2, false)
+  if ui.operating_header ~= 0 then
+    set_text(ui.operating_header, "ui.Text", "SURGERY FAILED")
+    set_text(ui.operating_prompt, "ui.Text", "PATIENT DECEASED")
+    set_text(ui.operating_detail, "ui.Text", reason)
+  end
+end
+
+local function complete_surgery(patient)
+  patient.surgery_done = true
+  patient.surgery_stage = 6
+  patient.surgery_ticks_left = 0
+  local recovery_total = if perk_fast_recovery then 40 * TICKS_PER_SECOND else RECOVERY_TICKS
+  patient.recovery_running = true
+  patient.recovery_ticks_left = recovery_total
+  patient.recovery_last_second = math.ceil(recovery_total / TICKS_PER_SECOND)
+  patient.recovery_done = false
+  change_sanity(player_sanity + 1)
+  narrate(patient.name, "I FEEL BETTER ALREADY!")
+  toast("SURGERY COMPLETE - RECOVERY STARTED - 1 MINUTE")
+  loomis.play_sound(6, 0.45, false)
+  update_surgery_screen(patient)
+end
+
+local function handle_surgery_patient(patient)
+  if patient.recovery_running or patient.recovery_done then
+    narrate(patient.name, "I am starting to feel better.")
+    return
+  end
+  local item = active_item()
+  if item == nil or item.kind ~= "medicine" then
+    toast("SELECT A SURGERY ITEM FIRST")
+    narrate(patient.name, "Please hurry, doctor...")
+    return
+  end
+  local item_name = item.label
+  if not patient.surgery_started then
+    if item_name ~= "IV Drops" then
+      fail_surgery(patient, "WRONG FIRST ITEM: " .. string.upper(item_name))
+      return
+    end
+    remove_active_item()
+    patient.surgery_started = true
+    patient.surgery_stage = 2
+    patient.surgery_ticks_left = SURGERY_TICKS
+    patient.surgery_last_second = math.ceil(SURGERY_TICKS / TICKS_PER_SECOND)
+    toast("SURGERY STARTED - 45 SECONDS")
+    narrate(patient.name, "Start quickly, doctor!")
+    loomis.play_sound(3, 0.4, false)
+    update_surgery_screen(patient)
+    return
+  end
+  local stage = patient.surgery_stage or 2
+  if stage <= 4 then
+    local sequence = patient.surgery_sequence or {}
+    local required = sequence[stage]
+    if item_name ~= required then
+      fail_surgery(patient, "WRONG ITEM: " .. string.upper(item_name))
+      return
+    end
+    remove_active_item()
+    stage += 1
+    patient.surgery_stage = stage
+    if stage == 5 then
+      patient.surgery_remaining = {}
+      for _, name in ipairs(sequence[5] or {}) do table.insert(patient.surgery_remaining, name) end
+    end
+    toast(string.upper(item_name) .. " APPLIED")
+    loomis.play_sound(0, 0.25, false)
+    if stage > 5 then complete_surgery(patient) else update_surgery_screen(patient) end
+    return
+  end
+  local remaining = patient.surgery_remaining or {}
+  local found = nil
+  for index, name in ipairs(remaining) do
+    if name == item_name then
+      found = index
+      break
+    end
+  end
+  if found == nil then
+    fail_surgery(patient, "WRONG ITEM: " .. string.upper(item_name))
+    return
+  end
+  remove_active_item()
+  table.remove(remaining, found)
+  patient.surgery_remaining = remaining
+  toast(string.upper(item_name) .. " APPLIED - " .. tostring(#remaining) .. " LEFT")
+  loomis.play_sound(0, 0.25, false)
+  if #remaining == 0 then complete_surgery(patient) else update_surgery_screen(patient) end
+end
+
 local function refresh_ward_ui(ward_number)
   local ward = wards[ward_number]
   if ward == nil then return end
   local patient = ward.patient
+  if ward.number == 8 then
+    update_surgery_screen(patient)
+    return
+  end
   if ward.screen_percent ~= 0 then
     local progress = if patient ~= nil then patient.dna_progress else 0
     set_text(ward.screen_percent, "ui.Text", tostring(progress) .. "%")
@@ -760,14 +950,27 @@ local function begin_patient_care(patient, room)
   patient.recovery_done = false
   patient.dead = false
   patient.departed = false
-  local diagnosis = DIAGNOSES[math.random(1, #DIAGNOSES)]
-  patient.problem = diagnosis.problem
-  patient.treatment = diagnosis.treatment
+  patient.is_surgery = ward.number == 8
+  patient.surgery_started = false
+  patient.surgery_stage = 1
+  patient.surgery_sequence = if patient.is_surgery then make_surgery_sequence() else nil
+  patient.surgery_remaining = nil
+  patient.surgery_ticks_left = 0
+  patient.surgery_last_second = -1
+  patient.surgery_done = false
+  if patient.is_surgery then
+    patient.problem = "Surgery"
+    patient.treatment = nil
+  else
+    local diagnosis = DIAGNOSES[math.random(1, #DIAGNOSES)]
+    patient.problem = diagnosis.problem
+    patient.treatment = diagnosis.treatment
+  end
 
   local bed_x, bed_y, bed_z = loomis.get_position3d(ward.bed)
   if bed_x ~= nil then
     local rotation = quat_mul(yaw_quat(-math.pi / 2), x_quat(-math.pi / 2))
-    local mattress_top = bed_y + 0.11 * 0.7
+    local mattress_top = if patient.is_surgery then bed_y + 0.35 else bed_y + 0.11 * 0.7
     local pose = patient.pose
     loomis.set_position3d(patient.entity, bed_x, mattress_top + pose.half_depth, bed_z)
     loomis.set_vector(patient.entity, "render.Transform3D", "rotation", rotation)
@@ -779,7 +982,11 @@ local function begin_patient_care(patient, room)
     apply_mouth_scale(patient)
   end
   refresh_ward_ui(ward.number)
-  toast(patient.name .. " IS IN WARD " .. ward.number)
+  if patient.is_surgery then
+    toast(patient.name .. " IS IN THE OPERATING THEATER")
+  else
+    toast(patient.name .. " IS IN WARD " .. ward.number)
+  end
 end
 
 local function use_dna_machine(ward_number)
@@ -957,9 +1164,19 @@ local function assign_patient_room(patient)
       used[other.room] = true
     end
   end
+  if sh.number >= 3 then
+    local has_surgery = false
+    for _, other in ipairs(patients) do
+      if other.shift == sh.number and other.room == "bed-8" then has_surgery = true end
+    end
+    if not has_surgery and not used["bed-8"] then
+      patient.room = "bed-8"
+      return true
+    end
+  end
   local available = {}
   for _, room in ipairs(ROOMS) do
-    if not used[room] then table.insert(available, room) end
+    if not (room == "bed-8" and sh.number < 3) and not used[room] then table.insert(available, room) end
   end
   if #available == 0 then return false end
   patient.room = available[math.random(1, #available)]
@@ -1106,6 +1323,15 @@ local function interact_prop(id)
     buy_perk(perk_id)
     return
   end
+  local surgery_item = string.match(id, "^surgery%-item:(.+)$")
+  if surgery_item ~= nil then
+    local short = if surgery_item == "Antibiotics" then "Antibiotic" else surgery_item
+    if add_inventory_item({ kind = "medicine", label = surgery_item, short = short }) then
+      toast("TOOK " .. string.upper(surgery_item))
+      loomis.play_sound(0, 0.2, false)
+    end
+    return
+  end
   local picked_medicine = string.match(id, "^medicine:(.+):%d+%-%d+$")
   if picked_medicine ~= nil then
     if add_inventory_item({ kind = "medicine", label = picked_medicine, short = picked_medicine }) then
@@ -1166,7 +1392,9 @@ end
 
 local function interact_patient(patient)
   if patient.running ~= nil and patient.running.type == "waitInBed" then
-    if patient.recovery_running or patient.recovery_done then
+    if patient.is_surgery then
+      handle_surgery_patient(patient)
+    elseif patient.recovery_running or patient.recovery_done then
       narrate(patient.name, "I am starting to feel better.")
     elseif active_item() ~= nil and active_item().kind == "medicine" then
       local item = remove_active_item()
@@ -1244,7 +1472,23 @@ local function update_interaction()
               break
             elseif patient.running.type == "waitInBed" then
               local label
-              if patient.recovery_running or patient.recovery_done then
+              if patient.is_surgery then
+                local item = active_item()
+                if patient.recovery_running or patient.recovery_done then
+                  label = "PATIENT RECOVERING"
+                elseif item ~= nil and item.kind == "medicine" then
+                  label = "GIVE " .. string.upper(item.label) .. " TO " .. patient.name
+                elseif not patient.surgery_started then
+                  label = "START SURGERY WITH IV DROPS"
+                elseif (patient.surgery_stage or 2) <= 4 then
+                  local required = (patient.surgery_sequence or {})[patient.surgery_stage or 2] or "ITEM"
+                  label = "SURGERY: GIVE " .. string.upper(required)
+                else
+                  local parts = {}
+                  for _, name in ipairs(patient.surgery_remaining or {}) do table.insert(parts, string.upper(name)) end
+                  label = "SURGERY FINAL: " .. table.concat(parts, " + ")
+                end
+              elseif patient.recovery_running or patient.recovery_done then
                 label = "PATIENT RECOVERING"
               elseif active_item() ~= nil and active_item().kind == "medicine" then
                 label = "GIVE " .. string.upper(active_item().label) .. " TO " .. patient.name
@@ -1266,7 +1510,7 @@ local function update_interaction()
     -- if the ray clips the counter behind them, fall back to a small cone around the item.
     local best_dist = 0.28
     for _, prop in pairs(props) do
-      if string.match(prop.id, "^perk%-") or string.match(prop.id, "^consumable%-") then
+      if string.match(prop.id, "^perk%-") or string.match(prop.id, "^consumable%-") or string.match(prop.id, "^surgery%-item:") then
         if loomis.is_alive(prop.entity) then
           local px, py, pz = loomis.get_position3d(prop.entity)
           if px ~= nil then
@@ -1996,6 +2240,7 @@ local function begin_shift(number)
       refresh_ward_ui(def.number)
     end
   end
+  update_surgery_screen(nil)
   set_hud(0, "")
   set_hud(1, "")
   set_hud(2, "")
@@ -2021,6 +2266,17 @@ local function fixed_tick()
   for _, patient in ipairs(patients) do
     if not patient.dead and not patient.departed then
       update_patient_mouth(patient)
+      if patient.is_surgery and patient.surgery_started and not patient.surgery_done and not patient.recovery_running then
+        patient.surgery_ticks_left = math.max(0, (patient.surgery_ticks_left or 0) - 1)
+        local seconds = math.ceil(patient.surgery_ticks_left / TICKS_PER_SECOND)
+        if seconds ~= patient.surgery_last_second then
+          patient.surgery_last_second = seconds
+          update_surgery_screen(patient)
+        end
+        if patient.surgery_ticks_left <= 0 then
+          fail_surgery(patient, "TIME RAN OUT")
+        end
+      end
       if patient.dna_running then
         local dna_ticks = if perk_fast_dna then 4 * TICKS_PER_SECOND else DNA_PROCESS_TICKS
         patient.dna_elapsed += 1
@@ -2044,6 +2300,7 @@ local function fixed_tick()
         if seconds ~= patient.recovery_last_second then
           patient.recovery_last_second = seconds
           refresh_ward_ui(patient.ward_number)
+          if patient.is_surgery then update_surgery_screen(patient) end
         end
         if patient.recovery_ticks_left <= 0 then
           patient.recovery_running = false
@@ -2054,6 +2311,7 @@ local function fixed_tick()
             if ward.wall_detail ~= 0 then set_text(ward.wall_detail, "ui.Text", "RECOVERED!") end
             ward.patient = nil
           end
+          if patient.is_surgery then update_surgery_screen(patient) end
           toast(patient.name .. " HAS RECOVERED")
           narrate(patient.name, "I FEEL BETTER! THANK YOU!")
           loomis.play_sound(0, 0.35, false)
@@ -2316,7 +2574,9 @@ function M.on_load_state(state, entity)
   bind_wards()
   bind_vending_medicines()
   bind_perk_items()
+  bind_surgery_items()
   set_extinguisher_mounted(em.extinguisher_mounted)
+  update_surgery_screen(nil)
   if em.current ~= nil and em.current.entity ~= nil and loomis.is_alive(em.current.entity) then
     add_prop("emergency", em.current.label or "HELP FAINTED PATIENT", em.current.entity)
   elseif em.current ~= nil then
@@ -2410,6 +2670,7 @@ function M.on_start(entity)
   bind_wards()
   bind_vending_medicines()
   bind_perk_items()
+  bind_surgery_items()
   set_extinguisher_mounted(true)
   if ui.perks_overlay ~= 0 then loomis.set_field(ui.perks_overlay, "ui.Layout", "visible", false) end
   begin_shift(1)

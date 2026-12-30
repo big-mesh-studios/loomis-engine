@@ -48,3 +48,8 @@ mesh = perk-chocolate = assets/models/perks/chocolate.3mf
 mesh = fire-extinguisher = assets/models/perks/fire_extinguisher.3mf
 mesh = fire = assets/models/perks/fire.3mf
 mesh = fire-extinguisher-bracket = assets/models/perks/bracket.3mf
+mesh = surgery-scalpel = assets/models/surgery/scalpel.3mf
+mesh = surgery-scissors = assets/models/surgery/scissors.3mf
+mesh = surgery-organ = assets/models/surgery/organ.3mf
+mesh = surgery-transplant = assets/models/surgery/transplant.3mf
+mesh = surgery-antibiotics = assets/models/surgery/antibiotics.3mf
