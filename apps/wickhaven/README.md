@@ -139,7 +139,14 @@ zig run --dep loomis -Mroot=apps/wickhaven/tools/generate_game_project.zig -Mloo
 
 # 3. Regenerate the Phase 0 pixel-pipeline / room-lifecycle test rooms:
 zig run --dep loomis -Mroot=apps/wickhaven/tools/generate_pipeline_test.zig -Mloomis=src/loomis.zig
+
+# 4. Render every room tilemap + static content to PNG for visual seam review:
+python3 apps/wickhaven/tools/render_tilemaps.py      # docs/tilemap-review/*.png
 ```
+
+Replacement-art research (SNES/LttP-style non-Ninja candidates, licenses, previews) is in
+[`docs/asset-replacement-shortlist.md`](../../docs/asset-replacement-shortlist.md); the
+current Ninja subset remains active/preserved until a replacement is chosen.
 
 `generate_game_project.zig` writes `tiles_village.tileset`/`tiles_dungeon.tileset`, 12 room
 tilemaps/scenes (Ground + Detail + Foreground layers), generated `content/layouts.luau` and

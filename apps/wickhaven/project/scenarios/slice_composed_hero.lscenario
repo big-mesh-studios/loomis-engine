@@ -35,3 +35,25 @@ emit = test.set | string | facing=up
 advance = 1
 assert_position_x = Player Shield | 12.14
 assert_position_y = Player Shield | 8.74
+
+# Side-facing attacks reuse the right-facing sword frames mirrored via negative X scale.
+emit = test.set | string | x=12.5;y=8.5;facing=left
+advance = 1
+key = F | down
+advance = 2
+key = F | up
+assert_field = Player Sword | render.Sprite | layer_mask | 1
+assert_log = sword flip true
+emit = test.probe | string | x
+advance = 2
+assert_log = probe sword_scale=-1.0,1.0
+advance = 23
+emit = test.set | string | x=12.5;y=8.5;facing=right
+advance = 1
+key = F | down
+advance = 2
+key = F | up
+assert_log = sword flip false
+emit = test.probe | string | x
+advance = 2
+assert_log = probe sword_scale=1.0,1.0

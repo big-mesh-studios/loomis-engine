@@ -1053,6 +1053,16 @@ fn appendQuadCorners(
 
 const testing = std.testing;
 
+test "negative sprite x scale mirrors bounds for horizontal flipping" {
+    const flipped = spriteLocalBounds(.{ 2, 2 }, .{ 0.5, 0 }, .{ -1, 1 });
+    try testing.expectApproxEqAbs(@as(f32, 1.0), flipped.left, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, -1.0), flipped.right, 0.0001);
+    try testing.expect(flipped.radius > 0);
+    const normal = spriteLocalBounds(.{ 2, 2 }, .{ 0.5, 0 }, .{ 1, 1 });
+    try testing.expectApproxEqAbs(normal.left, -flipped.left, 0.0001);
+    try testing.expectApproxEqAbs(normal.right, -flipped.right, 0.0001);
+}
+
 test "2d and 3d camera projections differ by domain" {
     const camera2d = components.Camera2D{ .center = .{ 2, 3 }, .half_height = 4 };
     const projection = camera2DViewProjection(camera2d, 2.0);

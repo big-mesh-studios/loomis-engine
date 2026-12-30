@@ -401,9 +401,11 @@ const RoomDef = struct {
             'v' => tiles.dungeon.vent,
             'h', 't', 'r', 'x', 'b', 'o' => if (hsh % 4 == 0) tiles.dungeon.floor_a else tiles.dungeon.floor,
             ',' => if (hsh % 3 == 0) tiles.dungeon.floor_moss else if (hsh % 4 == 0) tiles.dungeon.floor_dark else tiles.dungeon.floor_b,
-            '.' => if (hsh % 4 == 0) tiles.dungeon.floor_a else if (hsh % 7 == 0) tiles.dungeon.floor_b else if (hsh % 11 == 0) tiles.dungeon.floor_c else if (hsh % 13 == 0) tiles.dungeon.floor_d else tiles.dungeon.floor,
-            '_' => if (hsh % 3 == 0) tiles.dungeon.floor_a else if (hsh % 5 == 0) tiles.dungeon.floor_light else tiles.dungeon.floor_light,
-            ':' => if (hsh % 3 == 0) tiles.dungeon.floor_a else if (hsh % 4 == 0) tiles.dungeon.floor_light else tiles.dungeon.floor,
+            // All base-floor variants alias the same seamless slate stone; paths/plazas
+            // use the warm seamless stone so routes stay continuous with no hash holes.
+            '.' => tiles.dungeon.floor,
+            '_' => tiles.dungeon.floor_light,
+            ':' => tiles.dungeon.floor_light,
             else => tiles.dungeon.floor,
         };
     }
@@ -760,8 +762,8 @@ fn buildLanternEntrance(a: std.mem.Allocator) !RoomBundle {
 fn buildLanternHub(a: std.mem.Allocator) !RoomBundle {
     const rd = try RoomDef.init(a, "room.lantern_hub", "lantern_hub", "Sunken Lantern: Cistern Hub", "dungeon", .dungeon, 44, 28, '.', 106);
     // central cistern basin (solid water) with a wraparound walkway
-    rd.fillRect(17, 11, 26, 16, 'w');
     rd.fillRect(4, 4, 39, 23, '.');
+    rd.fillRect(17, 11, 26, 16, 'w');
     // walkways around the cistern
     rd.bandH(9, 10, 11, 32, '_');
     rd.bandH(18, 19, 11, 32, '_');
@@ -822,15 +824,15 @@ fn buildLanternCombatA(a: std.mem.Allocator) !RoomBundle {
     // main landing route + loops
     rd.bandH(13, 14, 0, 43, '_');
     rd.bandV(21, 22, 0, 12, '_');
-    rd.bandH(8, 9, 10, 34, '_');
-    rd.bandH(18, 19, 10, 34, '_');
+    rd.bandH(8, 9, 10, 32, '_');
+    rd.bandH(18, 19, 10, 32, '_');
     rd.bandV(11, 12, 8, 19, '_');
     rd.bandV(31, 32, 8, 19, '_');
-    // interior wall chunks
+    // interior wall chunks (kept off the routes and water basins)
     rd.fillRect(15, 10, 19, 12, '#');
     rd.fillRect(24, 15, 28, 17, '#');
-    rd.fillRect(24, 6, 28, 8, '#');
-    rd.fillRect(15, 19, 19, 21, '#');
+    rd.fillRect(24, 5, 28, 7, '#');
+    rd.fillRect(15, 15, 19, 17, '#');
     // hazards
     rd.setCell(14, 13, 'v');
     rd.setCell(28, 14, 'v');
@@ -909,21 +911,23 @@ fn buildLanternKeyRoom(a: std.mem.Allocator) !RoomBundle {
 fn buildLanternCombatB(a: std.mem.Allocator) !RoomBundle {
     const rd = try RoomDef.init(a, "room.lantern_combat_b", "lantern_combat_b", "Sunken Lantern: Pump Room", "dungeon", .dungeon, 40, 26, '.', 109);
     rd.fillRect(5, 5, 34, 20, '.');
-    // pump channels and basin
-    rd.fillRect(10, 6, 11, 10, 'w');
-    rd.fillRect(10, 15, 11, 19, 'w');
-    rd.fillRect(25, 6, 26, 10, 'w');
-    rd.fillRect(25, 15, 26, 19, 'w');
-    rd.fillRect(16, 16, 20, 19, 'w');
-    // route network
+    // route network first so the pump basins always stay clean rectangles
     rd.bandH(12, 13, 0, 39, '_');
     rd.bandV(7, 8, 6, 20, '_');
     rd.bandV(32, 33, 6, 20, '_');
     rd.bandH(6, 7, 7, 33, '_');
     rd.bandH(19, 20, 7, 33, '_');
-    // wall chunks near the east cache
-    rd.fillRect(28, 4, 30, 5, '#');
-    rd.fillRect(28, 20, 30, 21, '#');
+    // pump channels and basin (rows 8-11 and 15-18 sit between the path bands)
+    rd.fillRect(10, 8, 11, 11, 'w');
+    rd.fillRect(10, 15, 11, 18, 'w');
+    rd.fillRect(25, 8, 26, 11, 'w');
+    rd.fillRect(25, 15, 26, 18, 'w');
+    rd.fillRect(16, 15, 20, 18, 'w');
+    // corner wall chunks framing the pump room
+    rd.fillRect(5, 5, 6, 6, '#');
+    rd.fillRect(33, 5, 34, 6, '#');
+    rd.fillRect(5, 19, 6, 20, '#');
+    rd.fillRect(33, 19, 34, 20, '#');
     // hazards
     rd.setCell(13, 11, 'v');
     rd.setCell(22, 13, 'v');

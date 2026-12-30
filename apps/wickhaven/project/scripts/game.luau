@@ -21,6 +21,7 @@ local pool = {}
 local prev_interact = false
 local saved_ui_cache = {}
 local POOL_SIZE = 192
+local pool_flip = {}
 
 local FACING_CLIP = { down = "down", up = "up", left = "left", right = "right" }
 local FACING_VEC = { down = { 0, -1 }, up = { 0, 1 }, left = { -1, 0 }, right = { 1, 0 } }
@@ -80,6 +81,7 @@ local function bind_refs()
   refs.touch_item = find("Touch Item")
   refs.touch_pause = find("Touch Pause")
   pool = {}
+  pool_flip = {}
   for index = 0, POOL_SIZE - 1 do
     pool[index + 1] = find("Pool " .. tostring(index))
   end
@@ -172,6 +174,7 @@ local function fresh_state()
     room_title_time = 0.0,
     music_track = "",
     probe_requested = false,
+    last_sword_flip = nil,
   }
 end
 
@@ -397,12 +400,17 @@ local function uv_for_object(name)
   return { entry.u0, entry.v0, entry.u1, entry.v1 }, entry.w / 16.0, entry.h / 16.0
 end
 
-local function draw_obj(slot, name, x, y, scale, r, g, b, a)
+local function draw_obj(slot, name, x, y, scale, r, g, b, a, flip_x)
   local entity = pool[slot]
   if not entity then return slot end
   local uv, w, h = uv_for_object(name)
   if not uv then return slot end
   local s = scale or 1.0
+  local want_scale_x = flip_x and -1 or 1
+  if pool_flip[slot] ~= want_scale_x then
+    loomis.set_vector(entity, "render.Transform2D", "scale", { want_scale_x, 1 })
+    pool_flip[slot] = want_scale_x
+  end
   loomis.set_field(entity, "render.Sprite", "layer_mask", 1)
   loomis.set_vector(entity, "render.Sprite", "uv", uv)
   loomis.set_vector(entity, "render.Sprite", "size", { w * s, h * s })
@@ -1226,7 +1234,8 @@ local function start_attack()
   state.guard_time = 0
   state.guard_charged = false
   SpriteAnim.play(state.hero_anim, "attack_" .. state.facing, true)
-  SpriteAnim.play(state.sword_anim, "attack_" .. state.facing, true)
+  local sword_clip = state.facing == "left" and "attack_right" or ("attack_" .. state.facing)
+  SpriteAnim.play(state.sword_anim, sword_clip, true)
   play_sfx("sfx_sword", step >= 3 and 0.62 or 0.5)
   local fx = state.fx
   local fy = state.fy
@@ -1237,6 +1246,7 @@ local function start_attack()
     r = step >= 3 and 1.0 or 0.95,
     g = step >= 3 and 0.92 or 0.98,
     b = step >= 3 and 0.65 or 1.0,
+    flip_x = state.facing == "left",
   })
   log("attack step " .. tostring(step))
 end
@@ -1251,7 +1261,8 @@ local function start_spin()
   state.guard_charged = false
   state.attack_anim_played = false
   SpriteAnim.play(state.hero_anim, "attack_" .. state.facing, true)
-  SpriteAnim.play(state.sword_anim, "attack_" .. state.facing, true)
+  local sword_clip = state.facing == "left" and "attack_right" or ("attack_" .. state.facing)
+  SpriteAnim.play(state.sword_anim, sword_clip, true)
   play_sfx("sfx_spin", 0.65)
   add_effect("spin", state.x, state.y - 0.5, { timer = 0.32, scale = 2.9, r = 1.0, g = 0.95, b = 0.72 })
   log("spin attack")
@@ -2175,13 +2186,14 @@ local function update_play(dt)
   state.anim_dt = dt
   if state.attack_timer > 0 or state.spin_timer > 0 then
     local clip = "attack_" .. state.facing
+    local sword_clip = state.facing == "left" and "attack_right" or clip
     if not state.attack_anim_played then
       SpriteAnim.play(state.hero_anim, clip, true)
-      SpriteAnim.play(state.sword_anim, clip, true)
+      SpriteAnim.play(state.sword_anim, sword_clip, true)
       state.attack_anim_played = true
     else
       SpriteAnim.play(state.hero_anim, clip, false)
-      SpriteAnim.play(state.sword_anim, clip, false)
+      SpriteAnim.play(state.sword_anim, sword_clip, false)
     end
   else
     state.attack_anim_played = false
@@ -2378,7 +2390,7 @@ function refresh_visuals()
       local frame = clamp(math.floor(progress * 4), 0, 3)
       local alpha = 1.0 - math.max(0.0, (progress - 0.65) / 0.35) * 0.7
       if eff.kind == "slash" then
-        slot = draw_obj(slot, "slash_" .. tostring(frame), eff.x, eff.y, eff.scale, eff.r, eff.g, eff.b, alpha)
+        slot = draw_obj(slot, "slash_" .. tostring(frame), eff.x, eff.y, eff.scale, eff.r, eff.g, eff.b, alpha, eff.flip_x)
       elseif eff.kind == "spin" then
         slot = draw_obj(slot, "spin_" .. tostring(frame), eff.x, eff.y, eff.scale, eff.r, eff.g, eff.b, alpha)
       elseif eff.kind == "blast" then
@@ -2439,6 +2451,12 @@ function refresh_visuals()
       local rect = SpriteAnim.uv_for_cell(cell, Animations.sword_columns, Animations.sword_rows)
       loomis.set_vector(refs.sword, "render.Sprite", "uv", rect)
       local off = Animations.sword_offsets[state.facing] or Animations.sword_offsets.down
+      local flip = state.facing == "left"
+      loomis.set_vector(refs.sword, "render.Transform2D", "scale", { flip and -1 or 1, 1 })
+      if state.last_sword_flip ~= flip then
+        state.last_sword_flip = flip
+        log("sword flip " .. tostring(flip))
+      end
       loomis.set_position2d(refs.sword, state.x + off[1], state.y + off[2])
       local step = state.attack_step or 1
       if step >= 3 then
@@ -2527,6 +2545,15 @@ local function log_probe()
     log(string.format("probe boss hp=%d phase=%d state=%s", state.boss.hp, state.boss.phase, tostring(state.boss.state)))
   else
     log("probe boss none")
+  end
+  if refs.sword then
+    local scale = loomis.get_vector(refs.sword, "render.Transform2D", "scale")
+    if scale then
+      log(string.format("probe sword_scale=%.1f,%.1f shield_layer=%d sword_layer=%d",
+        scale[1] or 0, scale[2] or 0,
+        refs.shield and (loomis.get_field(refs.shield, "render.Sprite", "layer_mask") or 0) or 0,
+        loomis.get_field(refs.sword, "render.Sprite", "layer_mask") or 0))
+    end
   end
 end
 

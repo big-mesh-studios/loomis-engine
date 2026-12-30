@@ -120,6 +120,22 @@ def frame(pack: Path, rel: str, cell_w: int, cell_h: int, col: int, row: int) ->
     return crop(pack, rel, col * cell_w, row * cell_h, cell_w, cell_h)
 
 
+def recolor_tile(tile: Image.Image, mapping: dict[tuple[int, int, int], tuple[int, int, int]]) -> Image.Image:
+    """Recolor exact opaque RGB values while keeping alpha and pixel layout untouched."""
+    out = Image.new("RGBA", tile.size, (0, 0, 0, 0))
+    src = tile.load()
+    dst = out.load()
+    for y in range(tile.height):
+        for x in range(tile.width):
+            r, g, b, a = src[x, y]
+            if a == 0:
+                dst[x, y] = (0, 0, 0, 0)
+            else:
+                nr, ng, nb = mapping.get((r, g, b), (r, g, b))
+                dst[x, y] = (nr, ng, nb, a)
+    return out
+
+
 def build_tiles(pack: Path) -> tuple[Image.Image, Image.Image, dict[str, int], dict[str, int]]:
     floor = src_img(pack, "Backgrounds/Tilesets/TilesetFloor.png")
     nature = src_img(pack, "Backgrounds/Tilesets/TilesetNature.png")
@@ -133,23 +149,30 @@ def build_tiles(pack: Path) -> tuple[Image.Image, Image.Image, dict[str, int], d
 
     # ---------------- village / overworld atlas ----------------
     v = TileAtlas()
-    v.put("grass", t(floor, 0, 12))
-    v.put("grass_a", t(floor, 2, 11))
-    v.put("grass_b", t(floor, 3, 11))
-    v.put("grass_c", t(floor, 2, 13))
-    v.put("grass_d", t(floor, 3, 13))
-    v.put("grass_dark", t(floor, 11, 12))
-    v.put("grass_dark_a", t(floor, 15, 12))
-    v.put("grass_dark_b", t(floor, 12, 12))
-    v.put("dirt", t(floor, 1, 8))
-    v.put("dirt_a", t(floor, 8, 8))
-    v.put("dirt_b", t(floor, 6, 9))
-    v.put("dirt_c", t(floor, 5, 9))
-    v.put("dirt_dark", t(floor, 12, 8))
-    v.put("dirt_dark_a", t(floor, 14, 11))
-    v.put("plaza", t(temple, 3, 10))
-    v.put("plaza_a", t(temple, 3, 9))
-    v.put("plaza_b", t(temple, 3, 11))
+    # Ground tiles use truly seamless base tiles; variation comes from the sparse Detail
+    # overlay layer (flowers/tufts/pebbles) rather than mixing prefab edge fragments.
+    grass_tile = t(floor, 0, 12)
+    dark_grass_tile = t(floor, 11, 12)
+    dirt_tile = t(floor, 1, 8)
+    dark_dirt_tile = t(floor, 12, 8)
+    stone_tile = t(temple, 0, 9)
+    v.put("grass", grass_tile)
+    v.put("grass_a", grass_tile)
+    v.put("grass_b", grass_tile)
+    v.put("grass_c", grass_tile)
+    v.put("grass_d", grass_tile)
+    v.put("grass_dark", dark_grass_tile)
+    v.put("grass_dark_a", dark_grass_tile)
+    v.put("grass_dark_b", dark_grass_tile)
+    v.put("dirt", dirt_tile)
+    v.put("dirt_a", dirt_tile)
+    v.put("dirt_b", dirt_tile)
+    v.put("dirt_c", dirt_tile)
+    v.put("dirt_dark", dark_dirt_tile)
+    v.put("dirt_dark_a", dark_dirt_tile)
+    v.put("plaza", stone_tile)
+    v.put("plaza_a", stone_tile)
+    v.put("plaza_b", stone_tile)
     v.put("sand", t(floor, 1, 6))
     v.put("sand_a", t(floor, 2, 6))
     v.put("wood", t(house, 7, 16))
@@ -189,19 +212,33 @@ def build_tiles(pack: Path) -> tuple[Image.Image, Image.Image, dict[str, int], d
 
     # ---------------- dungeon atlas ----------------
     d = TileAtlas()
-    d.put("floor", t(temple, 3, 10))
-    d.put("floor_a", t(temple, 3, 9))
-    d.put("floor_b", t(temple, 3, 11))
-    d.put("floor_c", t(temple, 2, 10))
-    d.put("floor_d", t(temple, 4, 10))
-    d.put("floor_dark", t(temple, 12, 8))
-    d.put("floor_moss", t(temple, 1, 9))
-    d.put("floor_light", t(temple, 0, 9))
-    d.put("brick", t(temple, 5, 7))
-    d.put("brick_a", t(temple, 5, 8))
+    # The temple sheet's floor pieces are prefab panels (centres and border fragments), so
+    # random use of those cells creates disjoint seams. Recolor the seamless swirl stone into
+    # a cool slate Sunken Lantern floor and keep the warm original for paths/plazas.
+    slate_floor = recolor_tile(
+        t(temple, 0, 9),
+        {
+            (231, 220, 203): (86, 100, 116),
+            (224, 196, 161): (72, 86, 102),
+            (241, 236, 226): (110, 126, 140),
+            (166, 133, 124): (52, 64, 78),
+        },
+    )
+    warm_floor = t(temple, 0, 9)
+    wall_brick = t(temple, 5, 7)
+    d.put("floor", slate_floor)
+    d.put("floor_a", slate_floor)
+    d.put("floor_b", slate_floor)
+    d.put("floor_c", slate_floor)
+    d.put("floor_d", slate_floor)
+    d.put("floor_dark", slate_floor)
+    d.put("floor_moss", slate_floor)
+    d.put("floor_light", warm_floor)
+    d.put("brick", wall_brick)
+    d.put("brick_a", wall_brick)
     d.put("brick_top", t(temple, 5, 6))
-    d.put("brick_dark", t(temple, 4, 7))
-    d.put("brick_wall", t(temple, 4, 8))
+    d.put("brick_dark", wall_brick)
+    d.put("brick_wall", wall_brick)
     d.put("pillar", t(temple, 11, 7))
     d.put("pillar_top", t(temple, 11, 6))
     d.put("pillar_base", t(temple, 11, 8))
@@ -493,7 +530,9 @@ def build_audio(pack: Path, audio_out: Path) -> tuple[dict[str, str], dict[str, 
         # Loop-friendly compact mono OGG: 32 kHz, Vorbis q1. Mono keeps six loops ~1.4 MB.
         subprocess.run([
             "ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
-            "-map_metadata", "-1", "-ac", "1", "-ar", "32000", "-c:a", "libvorbis", "-q:a", "1", str(dst),
+            "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact",
+            "-ac", "1", "-ar", "32000", "-c:a", "libvorbis", "-q:a", "1",
+            "-serial_offset", "1", str(dst),
         ], check=True)
         provenance[name] = rel
         out_sizes[name] = dst.stat().st_size
@@ -503,13 +542,13 @@ def build_audio(pack: Path, audio_out: Path) -> tuple[dict[str, str], dict[str, 
             raise FileNotFoundError(rel)
         PACK_SHA_SOURCES[rel] = sha256(src)
         dst = audio_out / f"{name}.ogg"
-        args = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-map_metadata", "-1"]
+        args = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact"]
         # Trim over-long brazier/secret/game-over stings to keep loops short and tiny.
         if name == "sfx_brazier":
             args += ["-t", "0.75"]
         elif name in ("sfx_secret", "sfx_gameover"):
             args += ["-t", "1.4"]
-        args += ["-ac", "1", "-ar", "32000", "-c:a", "libvorbis", "-q:a", "1", str(dst)]
+        args += ["-ac", "1", "-ar", "32000", "-c:a", "libvorbis", "-q:a", "1", "-serial_offset", "1", str(dst)]
         subprocess.run(args, check=True)
         provenance[name] = rel
         out_sizes[name] = dst.stat().st_size
@@ -552,7 +591,9 @@ def main() -> None:
 
     audio_prov, audio_sizes = build_audio(pack, out_root / "audio")
 
-    (out_root / "atlas.luau").write_text(luau_table(rects, objects.width, objects.height))
+    atlas_path = (out_root / "atlas.luau") if "--out" in sys.argv else (ROOT / "project" / "scripts" / "content" / "atlas.luau")
+    atlas_path.parent.mkdir(parents=True, exist_ok=True)
+    atlas_path.write_text(luau_table(rects, objects.width, objects.height))
     zig_lines = ["// Generated by tools/curate_ninja_assets.py. Do not edit by hand.", "pub const village = struct {"]
     for name, tid in v_ids.items():
         zig_lines.append(f"    pub const {name}: u32 = {tid};")
