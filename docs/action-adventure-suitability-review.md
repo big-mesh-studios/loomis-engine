@@ -33,11 +33,10 @@ Companion to [`action-adventure-demo-plan.md`](action-adventure-demo-plan.md),
 - **CC0 curated art/audio:** ArMM1998 16×16 kit (Armando Montero, CC0 1.0) curated to compact
   tilesets/hero/object atlases, with project-original enemies/boss/shield/utility/FX sprites in
   its palette; audio remains the 29 OGG Vorbis music/SFX files curated from the Ninja Adventure
-  Asset Pack (Pixel-Boy + AAA, CC0 1.0). The archived Ninja art subset lives under
-  `asset_variants/ninja_adventure/`. Authored assets total ~1.9 MB (source packs not committed;
-  exact provenance/hashes in `assets/CREDITS.md` + `curation_manifest.json`). The shared
-  bitmap/Lato UI fonts and Android launcher placeholder icon remain recorded; no Nintendo/Zelda
-  assets.
+  Asset Pack (Pixel-Boy + AAA, CC0 1.0). The earlier Ninja art subset was removed after the
+  ArMM1998 swap. Authored assets total ~1.9 MB (source packs not committed; exact
+  provenance/hashes in `assets/CREDITS.md` + `curation_manifest.json`). The shared bitmap/Lato
+  UI fonts and Android launcher placeholder icon remain recorded; no Nintendo/Zelda assets.
 - **Standalone hosts:** explicit shared-runtime player mode (manifest root scene, full-window,
   editor chrome/input/shortcuts suppressed), browser host auto-start (`wickhaven-web`), native
   SDL3/OpenGL host (`wickhaven-native`), Android player init/APK packaging with metadata/icon

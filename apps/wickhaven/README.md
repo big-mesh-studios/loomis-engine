@@ -135,9 +135,9 @@ python3 apps/wickhaven/tools/curate_armm_assets.py "/path/to/gfx"
 # project/assets/curation_manifest.json (preserving the active OGG audio metadata),
 # project/scripts/content/atlas.luau, tools/generated_tiles.zig
 #
-# The active OGG audio set is unchanged and still curated by curate_ninja_assets.py from
-# https://pixel-boy.itch.io/ninja-adventure-asset-pack. The previous Ninja art subset is
-# archived under apps/wickhaven/asset_variants/ninja_adventure/ (not loaded by the project).
+# The active OGG audio set is curated separately by curate_audio.py from the CC0 Ninja
+# Adventure pack: https://pixel-boy.itch.io/ninja-adventure-asset-pack (audio only; the
+# previous Ninja art subset was removed after the ArMM1998 swap was accepted).
 
 # 2. Regenerate the 12 enlarged room tilemaps/scenes, rooms/layouts Luau data, and game.scene:
 zig run --dep loomis -Mroot=apps/wickhaven/tools/generate_game_project.zig -Mloomis=src/loomis.zig
@@ -152,16 +152,16 @@ python3 apps/wickhaven/tools/render_tilemaps.py      # docs/tilemap-review/*.png
 Replacement-art research and the decision record (SNES/LttP-style non-Ninja candidates,
 licenses, previews) are in
 [`docs/asset-replacement-shortlist.md`](../../docs/asset-replacement-shortlist.md). The
-ArMM1998 kit was chosen and imported; the previous Ninja art subset is preserved in
-`asset_variants/ninja_adventure/` and in git history.
+ArMM1998 kit was chosen and imported; the previous Ninja art subset was removed after
+acceptance, leaving only the CC0 Ninja Adventure OGG audio.
 
 `generate_game_project.zig` writes `tiles_village.tileset`/`tiles_dungeon.tileset`, 12 room
 tilemaps/scenes (Ground + Detail + Foreground layers), generated `content/layouts.luau` and
 `content/rooms.luau`, and the persistent `scenes/game.scene` shell (camera, composed hero
 layers, boss sprite, 192-slot prop/entity pool, HUD/boss/room-title/title/pause/ending panels,
 touch controls). `curate_armm_assets.py` writes `generated_tiles.zig` and
-`scripts/content/atlas.luau`; `curate_ninja_assets.py` reads the same interfaces when
-restoring the archived Ninja variant or re-curating audio.
+`scripts/content/atlas.luau`; `curate_audio.py` re-curates the active OGG audio and audio
+provenance entries without touching the ArMM art.
 
 ## Project layout
 
@@ -188,8 +188,7 @@ apps/wickhaven/
       lib/sprite_anim.luau  -- shared named sprite-clip playback (frames/fps/loop/once)
       room_test.luau, probe_a.luau, probe_b.luau -- two-room lifecycle test scripts
     scenarios/              -- 17 headless smoke/lifecycle/slice scenarios
-  tools/                    -- ArMM/Ninja curation scripts, deterministic project generators, web smoke
-  asset_variants/           -- archived Ninja Adventure art subset (not loaded by the project)
+  tools/                    -- ArMM art + OGG audio curation scripts, deterministic generators, web smoke
 ```
 
 ## Scenarios

@@ -3,9 +3,10 @@
 Date: 2026-12-30
 Status: **decided and implemented** — the recommended **ArMM1998** kit was chosen and
 imported by `apps/wickhaven/tools/curate_armm_assets.py`; the previous Ninja Adventure art
-subset is archived under `apps/wickhaven/asset_variants/ninja_adventure/` (and remains in git
-history / `curate_ninja_assets.py`), while the CC0 Ninja Adventure OGG audio stays active.
-See "Outcome" below and `apps/wickhaven/project/assets/CREDITS.md`.
+subset and its curation script were removed once the ArMM1998 look was approved, while the
+CC0 Ninja Adventure OGG audio stays active and is curated by
+`apps/wickhaven/tools/curate_audio.py`. See "Outcome" below and
+`apps/wickhaven/project/assets/CREDITS.md`.
 
 Goal: move away from Ninja Adventure's pastel/chibi look toward the richer 16-bit SNES
 action-adventure feel of *A Link to the Past* (lush round trees, textured grass, sandstone
@@ -57,18 +58,19 @@ Not shortlisted:
 ## Outcome (implemented)
 
 - **Chosen:** ArMM1998 — "Zelda-like tilesets and sprites" (CC0 1.0). Imported with
-  `apps/wickhaven/tools/curate_armm_assets.py`, producing the same interfaces as the Ninja
-  curation script (`tiles_village.png`, `tiles_dungeon.png`, `hero_base.png`,
-  `hero_sword.png`, `hero_shield.png`, `boss.png`, `objects.png`, `atlas.luau`,
-  `generated_tiles.zig`, `curation_manifest.json`).
+  `apps/wickhaven/tools/curate_armm_assets.py`, producing the project art interfaces
+  (`tiles_village.png`, `tiles_dungeon.png`, `hero_base.png`, `hero_sword.png`,
+  `hero_shield.png`, `boss.png`, `objects.png`, `atlas.luau`, `generated_tiles.zig`,
+  `curation_manifest.json`).
 - **Gap filled with original art:** The Crawler, Wisp, two-phase Snuffer boss, shield, NPC
   recolors, trees/trunks, utility props, and slash/spin/blast/puff FX are project-original
   pixel art drawn in the ArMM palette by the curation script; no extra third-party pack was
   needed.
-- **Audio:** Kept the existing compact CC0 Ninja Adventure OGG set (29 files); art swap did
-  not touch audio.
-- **Preserved on the side:** Ninja art subset, atlas, clips, tile metadata, and manifest
-  snapshot under `apps/wickhaven/asset_variants/ninja_adventure/`.
+- **Audio:** Kept the existing compact CC0 Ninja Adventure OGG set (29 files), now curated
+  independently by `tools/curate_audio.py`; the art swap did not touch audio.
+- **Prior art removed:** after approval of the ArMM1998 look, the Ninja art subset, its
+  atlas/clips/metadata, and the old Ninja art curation script were deleted from the working
+  tree; only the CC0 Ninja Adventure OGG audio remains active.
 - **Verified:** 12 room review renders regenerated in `docs/tilemap-review/` and checked for
   seams; 17/17 headless scenarios pass from project directory and cooked pack; `zig build
   test`, headless player smoke, browser host smoke, and `wickhaven-web` rebuild pass.
@@ -77,11 +79,11 @@ Not shortlisted:
 
 ## Integration plan once a candidate is approved (completed for ArMM1998)
 
-- Keep Ninja subset on the side (git history + `curate_ninja_assets.py`); write a sibling
-  curation script (e.g. `curate_armm_assets.py`) that produces the same project interfaces:
+- Completed: `curate_armm_assets.py` produces the project interfaces
   `tiles_village.png`/`tiles_dungeon.png` (16×16, seamless base tiles), `hero_base.png` /
   `hero_sword.png` / `hero_shield.png`, `boss.png`, `objects.png` + `atlas.luau`,
-  `generated_tiles.zig`.
+  `generated_tiles.zig`; `curate_audio.py` handles the retained OGG audio. The old Ninja art
+  subset was removed after approval.
 - Map layouts/widths/camera/combat/gameplay remain unchanged; only tile atlas selection,
   prop sprite mapping, hero frame layout/clip tables (`content/animations.luau`) and
   atlas object names need remapping.

@@ -684,149 +684,184 @@
   "audio": {
     "music_title": {
       "source": "Audio/Musics/26 - Lost Village.ogg",
+      "source_sha256": "e85e87a96248600cdffe27357d514e8c713ee2f27d490923d6a53016842843c2",
       "bytes": 208177,
       "sha256": "b967e15664f0ca2ea6330f77d9fa22b443945ca9d6bd905f0345321223f8865c"
     },
     "music_village": {
       "source": "Audio/Musics/4 - Village.ogg",
+      "source_sha256": "2b121eb7cf1de26caa54f620259835959ba121a07b66b91c2ea00eda5c1ec96b",
       "bytes": 294607,
       "sha256": "685b2dc9617213dcdb9c43e68e1618bcbafdb0361f5aeb5e95258d287b9e057a"
     },
     "music_field": {
       "source": "Audio/Musics/23 - Road.ogg",
+      "source_sha256": "db2ab7d26668e5737779289d400da443ac574a0caeb34bea21d4754cdbd947c7",
       "bytes": 255111,
       "sha256": "a66d42569d6802c2a4fdb9bdc4cac0225245c91b3711e8ba0e44acedebea1b27"
     },
     "music_dungeon": {
       "source": "Audio/Musics/21 - Dungeon.ogg",
+      "source_sha256": "c5f1d954bb5be95f893e3e848d0baabf3fbf7c22db7ad480e58ce910a14e68dc",
       "bytes": 331297,
       "sha256": "9a9548238d4ee8482b043dde41ee543f40ce4576a559ca5c565c50b12f516752"
     },
     "music_boss": {
       "source": "Audio/Musics/17 - Fight.ogg",
+      "source_sha256": "137f9a19a043c23c02179d722b14e9014bc3d73546db722a91640bd6181f1089",
       "bytes": 183476,
       "sha256": "ebb1edb7d71560d0372617d2c8062b67334d02853348bfc6725a41ad829a4200"
     },
     "music_ending": {
       "source": "Audio/Musics/8 - End Theme.ogg",
+      "source_sha256": "0e4405614154f1024d534b814cd7f4107149ea0bd228dbf9812cd205b7ee0705",
       "bytes": 210440,
       "sha256": "a992bd85a455ce46a07dcbb33d5e6c63b56a9b32311d0c37c205a1aa697609a5"
     },
     "sfx_sword": {
       "source": "Audio/Sounds/Whoosh & Slash/Slash2.wav",
+      "source_sha256": "99eed837171a60cc20b140191f15e3f34feefb59847baf44f9fa55aa4d2cefe9",
       "bytes": 5933,
       "sha256": "1d2712b70d6831bd3dcd959936fa7a79580f069886f2644963e926272c55c900"
     },
     "sfx_spin": {
       "source": "Audio/Sounds/Whoosh & Slash/Sword2.wav",
+      "source_sha256": "779c2e934b7dd714ff068fd5c371e6848d4a1d940c6936ed42368a13df352daf",
       "bytes": 4620,
       "sha256": "a8e5d4b1568b9e7bd973d372bdb642fefdccfb54f507fea9d47ae70048533f9f"
     },
     "sfx_hit": {
       "source": "Audio/Sounds/Hit & Impact/Hit1.wav",
+      "source_sha256": "56b206a2648109fa25761b7034c211903ef10f1a9b4ce2f6526f7a77a831328d",
       "bytes": 5479,
       "sha256": "48ef2324350df1c1d19f55af5e7a0fc5950437709ce4740d52803b23284ea960"
     },
     "sfx_hurt": {
       "source": "Audio/Sounds/Hit & Impact/Hit3.wav",
+      "source_sha256": "88e36c1fd255e62dfdac53dc1cbae5af4d3daefdcff0606fac49b9560e7e8ff8",
       "bytes": 5438,
       "sha256": "732fe0e15d74450f02da983aaec0daf7533f95d89090813a1571227954d3e0c3"
     },
     "sfx_break": {
       "source": "Audio/Sounds/Hit & Impact/Impact.wav",
+      "source_sha256": "43333da144dad00286b5e1cb27029bb5d30e7986620a245a7e4016e294c4dc7c",
       "bytes": 5202,
       "sha256": "da2a225e7d39d862ff04cb68f3c8bbf0034d191afad7bb7b20a2ae448b65d6a9"
     },
     "sfx_shield_block": {
       "source": "Audio/Sounds/Hit & Impact/Hit5.wav",
+      "source_sha256": "d5dc7a7e6f711fefc73544ab9e50567bc0c140ef31f7767e43e731de8a0964e3",
       "bytes": 5251,
       "sha256": "291a8808b4fa9e509b666a4f775bd274cf2a2741e03ec97b15bbb4de62a91086"
     },
     "sfx_parry": {
       "source": "Audio/Sounds/Hit & Impact/Hit6.wav",
+      "source_sha256": "b495a18d2adb349a1d6929d426334667b42f48f6cbb1d6e8504ce1181a891939",
       "bytes": 5356,
       "sha256": "fa14f0f86a37349be523490d5f5ffc39cbd82797821cfe36a87f146ce093eb19"
     },
     "sfx_pickup": {
       "source": "Audio/Sounds/Bonus/Coin.wav",
+      "source_sha256": "0a28cb379c8b9ba2dc0a96ddc770aeaa648c013fb1f5db3be3535467ca928661",
       "bytes": 4640,
       "sha256": "391adcaf84c5f3e88a8225fdeb13a2dcb96ed9713e7785c89fb43ac4241b8e2d"
     },
     "sfx_chest": {
       "source": "Audio/Sounds/Bonus/Bonus2.wav",
+      "source_sha256": "050eeaead33e67dae4bc02a27bb12adf3a2df293ff21decd06d184cec17ee67e",
       "bytes": 6102,
       "sha256": "afc74bc08a49059911b8f05ad0aabc1fa2e236d3fa05fb31d79854f089589b29"
     },
     "sfx_door": {
       "source": "Audio/Sounds/Menu/Accept3.wav",
+      "source_sha256": "4ca6e3bcd1762c78dd51cd72ff66189dbaa0892070175648af49854a0592a4e6",
       "bytes": 5523,
       "sha256": "ffc2df590ea527125ef19f528ab5f69d128b9e356701e7025aafb4c4c0c52d60"
     },
     "sfx_locked": {
       "source": "Audio/Sounds/Menu/Cancel.wav",
+      "source_sha256": "c1efbb7576f4c17da62c12cf6135fe9da82eecc9b21d4f9e0c94a180164cc7d8",
       "bytes": 5990,
       "sha256": "8dc2e435a37cbd3d46ff1196b60363590a4c9ede6abc2af3c09298965491413d"
     },
     "sfx_menu": {
       "source": "Audio/Sounds/Menu/Menu6.wav",
+      "source_sha256": "441c7eb3c25f2a616f7773ae152ab2169dff7e7e5e1b35b914d00a8746c4ef28",
       "bytes": 4722,
       "sha256": "16f91f7d79249c2c22742b3cb49d46568ef218dfefb217b962f9722f8c1c5e84"
     },
     "sfx_flare_toss": {
       "source": "Audio/Sounds/Jump & Bounce/Bounce.wav",
+      "source_sha256": "734cb8ff524a7b3b22fc0ffb11a11bb596b1d9569e005dc4707fc32618b51e61",
       "bytes": 4811,
       "sha256": "4b267e03769cb3255d68873313f10b3ebd0beb06a78ddfb026a40712005ef129"
     },
     "sfx_flare_bounce": {
       "source": "Audio/Sounds/Jump & Bounce/Bounce2.wav",
+      "source_sha256": "4cb86ed1fd8ba65a80bf88f071f89114013c0de5a99f368c995d1b3eaeca7633",
       "bytes": 6114,
       "sha256": "b1cce5b67e2cf28a69bd81aae9697aafd66eefbda512eb57dca596f00ac9b81a"
     },
     "sfx_flare_explode": {
       "source": "Audio/Sounds/Elemental/Explosion.wav",
+      "source_sha256": "6b1f3ace84e4111f7013ede42c25b75710bdac696d591a96152f498bbf1370ee",
       "bytes": 5601,
       "sha256": "7eb305b714d63a5c08767f4fdba37083b7ef0898f3a397bf22cc9b74cc38b461"
     },
     "sfx_brazier": {
       "source": "Audio/Sounds/Elemental/Fire2.wav",
+      "source_sha256": "d2fb2f6446e0f0646bc35a55511e326206d8eb7347e6e87c4390738325f0b729",
       "bytes": 8964,
       "sha256": "e6ef1a1cad7eb2d00623cf926657229bb992ffcbb1d258f0d11a72a7ffd5168d"
     },
     "sfx_heal": {
       "source": "Audio/Sounds/Magic & Skill/Heal.wav",
+      "source_sha256": "693dc7b572ab92a58f17d71f4866a82252841841426928c777d7aa52b39a8dee",
       "bytes": 5862,
       "sha256": "b8d9f6d7916dd9076b9e6543c69b2d25f20dab5bf4ae31b5c6c3892774244ac2"
     },
     "sfx_secret": {
       "source": "Audio/Jingles/Secret1.wav",
+      "source_sha256": "c5222a56e0c188862bce0a75d178e9be21149eb5a5f41df32a288788bc4abc9e",
       "bytes": 10616,
       "sha256": "a57ace17689d3194c7b2378f88c8094bcc02474f16b334eb0af25dfb377af34f"
     },
     "sfx_boss_defeat": {
       "source": "Audio/Sounds/Elemental/Explosion2.wav",
+      "source_sha256": "6ee30b0cd88e83e302cbea4adb7d53322a414aef64cd0e03194d4465e31a9d60",
       "bytes": 8678,
       "sha256": "b2ade258fcea2213623e2e75b76c4e9d9a0958a029ccab76dc79ed5fdfb351bf"
     },
     "sfx_victory": {
       "source": "Audio/Jingles/Success1.wav",
+      "source_sha256": "025ffc87feca7630e813eb1e4673c7db44b4ad1d51a58ff216ea58656266518c",
       "bytes": 5583,
       "sha256": "d69357b8c45d454389b09614762ebdb5bc762d47dd532a30c948663dabb0190c"
     },
     "sfx_alert": {
       "source": "Audio/Sounds/Alert/Alert.wav",
+      "source_sha256": "abdccbc57827194b9bc643560692d4b2b3caddf6b128aafc2ddf80ffdbe6c104",
       "bytes": 5751,
       "sha256": "0d80e32e3a9bf3662561bac36d6940d9954a9bd6ca3affec548a9e1cf56b7bf5"
     },
     "sfx_splash": {
       "source": "Audio/Sounds/Elemental/WaterDrop.wav",
+      "source_sha256": "3c81d238c602cf0b8a357d9433ec024b7f459de0ada0884cc2d439f50b6f48c4",
       "bytes": 5043,
       "sha256": "66eb10c7ad8fe513eb661ae27703fc8a3458d5202cce76cccb8bd4999ad77544"
     },
     "sfx_gameover": {
       "source": "Audio/Jingles/GameOver.wav",
+      "source_sha256": "e12fc497fbf2a3a7d787167f8fe8c0de542d4f9ad950be67ac4036c16477d1fc",
       "bytes": 11761,
       "sha256": "6c5794cb7f099f289af80134ebd90f0f4666baf380f26a2fa5c9bdab6f808dba"
     }
   },
-  "notes": "Characters/tiles/FX from ArMM1998 CC0 pack; shield, boss, enemies, utility props, and FX arcs/explosions are project-original pixel art in the ArMM palette. Audio is the preserved OGG set from the earlier Ninja Adventure import."
+  "notes": "Characters/tiles/FX from ArMM1998 CC0 pack; shield, boss, enemies, utility props, and FX arcs/explosions are project-original pixel art in the ArMM palette. Audio is the preserved OGG set curated from the CC0 Ninja Adventure pack by tools/curate_audio.py.",
+  "audio_pack": {
+    "pack": "Ninja Adventure - Asset Pack",
+    "authors": "Pixel-Boy + AAA",
+    "license": "CC0 1.0 Universal",
+    "source_url": "https://pixel-boy.itch.io/ninja-adventure-asset-pack"
+  }
 }

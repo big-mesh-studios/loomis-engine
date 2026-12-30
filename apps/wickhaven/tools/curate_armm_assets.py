@@ -8,14 +8,14 @@ Usage:
 (OpenGameArt: https://opengameart.org/content/zelda-like-tilesets-and-sprites, gfx_3.zip)
 containing Overworld.png, cave.png, Inner.png, character.png, objects.png, NPC_test.png.
 
-Writes the same project interfaces as `curate_ninja_assets.py`:
+Writes the project's curated art interfaces:
   project/assets/{tiles_village,tiles_dungeon,hero_base,hero_sword,hero_shield,boss,objects}.png
   project/scripts/content/atlas.luau
   tools/generated_tiles.zig
   project/assets/curation_manifest.json (ArMM art + preserved OGG audio metadata)
 
-The unpacked source pack is tiny and not committed; only curated outputs are shipped. The
-previous Ninja Adventure art is kept under `apps/wickhaven/asset_variants/ninja_adventure/`.
+The unpacked source pack is tiny and not committed; only curated outputs are shipped. Active
+OGG audio is curated separately by `tools/curate_audio.py` (CC0 Ninja Adventure pack).
 """
 from __future__ import annotations
 
@@ -1019,7 +1019,7 @@ def main() -> None:
             "objects.png": {"size": list(objects.size), "sha256": sha256(out_root / "objects.png"), "entries": {k: list(v) for k, v in rects.items()}},
         },
         "audio": old_audio,
-        "notes": "Characters/tiles/FX from ArMM1998 CC0 pack; shield, boss, enemies, utility props, and FX arcs/explosions are project-original pixel art in the ArMM palette. Audio is the preserved OGG set from the earlier Ninja Adventure import.",
+        "notes": "Characters/tiles/FX from ArMM1998 CC0 pack; shield, boss, enemies, utility props, and FX arcs/explosions are project-original pixel art in the ArMM palette. Audio is the preserved OGG set curated from the CC0 Ninja Adventure pack by tools/curate_audio.py.",
     }
     (out_root / "curation_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     total = sum(p.stat().st_size for p in out_root.rglob("*") if p.is_file())
