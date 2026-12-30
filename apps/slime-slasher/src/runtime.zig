@@ -98,6 +98,9 @@ pub const Runtime = struct {
             const path = std.fmt.bufPrint(&path_buffer, "scripts/{s}.luau", .{script_asset.name}) catch "scripts/script.luau";
             self.scripts.addDefinition(script_asset.name, path, script_asset.source) catch {};
         }
+        // Validation is deferred until every script is registered so `require` can resolve
+        // modules declared later in the manifest.
+        self.scripts.validateAllDefinitions();
 
         try self.setupTilemap();
 
