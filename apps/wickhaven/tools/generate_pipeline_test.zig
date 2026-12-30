@@ -4,8 +4,8 @@
 //!   zig run --dep loomis -Mroot=apps/wickhaven/tools/generate_pipeline_test.zig -Mloomis=src/loomis.zig
 //!
 //! It writes `assets/pipeline.tileset`, `assets/pipeline.tilemap`, and
-//! `scenes/pipeline_test.scene` into apps/wickhaven/project. The source PNGs are the curated
-//! Ninja Adventure atlases produced by `tools/curate_ninja_assets.py`.
+//! `scenes/pipeline_test.scene` into apps/wickhaven/project. The source PNGs are the active
+//! curated ArMM1998 atlases produced by `tools/curate_armm_assets.py`.
 
 const std = @import("std");
 const loomis = @import("loomis");

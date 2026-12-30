@@ -30,10 +30,14 @@ Companion to [`action-adventure-demo-plan.md`](action-adventure-demo-plan.md),
   bounces/chains/cracks/brazier secrets, destructible drops, Crawler wind-up/lunge, Wisp
   telegraphed reflectable embers, vents, two-phase Snuffer boss with ember-ring/add pressure,
   keys/racks/heart container, auto/manual save points, dialogue/heal/shield grants, ending.
-- **CC0 curated art/audio:** Ninja Adventure Asset Pack (Pixel-Boy + AAA, CC0 1.0) curated to
-  ~2.0 MB of compact atlases + 29 OGG Vorbis music/SFX files (source pack not committed; exact
-  provenance/hashes in `assets/CREDITS.md` + `curation_manifest.json`). The shared bitmap/Lato
-  UI fonts and Android launcher placeholder icon remain recorded; no Nintendo/Zelda assets.
+- **CC0 curated art/audio:** ArMM1998 16×16 kit (Armando Montero, CC0 1.0) curated to compact
+  tilesets/hero/object atlases, with project-original enemies/boss/shield/utility/FX sprites in
+  its palette; audio remains the 29 OGG Vorbis music/SFX files curated from the Ninja Adventure
+  Asset Pack (Pixel-Boy + AAA, CC0 1.0). The archived Ninja art subset lives under
+  `asset_variants/ninja_adventure/`. Authored assets total ~1.9 MB (source packs not committed;
+  exact provenance/hashes in `assets/CREDITS.md` + `curation_manifest.json`). The shared
+  bitmap/Lato UI fonts and Android launcher placeholder icon remain recorded; no Nintendo/Zelda
+  assets.
 - **Standalone hosts:** explicit shared-runtime player mode (manifest root scene, full-window,
   editor chrome/input/shortcuts suppressed), browser host auto-start (`wickhaven-web`), native
   SDL3/OpenGL host (`wickhaven-native`), Android player init/APK packaging with metadata/icon
@@ -52,7 +56,7 @@ Companion to [`action-adventure-demo-plan.md`](action-adventure-demo-plan.md),
   + timed parry, flare chest/crack/brazier secret/heart cache, and ember-parry reflection.
   A 17-scenario run from a cooked pack (`assetc cook`: 8 textures, 29 OGG sounds, 14 scripts)
   also passes.
-- Headless player-mode smoke (`--player-smoke`) passes in ~210 ms: standalone runtime startup
+- Headless player-mode smoke (`--player-smoke`) passes in ~273 ms: standalone runtime startup
   with OGG lazy loading, full-window viewport, suppressed editor shell, keyboard input,
   movement, pause/save, and log output.
 - Browser standalone host smoke (`apps/wickhaven/tools/web_host_smoke.mjs`) passes: boots the
@@ -94,5 +98,6 @@ enemy-spacing rule fixed in `game.luau` (Crawlers stop just outside contact rang
 check remains readable). Named audio and durable saves work in editor and standalone hosts.
 Remaining work is the final real-device visual/touch/audio/orientation/focus verification and
 GPU profiling on the rebuilt Living Slice web player + desktop/Android hardware (FL-005). The
-placeholder art/audio replacement is complete for this pass via the curated CC0 Ninja
-Adventure subset; the Android launcher icon and shared fonts remain as recorded in CREDITS.
+placeholder art/audio replacement is complete for this pass via the curated CC0 ArMM1998 art
+(plus original derived sprites in its palette) and the preserved CC0 Ninja Adventure OGG audio;
+the Android launcher icon and shared fonts remain as recorded in CREDITS.

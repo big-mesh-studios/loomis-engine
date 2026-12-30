@@ -11,9 +11,16 @@ Friction log: [`action-adventure-friction-log.md`](action-adventure-friction-log
 
 ## Locked decisions
 
-- **Primary art + SFX + music source:** [Ninja Adventure Asset Pack](https://pixel-boy.itch.io/ninja-adventure-asset-pack)
-  by Pixel-Boy + AAA, CC0 1.0. Only the curated subset the slice needs is committed (about
-  2.0 MB total assets); exact source files/hashes/edits are recorded in
+- **Primary art source:** [ArMM1998 — "Zelda-like tilesets and sprites"](https://opengameart.org/content/zelda-like-tilesets-and-sprites)
+  (Armando Montero, CC0 1.0) — 16×16 overworld/cave/indoor tiles, 16×32 4-direction sword
+  hero, and objects. The pack has no regular enemies or boss, so the Brine Crawler, Cinder
+  Wisp, Snuffer boss, shield, trees/trunks, and utility/FX sprites are project-original pixel
+  art in the ArMM palette.
+- **Audio source (unchanged by art swap):** [Ninja Adventure Asset Pack](https://pixel-boy.itch.io/ninja-adventure-asset-pack)
+  by Pixel-Boy + AAA, CC0 1.0. The previous curated Ninja art subset is archived under
+  `apps/wickhaven/asset_variants/ninja_adventure/` (not loaded by `loomis.project`).
+  Only the curated subset the slice needs is committed (about 2.0 MB total assets,
+  1.9 MB in `assets/`); exact source files/hashes/edits are recorded in
   `apps/wickhaven/project/assets/CREDITS.md` and `curation_manifest.json`.
 - **Audio:** all SFX and music are compact `.ogg` Vorbis files (29 total: 6 music loops + 23
   SFX, ~1.7 MB). Music loops were re-encoded to mono 32 kHz q1; SFX were transcoded from the
@@ -53,7 +60,8 @@ Friction log: [`action-adventure-friction-log.md`](action-adventure-friction-log
   y-sort ordering in `game.scene` + `game.luau`.
 - [x] Updated `assets/CREDITS.md` and `assets/curation_manifest.json` with exact source
   URLs, pack authors, CC0 license, imported files/hashes, derived edits, and removed
-  placeholder assets; re-ran the Nintendo/Zelda IP guardrail scan.
+  placeholder assets; re-ran the Nintendo/Zelda IP guardrail scan. (Art later replaced by
+  the ArMM1998 pass below; active audio still comes from this pack.)
 - [x] Kept the curated subset small (~2.0 MB assets; source pack not committed); removed old
   placeholder generators and WAV placeholders.
 
@@ -115,12 +123,41 @@ Friction log: [`action-adventure-friction-log.md`](action-adventure-friction-log
   verified with the Node host smoke. Android build scripts compile/link `stb_vorbis.c` with
   NDK clang.
 - [x] Title/village/field/dungeon/boss/ending music switching, victory/game-over jingles,
-  and manifest/CREDITS final provenance pass (CC0 Ninja Adventure + shared fonts only).
+  and manifest/CREDITS final provenance pass (CC0 Ninja Adventure audio + ArMM1998/derived
+  art + shared fonts only).
+
+## Phase 4b — ArMM1998 art replacement pass — done
+
+- [x] User chose the recommended ArMM1998 kit; added `tools/curate_armm_assets.py` reading
+  `Overworld.png`, `cave.png`, `Inner.png`, `character.png`, and `objects.png` and emitting
+  the same asset interfaces as the Ninja curation script.
+- [x] Preserved the previous curated Ninja art subset (PNG atlases, `atlas.luau`,
+  `animations.luau`, `generated_tiles.zig`, manifest snapshot) under
+  `apps/wickhaven/asset_variants/ninja_adventure/`; audio files and audio manifest entries
+  are unchanged.
+- [x] Built seamless ArMM village/dungeon tile atlases from the sheets' flat tiles (bright
+  grass, shaded dark grass, dirt, slate pavers, hedge border, Inner blue-grey stone slabs,
+  slate brick walls with derived top cap, cave-water 9-slice). Sparse grass/dirt/moss detail
+  overlays and the vent/crack/objects are project-original pixels in the ArMM palette.
+- [x] Repacked the hero as 16×32 walk rows (down/up/left/right) in `hero_base.png`, extracted
+  blade + slash arcs from the source 32×32 attack frames into `hero_sword.png` (left-facing
+  attacks mirror the right row with negative X scale), and authored a 2-frame heater shield
+  overlay. Updated `content/animations.luau` and hero/shield/boss sprite sizes + offsets.
+- [x] Authored the ArMM-palette gap assets in the curation script: Brine Crawler and Cinder
+  Wisp frames, two-phase Snuffer boss (48×48, 4×2), 4 recolored NPCs, trees/trunks, houses
+  and recolored roofs, rocks/pillar/urns/chests/items, and slash/spin/blast/puff FX.
+- [x] Re-rendered all 12 tilemap review maps and reviewed seams; replaced the initial busy
+  flecked slate floor with the calm `Inner` slab tile, fixed the cave-water source cell, and
+  updated `docs/tilemap-review/README.md`. All 12 rooms remain reachable by flood fill.
+- [x] Re-ran verification after the swap: `zig build test`, 17/17 headless scenarios from
+  both project directory and cooked pack, headless player smoke, Node browser host smoke,
+  and `wickhaven-web` rebuild; updated `CREDITS.md`, manifest, README, and shortlist status.
 
 ## Phase 5 — Verification and delivery polish — done headlessly; hardware checks pending
 
 - [x] 17 headless scenarios pass from the project directory and from a cooked pack
-  (`assetc cook`: 8 textures, 29 OGG sounds, 14 scripts, 51 items cooked).
+  (`assetc cook`: 8 textures, 29 OGG sounds, 14 scripts, 51 items cooked by the
+  `curate_ninja_assets.py`/`curate_armm_assets.py` outputs).
 - [x] Browser standalone Node host smoke passes: boot, player mode, keyboard movement,
   pause/save, localStorage Continue after reload, named OGG decode/play, looping music +
   one-shot SFX. Web build rebuilt (`zig build wickhaven-web`, wasm ~1.7 MB; clean project

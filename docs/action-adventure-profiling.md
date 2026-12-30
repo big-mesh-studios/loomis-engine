@@ -1,6 +1,6 @@
 # Wickhaven's Last Light — delivery profiling notes
 
-Date: 2026-12-30 (Living Slice pass)
+Date: 2026-12-30 (Living Slice pass; ArMM1998 art replacement refreshed)
 Environment: aarch64 Termux (Android/Bionic) host, Node 24 for browser-host harness,
 `zig 0.17.1`; no desktop GPU/SwiftShader WebGL context available locally.
 
@@ -12,19 +12,19 @@ FL-005.
 
 | Measurement | Value | Method / caveat |
 | --- | --- | --- |
-| Authored project tree | **2.19 MB**, 104 files | `find apps/wickhaven/project` excluding local `.loomis` saves/cook cache |
-| — curated assets | **2.0 MB** | 29 OGGs (~1.7 MB), 7 PNGs (~60 KB), tilesets/maps/scenes/font/manifest/CREDITS |
+| Authored project tree | **2,171,982 bytes (~2.07 MiB)**, 104 files | `find apps/wickhaven/project` excluding local `.loomis` saves/cook cache |
+| — curated assets | **1,865,270 bytes (~1.78 MiB)** | 29 OGGs (1,626,148 bytes), 7 ArMM PNGs (34,171 bytes), tilesets/maps/scenes/font/manifest/CREDITS |
 | Save slot JSON | **230 bytes** | `apps/wickhaven/project/.loomis/saves/save.continue.sav` after headless scenario run |
-| Cooked pack (`assetc cook`) | **18,702,464 bytes** | 8 textures, 29 OGG sounds (decoded PCM), 14 scripts, 51 items; source project stays 2.19 MB |
-| Browser player bundle | **5,248,859 bytes (~5.0 MiB)**, 110 files | `zig-out/wickhaven-web` after removing stale placeholder `hero.png`/old WAVs from earlier builds (project install tree is additive) |
+| Cooked pack (`assetc cook`) | **18,519,919 bytes** | 8 textures, 29 OGG sounds (decoded PCM), 14 scripts, 51 items; source project stays ~2.07 MiB |
+| Browser player bundle | **5,242,863 bytes (~5.0 MiB)**, 111 files | `zig-out/wickhaven-web` after removing stale placeholder `hero.png`/old WAVs from earlier builds (project install tree is additive) |
 | — `loomis_editor.wasm` | **1,767,587 bytes** | wasm32 ReleaseSmall build of the shared runtime in player mode |
 | — `luau_web.mjs` | **963,698 bytes** | Emscripten single-file Luau VM module |
 | — content-hashed browser host | **148,259 bytes** | shared editor/standalone host script |
 | — Lato font | **148,540 bytes** | SIL OFL host UI font |
-| Headless standalone player smoke | **~210 ms** wall time | `--player-smoke`, including OGG lazy-decode test path setup and boot/key/pause/save/move frames |
-| Browser standalone boot | **599.5 ms** | Node host harness from page boot to player mode ready with fake WebGL/WebAudio/DOM; CPU-side only |
-| Browser wasm linear memory | **19,333,120 bytes (~18.4 MiB)** | `state().wasmMemoryBytes` after player boot + save/continue (grew from the Living Slice atlas/pool/scene shell) |
-| Browser CPU-side frame time | **avg 2.98 ms, p95 2.59 ms** over 65 frames | fake GL/WebAudio shim (no real rasterization or audio decode cost) |
+| Headless standalone player smoke | **~273 ms** wall time | `--player-smoke`, including OGG lazy-decode test path setup and boot/key/pause/save/move frames |
+| Browser standalone boot | **646.2 ms** | Node host harness from page boot to player mode ready with fake WebGL/WebAudio/DOM; CPU-side only |
+| Browser wasm linear memory | **19,005,440 bytes (~18.1 MiB)** | `state().wasmMemoryBytes` after player boot + save/continue (ArMM atlas/pool/scene shell) |
+| Browser CPU-side frame time | **avg 4.94 ms, p95 6.27 ms** over 65 frames | fake GL/WebAudio shim (no real rasterization or audio decode cost) |
 | Authored runtime scene shell | 1 logical 320×192 Camera2D, camera, composed hero base/sword/shield, dedicated boss sprite, 192 pooled prop/entity sprites, HUD/boss/room-title/title/pause/ending/touch widgets | `scenes/game.scene` + generator; 12 room tilemaps are 32×22–54×32 tiles with Ground + Detail + Foreground layers |
 | Map scale / view | logical view 20×12 tiles (16px tiles at 320×192); rooms are 2–3 screens in each direction | overworld 44×26–54×32, dungeon 36×24–44×28, boss/ending 32×22 |
 | Headless scenarios | **17/17 PASS** | project directory and cooked pack; includes camera clamp/follow, composed hero offsets, spin/parry/ember-parry, flare puzzle/secret cache, boss ending |
@@ -34,7 +34,7 @@ FL-005.
 `node apps/wickhaven/tools/web_host_smoke.mjs zig-out/wickhaven-web` prints:
 
 ```text
-METRIC web_boot_ms=599.5 wasm_memory_bytes=19333120 frame_avg_ms=2.98 frame_p95_ms=2.59 frames=65
+METRIC web_boot_ms=646.2 wasm_memory_bytes=19005440 frame_avg_ms=4.94 frame_p95_ms=6.27 frames=65
 METRIC profiler="frame 16.7ms avg 16.6 peak 16.7 | draws 0 meshes 0/0 tiles 0 | ... GL 4096 (4096) tex 4096 lights 8 ..."
 ```
 

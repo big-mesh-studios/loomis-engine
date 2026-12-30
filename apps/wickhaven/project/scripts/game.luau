@@ -1240,7 +1240,7 @@ local function start_attack()
   local fx = state.fx
   local fy = state.fy
   local slash_scale = (step >= 3) and 2.7 or 2.15
-  add_effect("slash", state.x + fx * 0.55, state.y - 0.55 + fy * 0.35, {
+  add_effect("slash", state.x + fx * 0.55, state.y - 0.35 + fy * 0.35, {
     timer = 0.17,
     scale = slash_scale,
     r = step >= 3 and 1.0 or 0.95,
@@ -1264,7 +1264,7 @@ local function start_spin()
   local sword_clip = state.facing == "left" and "attack_right" or ("attack_" .. state.facing)
   SpriteAnim.play(state.sword_anim, sword_clip, true)
   play_sfx("sfx_spin", 0.65)
-  add_effect("spin", state.x, state.y - 0.5, { timer = 0.32, scale = 2.9, r = 1.0, g = 0.95, b = 0.72 })
+  add_effect("spin", state.x, state.y - 0.15, { timer = 0.32, scale = 2.9, r = 1.0, g = 0.95, b = 0.72 })
   log("spin attack")
 end
 
@@ -2518,7 +2518,7 @@ function refresh_visuals()
       if boss.stun > 0 or boss.expose > 0 then r, g, b = 1.0, 0.9, 0.5 end
       local rect = SpriteAnim.uv_for_cell(cell, 4, 2)
       loomis.set_vector(refs.boss, "render.Sprite", "uv", rect)
-      loomis.set_position2d(refs.boss, boss.x, boss.y - 1.15)
+      loomis.set_position2d(refs.boss, boss.x, boss.y - 0.9)
       set_sprite_color(refs.boss, r, g, b, 1)
     end
   end

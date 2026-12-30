@@ -1,73 +1,14 @@
 {
-  "pack": "Ninja Adventure - Asset Pack",
-  "authors": "Pixel-Boy + AAA",
+  "pack": "ArMM1998 16x16 top-down adventure kit (OpenGameArt: zelda-like-tilesets-and-sprites)",
+  "authors": "ArMM1998 (Armando Montero)",
   "license": "CC0 1.0 Universal",
-  "source_url": "https://pixel-boy.itch.io/ninja-adventure-asset-pack",
+  "source_url": "https://opengameart.org/content/zelda-like-tilesets-and-sprites",
   "source_files_sha256": {
-    "Backgrounds/Tilesets/TilesetFloor.png": "e111065065edf806e7e893330086e68efc8755175d92f14d087b42d40a331e16",
-    "Backgrounds/Tilesets/TilesetNature.png": "a3f10a44ed9bb479762ab5c0142d542e183ad68f763703bf93bf1acb590fce43",
-    "Backgrounds/Tilesets/TilesetWater.png": "927e1fa1e793bb0398fdaad40cea22792c20f66703cdba80fb9462df7cbc275c",
-    "Backgrounds/Tilesets/TilesetTemple.png": "c33bc2c448ee7037fbf2d5d3b96f57af17345aa854b77628f61de69b587caff6",
-    "Backgrounds/Tilesets/TilesetFloorDetail.png": "eab91fc2a1d10191e3c26a6e936175a2492b6ef481c4ba7d984b717954bf1c01",
-    "Backgrounds/Tilesets/TilesetHouse.png": "83a4800a575f6a0dd653b3b19a2267993eb361d06b7d895f0bf544ac0055317e",
-    "Actor/CharacterAnimated/NinjaBlue/Separate/Walk.png": "61cb265f1e7e4387d9aa758c46e59557512dcacc2dc56298f1ca60cd49a56631",
-    "Actor/CharacterAnimated/NinjaBlue/Separate/Attack.png": "14e71509a4b7742a22345cee3a4a0d0b85dc74732aed04c1ed45a43e6c007f3e",
-    "Items/WeaponCharacter/Sword/Sprite.png": "2e14f8d0500995898450cbb3625e46f561954f6e77456052a0e1f892a60e43d2",
-    "Items/Equipment/Weapon/Shield.png": "d7099e16bada15cca853505d4f0fdc4c7078e5056122f770eaa43fbbf781de8f",
-    "Actor/Boss/TenguRed/Idle.png": "9f8491de7fb5d02880cc87f30d780d809e3446b138973fa04217780531dde849",
-    "Actor/Boss/TenguRed/Attack.png": "fba073e5de32d2fffeb5b9d53487b8cc0b64809667514917ff98faf20649f799",
-    "Actor/Character/Villager/SpriteSheet.png": "74f05629f3214b095abe8ce13d745235a39603caabd9978815db7cbedab3a3fe",
-    "Actor/Character/OldMan/SpriteSheet.png": "3ec4d2d281a5a2fcc1b9d7b99c05bc5fa753a8c79124158ac8237f7e3623767b",
-    "Actor/Character/Woman/SpriteSheet.png": "223c09c46ea77d50c3c2cdaaa1d285836d679f5faedb742b5081a1d2b5f8f4d0",
-    "Actor/Character/Village6/SpriteSheet.png": "844d6c69ebbda1e6e7f77bbc0c0c5b7dd8f7dab1d5a9efc16b05acba6d201ea5",
-    "Actor/Monster/Lizard/Lizard.png": "1fb229e99e2d102995e5ab69499637589a275530905e2fe56d83181643de4f30",
-    "Actor/Monster/BlueBat/SpriteSheet.png": "e08c320590ca7b2052d15b76159740f99f2d929e3444e81eeeebacf6ea5ade4c",
-    "Items/Treasure/LittleTreasureChest.png": "e34fcd94b0224f06c7740adb5e20ed4a6a9309340025f5ed281e4dae73f31895",
-    "Items/Treasure/GoldKey.png": "4f2d60167a4c2584a9e47b7fd505475de89eb4a592e10b21beebfd71e4864aa7",
-    "Items/Potion/Heart.png": "22097504bda053ffb71c4ed362455c9dbeacb0bf06057dd0d5d61d3084b3454a",
-    "Items/Potion/LifePot.png": "45dddffc0c603beb7833d54f817e706d570606484b6c91309a4d6a1d4fc6fa36",
-    "Items/Projectile/Bomb.png": "7bb2685d7b5dc3759fbaeb453521514e02112e4402a2197e55b8e8d52a863863",
-    "Items/Object/CrateEmpty.png": "31c045afe73071c3f0eafd50088d5c766452f501f36a1c4cf1b0400199279b1f",
-    "Items/Object/Pot.png": "921820785786a4fa749b93b2531224afdfe62f35062abeee7bc3edcd7281a860",
-    "Items/Resource/Bush.png": "03e9e9ea98a01b61aacd24ac2cec2081dd6a535a156a687c49c6ab464666b8f2",
-    "Items/Resource/Rock.png": "c86c7f19f5f6b909337c2ecdd6fe0bbb789266a953dfbc2635b04896936f6ed7",
-    "Backgrounds/Tilesets/TilesetDungeon.png": "03a4a4aa9002520a50cc3ab9c6ea63905826b2eca5d428c952e635dc3b24a798",
-    "FX/Attack/SlashCurved/SpriteSheet.png": "5d5342f3a6b0824e4a6a135a4ca597fcc569535835dcd570e9b772ee4ab5fbea",
-    "FX/Attack/CircularSlash/SpriteSheet.png": "d1c93de25dc1c84a1e21d23fe93c777bd220246bd9108056010ecb22279a2c12",
-    "FX/Elemental/Explosion/SpriteSheet.png": "98f3dfc6cdcdfaf122d7cf70b7cbc8e14c96f4e76f1e8f430099575d6b942219",
-    "FX/Elemental/Flam/SpriteSheet.png": "a46b49fdd9149cdee578acc9ebde50147f7c84faf8463ff265f3f54677e79e4d",
-    "FX/Projectile/Fireball.png": "b2e82a4bf1dcfcf5c015a95d38b5a7482f7a74d0fa847aa546aaf2386d136d09",
-    "FX/Particle/Spark.png": "b2f32126ee225f68aabb04f4c1a37471be2219e2745bbfa5f5bdefa4fb9d64c5",
-    "FX/Particle/Vase.png": "2c09023b3b986ad7094c6620880360467179b8e2aee1206e762c3cfe300a6a5d",
-    "Audio/Musics/26 - Lost Village.ogg": "e85e87a96248600cdffe27357d514e8c713ee2f27d490923d6a53016842843c2",
-    "Audio/Musics/4 - Village.ogg": "2b121eb7cf1de26caa54f620259835959ba121a07b66b91c2ea00eda5c1ec96b",
-    "Audio/Musics/23 - Road.ogg": "db2ab7d26668e5737779289d400da443ac574a0caeb34bea21d4754cdbd947c7",
-    "Audio/Musics/21 - Dungeon.ogg": "c5f1d954bb5be95f893e3e848d0baabf3fbf7c22db7ad480e58ce910a14e68dc",
-    "Audio/Musics/17 - Fight.ogg": "137f9a19a043c23c02179d722b14e9014bc3d73546db722a91640bd6181f1089",
-    "Audio/Musics/8 - End Theme.ogg": "0e4405614154f1024d534b814cd7f4107149ea0bd228dbf9812cd205b7ee0705",
-    "Audio/Sounds/Whoosh & Slash/Slash2.wav": "99eed837171a60cc20b140191f15e3f34feefb59847baf44f9fa55aa4d2cefe9",
-    "Audio/Sounds/Whoosh & Slash/Sword2.wav": "779c2e934b7dd714ff068fd5c371e6848d4a1d940c6936ed42368a13df352daf",
-    "Audio/Sounds/Hit & Impact/Hit1.wav": "56b206a2648109fa25761b7034c211903ef10f1a9b4ce2f6526f7a77a831328d",
-    "Audio/Sounds/Hit & Impact/Hit3.wav": "88e36c1fd255e62dfdac53dc1cbae5af4d3daefdcff0606fac49b9560e7e8ff8",
-    "Audio/Sounds/Hit & Impact/Impact.wav": "43333da144dad00286b5e1cb27029bb5d30e7986620a245a7e4016e294c4dc7c",
-    "Audio/Sounds/Hit & Impact/Hit5.wav": "d5dc7a7e6f711fefc73544ab9e50567bc0c140ef31f7767e43e731de8a0964e3",
-    "Audio/Sounds/Hit & Impact/Hit6.wav": "b495a18d2adb349a1d6929d426334667b42f48f6cbb1d6e8504ce1181a891939",
-    "Audio/Sounds/Bonus/Coin.wav": "0a28cb379c8b9ba2dc0a96ddc770aeaa648c013fb1f5db3be3535467ca928661",
-    "Audio/Sounds/Bonus/Bonus2.wav": "050eeaead33e67dae4bc02a27bb12adf3a2df293ff21decd06d184cec17ee67e",
-    "Audio/Sounds/Menu/Accept3.wav": "4ca6e3bcd1762c78dd51cd72ff66189dbaa0892070175648af49854a0592a4e6",
-    "Audio/Sounds/Menu/Cancel.wav": "c1efbb7576f4c17da62c12cf6135fe9da82eecc9b21d4f9e0c94a180164cc7d8",
-    "Audio/Sounds/Menu/Menu6.wav": "441c7eb3c25f2a616f7773ae152ab2169dff7e7e5e1b35b914d00a8746c4ef28",
-    "Audio/Sounds/Jump & Bounce/Bounce.wav": "734cb8ff524a7b3b22fc0ffb11a11bb596b1d9569e005dc4707fc32618b51e61",
-    "Audio/Sounds/Jump & Bounce/Bounce2.wav": "4cb86ed1fd8ba65a80bf88f071f89114013c0de5a99f368c995d1b3eaeca7633",
-    "Audio/Sounds/Elemental/Explosion.wav": "6b1f3ace84e4111f7013ede42c25b75710bdac696d591a96152f498bbf1370ee",
-    "Audio/Sounds/Elemental/Fire2.wav": "d2fb2f6446e0f0646bc35a55511e326206d8eb7347e6e87c4390738325f0b729",
-    "Audio/Sounds/Magic & Skill/Heal.wav": "693dc7b572ab92a58f17d71f4866a82252841841426928c777d7aa52b39a8dee",
-    "Audio/Jingles/Secret1.wav": "c5222a56e0c188862bce0a75d178e9be21149eb5a5f41df32a288788bc4abc9e",
-    "Audio/Sounds/Elemental/Explosion2.wav": "6ee30b0cd88e83e302cbea4adb7d53322a414aef64cd0e03194d4465e31a9d60",
-    "Audio/Jingles/Success1.wav": "025ffc87feca7630e813eb1e4673c7db44b4ad1d51a58ff216ea58656266518c",
-    "Audio/Sounds/Alert/Alert.wav": "abdccbc57827194b9bc643560692d4b2b3caddf6b128aafc2ddf80ffdbe6c104",
-    "Audio/Sounds/Elemental/WaterDrop.wav": "3c81d238c602cf0b8a357d9433ec024b7f459de0ada0884cc2d439f50b6f48c4",
-    "Audio/Jingles/GameOver.wav": "e12fc497fbf2a3a7d787167f8fe8c0de542d4f9ad950be67ac4036c16477d1fc"
+    "gfx/Overworld.png": "2172a3629161c3c4a8c319efa5584f77d2ec28d6bf498b1d04e3e548e7717697",
+    "gfx/cave.png": "2659cf3ce5b5f657f92c45185b4f022cf7332f306ffef80069da53fd65e35925",
+    "gfx/Inner.png": "8cde6c5dd77e5543c38d2e0138eb9a14c2a8831898d73c9ff76a0e315299bb5d",
+    "gfx/character.png": "c69beb279dafd75ece32755ef3da32d6d720daba7b225f849a220cd73a3f5329",
+    "gfx/objects.png": "fe55d5fda9f5d2a6d1052e51e9c64657e09b2f8b8486dbc708b53091c8422a44"
   },
   "outputs": {
     "tiles_village.png": {
@@ -75,7 +16,7 @@
         256,
         128
       ],
-      "sha256": "9c7b554197dc0378fa6373f89fe3c93425fa1c9646313e95d618387c1460f1f9",
+      "sha256": "f3a0bbfe91fc6641311a692716dcff8174ec9f39e795023a5cf2b7f9c11e0fb3",
       "tiles": {
         "grass": 1,
         "grass_a": 2,
@@ -97,70 +38,44 @@
         "sand": 18,
         "sand_a": 19,
         "wood": 20,
-        "pond3_0_0": 21,
-        "pond3_1_0": 22,
-        "pond3_2_0": 23,
-        "pond3_0_1": 24,
-        "pond3_1_1": 25,
-        "pond3_2_1": 26,
-        "pond3_0_2": 27,
-        "pond3_1_2": 28,
-        "pond3_2_2": 29,
-        "pond4_0_0": 30,
-        "pond4_1_0": 31,
-        "pond4_2_0": 32,
-        "pond4_3_0": 33,
-        "pond4_0_1": 34,
-        "pond4_1_1": 35,
-        "pond4_2_1": 36,
-        "pond4_3_1": 37,
-        "pond4_0_2": 38,
-        "pond4_1_2": 39,
-        "pond4_2_2": 40,
-        "pond4_3_2": 41,
-        "pond4_0_3": 42,
-        "pond4_1_3": 43,
-        "pond4_2_3": 44,
-        "pond4_3_3": 45,
-        "water": 46,
-        "w_tl": 47,
-        "w_t": 48,
-        "w_tr": 49,
-        "w_l": 50,
-        "w_r": 51,
-        "w_fill": 52,
-        "w_fill_b": 53,
-        "w_bl": 54,
-        "w_b": 55,
-        "w_br": 56,
-        "dirt_twig": 57,
-        "dirt_leaves": 58,
-        "dirt_flower": 59,
-        "dirt_pebbles": 60,
-        "dirt_pebble_a": 61,
-        "dirt_twig_a": 62,
-        "dirt_twig_b": 63,
-        "dirt_twig_c": 64,
-        "green_tuft": 65,
-        "green_sprout": 66,
-        "green_fern": 67,
-        "green_grass": 68,
-        "green_leaf": 69,
-        "green_flower_red": 70,
-        "green_sprout_b": 71,
-        "green_bush": 72,
-        "snow_tuft": 73,
-        "snow_sprout": 74,
-        "snow_fern": 75,
-        "snow_grass": 76,
-        "snow_leaf": 77,
-        "snow_flower_red": 78,
-        "snow_sprout_b": 79,
-        "snow_bush": 80,
-        "canopy_0_0": 81,
-        "canopy_1_0": 82,
-        "canopy_0_1": 83,
-        "canopy_1_1": 84
+        "w_tl": 21,
+        "w_t": 22,
+        "w_tr": 23,
+        "w_l": 24,
+        "w_r": 25,
+        "w_fill": 26,
+        "w_fill_b": 27,
+        "w_bl": 28,
+        "w_b": 29,
+        "w_br": 30,
+        "green_tuft": 31,
+        "green_sprout": 32,
+        "green_fern": 33,
+        "green_grass": 34,
+        "green_leaf": 35,
+        "green_sprout_b": 36,
+        "green_bush": 37,
+        "green_flower_red": 38,
+        "snow_tuft": 39,
+        "snow_sprout": 40,
+        "snow_fern": 41,
+        "snow_grass": 42,
+        "snow_leaf": 43,
+        "snow_sprout_b": 44,
+        "snow_bush": 45,
+        "snow_flower_red": 46,
+        "dirt_twig": 47,
+        "dirt_twig_a": 48,
+        "dirt_twig_b": 49,
+        "dirt_twig_c": 50,
+        "dirt_leaves": 51,
+        "dirt_flower": 52,
+        "dirt_pebbles": 53,
+        "dirt_pebble_a": 54,
+        "canopy_0_0": 55,
+        "canopy_1_0": 56,
+        "canopy_0_1": 57,
+        "canopy_1_1": 58
       }
     },
     "tiles_dungeon.png": {
@@ -168,7 +83,7 @@
         256,
         128
       ],
-      "sha256": "54f756441f1bbb876e86131d81ebae47530073327de0de7674cf9eda0041ea63",
+      "sha256": "814eef03368cff74f36240558382dd5fe07ecddb74146540c8a15c6bd1006611",
       "tiles": {
         "floor": 1,
         "floor_a": 2,
@@ -183,585 +98,584 @@
         "brick_top": 11,
         "brick_dark": 12,
         "brick_wall": 13,
-        "pillar": 14,
-        "pillar_top": 15,
-        "pillar_base": 16,
-        "arch_dark": 17,
-        "arch_step": 18,
-        "vent": 19,
-        "pipes": 20,
-        "water": 21,
-        "water_deep": 22,
-        "w_tl": 23,
-        "w_t": 24,
-        "w_tr": 25,
-        "w_l": 26,
-        "w_r": 27,
-        "w_fill": 28,
-        "w_fill_b": 29,
-        "w_bl": 30,
-        "w_b": 31,
-        "w_br": 32,
-        "dark": 33,
-        "sand": 34,
-        "pond3_0_0": 35,
-        "pond3_1_0": 36,
-        "pond3_2_0": 37,
-        "pond3_0_1": 38,
-        "pond3_1_1": 39,
-        "pond3_2_1": 40,
-        "pond3_0_2": 41,
-        "pond3_1_2": 42,
-        "pond3_2_2": 43,
-        "pond4_0_0": 44,
-        "pond4_1_0": 45,
-        "pond4_2_0": 46,
-        "pond4_3_0": 47,
-        "pond4_0_1": 48,
-        "pond4_1_1": 49,
-        "pond4_2_1": 50,
-        "pond4_3_1": 51,
-        "pond4_0_2": 52,
-        "pond4_1_2": 53,
-        "pond4_2_2": 54,
-        "pond4_3_2": 55,
-        "pond4_0_3": 56,
-        "pond4_1_3": 57,
-        "pond4_2_3": 58,
-        "pond4_3_3": 59,
-        "dirt_twig": 60,
-        "dirt_leaves": 61,
-        "dirt_flower": 62,
-        "dirt_pebbles": 63,
-        "green_tuft": 64,
-        "green_sprout": 65,
-        "green_fern": 66,
-        "green_grass": 67,
-        "green_leaf": 68,
-        "green_flower_red": 69,
-        "green_sprout_b": 70,
-        "green_bush": 71
+        "w_tl": 14,
+        "w_t": 15,
+        "w_tr": 16,
+        "w_l": 17,
+        "w_r": 18,
+        "w_fill": 19,
+        "w_fill_b": 20,
+        "w_bl": 21,
+        "w_b": 22,
+        "w_br": 23,
+        "vent": 24,
+        "dirt_leaves": 25,
+        "dirt_pebbles": 26,
+        "green_fern": 27,
+        "green_sprout": 28,
+        "green_tuft": 29,
+        "pillar": 30,
+        "pillar_top": 31,
+        "pillar_base": 32,
+        "arch_dark": 33,
+        "arch_step": 34,
+        "pipes": 35,
+        "water": 36,
+        "water_deep": 37,
+        "dark": 38,
+        "sand": 39,
+        "pond3_0_0": 40,
+        "pond3_1_0": 41,
+        "pond3_2_0": 42,
+        "pond3_0_1": 43,
+        "pond3_1_1": 44,
+        "pond3_2_1": 45,
+        "pond3_0_2": 46,
+        "pond3_1_2": 47,
+        "pond3_2_2": 48,
+        "pond4_0_0": 49,
+        "pond4_1_0": 50,
+        "pond4_2_0": 51,
+        "pond4_3_0": 52,
+        "pond4_0_1": 53,
+        "pond4_1_1": 54,
+        "pond4_2_1": 55,
+        "pond4_3_1": 56,
+        "pond4_0_2": 57,
+        "pond4_1_2": 58,
+        "pond4_2_2": 59,
+        "pond4_3_2": 60,
+        "pond4_0_3": 61,
+        "pond4_1_3": 62,
+        "pond4_2_3": 63,
+        "pond4_3_3": 64
       }
     },
     "hero_base.png": {
       "size": [
-        256,
+        64,
         128
       ],
-      "sha256": "691199e7273e96e8ade9fd0dd3b343f2cd630792b661eaae89f05d442c814664"
+      "sha256": "d12ed0ed601a8fd6f16567f3fbf6f3de0810543c714d8b03856a2c6b913c4a7a"
     },
     "hero_sword.png": {
       "size": [
         128,
         128
       ],
-      "sha256": "458648419116d677afa9c5f500d41617bdc49f67c919bf907bb535615d2b63ec"
+      "sha256": "b72b116c17ac68a17dcaba1188814381bf114bb3efbcf52c903b28ce95802f65"
     },
     "hero_shield.png": {
       "size": [
-        64,
+        32,
         32
       ],
-      "sha256": "ad93ac28564a1f6436308a79440a7c5cd7e29d306d2c30fcf9a2a4f158d4c187"
+      "sha256": "04756926da532d69cdf57770b9414e3946858f114f1ff82a6da8f905c7c4b82e"
     },
     "boss.png": {
       "size": [
-        328,
-        164
+        192,
+        96
       ],
-      "sha256": "72f17f7c171c84f3e509acd8c1227b7e2fe82f57f591e0f17bec19de7229709e"
+      "sha256": "826ac78776f52cd7848b1cc055ba52206ad09aa769265e63d55f8f27ba5fe9e9"
     },
     "objects.png": {
       "size": [
         448,
-        172
+        206
       ],
-      "sha256": "c1a8caa93280ecb7ad6b1b4c11a2362a374dd27a4c76e5a6a56cbcfda2b8f39a",
+      "sha256": "81c6e21c9750bf563a9664bc5ad1616af9be04e2579dcf85ad9a9e78d3927e7d",
       "entries": {
-        "house_beige": [
+        "house_shop": [
           1,
           1,
-          64,
-          48
+          80,
+          85
         ],
         "house_green": [
-          66,
+          82,
           1,
-          64,
-          48
+          74,
+          80
         ],
         "house_orange": [
-          131,
+          157,
+          1,
+          74,
+          80
+        ],
+        "house_beige": [
+          232,
           1,
           64,
-          48
+          80
         ],
         "house_red": [
-          196,
+          297,
           1,
           64,
-          48
+          80
         ],
-        "house_shop": [
-          261,
+        "tree_big": [
+          362,
           1,
-          64,
-          48
+          32,
+          42
+        ],
+        "tree_dark": [
+          395,
+          1,
+          32,
+          42
+        ],
+        "tree_dark2": [
+          1,
+          87,
+          32,
+          42
+        ],
+        "tree_dead": [
+          34,
+          87,
+          32,
+          42
+        ],
+        "tree_green": [
+          67,
+          87,
+          32,
+          42
+        ],
+        "tree_green2": [
+          100,
+          87,
+          32,
+          42
+        ],
+        "tree_leafy": [
+          133,
+          87,
+          32,
+          42
+        ],
+        "tree_sakura": [
+          166,
+          87,
+          32,
+          42
         ],
         "lantern_gate": [
-          326,
-          1,
+          199,
+          87,
           48,
-          48
-        ],
-        "rock_grey": [
-          375,
-          1,
-          48,
-          48
-        ],
-        "pillar": [
-          424,
-          1,
-          16,
-          48
+          40
         ],
         "blast_0": [
-          1,
-          50,
+          248,
+          87,
           40,
           40
         ],
         "blast_1": [
-          42,
-          50,
+          289,
+          87,
           40,
           40
         ],
         "blast_2": [
-          83,
-          50,
+          330,
+          87,
           40,
           40
         ],
         "blast_3": [
-          124,
-          50,
+          371,
+          87,
           40,
           40
         ],
-        "rock_brown": [
-          165,
-          50,
-          32,
-          32
+        "pillar": [
+          412,
+          87,
+          16,
+          40
         ],
         "slash_0": [
-          198,
-          50,
+          1,
+          130,
           32,
           32
         ],
         "slash_1": [
-          231,
-          50,
+          34,
+          130,
           32,
           32
         ],
         "slash_2": [
-          264,
-          50,
+          67,
+          130,
           32,
           32
         ],
         "slash_3": [
-          297,
-          50,
+          100,
+          130,
           32,
           32
         ],
         "spin_0": [
-          330,
-          50,
+          133,
+          130,
           32,
           32
         ],
         "spin_1": [
-          363,
-          50,
+          166,
+          130,
           32,
           32
         ],
         "spin_2": [
-          396,
-          50,
+          199,
+          130,
           32,
           32
         ],
         "spin_3": [
-          1,
-          91,
-          32,
-          32
-        ],
-        "stump": [
-          34,
-          91,
-          32,
-          32
-        ],
-        "tree_big": [
-          67,
-          91,
-          32,
-          32
-        ],
-        "tree_dark": [
-          100,
-          91,
-          32,
-          32
-        ],
-        "tree_dark2": [
-          133,
-          91,
-          32,
-          32
-        ],
-        "tree_dead": [
-          166,
-          91,
-          32,
-          32
-        ],
-        "tree_green": [
-          199,
-          91,
-          32,
-          32
-        ],
-        "tree_green2": [
           232,
-          91,
+          130,
           32,
           32
-        ],
-        "tree_leafy": [
-          265,
-          91,
-          32,
-          32
-        ],
-        "tree_sakura": [
-          298,
-          91,
-          32,
-          32
-        ],
-        "everflame": [
-          331,
-          91,
-          20,
-          30
-        ],
-        "flame_0": [
-          352,
-          91,
-          20,
-          30
-        ],
-        "flame_1": [
-          373,
-          91,
-          20,
-          30
-        ],
-        "flame_2": [
-          394,
-          91,
-          20,
-          30
-        ],
-        "flame_3": [
-          415,
-          91,
-          20,
-          30
-        ],
-        "save_lamp": [
-          1,
-          124,
-          16,
-          30
         ],
         "npc_june": [
-          18,
-          124,
+          265,
+          130,
           16,
-          28
+          32
         ],
         "npc_maren": [
-          35,
-          124,
+          282,
+          130,
           16,
-          28
+          32
         ],
-        "npc_pell": [
-          52,
-          124,
+        "npc_old_pell": [
+          299,
+          130,
           16,
-          28
+          32
         ],
         "npc_tobin": [
-          69,
-          124,
+          316,
+          130,
           16,
-          28
+          32
+        ],
+        "save_lamp": [
+          333,
+          130,
+          16,
+          30
+        ],
+        "rock_brown": [
+          350,
+          130,
+          28,
+          24
+        ],
+        "rock_grey": [
+          379,
+          130,
+          28,
+          24
+        ],
+        "rock_item": [
+          408,
+          130,
+          28,
+          24
+        ],
+        "stump": [
+          1,
+          163,
+          28,
+          24
         ],
         "bush": [
-          86,
-          124,
-          24,
-          24
-        ],
-        "pot": [
-          111,
-          124,
-          24,
-          24
+          30,
+          163,
+          22,
+          20
         ],
         "sign": [
-          136,
-          124,
+          53,
+          163,
           16,
           20
         ],
         "box": [
-          153,
-          124,
+          70,
+          163,
           16,
           16
         ],
         "box_red": [
-          170,
-          124,
-          16,
-          16
-        ],
-        "brazier": [
-          187,
-          124,
-          16,
-          16
-        ],
-        "brazier_lit": [
-          204,
-          124,
+          87,
+          163,
           16,
           16
         ],
         "cage": [
-          221,
-          124,
+          104,
+          163,
           16,
           16
         ],
         "chest_closed": [
-          238,
-          124,
+          121,
+          163,
           16,
           16
         ],
         "chest_open": [
-          255,
-          124,
+          138,
+          163,
           16,
           16
         ],
         "crack_wall": [
-          272,
-          124,
-          16,
-          16
-        ],
-        "crawler_0": [
-          289,
-          124,
-          16,
-          16
-        ],
-        "crawler_1": [
-          306,
-          124,
-          16,
-          16
-        ],
-        "crystal": [
-          323,
-          124,
-          16,
-          16
-        ],
-        "crystal_white": [
-          340,
-          124,
-          16,
-          16
-        ],
-        "ember_0": [
-          357,
-          124,
-          16,
-          16
-        ],
-        "ember_1": [
-          374,
-          124,
-          16,
-          16
-        ],
-        "ember_2": [
-          391,
-          124,
-          16,
-          16
-        ],
-        "ember_3": [
-          408,
-          124,
-          16,
-          16
-        ],
-        "grate_box": [
-          425,
-          124,
-          16,
-          16
-        ],
-        "open_floor": [
-          1,
           155,
-          16,
-          16
-        ],
-        "pot_blue": [
-          18,
-          155,
-          16,
-          16
-        ],
-        "pot_red": [
-          35,
-          155,
-          16,
-          16
-        ],
-        "rock_item": [
-          52,
-          155,
-          16,
-          16
-        ],
-        "urn_blue": [
-          69,
-          155,
-          16,
-          16
-        ],
-        "urn_gold": [
-          86,
-          155,
-          16,
-          16
-        ],
-        "urn_orange": [
-          103,
-          155,
-          16,
-          16
-        ],
-        "urn_red": [
-          120,
-          155,
-          16,
-          16
-        ],
-        "vent": [
-          137,
-          155,
-          16,
-          16
-        ],
-        "wisp_0": [
-          154,
-          155,
-          16,
-          16
-        ],
-        "wisp_1": [
-          171,
-          155,
+          163,
           16,
           16
         ],
         "crate": [
-          188,
-          155,
+          172,
+          163,
           16,
-          15
+          16
+        ],
+        "crawler_0": [
+          189,
+          163,
+          16,
+          16
+        ],
+        "crawler_1": [
+          206,
+          163,
+          16,
+          16
+        ],
+        "crystal": [
+          223,
+          163,
+          16,
+          16
+        ],
+        "crystal_white": [
+          240,
+          163,
+          16,
+          16
+        ],
+        "ember_0": [
+          257,
+          163,
+          16,
+          16
+        ],
+        "ember_1": [
+          274,
+          163,
+          16,
+          16
+        ],
+        "ember_2": [
+          291,
+          163,
+          16,
+          16
+        ],
+        "ember_3": [
+          308,
+          163,
+          16,
+          16
+        ],
+        "everflame": [
+          325,
+          163,
+          16,
+          16
+        ],
+        "flame_0": [
+          342,
+          163,
+          16,
+          16
+        ],
+        "flame_1": [
+          359,
+          163,
+          16,
+          16
+        ],
+        "flame_2": [
+          376,
+          163,
+          16,
+          16
+        ],
+        "flame_3": [
+          393,
+          163,
+          16,
+          16
+        ],
+        "flare": [
+          410,
+          163,
+          16,
+          16
+        ],
+        "grate_box": [
+          427,
+          163,
+          16,
+          16
+        ],
+        "heart": [
+          1,
+          188,
+          16,
+          16
+        ],
+        "npc_pell": [
+          18,
+          188,
+          16,
+          16
+        ],
+        "open_floor": [
+          35,
+          188,
+          16,
+          16
+        ],
+        "pot": [
+          52,
+          188,
+          16,
+          16
+        ],
+        "pot_blue": [
+          69,
+          188,
+          16,
+          16
+        ],
+        "pot_red": [
+          86,
+          188,
+          16,
+          16
+        ],
+        "spark_0": [
+          103,
+          188,
+          16,
+          16
+        ],
+        "spark_1": [
+          120,
+          188,
+          16,
+          16
+        ],
+        "tideheart": [
+          137,
+          188,
+          16,
+          16
+        ],
+        "urn_blue": [
+          154,
+          188,
+          16,
+          16
+        ],
+        "urn_gold": [
+          171,
+          188,
+          16,
+          16
+        ],
+        "urn_orange": [
+          188,
+          188,
+          16,
+          16
+        ],
+        "urn_red": [
+          205,
+          188,
+          16,
+          16
+        ],
+        "vent": [
+          222,
+          188,
+          16,
+          16
+        ],
+        "wisp_0": [
+          239,
+          188,
+          16,
+          16
+        ],
+        "wisp_1": [
+          256,
+          188,
+          16,
+          16
+        ],
+        "brazier": [
+          273,
+          188,
+          16,
+          14
+        ],
+        "brazier_lit": [
+          290,
+          188,
+          16,
+          14
         ],
         "puff_0": [
-          205,
-          155,
+          307,
+          188,
           14,
           14
         ],
         "puff_1": [
-          220,
-          155,
+          322,
+          188,
           14,
           14
         ],
         "puff_2": [
-          235,
-          155,
+          337,
+          188,
           14,
           14
         ],
-        "flare": [
-          250,
-          155,
-          12,
-          13
-        ],
-        "tideheart": [
-          263,
-          155,
-          9,
-          11
-        ],
         "key": [
-          273,
-          155,
+          352,
+          188,
           12,
-          8
-        ],
-        "heart": [
-          286,
-          155,
-          9,
-          8
-        ],
-        "spark_0": [
-          296,
-          155,
-          7,
-          8
-        ],
-        "spark_1": [
-          304,
-          155,
-          7,
           8
         ]
       }
@@ -913,5 +827,6 @@
       "bytes": 11761,
       "sha256": "6c5794cb7f099f289af80134ebd90f0f4666baf380f26a2fa5c9bdab6f808dba"
     }
-  }
+  },
+  "notes": "Characters/tiles/FX from ArMM1998 CC0 pack; shield, boss, enemies, utility props, and FX arcs/explosions are project-original pixel art in the ArMM palette. Audio is the preserved OGG set from the earlier Ninja Adventure import."
 }

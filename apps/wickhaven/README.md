@@ -2,7 +2,8 @@
 
 Original top-down 16-bit-style action-adventure demo for Loomis — the reference project for
 the action-adventure vertical slice. The **Living Slice** pass replaces the temporary
-placeholders with CC0 Ninja Adventure art/audio, enlarged scrolling maps with a smooth clamped
+placeholders with CC0 ArMM1998 16×16 tiles/hero art (plus original derived sprites in its
+palette) and CC0 Ninja Adventure OGG music/SFX, enlarged scrolling maps with a smooth clamped
 camera, a composed hero (base + sword + shield layers), combo/parry/spin combat, Signal Flare
 tool puzzles, and a two-phase Snuffer boss.
 
@@ -127,12 +128,16 @@ FL-005:
 ## Regenerate content/tools
 
 ```sh
-# 1. Curate the CC0 Ninja Adventure subset from a local unpacked copy of the full pack:
-#    https://pixel-boy.itch.io/ninja-adventure-asset-pack (pack not committed)
-python3 apps/wickhaven/tools/curate_ninja_assets.py "/path/to/Ninja Adventure - Asset Pack"
+# 1. Curate the CC0 ArMM1998 art set from a local unpacked copy of the pack's gfx/ folder:
+#    https://opengameart.org/content/zelda-like-tilesets-and-sprites (pack not committed)
+python3 apps/wickhaven/tools/curate_armm_assets.py "/path/to/gfx"
 # writes project/assets/{tiles_village,tiles_dungeon,hero_base,hero_sword,hero_shield,boss,objects}.png,
-# project/assets/audio/*.ogg, project/assets/curation_manifest.json,
+# project/assets/curation_manifest.json (preserving the active OGG audio metadata),
 # project/scripts/content/atlas.luau, tools/generated_tiles.zig
+#
+# The active OGG audio set is unchanged and still curated by curate_ninja_assets.py from
+# https://pixel-boy.itch.io/ninja-adventure-asset-pack. The previous Ninja art subset is
+# archived under apps/wickhaven/asset_variants/ninja_adventure/ (not loaded by the project).
 
 # 2. Regenerate the 12 enlarged room tilemaps/scenes, rooms/layouts Luau data, and game.scene:
 zig run --dep loomis -Mroot=apps/wickhaven/tools/generate_game_project.zig -Mloomis=src/loomis.zig
@@ -144,16 +149,19 @@ zig run --dep loomis -Mroot=apps/wickhaven/tools/generate_pipeline_test.zig -Mlo
 python3 apps/wickhaven/tools/render_tilemaps.py      # docs/tilemap-review/*.png
 ```
 
-Replacement-art research (SNES/LttP-style non-Ninja candidates, licenses, previews) is in
-[`docs/asset-replacement-shortlist.md`](../../docs/asset-replacement-shortlist.md); the
-current Ninja subset remains active/preserved until a replacement is chosen.
+Replacement-art research and the decision record (SNES/LttP-style non-Ninja candidates,
+licenses, previews) are in
+[`docs/asset-replacement-shortlist.md`](../../docs/asset-replacement-shortlist.md). The
+ArMM1998 kit was chosen and imported; the previous Ninja art subset is preserved in
+`asset_variants/ninja_adventure/` and in git history.
 
 `generate_game_project.zig` writes `tiles_village.tileset`/`tiles_dungeon.tileset`, 12 room
 tilemaps/scenes (Ground + Detail + Foreground layers), generated `content/layouts.luau` and
 `content/rooms.luau`, and the persistent `scenes/game.scene` shell (camera, composed hero
 layers, boss sprite, 192-slot prop/entity pool, HUD/boss/room-title/title/pause/ending panels,
-touch controls). `curate_ninja_assets.py` reads the curated outputs back from
-`generated_tiles.zig` and `atlas.luau`.
+touch controls). `curate_armm_assets.py` writes `generated_tiles.zig` and
+`scripts/content/atlas.luau`; `curate_ninja_assets.py` reads the same interfaces when
+restoring the archived Ninja variant or re-curating audio.
 
 ## Project layout
 
@@ -162,8 +170,9 @@ apps/wickhaven/
   project/
     loomis.project
     scenes/                 -- game.scene shell + 12 room scenes + room-lifecycle test scenes
-    assets/                 -- curated Ninja Adventure PNGs, tilesets, font, pipeline test assets,
-                               audio/*.ogg (29), maps/*.tilemap, CREDITS.md, curation_manifest.json
+    assets/                 -- curated ArMM1998 PNGs + derived sprites, tilesets, font, pipeline
+                               test assets, audio/*.ogg (29, Ninja CC0), maps/*.tilemap,
+                               CREDITS.md, curation_manifest.json
     scripts/
       rules.luau            -- tuning/constants, map-size-aware door spawn/trigger, camera clamp
       game.luau             -- persistent controller (state machine, camera, composed hero,
@@ -179,7 +188,8 @@ apps/wickhaven/
       lib/sprite_anim.luau  -- shared named sprite-clip playback (frames/fps/loop/once)
       room_test.luau, probe_a.luau, probe_b.luau -- two-room lifecycle test scripts
     scenarios/              -- 17 headless smoke/lifecycle/slice scenarios
-  tools/                    -- asset curation script, deterministic project generators, web smoke
+  tools/                    -- ArMM/Ninja curation scripts, deterministic project generators, web smoke
+  asset_variants/           -- archived Ninja Adventure art subset (not loaded by the project)
 ```
 
 ## Scenarios

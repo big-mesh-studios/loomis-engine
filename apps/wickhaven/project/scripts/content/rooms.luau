@@ -381,7 +381,7 @@ local defs = {
     },
     props = {
       { kind = "house_beige", x = 11.00, y = 9.04 },
-      { kind = "lantern_gate", x = 24.00, y = 24.95 },
+      { kind = "lantern_gate", x = 24.00, y = 25.45 },
       { kind = "tree_green", x = 3.50, y = 26.22 },
       { kind = "tree_green", x = 9.50, y = 26.22 },
       { kind = "tree_green", x = 16.50, y = 26.22 },

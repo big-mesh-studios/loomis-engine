@@ -1,72 +1,62 @@
 # Wickhaven's Last Light — asset provenance ledger
 
-Status: **Living Slice curation ledger (CC0 Ninja Adventure pass)**. Every texture, tileset,
-sprite sheet, font, music track, and sound effect shipped by the slice is recorded below.
-All art and audio are now curated from the CC0 **Ninja Adventure Asset Pack** (plus a small
-number of derived utility props built from its palette) and the shared Loomis bitmap/Lato
-fonts. No third-party or ripped assets with redistribution restrictions are used. The full
-114 MB source pack is **not** committed; only the compact curated subset below is shipped.
+Status: **ArMM1998 art pass (Living Slice)**. Active art is curated from the CC0
+**ArMM1998 16×16 top-down adventure kit**; active audio remains the compact OGG Vorbis set
+curated from the CC0 **Ninja Adventure Asset Pack** (the Ninja art subset was moved to
+`apps/wickhaven/asset_variants/ninja_adventure/` on the side). No third-party or ripped
+assets with redistribution restrictions are used.
 
 Project: `apps/wickhaven/` · Spec: [`docs/action-adventure-slice-spec.md`](../../../../docs/action-adventure-slice-spec.md) ·
 Living Slice plan: [`docs/action-adventure-living-slice-plan.md`](../../../../docs/action-adventure-living-slice-plan.md)
 
-## Primary art/audio source
+## Primary art source (ArMM1998, CC0 1.0)
 
-- **Pack:** Ninja Adventure - Asset Pack
-- **Authors:** Pixel-Boy + AAA
-- **License:** CC0 1.0 Universal (public domain dedication; zipped pack ships `LICENSE.txt`
-  with the CC0 1.0 text and `README.md` crediting Pixel-Boy + AAA)
-- **Source URL:** <https://pixel-boy.itch.io/ninja-adventure-asset-pack> (downloaded upload
-  `21032953`, pack title `Ninja Adventure - Asset Pack.zip`; the minimal GitHub mirror
-  `pixel-boy/NinjaAdventure` was only used to confirm the project/CC0 provenance)
-- **Curation script:** `apps/wickhaven/tools/curate_ninja_assets.py` (reads the unpacked full
-  pack, packs compact project atlases, transcodes OGG audio, writes
-  `scripts/content/atlas.luau`, `tools/generated_tiles.zig`, and
-  `assets/curation_manifest.json`)
-- **Exact file provenance:** every source file used is listed with its SHA-256 and every
-  output's size/SHA-256 in [`curation_manifest.json`](curation_manifest.json). The manifest
-  is the authoritative hashes record; the tables below summarize the curated subset.
-
-## Rules
-
-- Every texture, tileset, sprite sheet, font, music track, sound effect, and tool must have a
-  row here with source/author and license.
-- Edits/recrops/rescales and audio transcodes are recorded in the Notes column.
-- Final check before release: confirm no Nintendo/Zelda names, characters, artwork, maps,
-  music, sounds, fonts, or logos are present. The slice's story, names, map layouts,
-  dialogue, and mechanics are original work made for Loomis.
+- **Pack:** "Zelda-like tilesets and sprites" / 16×16 top-down adventure kit by **ArMM1998
+  (Armando Montero)**
+- **License:** **CC0 1.0 Universal**
+- **Source URL:** <https://opengameart.org/content/zelda-like-tilesets-and-sprites>
+  (`gfx_3.zip`, 174.8 KB unpacked to `gfx/`)
+- **Curation script:** `apps/wickhaven/tools/curate_armm_assets.py` (reads
+  `Overworld.png`, `cave.png`, `Inner.png`, `character.png`, `objects.png`; packs compact
+  project atlases, extracts hero sword/swing overlays, recolors/derives variants, writes
+  `scripts/content/atlas.luau`, `tools/generated_tiles.zig`, and `curation_manifest.json`)
+- **Exact hashes:** source file SHA-256 values and output hashes are in
+  [`curation_manifest.json`](curation_manifest.json). Source pack is not committed.
+- **Previous art kept on the side:** the curated Ninja Adventure art PNGs, atlas, clip/offset
+  table, generated tile metadata, and manifest snapshot are archived under
+  `apps/wickhaven/asset_variants/ninja_adventure/` (not loaded by the project manifest).
 
 ## Textures, tilesets, sprites, and fonts
 
-| Asset ID | File | Kind / size | Source (Ninja Adventure pack unless noted) | License | Notes / edits |
+| Asset ID | File | Kind / size | Source | License | Notes / edits |
 | --- | --- | --- | --- | --- | --- |
-| `tiles_village` | `assets/tiles_village.png` | 16×16 tile atlas, 16×8 (256×128) | `Backgrounds/Tilesets/TilesetFloor.png` (seamless grass, dark grass, dirt, sand rows), `TilesetWater.png` (3×3 pool 9-slice), `TilesetTemple.png` (seamless warm stone plaza), `TilesetFloorDetail.png` (detail overlays), `TilesetNature.png` (canopy overhang) | CC0 1.0 | Seamless base tiles selected and repacked into a uniform 16×16 atlas; no recolor (duplicate atlas slots alias the same seamless tile so hash variants stay continuous) |
-| `tiles_dungeon` | `assets/tiles_dungeon.png` | 16×16 tile atlas, 16×8 (256×128) | `Backgrounds/Tilesets/TilesetTemple.png` (floors, brick walls, pillars, arch, vent grate), `TilesetWater.png` (9-slice), `TilesetFloorDetail.png` (moss/pebble overlays), `TilesetFloor.png` | CC0 1.0 | Seamless base tiles selected and repacked; Temple swirl-stone floor `(0,9)` is **recolored** to a cool slate palette for the Sunken Lantern base floor (warm original kept for paths/plazas) to remove prefab-panel seams |
-| `hero_base` | `assets/hero_base.png` | Composed-hero base sheet, 32×32 frames, 8×4 (256×128) | `Actor/CharacterAnimated/NinjaBlue/Separate/Walk.png` + `Attack.png` | CC0 1.0 | 4 directions × 4 walk + 4 attack frames repacked as rows = down/up/left/right, columns 0–3 walk / 4–7 attack |
-| `hero_sword` | `assets/hero_sword.png` | Sword overlay sheet, 32×32 frames, 4×4 (128×128) | `Items/WeaponCharacter/Sword/Sprite.png` (held blade) | CC0 1.0 | Sword blade rotated/positioned per facing and swing frame by the curation script (derived edit; swing arcs also use pack FX) |
-| `hero_shield` | `assets/hero_shield.png` | Shield overlay sheet, 32×32 frames, 2×1 (64×32) | `Items/Equipment/Weapon/Shield.png` (icon content cropped) | CC0 1.0 | Rest + raised block poses; raised pose edited (+2 px) so the guard reads clearly |
-| `boss` | `assets/boss.png` | Boss sheet, 82×82 frames, 4×2 (328×164) | `Actor/Boss/TenguRed/Idle.png` (frames 0–3) + `Attack.png` (frames 1, 4, 6, 8) | CC0 1.0 | Row 0 = idle/hover, row 1 = wind-up/swoop/landed poses |
-| `objects` | `assets/objects.png` | Named-rect sprite atlas, 448×172 (UV table in `scripts/content/atlas.luau`) | Characters: `Actor/Character/{Villager,OldMan,Woman,Village6}/SpriteSheet.png`; enemies: `Actor/Monster/Lizard/Lizard.png`, `Actor/Monster/BlueBat/SpriteSheet.png`; items: `Items/Treasure/LittleTreasureChest.png`, `GoldKey.png`, `Potion/Heart.png`, `LifePot.png`, `Projectile/Bomb.png`, `Object/{Pot,CrateEmpty}.png`, `Resource/{Bush,Rock}.png`; props: `TilesetNature.png` (trees/stumps/rocks), `TilesetHouse.png` (houses), `TilesetTemple.png` (gate arch + pillar + open-floor passage patch), `TilesetDungeon.png` (pots/boxes/urns/crystals/brazier), FX: `FX/Attack/{SlashCurved,CircularSlash}/SpriteSheet.png`, `FX/Elemental/Explosion/SpriteSheet.png`, `Flame/SpriteSheet.png`, `FX/Projectile/Fireball.png`, `FX/Particle/{Spark,Vase}.png` | CC0 1.0 | Repacked into one named-rect atlas for the pooled prop/entity renderer; row crops/sizes recorded in `curation_manifest.json` |
-| `sign`, `save_lamp`, `brazier_lit` | inside `assets/objects.png` | 16×20 / 16×30 / 16×16 utility props | Drawn by `tools/curate_ninja_assets.py` using the pack's palette/wood/stone colors | CC0 1.0 (derived from pack palette) | Original derived props created for Wickhaven so the pack subset covers signposts, save lamps, and brazier bowls; no external art |
-| `crack_wall` | inside `assets/objects.png` | 16×16 cracked brick overlay | `Backgrounds/Tilesets/TilesetTemple.png` brick tile + script-drawn fracture lines | CC0 1.0 | Derived edit so cracked walls read at a glance on the larger dungeon maps |
-| `font` | `assets/font.pgm` | Bitmap font, 128×64 PGM | Shared Loomis sample bitmap font (`apps/slime-slasher/project/assets/font.pgm`, original to this repository) | Loomis project asset (original sample font) | Project manifest bitmap font; kept unchanged |
+| `tiles_village` | `assets/tiles_village.png` | 16×16 tile atlas, 16×8 (256×128) | ArMM1998 `Overworld.png`, `cave.png`, `Inner.png` | CC0 1.0 | Seamless base grass/dirt/stone/water tiles selected from the prefab sheet; dark forest grass and hedge border derived by shading; blue water 9-slice rim derived from the water fill; grass/pebble/flower detail overlays are project-original pixels in the ArMM palette; 2×2 canopy overhang from the pack's round tree canopy |
+| `tiles_dungeon` | `assets/tiles_dungeon.png` | 16×16 tile atlas, 16×8 (256×128) | ArMM1998 `Overworld.png`, `Inner.png`, `cave.png` | CC0 1.0 | Inner blue-grey stone slab floor, light paver paths, slate brick walls (top cap derived), cave-water 9-slice, derived vent grate, moss/pebble overlays in ArMM palette |
+| `hero_base` | `assets/hero_base.png` | Composed-hero base sheet, 4×4 frames of 16×32 (64×128) | ArMM1998 `character.png` walk rows | CC0 1.0 | Repacked as rows down/up/left/right, 4 walk frames each; attack base reuses standing frame |
+| `hero_sword` | `assets/hero_sword.png` | Sword/swing overlay sheet, 4×4 frames of 32×32 (128×128) | ArMM1998 `character.png` attack rows (extracted) | CC0 1.0 | Blade + slash pixels separated from attack frames into a transparent overlay (rows down/up/right/left); left-facing swings reuse right row mirrored with negative X scale |
+| `hero_shield` | `assets/hero_shield.png` | Shield overlay sheet, 2 frames of 16×32 (32×32) | Project-original pixel art in ArMM palette | Project-original derived (CC0-compatible) | Rest + raised block heater shield with gold/steel palette and diamond emblem |
+| `boss` | `assets/boss.png` | Boss sheet, 4×2 frames of 48×48 (192×96) | Project-original pixel art in ArMM palette | Project-original derived (CC0-compatible) | "The Snuffer" ash-owl: hover flap frames + wind-up/swoop/landed poses with ember belly lantern |
+| `objects` | `assets/objects.png` | Named-rect sprite atlas (UV table in `scripts/content/atlas.luau`) | ArMM1998: `Overworld.png` (houses 99,0/192,0, stall, arch gate, round canopy, crate tile reference), `character.png` (recolored front frame for 4 NPCs), `objects.png` (chests, hearts, pot, flare orb, flames/embers, sparkles); project-original derived: shield/enemies/boss assets, trees/trunks/dead tree, rocks, pillar, bush, crystals, urns, key, sign, save lamp, brazier, crate/box, crack wall, vent, open floor, key, heart container, slash/spin/blast/puff FX | CC0 1.0 + project-original derived | One named-rect atlas for the pooled prop/entity renderer; exact rects in `curation_manifest.json`. Left-facing slash FX mirrors via negative X scale |
+| `sign`, `save_lamp`, `brazier_lit`, `crate`/`box`, `pot`, `bush`, `rock_brown`, `rock_grey`, `pillar`, `crystal`, `crystal_white`, `flare`, `key`, `tideheart`, `trees`, `enemies`, `boss`, FX arcs/blasts/puffs | inside `assets/objects.png` / `boss.png` | 16×16–48×48 sprites | Drawn by `tools/curate_armm_assets.py` using the ArMM palette; trees reuse the pack canopy + derived trunk; NPCs recolor the pack front frame | CC0 1.0 pack pieces + project-original derived pixel art | Fills the slice's content needs (two enemy archetypes, boss, items, breakables, braziers, FX) in the ArMM style; no Ninja art is used in these active sprites |
+| `font` | `assets/font.pgm` | Bitmap font, 128×64 PGM | Shared Loomis sample bitmap font (`apps/slime-slasher/project/assets/font.pgm`, original to this repository) | Loomis project asset (original sample font) | Project manifest bitmap font; unchanged |
 | `ui_ttf` | `/LatoLatin-Regular.ttf` (hosts) | TrueType host UI font | Łukasz Dziedzic / Lato (copied into standalone hosts from `apps/editor/assets/`) | SIL Open Font License 1.1 — full text in `apps/editor/assets/LICENSE.txt` | Used by the shared runtime UI text renderer; credited and licensed |
-| `app_icon` | `platform/android/res-wickhaven/mipmap-*/ic_launcher.png` | Android launcher icon, 48–192 px | Loomis project (original placeholder) | Project-original placeholder (to be replaced) | Lighthouse/flame motif for the standalone Android package; unchanged in this pass |
-| `tiles_village.tileset`, `tiles_dungeon.tileset` | `assets/*.tileset` | Loomis tileset metadata (256×128, 16×16 tiles, 16×8 grid) | Generated by `tools/generate_game_project.zig` | Project data | Slicing metadata for the curated atlases; `pipeline.tileset`/`pipeline.tilemap` remain the Phase 0 pixel-pipeline test room |
+| `app_icon` | `platform/android/res-wickhaven/mipmap-*/ic_launcher.png` | Android launcher icon, 48–192 px | Loomis project (original placeholder) | Project-original placeholder | Lighthouse/flame motif for the standalone Android package; unchanged in this pass |
+| `tiles_village.tileset`, `tiles_dungeon.tileset` | `assets/*.tileset` | Loomis tileset metadata (256×128, 16×16 tiles, 16×8 grid) | Generated by `tools/generate_game_project.zig` | Project data | Slicing metadata for the curated ArMM atlases; `pipeline.tileset`/`pipeline.tilemap` remain the Phase 0 pixel-pipeline test room |
+| `ninja_adventure_variant` | `apps/wickhaven/asset_variants/ninja_adventure/*` | Previous curated Ninja art subset + atlas/clips/manifest snapshot | CC0 1.0 Ninja Adventure Asset Pack (Pixel-Boy + AAA), curated by `tools/curate_ninja_assets.py` | CC0 1.0 | Kept on the side, not loaded by `loomis.project`; audio from this pack remains active |
 
-Removed temporary placeholders from the previous pass: `assets/hero.png`, the old
-`tiles_village.png`/`objects.png` placeholders, all placeholder `assets/audio/*.wav` files,
-and the old `tools/generate_spike_assets.py` / `tools/generate_audio.py` generators.
+Removed/replaced from active assets in this pass: old `tiles_village.png`, `tiles_dungeon.png`,
+`hero_base.png`, `hero_sword.png`, `hero_shield.png`, `boss.png`, `objects.png` (Ninja
+Adventure art) — archived under `asset_variants/ninja_adventure/`.
 
 ## Audio
 
-All shipped sound is **OGG Vorbis** (`.ogg`). Music loops were transcoded from the pack's
+Audio note: the art swap to ArMM1998 does not change audio. All shipped sound is **OGG Vorbis** (`.ogg`). Music loops were transcoded from the pack's
 OGG music to compact mono 32 kHz Vorbis (`-q:a 1`, metadata stripped); SFX were transcoded
 from the pack's WAVs to mono 32 kHz Vorbis (`-q:a 1`). `sfx_brazier` is trimmed to 0.75 s;
 `sfx_secret` and `sfx_gameover` are trimmed to 1.4 s. Exact source paths, byte sizes, and
 SHA-256 hashes are in `curation_manifest.json`.
 
-| Manifest sound | File | Source in Ninja Adventure pack | License | Notes / use |
+| Manifest sound | File | Source in Ninja Adventure pack (audio kept from previous CC0 pass) | License | Notes / use |
 | --- | --- | --- | --- | --- |
 | `music_title` | `assets/audio/music_title.ogg` | `Audio/Musics/26 - Lost Village.ogg` | CC0 1.0 | Title / return-to-title loop |
 | `music_village` | `assets/audio/music_village.ogg` | `Audio/Musics/4 - Village.ogg` | CC0 1.0 | Wickhaven village loop |
@@ -98,8 +88,8 @@ SHA-256 hashes are in `curation_manifest.json`.
 | `sfx_splash` | `assets/audio/sfx_splash.ogg` | `Audio/Sounds/Elemental/WaterDrop.wav` | CC0 1.0 | Water/ambient punctuation |
 | `sfx_gameover` | `assets/audio/sfx_gameover.ogg` | `Audio/Jingles/GameOver.wav` | CC0 1.0 | Game over (trimmed 1.4 s) |
 
-Total shipped `assets/` footprint is about **2.0 MB** (29 OGGs ≈ 1.7 MB, PNGs ≈ 60 KB,
-tilemaps/scenes/font/manifest the rest). Native/Android/headless runtimes decode OGG through
+Total shipped `assets/` footprint is about **1.9 MB** (29 OGGs ≈ 1.55 MiB, 7 ArMM PNGs
+≈ 34 KB, tilemaps/scenes/font/manifest the rest). Native/Android/headless runtimes decode OGG through
 the vendored `third_party/stb_vorbis.c` (public domain/MIT); browsers decode OGG through
 WebAudio `decodeAudioData`.
 
@@ -108,8 +98,10 @@ WebAudio `decodeAudioData`.
 | Tool | Version / source | License | Use | Status |
 | --- | --- | --- | --- | --- |
 | Loomis engine, editor, and `assetc` asset cooker | This repository | Project license | Engine, editor, OGG→PCM cooking, runtime | In use; `assetc` cooks `.ogg` sounds through `stb_vorbis` |
-| `curate_ninja_assets.py` | This repository; Python 3, Pillow 13.0.0, ffmpeg 9.1 (local environment) | Project script; Pillow (HPND), ffmpeg (LGPL/GPL tool only) | Curates the CC0 Ninja Adventure subset: packs PNG atlases, recolors the seamless slate dungeon floor, rotates/derives sword/shield/utility props, transcodes music/SFX to compact OGG, emits atlas/tile metadata and provenance manifest | Used for the Living Slice asset import; source pack not committed |
+| `curate_armm_assets.py` | This repository; Python 3, Pillow 13.0.0, ffmpeg (local environment) | Project script; Pillow (HPND), ffmpeg tool only | Curates ArMM1998 tiles/characters/objects, extracts hero sword overlay, builds derived shields/boss/enemies/FX/utility props in the ArMM palette, emits atlas/tile metadata/provenance manifest | **Active art curation tool** |
+| `curate_ninja_assets.py` | This repository; Python 3, Pillow 13.0.0, ffmpeg 9.1 | Project script; Pillow (HPND), ffmpeg tool only | Curates the preserved Ninja Adventure art variant and the active OGG audio set (deterministic OGG encoding) | Kept for the archived variant/audio provenance |
 | `render_tilemaps.py` | This repository; Python 3 + Pillow 13.0.0 | Project script; Pillow (HPND) | Renders every room tilemap + static content to `docs/tilemap-review/*.png` for seam/continuity review | In use; review renders in `docs/tilemap-review/` |
 | `generate_game_project.zig` + `generate_pipeline_test.zig` | This repository | Project license | Deterministic room tilemaps/scenes, room/layout Luau data, `game.scene` shell, pipeline test room | In use |
 | `tools/build_headless_smoke.sh`, `tools/build_android*.sh` | This repository | Project license | Headless smoke build and Android packagers (NDK clang compiles `stb_vorbis.c` for APK builds) | In use |
 | `stb_vorbis.c` | v1.25, Sean Barrett (<https://github.com/nothings/stb>) | Public domain / MIT (header in file) | OGG Vorbis decoding in native/headless/Android runtime and `assetc` | Vendored in `third_party/stb_vorbis.c` |
+| Ninja Adventure Asset Pack (audio source) | Pixel-Boy + AAA, <https://pixel-boy.itch.io/ninja-adventure-asset-pack> (`76` OGG audio files source; curated 29 OGG outputs) | CC0 1.0 | Active music/SFX (see audio table above); OGG files in `assets/audio/` | Source pack not committed |

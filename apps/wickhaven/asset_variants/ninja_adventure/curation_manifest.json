@@ -1,0 +1,917 @@
+{
+  "pack": "Ninja Adventure - Asset Pack",
+  "authors": "Pixel-Boy + AAA",
+  "license": "CC0 1.0 Universal",
+  "source_url": "https://pixel-boy.itch.io/ninja-adventure-asset-pack",
+  "source_files_sha256": {
+    "Backgrounds/Tilesets/TilesetFloor.png": "e111065065edf806e7e893330086e68efc8755175d92f14d087b42d40a331e16",
+    "Backgrounds/Tilesets/TilesetNature.png": "a3f10a44ed9bb479762ab5c0142d542e183ad68f763703bf93bf1acb590fce43",
+    "Backgrounds/Tilesets/TilesetWater.png": "927e1fa1e793bb0398fdaad40cea22792c20f66703cdba80fb9462df7cbc275c",
+    "Backgrounds/Tilesets/TilesetTemple.png": "c33bc2c448ee7037fbf2d5d3b96f57af17345aa854b77628f61de69b587caff6",
+    "Backgrounds/Tilesets/TilesetFloorDetail.png": "eab91fc2a1d10191e3c26a6e936175a2492b6ef481c4ba7d984b717954bf1c01",
+    "Backgrounds/Tilesets/TilesetHouse.png": "83a4800a575f6a0dd653b3b19a2267993eb361d06b7d895f0bf544ac0055317e",
+    "Actor/CharacterAnimated/NinjaBlue/Separate/Walk.png": "61cb265f1e7e4387d9aa758c46e59557512dcacc2dc56298f1ca60cd49a56631",
+    "Actor/CharacterAnimated/NinjaBlue/Separate/Attack.png": "14e71509a4b7742a22345cee3a4a0d0b85dc74732aed04c1ed45a43e6c007f3e",
+    "Items/WeaponCharacter/Sword/Sprite.png": "2e14f8d0500995898450cbb3625e46f561954f6e77456052a0e1f892a60e43d2",
+    "Items/Equipment/Weapon/Shield.png": "d7099e16bada15cca853505d4f0fdc4c7078e5056122f770eaa43fbbf781de8f",
+    "Actor/Boss/TenguRed/Idle.png": "9f8491de7fb5d02880cc87f30d780d809e3446b138973fa04217780531dde849",
+    "Actor/Boss/TenguRed/Attack.png": "fba073e5de32d2fffeb5b9d53487b8cc0b64809667514917ff98faf20649f799",
+    "Actor/Character/Villager/SpriteSheet.png": "74f05629f3214b095abe8ce13d745235a39603caabd9978815db7cbedab3a3fe",
+    "Actor/Character/OldMan/SpriteSheet.png": "3ec4d2d281a5a2fcc1b9d7b99c05bc5fa753a8c79124158ac8237f7e3623767b",
+    "Actor/Character/Woman/SpriteSheet.png": "223c09c46ea77d50c3c2cdaaa1d285836d679f5faedb742b5081a1d2b5f8f4d0",
+    "Actor/Character/Village6/SpriteSheet.png": "844d6c69ebbda1e6e7f77bbc0c0c5b7dd8f7dab1d5a9efc16b05acba6d201ea5",
+    "Actor/Monster/Lizard/Lizard.png": "1fb229e99e2d102995e5ab69499637589a275530905e2fe56d83181643de4f30",
+    "Actor/Monster/BlueBat/SpriteSheet.png": "e08c320590ca7b2052d15b76159740f99f2d929e3444e81eeeebacf6ea5ade4c",
+    "Items/Treasure/LittleTreasureChest.png": "e34fcd94b0224f06c7740adb5e20ed4a6a9309340025f5ed281e4dae73f31895",
+    "Items/Treasure/GoldKey.png": "4f2d60167a4c2584a9e47b7fd505475de89eb4a592e10b21beebfd71e4864aa7",
+    "Items/Potion/Heart.png": "22097504bda053ffb71c4ed362455c9dbeacb0bf06057dd0d5d61d3084b3454a",
+    "Items/Potion/LifePot.png": "45dddffc0c603beb7833d54f817e706d570606484b6c91309a4d6a1d4fc6fa36",
+    "Items/Projectile/Bomb.png": "7bb2685d7b5dc3759fbaeb453521514e02112e4402a2197e55b8e8d52a863863",
+    "Items/Object/CrateEmpty.png": "31c045afe73071c3f0eafd50088d5c766452f501f36a1c4cf1b0400199279b1f",
+    "Items/Object/Pot.png": "921820785786a4fa749b93b2531224afdfe62f35062abeee7bc3edcd7281a860",
+    "Items/Resource/Bush.png": "03e9e9ea98a01b61aacd24ac2cec2081dd6a535a156a687c49c6ab464666b8f2",
+    "Items/Resource/Rock.png": "c86c7f19f5f6b909337c2ecdd6fe0bbb789266a953dfbc2635b04896936f6ed7",
+    "Backgrounds/Tilesets/TilesetDungeon.png": "03a4a4aa9002520a50cc3ab9c6ea63905826b2eca5d428c952e635dc3b24a798",
+    "FX/Attack/SlashCurved/SpriteSheet.png": "5d5342f3a6b0824e4a6a135a4ca597fcc569535835dcd570e9b772ee4ab5fbea",
+    "FX/Attack/CircularSlash/SpriteSheet.png": "d1c93de25dc1c84a1e21d23fe93c777bd220246bd9108056010ecb22279a2c12",
+    "FX/Elemental/Explosion/SpriteSheet.png": "98f3dfc6cdcdfaf122d7cf70b7cbc8e14c96f4e76f1e8f430099575d6b942219",
+    "FX/Elemental/Flam/SpriteSheet.png": "a46b49fdd9149cdee578acc9ebde50147f7c84faf8463ff265f3f54677e79e4d",
+    "FX/Projectile/Fireball.png": "b2e82a4bf1dcfcf5c015a95d38b5a7482f7a74d0fa847aa546aaf2386d136d09",
+    "FX/Particle/Spark.png": "b2f32126ee225f68aabb04f4c1a37471be2219e2745bbfa5f5bdefa4fb9d64c5",
+    "FX/Particle/Vase.png": "2c09023b3b986ad7094c6620880360467179b8e2aee1206e762c3cfe300a6a5d",
+    "Audio/Musics/26 - Lost Village.ogg": "e85e87a96248600cdffe27357d514e8c713ee2f27d490923d6a53016842843c2",
+    "Audio/Musics/4 - Village.ogg": "2b121eb7cf1de26caa54f620259835959ba121a07b66b91c2ea00eda5c1ec96b",
+    "Audio/Musics/23 - Road.ogg": "db2ab7d26668e5737779289d400da443ac574a0caeb34bea21d4754cdbd947c7",
+    "Audio/Musics/21 - Dungeon.ogg": "c5f1d954bb5be95f893e3e848d0baabf3fbf7c22db7ad480e58ce910a14e68dc",
+    "Audio/Musics/17 - Fight.ogg": "137f9a19a043c23c02179d722b14e9014bc3d73546db722a91640bd6181f1089",
+    "Audio/Musics/8 - End Theme.ogg": "0e4405614154f1024d534b814cd7f4107149ea0bd228dbf9812cd205b7ee0705",
+    "Audio/Sounds/Whoosh & Slash/Slash2.wav": "99eed837171a60cc20b140191f15e3f34feefb59847baf44f9fa55aa4d2cefe9",
+    "Audio/Sounds/Whoosh & Slash/Sword2.wav": "779c2e934b7dd714ff068fd5c371e6848d4a1d940c6936ed42368a13df352daf",
+    "Audio/Sounds/Hit & Impact/Hit1.wav": "56b206a2648109fa25761b7034c211903ef10f1a9b4ce2f6526f7a77a831328d",
+    "Audio/Sounds/Hit & Impact/Hit3.wav": "88e36c1fd255e62dfdac53dc1cbae5af4d3daefdcff0606fac49b9560e7e8ff8",
+    "Audio/Sounds/Hit & Impact/Impact.wav": "43333da144dad00286b5e1cb27029bb5d30e7986620a245a7e4016e294c4dc7c",
+    "Audio/Sounds/Hit & Impact/Hit5.wav": "d5dc7a7e6f711fefc73544ab9e50567bc0c140ef31f7767e43e731de8a0964e3",
+    "Audio/Sounds/Hit & Impact/Hit6.wav": "b495a18d2adb349a1d6929d426334667b42f48f6cbb1d6e8504ce1181a891939",
+    "Audio/Sounds/Bonus/Coin.wav": "0a28cb379c8b9ba2dc0a96ddc770aeaa648c013fb1f5db3be3535467ca928661",
+    "Audio/Sounds/Bonus/Bonus2.wav": "050eeaead33e67dae4bc02a27bb12adf3a2df293ff21decd06d184cec17ee67e",
+    "Audio/Sounds/Menu/Accept3.wav": "4ca6e3bcd1762c78dd51cd72ff66189dbaa0892070175648af49854a0592a4e6",
+    "Audio/Sounds/Menu/Cancel.wav": "c1efbb7576f4c17da62c12cf6135fe9da82eecc9b21d4f9e0c94a180164cc7d8",
+    "Audio/Sounds/Menu/Menu6.wav": "441c7eb3c25f2a616f7773ae152ab2169dff7e7e5e1b35b914d00a8746c4ef28",
+    "Audio/Sounds/Jump & Bounce/Bounce.wav": "734cb8ff524a7b3b22fc0ffb11a11bb596b1d9569e005dc4707fc32618b51e61",
+    "Audio/Sounds/Jump & Bounce/Bounce2.wav": "4cb86ed1fd8ba65a80bf88f071f89114013c0de5a99f368c995d1b3eaeca7633",
+    "Audio/Sounds/Elemental/Explosion.wav": "6b1f3ace84e4111f7013ede42c25b75710bdac696d591a96152f498bbf1370ee",
+    "Audio/Sounds/Elemental/Fire2.wav": "d2fb2f6446e0f0646bc35a55511e326206d8eb7347e6e87c4390738325f0b729",
+    "Audio/Sounds/Magic & Skill/Heal.wav": "693dc7b572ab92a58f17d71f4866a82252841841426928c777d7aa52b39a8dee",
+    "Audio/Jingles/Secret1.wav": "c5222a56e0c188862bce0a75d178e9be21149eb5a5f41df32a288788bc4abc9e",
+    "Audio/Sounds/Elemental/Explosion2.wav": "6ee30b0cd88e83e302cbea4adb7d53322a414aef64cd0e03194d4465e31a9d60",
+    "Audio/Jingles/Success1.wav": "025ffc87feca7630e813eb1e4673c7db44b4ad1d51a58ff216ea58656266518c",
+    "Audio/Sounds/Alert/Alert.wav": "abdccbc57827194b9bc643560692d4b2b3caddf6b128aafc2ddf80ffdbe6c104",
+    "Audio/Sounds/Elemental/WaterDrop.wav": "3c81d238c602cf0b8a357d9433ec024b7f459de0ada0884cc2d439f50b6f48c4",
+    "Audio/Jingles/GameOver.wav": "e12fc497fbf2a3a7d787167f8fe8c0de542d4f9ad950be67ac4036c16477d1fc"
+  },
+  "outputs": {
+    "tiles_village.png": {
+      "size": [
+        256,
+        128
+      ],
+      "sha256": "9c7b554197dc0378fa6373f89fe3c93425fa1c9646313e95d618387c1460f1f9",
+      "tiles": {
+        "grass": 1,
+        "grass_a": 2,
+        "grass_b": 3,
+        "grass_c": 4,
+        "grass_d": 5,
+        "grass_dark": 6,
+        "grass_dark_a": 7,
+        "grass_dark_b": 8,
+        "dirt": 9,
+        "dirt_a": 10,
+        "dirt_b": 11,
+        "dirt_c": 12,
+        "dirt_dark": 13,
+        "dirt_dark_a": 14,
+        "plaza": 15,
+        "plaza_a": 16,
+        "plaza_b": 17,
+        "sand": 18,
+        "sand_a": 19,
+        "wood": 20,
+        "pond3_0_0": 21,
+        "pond3_1_0": 22,
+        "pond3_2_0": 23,
+        "pond3_0_1": 24,
+        "pond3_1_1": 25,
+        "pond3_2_1": 26,
+        "pond3_0_2": 27,
+        "pond3_1_2": 28,
+        "pond3_2_2": 29,
+        "pond4_0_0": 30,
+        "pond4_1_0": 31,
+        "pond4_2_0": 32,
+        "pond4_3_0": 33,
+        "pond4_0_1": 34,
+        "pond4_1_1": 35,
+        "pond4_2_1": 36,
+        "pond4_3_1": 37,
+        "pond4_0_2": 38,
+        "pond4_1_2": 39,
+        "pond4_2_2": 40,
+        "pond4_3_2": 41,
+        "pond4_0_3": 42,
+        "pond4_1_3": 43,
+        "pond4_2_3": 44,
+        "pond4_3_3": 45,
+        "water": 46,
+        "w_tl": 47,
+        "w_t": 48,
+        "w_tr": 49,
+        "w_l": 50,
+        "w_r": 51,
+        "w_fill": 52,
+        "w_fill_b": 53,
+        "w_bl": 54,
+        "w_b": 55,
+        "w_br": 56,
+        "dirt_twig": 57,
+        "dirt_leaves": 58,
+        "dirt_flower": 59,
+        "dirt_pebbles": 60,
+        "dirt_pebble_a": 61,
+        "dirt_twig_a": 62,
+        "dirt_twig_b": 63,
+        "dirt_twig_c": 64,
+        "green_tuft": 65,
+        "green_sprout": 66,
+        "green_fern": 67,
+        "green_grass": 68,
+        "green_leaf": 69,
+        "green_flower_red": 70,
+        "green_sprout_b": 71,
+        "green_bush": 72,
+        "snow_tuft": 73,
+        "snow_sprout": 74,
+        "snow_fern": 75,
+        "snow_grass": 76,
+        "snow_leaf": 77,
+        "snow_flower_red": 78,
+        "snow_sprout_b": 79,
+        "snow_bush": 80,
+        "canopy_0_0": 81,
+        "canopy_1_0": 82,
+        "canopy_0_1": 83,
+        "canopy_1_1": 84
+      }
+    },
+    "tiles_dungeon.png": {
+      "size": [
+        256,
+        128
+      ],
+      "sha256": "54f756441f1bbb876e86131d81ebae47530073327de0de7674cf9eda0041ea63",
+      "tiles": {
+        "floor": 1,
+        "floor_a": 2,
+        "floor_b": 3,
+        "floor_c": 4,
+        "floor_d": 5,
+        "floor_dark": 6,
+        "floor_moss": 7,
+        "floor_light": 8,
+        "brick": 9,
+        "brick_a": 10,
+        "brick_top": 11,
+        "brick_dark": 12,
+        "brick_wall": 13,
+        "pillar": 14,
+        "pillar_top": 15,
+        "pillar_base": 16,
+        "arch_dark": 17,
+        "arch_step": 18,
+        "vent": 19,
+        "pipes": 20,
+        "water": 21,
+        "water_deep": 22,
+        "w_tl": 23,
+        "w_t": 24,
+        "w_tr": 25,
+        "w_l": 26,
+        "w_r": 27,
+        "w_fill": 28,
+        "w_fill_b": 29,
+        "w_bl": 30,
+        "w_b": 31,
+        "w_br": 32,
+        "dark": 33,
+        "sand": 34,
+        "pond3_0_0": 35,
+        "pond3_1_0": 36,
+        "pond3_2_0": 37,
+        "pond3_0_1": 38,
+        "pond3_1_1": 39,
+        "pond3_2_1": 40,
+        "pond3_0_2": 41,
+        "pond3_1_2": 42,
+        "pond3_2_2": 43,
+        "pond4_0_0": 44,
+        "pond4_1_0": 45,
+        "pond4_2_0": 46,
+        "pond4_3_0": 47,
+        "pond4_0_1": 48,
+        "pond4_1_1": 49,
+        "pond4_2_1": 50,
+        "pond4_3_1": 51,
+        "pond4_0_2": 52,
+        "pond4_1_2": 53,
+        "pond4_2_2": 54,
+        "pond4_3_2": 55,
+        "pond4_0_3": 56,
+        "pond4_1_3": 57,
+        "pond4_2_3": 58,
+        "pond4_3_3": 59,
+        "dirt_twig": 60,
+        "dirt_leaves": 61,
+        "dirt_flower": 62,
+        "dirt_pebbles": 63,
+        "green_tuft": 64,
+        "green_sprout": 65,
+        "green_fern": 66,
+        "green_grass": 67,
+        "green_leaf": 68,
+        "green_flower_red": 69,
+        "green_sprout_b": 70,
+        "green_bush": 71
+      }
+    },
+    "hero_base.png": {
+      "size": [
+        256,
+        128
+      ],
+      "sha256": "691199e7273e96e8ade9fd0dd3b343f2cd630792b661eaae89f05d442c814664"
+    },
+    "hero_sword.png": {
+      "size": [
+        128,
+        128
+      ],
+      "sha256": "458648419116d677afa9c5f500d41617bdc49f67c919bf907bb535615d2b63ec"
+    },
+    "hero_shield.png": {
+      "size": [
+        64,
+        32
+      ],
+      "sha256": "ad93ac28564a1f6436308a79440a7c5cd7e29d306d2c30fcf9a2a4f158d4c187"
+    },
+    "boss.png": {
+      "size": [
+        328,
+        164
+      ],
+      "sha256": "72f17f7c171c84f3e509acd8c1227b7e2fe82f57f591e0f17bec19de7229709e"
+    },
+    "objects.png": {
+      "size": [
+        448,
+        172
+      ],
+      "sha256": "c1a8caa93280ecb7ad6b1b4c11a2362a374dd27a4c76e5a6a56cbcfda2b8f39a",
+      "entries": {
+        "house_beige": [
+          1,
+          1,
+          64,
+          48
+        ],
+        "house_green": [
+          66,
+          1,
+          64,
+          48
+        ],
+        "house_orange": [
+          131,
+          1,
+          64,
+          48
+        ],
+        "house_red": [
+          196,
+          1,
+          64,
+          48
+        ],
+        "house_shop": [
+          261,
+          1,
+          64,
+          48
+        ],
+        "lantern_gate": [
+          326,
+          1,
+          48,
+          48
+        ],
+        "rock_grey": [
+          375,
+          1,
+          48,
+          48
+        ],
+        "pillar": [
+          424,
+          1,
+          16,
+          48
+        ],
+        "blast_0": [
+          1,
+          50,
+          40,
+          40
+        ],
+        "blast_1": [
+          42,
+          50,
+          40,
+          40
+        ],
+        "blast_2": [
+          83,
+          50,
+          40,
+          40
+        ],
+        "blast_3": [
+          124,
+          50,
+          40,
+          40
+        ],
+        "rock_brown": [
+          165,
+          50,
+          32,
+          32
+        ],
+        "slash_0": [
+          198,
+          50,
+          32,
+          32
+        ],
+        "slash_1": [
+          231,
+          50,
+          32,
+          32
+        ],
+        "slash_2": [
+          264,
+          50,
+          32,
+          32
+        ],
+        "slash_3": [
+          297,
+          50,
+          32,
+          32
+        ],
+        "spin_0": [
+          330,
+          50,
+          32,
+          32
+        ],
+        "spin_1": [
+          363,
+          50,
+          32,
+          32
+        ],
+        "spin_2": [
+          396,
+          50,
+          32,
+          32
+        ],
+        "spin_3": [
+          1,
+          91,
+          32,
+          32
+        ],
+        "stump": [
+          34,
+          91,
+          32,
+          32
+        ],
+        "tree_big": [
+          67,
+          91,
+          32,
+          32
+        ],
+        "tree_dark": [
+          100,
+          91,
+          32,
+          32
+        ],
+        "tree_dark2": [
+          133,
+          91,
+          32,
+          32
+        ],
+        "tree_dead": [
+          166,
+          91,
+          32,
+          32
+        ],
+        "tree_green": [
+          199,
+          91,
+          32,
+          32
+        ],
+        "tree_green2": [
+          232,
+          91,
+          32,
+          32
+        ],
+        "tree_leafy": [
+          265,
+          91,
+          32,
+          32
+        ],
+        "tree_sakura": [
+          298,
+          91,
+          32,
+          32
+        ],
+        "everflame": [
+          331,
+          91,
+          20,
+          30
+        ],
+        "flame_0": [
+          352,
+          91,
+          20,
+          30
+        ],
+        "flame_1": [
+          373,
+          91,
+          20,
+          30
+        ],
+        "flame_2": [
+          394,
+          91,
+          20,
+          30
+        ],
+        "flame_3": [
+          415,
+          91,
+          20,
+          30
+        ],
+        "save_lamp": [
+          1,
+          124,
+          16,
+          30
+        ],
+        "npc_june": [
+          18,
+          124,
+          16,
+          28
+        ],
+        "npc_maren": [
+          35,
+          124,
+          16,
+          28
+        ],
+        "npc_pell": [
+          52,
+          124,
+          16,
+          28
+        ],
+        "npc_tobin": [
+          69,
+          124,
+          16,
+          28
+        ],
+        "bush": [
+          86,
+          124,
+          24,
+          24
+        ],
+        "pot": [
+          111,
+          124,
+          24,
+          24
+        ],
+        "sign": [
+          136,
+          124,
+          16,
+          20
+        ],
+        "box": [
+          153,
+          124,
+          16,
+          16
+        ],
+        "box_red": [
+          170,
+          124,
+          16,
+          16
+        ],
+        "brazier": [
+          187,
+          124,
+          16,
+          16
+        ],
+        "brazier_lit": [
+          204,
+          124,
+          16,
+          16
+        ],
+        "cage": [
+          221,
+          124,
+          16,
+          16
+        ],
+        "chest_closed": [
+          238,
+          124,
+          16,
+          16
+        ],
+        "chest_open": [
+          255,
+          124,
+          16,
+          16
+        ],
+        "crack_wall": [
+          272,
+          124,
+          16,
+          16
+        ],
+        "crawler_0": [
+          289,
+          124,
+          16,
+          16
+        ],
+        "crawler_1": [
+          306,
+          124,
+          16,
+          16
+        ],
+        "crystal": [
+          323,
+          124,
+          16,
+          16
+        ],
+        "crystal_white": [
+          340,
+          124,
+          16,
+          16
+        ],
+        "ember_0": [
+          357,
+          124,
+          16,
+          16
+        ],
+        "ember_1": [
+          374,
+          124,
+          16,
+          16
+        ],
+        "ember_2": [
+          391,
+          124,
+          16,
+          16
+        ],
+        "ember_3": [
+          408,
+          124,
+          16,
+          16
+        ],
+        "grate_box": [
+          425,
+          124,
+          16,
+          16
+        ],
+        "open_floor": [
+          1,
+          155,
+          16,
+          16
+        ],
+        "pot_blue": [
+          18,
+          155,
+          16,
+          16
+        ],
+        "pot_red": [
+          35,
+          155,
+          16,
+          16
+        ],
+        "rock_item": [
+          52,
+          155,
+          16,
+          16
+        ],
+        "urn_blue": [
+          69,
+          155,
+          16,
+          16
+        ],
+        "urn_gold": [
+          86,
+          155,
+          16,
+          16
+        ],
+        "urn_orange": [
+          103,
+          155,
+          16,
+          16
+        ],
+        "urn_red": [
+          120,
+          155,
+          16,
+          16
+        ],
+        "vent": [
+          137,
+          155,
+          16,
+          16
+        ],
+        "wisp_0": [
+          154,
+          155,
+          16,
+          16
+        ],
+        "wisp_1": [
+          171,
+          155,
+          16,
+          16
+        ],
+        "crate": [
+          188,
+          155,
+          16,
+          15
+        ],
+        "puff_0": [
+          205,
+          155,
+          14,
+          14
+        ],
+        "puff_1": [
+          220,
+          155,
+          14,
+          14
+        ],
+        "puff_2": [
+          235,
+          155,
+          14,
+          14
+        ],
+        "flare": [
+          250,
+          155,
+          12,
+          13
+        ],
+        "tideheart": [
+          263,
+          155,
+          9,
+          11
+        ],
+        "key": [
+          273,
+          155,
+          12,
+          8
+        ],
+        "heart": [
+          286,
+          155,
+          9,
+          8
+        ],
+        "spark_0": [
+          296,
+          155,
+          7,
+          8
+        ],
+        "spark_1": [
+          304,
+          155,
+          7,
+          8
+        ]
+      }
+    }
+  },
+  "audio": {
+    "music_title": {
+      "source": "Audio/Musics/26 - Lost Village.ogg",
+      "bytes": 208177,
+      "sha256": "b967e15664f0ca2ea6330f77d9fa22b443945ca9d6bd905f0345321223f8865c"
+    },
+    "music_village": {
+      "source": "Audio/Musics/4 - Village.ogg",
+      "bytes": 294607,
+      "sha256": "685b2dc9617213dcdb9c43e68e1618bcbafdb0361f5aeb5e95258d287b9e057a"
+    },
+    "music_field": {
+      "source": "Audio/Musics/23 - Road.ogg",
+      "bytes": 255111,
+      "sha256": "a66d42569d6802c2a4fdb9bdc4cac0225245c91b3711e8ba0e44acedebea1b27"
+    },
+    "music_dungeon": {
+      "source": "Audio/Musics/21 - Dungeon.ogg",
+      "bytes": 331297,
+      "sha256": "9a9548238d4ee8482b043dde41ee543f40ce4576a559ca5c565c50b12f516752"
+    },
+    "music_boss": {
+      "source": "Audio/Musics/17 - Fight.ogg",
+      "bytes": 183476,
+      "sha256": "ebb1edb7d71560d0372617d2c8062b67334d02853348bfc6725a41ad829a4200"
+    },
+    "music_ending": {
+      "source": "Audio/Musics/8 - End Theme.ogg",
+      "bytes": 210440,
+      "sha256": "a992bd85a455ce46a07dcbb33d5e6c63b56a9b32311d0c37c205a1aa697609a5"
+    },
+    "sfx_sword": {
+      "source": "Audio/Sounds/Whoosh & Slash/Slash2.wav",
+      "bytes": 5933,
+      "sha256": "1d2712b70d6831bd3dcd959936fa7a79580f069886f2644963e926272c55c900"
+    },
+    "sfx_spin": {
+      "source": "Audio/Sounds/Whoosh & Slash/Sword2.wav",
+      "bytes": 4620,
+      "sha256": "a8e5d4b1568b9e7bd973d372bdb642fefdccfb54f507fea9d47ae70048533f9f"
+    },
+    "sfx_hit": {
+      "source": "Audio/Sounds/Hit & Impact/Hit1.wav",
+      "bytes": 5479,
+      "sha256": "48ef2324350df1c1d19f55af5e7a0fc5950437709ce4740d52803b23284ea960"
+    },
+    "sfx_hurt": {
+      "source": "Audio/Sounds/Hit & Impact/Hit3.wav",
+      "bytes": 5438,
+      "sha256": "732fe0e15d74450f02da983aaec0daf7533f95d89090813a1571227954d3e0c3"
+    },
+    "sfx_break": {
+      "source": "Audio/Sounds/Hit & Impact/Impact.wav",
+      "bytes": 5202,
+      "sha256": "da2a225e7d39d862ff04cb68f3c8bbf0034d191afad7bb7b20a2ae448b65d6a9"
+    },
+    "sfx_shield_block": {
+      "source": "Audio/Sounds/Hit & Impact/Hit5.wav",
+      "bytes": 5251,
+      "sha256": "291a8808b4fa9e509b666a4f775bd274cf2a2741e03ec97b15bbb4de62a91086"
+    },
+    "sfx_parry": {
+      "source": "Audio/Sounds/Hit & Impact/Hit6.wav",
+      "bytes": 5356,
+      "sha256": "fa14f0f86a37349be523490d5f5ffc39cbd82797821cfe36a87f146ce093eb19"
+    },
+    "sfx_pickup": {
+      "source": "Audio/Sounds/Bonus/Coin.wav",
+      "bytes": 4640,
+      "sha256": "391adcaf84c5f3e88a8225fdeb13a2dcb96ed9713e7785c89fb43ac4241b8e2d"
+    },
+    "sfx_chest": {
+      "source": "Audio/Sounds/Bonus/Bonus2.wav",
+      "bytes": 6102,
+      "sha256": "afc74bc08a49059911b8f05ad0aabc1fa2e236d3fa05fb31d79854f089589b29"
+    },
+    "sfx_door": {
+      "source": "Audio/Sounds/Menu/Accept3.wav",
+      "bytes": 5523,
+      "sha256": "ffc2df590ea527125ef19f528ab5f69d128b9e356701e7025aafb4c4c0c52d60"
+    },
+    "sfx_locked": {
+      "source": "Audio/Sounds/Menu/Cancel.wav",
+      "bytes": 5990,
+      "sha256": "8dc2e435a37cbd3d46ff1196b60363590a4c9ede6abc2af3c09298965491413d"
+    },
+    "sfx_menu": {
+      "source": "Audio/Sounds/Menu/Menu6.wav",
+      "bytes": 4722,
+      "sha256": "16f91f7d79249c2c22742b3cb49d46568ef218dfefb217b962f9722f8c1c5e84"
+    },
+    "sfx_flare_toss": {
+      "source": "Audio/Sounds/Jump & Bounce/Bounce.wav",
+      "bytes": 4811,
+      "sha256": "4b267e03769cb3255d68873313f10b3ebd0beb06a78ddfb026a40712005ef129"
+    },
+    "sfx_flare_bounce": {
+      "source": "Audio/Sounds/Jump & Bounce/Bounce2.wav",
+      "bytes": 6114,
+      "sha256": "b1cce5b67e2cf28a69bd81aae9697aafd66eefbda512eb57dca596f00ac9b81a"
+    },
+    "sfx_flare_explode": {
+      "source": "Audio/Sounds/Elemental/Explosion.wav",
+      "bytes": 5601,
+      "sha256": "7eb305b714d63a5c08767f4fdba37083b7ef0898f3a397bf22cc9b74cc38b461"
+    },
+    "sfx_brazier": {
+      "source": "Audio/Sounds/Elemental/Fire2.wav",
+      "bytes": 8964,
+      "sha256": "e6ef1a1cad7eb2d00623cf926657229bb992ffcbb1d258f0d11a72a7ffd5168d"
+    },
+    "sfx_heal": {
+      "source": "Audio/Sounds/Magic & Skill/Heal.wav",
+      "bytes": 5862,
+      "sha256": "b8d9f6d7916dd9076b9e6543c69b2d25f20dab5bf4ae31b5c6c3892774244ac2"
+    },
+    "sfx_secret": {
+      "source": "Audio/Jingles/Secret1.wav",
+      "bytes": 10616,
+      "sha256": "a57ace17689d3194c7b2378f88c8094bcc02474f16b334eb0af25dfb377af34f"
+    },
+    "sfx_boss_defeat": {
+      "source": "Audio/Sounds/Elemental/Explosion2.wav",
+      "bytes": 8678,
+      "sha256": "b2ade258fcea2213623e2e75b76c4e9d9a0958a029ccab76dc79ed5fdfb351bf"
+    },
+    "sfx_victory": {
+      "source": "Audio/Jingles/Success1.wav",
+      "bytes": 5583,
+      "sha256": "d69357b8c45d454389b09614762ebdb5bc762d47dd532a30c948663dabb0190c"
+    },
+    "sfx_alert": {
+      "source": "Audio/Sounds/Alert/Alert.wav",
+      "bytes": 5751,
+      "sha256": "0d80e32e3a9bf3662561bac36d6940d9954a9bd6ca3affec548a9e1cf56b7bf5"
+    },
+    "sfx_splash": {
+      "source": "Audio/Sounds/Elemental/WaterDrop.wav",
+      "bytes": 5043,
+      "sha256": "66eb10c7ad8fe513eb661ae27703fc8a3458d5202cce76cccb8bd4999ad77544"
+    },
+    "sfx_gameover": {
+      "source": "Audio/Jingles/GameOver.wav",
+      "bytes": 11761,
+      "sha256": "6c5794cb7f099f289af80134ebd90f0f4666baf380f26a2fa5c9bdab6f808dba"
+    }
+  }
+}

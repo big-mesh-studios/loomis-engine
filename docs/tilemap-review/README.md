@@ -12,9 +12,31 @@ breakables from `content/rooms.luau`, using the same y-sort order as the runtime
 renderer. These are review renders, not engine screenshots; they let us inspect every
 tile boundary for disjoint/non-continuous pieces.
 
-Current set: the 12 rooms using the curated CC0 Ninja Adventure atlas.
+Current set: the 12 rooms using the curated CC0 **ArMM1998** atlas (plus project-original
+derived sprites in its palette). The previous curated Ninja Adventure renders are preserved
+in git history at `b6c7abb`.
 
-## Review findings and fixes (2026-12-30)
+## ArMM1998 review findings (2026-12-30)
+
+All 12 maps were re-rendered and reviewed after switching to ArMM1998:
+
+- **Dungeon floor noise:** the first slate floor choice (`Overworld.png` r23c4) was a busy
+  diagonal-fleck tile that repeated visibly across every room. Replaced with the calm
+  blue-grey slab tile from `Inner.png` r6c7; paths/plazas use the light paver tile and wall
+  chunks use the slate brick tile with a derived light top cap.
+- **Water sources:** village water uses the pack's blue water fill with a derived 3px rim
+  (dark outline, foam, highlight); dungeon basins use `cave.png` water at cell (6, 7) with the
+  same 9-slice. The initial cave-water source cell was off by one and corrected before the
+  final renders.
+- **Great-tree overbright tint:** `tree_leafy` was darkened one ramp step so it separates
+  from grass; trees use the pack's round 32×32 canopy with a derived trunk.
+- **Village/dungeon continuity:** grass, dark grass, dirt, plaza pavers, dungeon slabs, paths,
+  walls, basin rims, and door approaches all read as continuous surfaces; no disjoint prefab
+  panel fragments or path hash holes remain. Village houses/roof recolors and props render
+  cleanly, and Cistern Hub/Pump Room basin layouts remain intact from the earlier pass.
+- Reachability flood fill and all 17 headless scenarios still pass after the swap.
+
+## Layout fixes carried over from the Ninja pass (2026-12-30)
 
 Reviewed all 12 maps at native 16px-per-tile resolution. Found and fixed:
 
@@ -45,5 +67,5 @@ Reviewed all 12 maps at native 16px-per-tile resolution. Found and fixed:
 
 After fixes: all walkable cells in every room are reachable from the entry (flood-fill
 check), all doors/items/enemies sit on walkable reachable cells, and the 17 headless
-scenarios pass. When the replacement tileset is imported, these renders will be regenerated
-and reviewed again for seam continuity.
+scenarios pass. These layout fixes were preserved through the ArMM1998 art swap and
+re-verified in the ArMM review above.

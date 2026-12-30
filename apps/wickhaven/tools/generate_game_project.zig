@@ -693,7 +693,7 @@ fn buildLighthouseApproach(a: std.mem.Allocator) !RoomBundle {
     try rd.placeHouse(9, 16, "house_beige");
     rd.bandH(17, 18, 13, 20, '.');
     // gate arch at the north doorway (visual only; door gap remains walkable)
-    try rd.addProp("lantern_gate", @as(f32, @floatFromInt(rd.w / 2)), @as(f32, @floatFromInt(rd.h)) - 3.05);
+    try rd.addProp("lantern_gate", @as(f32, @floatFromInt(rd.w / 2)), @as(f32, @floatFromInt(rd.h)) - 2.55);
     try rd.scatterTrees(true, true, 8, &village_trees);
     const trees = [_][2]usize{ .{ 14, 8 }, .{ 28, 9 }, .{ 37, 10 }, .{ 15, 18 }, .{ 17, 21 }, .{ 8, 11 }, .{ 4, 8 }, .{ 38, 3 }, .{ 18, 3 }, .{ 30, 17 }, .{ 35, 20 } };
     for (trees, 0..) |tc, i| _ = try rd.plantTree(tc[0], tc[1], village_trees[i % village_trees.len]);
@@ -1253,10 +1253,10 @@ fn writeGameShell(temp: std.mem.Allocator, io: std.Io) !void {
     // Composed hero layers: base + separate sword/shield overlays, all y-sorted.
     _ = try builder.addWith(null, "Player", .sprite, .{ 3.0, 4.0, 0 }, &.{
         .{ .name = "render.Sprite", .overrides = &.{
-            .{ .field = "size", .value = "2.0, 2.0" },
+            .{ .field = "size", .value = "1.0, 2.0" },
             .{ .field = "anchor", .value = "0.5, 0" },
             .{ .field = "y_sort", .value = "1" },
-            .{ .field = "uv", .value = "0, 0, 0.125, 0.25" },
+            .{ .field = "uv", .value = "0, 0, 0.25, 0.25" },
             .{ .field = "color", .value = "1, 1, 1, 1" },
             .{ .field = "layer_mask", .value = "1" },
             .{ .field = "texture_asset", .value = hero_texture },
@@ -1275,7 +1275,7 @@ fn writeGameShell(temp: std.mem.Allocator, io: std.Io) !void {
     });
     _ = try builder.addWith(null, "Player Shield", .sprite, .{ 3.0, 4.0, 0 }, &.{
         .{ .name = "render.Sprite", .overrides = &.{
-            .{ .field = "size", .value = "2.0, 2.0" },
+            .{ .field = "size", .value = "1.0, 2.0" },
             .{ .field = "anchor", .value = "0.5, 0" },
             .{ .field = "y_sort", .value = "1" },
             .{ .field = "uv", .value = "0, 0, 0.5, 1" },
@@ -1284,10 +1284,10 @@ fn writeGameShell(temp: std.mem.Allocator, io: std.Io) !void {
             .{ .field = "texture_asset", .value = shield_texture },
         } },
     });
-    // Dedicated boss sprite (82x82 frames, 4 columns x 2 rows).
+    // Dedicated boss sprite (48x48 frames, 4 columns x 2 rows).
     _ = try builder.addWith(null, "Boss", .sprite, .{ 16.0, 11.0, 0 }, &.{
         .{ .name = "render.Sprite", .overrides = &.{
-            .{ .field = "size", .value = "5.125, 5.125" },
+            .{ .field = "size", .value = "3.0, 3.0" },
             .{ .field = "anchor", .value = "0.5, 0" },
             .{ .field = "y_sort", .value = "1" },
             .{ .field = "uv", .value = "0, 0, 0.25, 0.5" },
