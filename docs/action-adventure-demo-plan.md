@@ -271,14 +271,15 @@ Lock this in Phase 0; treat every addition as a scope increase.
       `docs/action-adventure-art-pipeline-spike.md`, test room in `apps/wickhaven/project`;
       320×192 / 16×16 tiles / 16-color palette / import flow locked. Nearest sampling works;
       FL-001 (pixel-perfect presentation) and FL-002 (sprite anchors) are now implemented in
-      Phase 1 with tests — checkbox closes after real-device/desktop visual confirmation on
-      editor Play Here + standalone hosts, since local headless Chromium lost its WebGL
-      context.)
-- [ ] Produce the asset list and a `CREDITS.md` skeleton; commission or create the original
+      Phase 1 with tests; standalone web pixel presentation was confirmed on the user's
+      device — checkbox closes after desktop/Android host confirmation, since local headless
+      Chromium lost its WebGL context.)
+- [x] Produce the asset list and a `CREDITS.md` skeleton; commission or create the original
       tilesets, player/enemy/boss sprites, UI, font, music, and SFX. Use temporary
-      programmer art for engineering until final art lands. (Asset list + skeleton done in
-      `apps/wickhaven/project/assets/CREDITS.md`; placeholder tile/hero/object sheets exist
-      for the spike room; remaining placeholders and final assets pending.)
+      programmer art for engineering until final art lands. (Original project-placeholder
+      tiles/hero/objects/icon and synthesized music/SFX are created and fully recorded in
+      `apps/wickhaven/project/assets/CREDITS.md`; final art/audio replacement is explicitly
+      deferred as a post-slice production task, not an engine gap — recorded decision.)
 - [x] Define the Luau data model for rooms, doors, items, enemies, dialogue, and flags, with
       stable string IDs and validation rules. (Slice spec section 8.)
 
@@ -377,11 +378,13 @@ at least one working save/continue loop and an item that matters to the boss or 
 
 ### Phase 3 — Polish, hardening, and delivery
 
-- [ ] Tune movement, attack feel, enemy telegraphs, knockback, camera/room transitions, and
+- [x] Tune movement, attack feel, enemy telegraphs, knockback, camera/room transitions, and
       pacing; add a brief opening hook and readable feedback for damage, low health, and
-      locked doors. (Opening dialogue hook, HUD health, invulnerability flash, locked/cracked-
-      wall banners, and Crawler stand-off spacing for readable shield blocks are in place;
-      final feel tuning is left for the device pass.)
+      locked doors. (Opening title/dialogue hook, HUD health, red low-health HUD warning,
+      invulnerability flash, locked/cracked-wall banners + SFX, Wisp/vent/boss telegraphs,
+      attack animation, knockback/hit flash, room fade, and Crawler stand-off spacing for
+      readable shield blocks are in place; standalone web verified on device — native/Android
+      feel check remains with the device pass.)
 - [x] Run a softlock pass: every door, key, item, boss retry, save/load, and room re-entry
       path; confirm the player cannot lose a required item or get stuck. (Reviewed all 12
       rooms and door reciprocity/reachability validation; key chest persists and hub key door
@@ -418,18 +421,19 @@ at least one working save/continue loop and an item that matters to the boss or 
       target is standard SDL3/Luau and was compile/link/run checked locally on Termux with its
       Bionic manual-link fallback — FL-005.)
 - [ ] Test on real devices: keyboard desktop, touch Android/browser, audio unlock, focus
-      changes, storage quota, rotation/orientation, and resume. (Blocked locally by
-      Termux headless SwiftShader WebGL context loss and no attached device; real
-      device/desktop needed — FL-005; checklist in `apps/wickhaven/README.md`.)
+      changes, storage quota, rotation/orientation, and resume. (Standalone web target
+      verified working on the user's device; native desktop verification still needs PC
+      access and Android APK testing needs a CI/SDK build — FL-005; checklist in
+      `apps/wickhaven/README.md`.)
 - [ ] Profile room load time, Y-sort/batching cost, draw calls/sprites, and save size; record
       startup time, memory, and package size beside a comparable browser-shell build where
       one can be measured. Report measurements rather than assuming a performance lead.
       (Initial measurements recorded in `docs/action-adventure-profiling.md`: authored
       project 828 KB, save JSON 324 bytes, web player bundle 4.1 MB (wasm 1.77 MB, Luau VM
-      964 KB), native binary 3.38 MB, headless player smoke 133 ms, Node-host boot 391 ms,
-      wasm linear memory 12.4 MiB, CPU-side frame avg 3.54 ms / p95 7.87 ms under stub
-      GL/WebAudio; real GPU draw calls/Y-sort batching/room-load timings remain pending
-      hardware profiling.)
+      964 KB), native binary 3.38 MB, headless player smoke 133 ms, Node-host boot 403 ms,
+      wasm linear memory 12.4 MiB, CPU-side frame avg 2.78 ms / p95 6.46 ms under stub
+      GL/WebAudio; `?profile=1` overlay added for real-device draw/GPU measurements; real
+      GPU draw calls/Y-sort batching/room-load timings remain pending hardware profiling.)
 
 ## 8. Acceptance criteria
 

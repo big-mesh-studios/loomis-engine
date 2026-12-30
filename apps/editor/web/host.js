@@ -11,9 +11,18 @@
 
   const canvas = document.getElementById("canvas");
   const status = document.getElementById("status");
+  const profileElement = document.getElementById("profile");
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   const playerMode = Boolean(globalThis.LOOMIS_PLAYER_MODE);
+  const profileMode = playerMode && (
+    new URLSearchParams(window.location.search).get("profile") === "1" ||
+    Boolean(globalThis.LOOMIS_PROFILE)
+  );
+  const hostTimingNow = typeof performance !== "undefined" && performance.now ? () => performance.now() : () => Date.now();
+  const hostBootStartTime = hostTimingNow();
+  let hostReadyMs = 0;
+  let lastProfileUpdate = 0;
   const heldKeys = new Set();
 
   let gl = null;
@@ -1243,6 +1252,20 @@
     if (frameTimeSamples.length > 4096) frameTimeSamples.shift();
     frameTimeTotalMs += elapsed;
     frameTimeCount += 1;
+    if (profileMode && profileElement && (lastProfileUpdate === 0 || now - lastProfileUpdate >= 250)) {
+      lastProfileUpdate = now;
+      const stats = frameStats();
+      const fps = stats.avgMs > 0 ? 1000 / stats.avgMs : 0;
+      const memoryMiB = memory ? (memory.buffer.byteLength / (1024 * 1024)).toFixed(1) : "?";
+      const profilerText = readEngineString(
+        wasm.loomis_editor_debug_profiler_pointer(),
+        wasm.loomis_editor_debug_profiler_length(),
+      );
+      profileElement.textContent = [
+        `boot ${hostReadyMs.toFixed(0)}ms | fps ${fps.toFixed(0)} | frame avg ${stats.avgMs.toFixed(2)} p95 ${stats.p95Ms.toFixed(2)} max ${stats.maxMs.toFixed(2)} ms | wasm ${memoryMiB} MiB`,
+        profilerText,
+      ].join("\n");
+    }
     if (playing || wasm.loomis_editor_needs_redraw() !== 0) requestFrame();
   }
 
@@ -3481,6 +3504,8 @@
           );
           throw new Error(`player start failed: ${message || "unknown error"}`);
         }
+        hostReadyMs = hostTimingNow() - hostBootStartTime;
+        if (profileMode && profileElement) profileElement.setAttribute("data-active", "1");
         requestFrame();
       } else {
         startProjectWatchers();

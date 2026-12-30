@@ -22,9 +22,9 @@ draw-call counts, and Y-sort/batching cost still need the real-device pass track
 | Headless smoke executable | **~20 MB** | ReleaseSafe + debug symbols (test/smoke tool, not shipped) |
 | Comparable Slime Slasher web example | **1.8 MB** | existing `zig-out/slime-slasher-web` (different content scope/features; context only) |
 | Headless standalone player smoke | **133 ms** end-to-end | wall time for init + player-mode boot + key/pause/save/move frames (`--player-smoke`) |
-| Browser standalone boot | **391 ms** | Node host harness from page boot to player mode ready with fake WebGL/WebAudio/DOM; CPU-side only |
+| Browser standalone boot | **403 ms** | Node host harness from page boot to player mode ready with fake WebGL/WebAudio/DOM; CPU-side only |
 | Browser wasm linear memory | **13,041,664 bytes (~12.4 MiB)** | `state().wasmMemoryBytes` after player boot + save/continue |
-| Browser CPU-side frame time | **avg 3.54 ms, p95 7.87 ms** over 65 frames | fake GL/WebAudio shim (no real rasterization or audio decode cost) |
+| Browser CPU-side frame time | **avg 2.78 ms, p95 6.46 ms** over 65 frames | fake GL/WebAudio shim (no real rasterization or audio decode cost) |
 | Authored runtime scene shell | 1 logical 320×192 Camera2D, persistent player/HUD/title/pause/ending/touch widgets, 48 pooled sprite entities | `scenes/game.scene` + generator; room tilemaps are 20×12 tiles with ground + foreground layers |
 
 ## Browser host smoke metrics (Node 24)
@@ -32,7 +32,7 @@ draw-call counts, and Y-sort/batching cost still need the real-device pass track
 `node apps/wickhaven/tools/web_host_smoke.mjs zig-out/wickhaven-web` prints:
 
 ```text
-METRIC web_boot_ms=390.7 wasm_memory_bytes=13041664 frame_avg_ms=3.54 frame_p95_ms=7.87 frames=65
+METRIC web_boot_ms=403.1 wasm_memory_bytes=13041664 frame_avg_ms=2.78 frame_p95_ms=6.46 frames=65
 METRIC profiler="frame 16.7ms avg 16.6 peak 16.7 | draws 0 meshes 0/0 tiles 0 | ... GL 4096 (4096) tex 4096 lights 8 ..."
 ```
 
@@ -49,9 +49,17 @@ standalone adapter writes `localStorage["loomis.save.save.continue"]`; fresh rel
 was verified by the Node host smoke and fresh-process native/headless saves by the headless
 scenarios.
 
+## Real-device browser profiling overlay
+
+The standalone web player accepts `?profile=1` (or `window.LOOMIS_PROFILE = true` before host
+load) to show a small readout at the bottom of the screen with browser boot time, CPU-side
+FPS/frame timings, wasm linear memory, and the engine profiler text (draws/meshes/tiles when
+the real WebGL renderer is running). Example: `http://<device>:8773/?profile=1`.
+
 ## Follow-up measurements needed on hardware
 
-- Real GPU frame time, draw calls, batched/UI draw breakdown, and Y-sort cost on the 12 rooms.
+- Real GPU frame time, draw calls, batched/UI draw breakdown, and Y-sort cost on the 12 rooms
+  (use the `?profile=1` readout on the verified device or browser devtools).
 - Per-room load times (tilemap upload + overlay sync) on desktop native and Android.
 - Audio startup/decode time and overlap quality with SDL3/OpenSL ES/WebAudio devices.
 - Process RSS/package/install size on desktop and Android release builds, and real

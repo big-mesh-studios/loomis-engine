@@ -56,9 +56,10 @@ Companion to [`action-adventure-demo-plan.md`](action-adventure-demo-plan.md),
   `libloomis_android_editor_core.a`.
 - Initial profiling notes are recorded in [`action-adventure-profiling.md`](action-adventure-profiling.md).
 - Existing Slime Slasher and editor project scenarios still pass; `zig build test` passes.
+- Standalone web target verified working on the user's device; real GPU draw-call/Y-sort/
+  room-load profiling can be read with the optional `?profile=1` overlay.
 - Remaining hardware verification: desktop native window/audio, Android APK/touch/audio/
-  orientation/resume, browser real-WebGL/WebAudio unlock/focus/quota behavior, and real GPU
-  draw-call/Y-sort/room-load profiling.
+  orientation/resume, and deeper browser real-WebGL/WebAudio stress/quota checks.
 
 ## Friction findings (see friction log)
 

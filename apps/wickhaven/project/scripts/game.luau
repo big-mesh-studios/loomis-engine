@@ -159,6 +159,14 @@ end
 local function refresh_stats()
   local text = string.format("HP %d/%d  KEYS %d  FLARES %d/%d", state.health, state.max_health, state.keys, state.flares, Rules.MAX_FLARES)
   set_text(refs.stats, text)
+  if refs.stats then
+    if state.health <= 1 then
+      -- Readable low-health warning: the HUD text turns red when one hit remains.
+      loomis.set_vector(refs.stats, "ui.Text", "color", { 1.0, 0.32, 0.28, 1.0 })
+    else
+      loomis.set_vector(refs.stats, "ui.Text", "color", { 0.96, 0.90, 0.76, 1.0 })
+    end
+  end
 end
 
 local function update_title_save_text()

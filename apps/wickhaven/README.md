@@ -4,8 +4,8 @@ Original top-down 16-bit-style action-adventure demo for Loomis — the referenc
 the action-adventure vertical slice.
 
 **Status:** playable slice in the editor (native/web), headless scenarios, and standalone
-native/browser/Android player builds; real-device visual/touch/audio verification remains
-(see plan/friction log).
+native/browser/Android player builds; the standalone web target has been verified on a real
+device. Desktop native and Android hardware checks remain (see plan/friction log).
 
 - Locked slice spec: [`docs/action-adventure-slice-spec.md`](../../docs/action-adventure-slice-spec.md)
 - Parent plan: [`docs/action-adventure-demo-plan.md`](../../docs/action-adventure-demo-plan.md)
@@ -41,6 +41,7 @@ no editor chrome or editor shortcuts).
 
 ./build.sh wickhaven-web
 ./serve-wickhaven-web.sh 8773             # open http://127.0.0.1:8773/
+# Optional on-screen profiling readout: http://127.0.0.1:8773/?profile=1
 
 ./bootstrap.sh android
 ./build.sh wickhaven-android              # zig-out/android/wickhaven-android-debug.apk
@@ -157,9 +158,10 @@ never emits `test.*` events.
 
 ## Known gaps (see friction log FL-005)
 
-- Real-device visual/touch/audio testing on desktop, Android, and browser hardware (local
-  headless Chromium loses its WebGL context under SwiftShader). Native/browser logic and
-  web host boot/save/audio are checked by the headless player and Node host smokes.
+- Desktop/Android hardware visual/touch/audio testing (standalone web verified on the user's
+  device; local headless Chromium loses its WebGL context under SwiftShader). Native/browser
+  logic and web host boot/save/audio are also checked by the headless player and Node host
+  smokes.
 - Final original art/audio replacement remains post-slice production; the slice ships the
   original placeholders recorded in `project/assets/CREDITS.md`.
 - Durable saves: native/headless/Android write `<project>/.loomis/saves/<key>.sav` atomically;
