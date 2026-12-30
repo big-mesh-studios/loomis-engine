@@ -1433,15 +1433,21 @@ local function interact_prop(id)
     return
   end
   if id == "camera" then
+    local waiting = counter_patient ~= nil and not counter_patient.dead and not counter_patient.departed and
+      counter_patient.at_counter and counter_patient.running ~= nil and counter_patient.running.type == "waitAtCounter" and
+      counter_patient.running.outcome == nil
+    if not waiting then
+      toast("NO PATIENT AT THE COUNTER")
+      loomis.play_sound(0, 0.2, false)
+      return
+    end
     if not forms_shown and not form_filled_out then
       show_forms()
     end
-    if counter_patient ~= nil and not counter_patient.dead and not counter_patient.departed then
-      if counter_patient.photo_clue then
-        set_hud(1, counter_patient.photo_text or "RECEPTION PHOTO: THE PATIENT CASTS TWO SHADOWS.")
-      else
-        set_hud(1, "RECEPTION PHOTO: NOTHING UNUSUAL.")
-      end
+    if counter_patient.photo_clue then
+      set_hud(1, counter_patient.photo_text or "RECEPTION PHOTO: THE PATIENT CASTS TWO SHADOWS.")
+    else
+      set_hud(1, "RECEPTION PHOTO: NOTHING UNUSUAL.")
     end
     toast("PHOTOGRAPHED RECEPTION")
     loomis.play_sound(7, 0.55, false)
