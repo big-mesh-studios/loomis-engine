@@ -21,7 +21,7 @@ extern "C" {
 
 // Increment when the host<->Luau C ABI structs or semantics change. The browser host checks
 // this before parsing behavior declarations so a stale cached luau_web.mjs fails clearly.
-int loomis_luau_bridge_abi_version(void) { return 5; }
+int loomis_luau_bridge_abi_version(void) { return 8; }
 
 typedef struct LoomisScriptHost {
     void* userdata;
@@ -61,6 +61,13 @@ typedef struct LoomisScriptHost {
     void (*set_move_input)(void* userdata, double x, double y);
     void (*request_jump)(void* userdata);
     int (*set_parent)(void* userdata, double child, double parent);
+    int (*enter_room)(void* userdata, const char* room, const char* entry);
+    int (*storage_write)(void* userdata, const char* key, const char* data);
+    int (*storage_read)(void* userdata, const char* key, char* out, int capacity);
+    int (*storage_clear)(void* userdata, const char* key);
+    int (*audio_play)(void* userdata, const char* asset, const char* channel, double volume, int loop, double fade);
+    int (*audio_stop)(void* userdata, const char* channel, double fade);
+    int (*audio_volume)(void* userdata, const char* channel, double volume, double fade);
 } LoomisScriptHost;
 
 typedef struct LoomisBehaviorParamMeta {
@@ -705,6 +712,111 @@ static int script_set_parent(lua_State* state) {
         ? context->host.set_parent(context->host.userdata, lua_tonumber(state, 1), lua_tonumber(state, 2))
         : 0;
     lua_pushboolean(state, ok);
+    return 1;
+}
+
+static int script_enter_room(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* room = lua_tostring(state, 1);
+    const char* entry = lua_gettop(state) >= 2 ? lua_tostring(state, 2) : "";
+    if (!entry) entry = "";
+    int ok = (context && context->host.enter_room && room)
+        ? context->host.enter_room(context->host.userdata, room, entry)
+        : 0;
+    lua_pushboolean(state, ok != 0);
+    return 1;
+}
+
+static int script_storage_write(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* key = lua_tostring(state, 1);
+    size_t data_length = 0;
+    const char* data = lua_tolstring(state, 2, &data_length);
+    if (!context || !context->host.storage_write || !key || !data) {
+        lua_pushboolean(state, 0);
+        return 1;
+    }
+    // Storage keys/values are UTF-8 text (JSON saves). Embedded NUL is not supported.
+    if (std::strlen(data) != data_length) {
+        lua_pushboolean(state, 0);
+        return 1;
+    }
+    int ok = context->host.storage_write(context->host.userdata, key, data);
+    lua_pushboolean(state, ok != 0);
+    return 1;
+}
+
+static int script_storage_read(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* key = lua_tostring(state, 1);
+    if (!context || !context->host.storage_read || !key) {
+        lua_pushnil(state);
+        return 1;
+    }
+    int length = context->host.storage_read(context->host.userdata, key, nullptr, 0);
+    if (length < 0) {
+        lua_pushnil(state);
+        return 1;
+    }
+    if (length == 0) {
+        lua_pushlstring(state, "", 0);
+        return 1;
+    }
+    std::vector<char> buffer(static_cast<size_t>(length));
+    int copied = context->host.storage_read(context->host.userdata, key, buffer.data(), length);
+    if (copied < 0) {
+        lua_pushnil(state);
+        return 1;
+    }
+    lua_pushlstring(state, buffer.data(), static_cast<size_t>(copied));
+    return 1;
+}
+
+static int script_storage_clear(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* key = lua_tostring(state, 1);
+    int ok = (context && context->host.storage_clear && key)
+        ? context->host.storage_clear(context->host.userdata, key)
+        : 0;
+    lua_pushboolean(state, ok != 0);
+    return 1;
+}
+
+static int script_audio_play(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* asset = lua_tostring(state, 1);
+    const char* channel = lua_gettop(state) >= 2 ? lua_tostring(state, 2) : nullptr;
+    if (!channel || !*channel) channel = asset;
+    double volume = lua_isnoneornil(state, 3) ? 1.0 : lua_tonumber(state, 3);
+    int loop = lua_isnoneornil(state, 4) ? 0 : (lua_toboolean(state, 4) ? 1 : 0);
+    double fade = lua_isnoneornil(state, 5) ? 0.0 : lua_tonumber(state, 5);
+    int ok = (context && context->host.audio_play && asset && channel)
+        ? context->host.audio_play(context->host.userdata, asset, channel, volume, loop, fade)
+        : 0;
+    lua_pushboolean(state, ok != 0);
+    return 1;
+}
+
+static int script_audio_stop(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* channel = lua_tostring(state, 1);
+    double fade = lua_isnoneornil(state, 2) ? 0.0 : lua_tonumber(state, 2);
+    int ok = (context && context->host.audio_stop && channel)
+        ? context->host.audio_stop(context->host.userdata, channel, fade)
+        : 0;
+    lua_pushboolean(state, ok != 0);
+    return 1;
+}
+
+static int script_audio_volume(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* channel = lua_tostring(state, 1);
+    double volume = lua_isnoneornil(state, 2) ? 1.0 : lua_tonumber(state, 2);
+    double fade = lua_isnoneornil(state, 3) ? 0.0 : lua_tonumber(state, 3);
+    int ok = (context && context->host.audio_volume && channel)
+        ? context->host.audio_volume(context->host.userdata, channel, volume, fade)
+        : 0;
+    lua_pushboolean(state, ok != 0);
     return 1;
 }
 
@@ -1398,6 +1510,13 @@ void* loomis_luau_context_create(
     register_function(state, context, "set_move_input", script_set_move_input);
     register_function(state, context, "jump", script_request_jump);
     register_function(state, context, "set_parent", script_set_parent);
+    register_function(state, context, "enter_room", script_enter_room);
+    register_function(state, context, "storage_write", script_storage_write);
+    register_function(state, context, "storage_read", script_storage_read);
+    register_function(state, context, "storage_clear", script_storage_clear);
+    register_function(state, context, "audio_play", script_audio_play);
+    register_function(state, context, "audio_stop", script_audio_stop);
+    register_function(state, context, "audio_volume", script_audio_volume);
     register_function(state, context, "move_player", script_move_player);
     register_function(state, context, "orbit_camera", script_orbit_camera);
     register_function(state, context, "find", script_find);

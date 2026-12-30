@@ -1,0 +1,42 @@
+# Walk to Old Pell in Wickhaven, talk through the pages, and receive the Lamp-Shield.
+loomis_scenario = 1
+name = slice_village_pell
+scene = scenes/game.scene
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 4
+
+# Move from the start (3,4) to the path near Old Pell at (6,7.2).
+key = D | down
+advance = 35
+key = D | up
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+assert_log = talk old_pell
+assert_field = HUD Message Panel | ui.Layout | visible | true
+
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+assert_log = shield granted
+assert_field = HUD Message | ui.Text | text | Lamp-Shield - Face a blow to turn it aside.
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+assert_field = HUD Message Panel | ui.Layout | visible | false
+assert_field = HUD Stats | ui.Text | text | HP 3/3  KEYS 0  FLARES 0/8

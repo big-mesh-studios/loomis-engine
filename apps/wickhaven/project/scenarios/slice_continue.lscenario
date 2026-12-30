@@ -1,0 +1,17 @@
+# Continue from the saved slot written by slice_save (same runtime storage in a run).
+loomis_scenario = 1
+name = slice_continue
+scene = scenes/game.scene
+advance = 1
+assert_log = wickhaven start
+assert_field = Title Save | ui.Text | text | Continue: saved game found
+key = Q | down
+advance = 1
+key = Q | up
+advance = 4
+assert_log = continue loaded room.village
+assert_log = entered room room.village start
+assert_field = Title Panel | ui.Layout | visible | false
+assert_field = HUD Stats | ui.Text | text | HP 3/3  KEYS 0  FLARES 0/8
+assert_position_x = Player | 4
+assert_position_y = Player | 6

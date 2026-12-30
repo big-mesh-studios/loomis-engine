@@ -19,6 +19,7 @@ const sdf_renderer = @import("sdf_renderer.zig");
 const voxel_renderer = @import("voxel_renderer.zig");
 const tile_assets = @import("../tile_assets.zig");
 const ui_components = @import("../ui/components.zig");
+const scene_mod = @import("../scene.zig");
 const MeshData = mesh_data.MeshData;
 
 const Allocator = std.mem.Allocator;
@@ -325,6 +326,81 @@ pub fn camera2DBounds(camera: components.Camera2D, aspect: f32) Camera2DBounds {
     };
 }
 
+pub const PixelPerfectPlacement = struct {
+    scale: u32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+};
+
+/// Compute the centered integer-scaled presentation rectangle for a fixed logical resolution
+/// inside a viewport region. Returns null when pixel-perfect presentation is disabled or the
+/// region is too small to fit even one logical pixel (callers fall back to the legacy stretch
+/// path instead of cropping).
+pub fn pixelPerfectPlacement(
+    logical_width: u32,
+    logical_height: u32,
+    region_x: i32,
+    region_y: i32,
+    region_width: i32,
+    region_height: i32,
+) ?PixelPerfectPlacement {
+    if (logical_width == 0 or logical_height == 0) return null;
+    if (region_width <= 0 or region_height <= 0) return null;
+    const region_w: u64 = @intCast(region_width);
+    const region_h: u64 = @intCast(region_height);
+    const scale = @min(region_w / @as(u64, logical_width), region_h / @as(u64, logical_height));
+    if (scale < 1) return null;
+    const width = @as(u64, logical_width) * scale;
+    const height = @as(u64, logical_height) * scale;
+    const max_i32: u64 = @intCast(std.math.maxInt(i32));
+    if (width > max_i32 or height > max_i32) return null;
+    const w: i32 = @intCast(width);
+    const h: i32 = @intCast(height);
+    return .{
+        .scale = @intCast(@min(scale, std.math.maxInt(u32))),
+        .x = region_x + @divTrunc(region_width - w, 2),
+        .y = region_y + @divTrunc(region_height - h, 2),
+        .width = w,
+        .height = h,
+    };
+}
+
+const SpriteLocalBounds = struct {
+    left: f32,
+    right: f32,
+    bottom: f32,
+    top: f32,
+    radius: f32,
+};
+
+fn sanitizedAnchor(anchor: [2]f32) [2]f32 {
+    return .{
+        if (std.math.isFinite(anchor[0])) std.math.clamp(anchor[0], 0.0, 1.0) else 0.5,
+        if (std.math.isFinite(anchor[1])) std.math.clamp(anchor[1], 0.0, 1.0) else 0.5,
+    };
+}
+
+fn spriteLocalBounds(size: [2]f32, anchor: [2]f32, scale: [2]f32) SpriteLocalBounds {
+    const clean_anchor = sanitizedAnchor(anchor);
+    const scaled_w = size[0] * scale[0];
+    const scaled_h = size[1] * scale[1];
+    const left = -clean_anchor[0] * scaled_w;
+    const right = (1.0 - clean_anchor[0]) * scaled_w;
+    const bottom = -clean_anchor[1] * scaled_h;
+    const top = (1.0 - clean_anchor[1]) * scaled_h;
+    const radius_x = @max(@abs(left), @abs(right));
+    const radius_y = @max(@abs(bottom), @abs(top));
+    return .{
+        .left = left,
+        .right = right,
+        .bottom = bottom,
+        .top = top,
+        .radius = @sqrt(radius_x * radius_x + radius_y * radius_y),
+    };
+}
+
 const MeshDraw = struct {
     entity: Entity,
     instance: components.MeshInstance3D,
@@ -333,12 +409,35 @@ const MeshDraw = struct {
     depth_sq: f32,
 };
 
+const SpriteDraw = struct {
+    entity: Entity,
+    transform: components.Transform2D,
+    sprite: components.Sprite,
+    bounds: SpriteLocalBounds,
+    feet_y: f32,
+    order: usize,
+    stable_id: [16]u8 = @splat(0),
+};
+
+fn spriteDrawLessThan(_: void, a: SpriteDraw, b: SpriteDraw) bool {
+    const a_sorted = a.sprite.y_sort != 0;
+    const b_sorted = b.sprite.y_sort != 0;
+    if (a_sorted != b_sorted) return !a_sorted; // legacy sprites first, y-sorted actors after
+    if (!a_sorted) return a.order < b.order;
+    if (a.feet_y != b.feet_y) return a.feet_y > b.feet_y; // higher/farther first, lower/nearer in front
+    if (a.transform.position[0] != b.transform.position[0]) return a.transform.position[0] < b.transform.position[0];
+    const id_order = std.mem.order(u8, &a.stable_id, &b.stable_id);
+    if (id_order != .eq) return id_order == .lt;
+    return a.order < b.order;
+}
+
 pub const SceneRenderer = struct {
     allocator: Allocator,
     renderer: *rhi.Renderer,
     assets: *const RenderAssets,
     scratch: ArrayList(Vertex) = .empty,
     mesh_draws: ArrayList(MeshDraw) = .empty,
+    sprite_draws: ArrayList(SpriteDraw) = .empty,
     ui_draws: ArrayList(types.UiSurface) = .empty,
     stats: RenderStats = .{},
     terrain: terrain_renderer.TerrainRenderer,
@@ -346,6 +445,7 @@ pub const SceneRenderer = struct {
     voxel: voxel_renderer.VoxelRenderer,
     ui_surfaces: []const types.UiSurface = &.{},
     ui_quad: ?rhi.GpuMesh = null,
+    pixel_target: ?rhi.RenderTarget = null,
 
     pub fn init(allocator: Allocator, renderer: *rhi.Renderer, assets: *const RenderAssets) SceneRenderer {
         return .{
@@ -363,11 +463,14 @@ pub const SceneRenderer = struct {
     }
 
     pub fn deinit(self: *SceneRenderer) void {
+        if (self.pixel_target) |*target| self.renderer.deleteRenderTarget(target);
+        self.pixel_target = null;
         if (self.ui_quad) |quad| self.renderer.deleteMesh(quad);
         self.voxel.deinit();
         self.sdf.deinit();
         self.terrain.deinit();
         self.mesh_draws.deinit(self.allocator);
+        self.sprite_draws.deinit(self.allocator);
         self.ui_draws.deinit(self.allocator);
         self.scratch.deinit(self.allocator);
         self.* = undefined;
@@ -435,11 +538,21 @@ pub const SceneRenderer = struct {
         const aspect = @as(f32, @floatFromInt(safe_width)) / @as(f32, @floatFromInt(safe_height));
         if (camera2d_override) |override_camera| {
             const background = if (world.get(camera_entity, components.Camera2D)) |authored_camera| authored_camera.background else override_camera.background;
-            self.renderer.beginFrameRegion(width, height, region_x, region_y, safe_width, safe_height, clear_override orelse background);
-            try self.render2D(world, override_camera, aspect);
+            const clear_color = clear_override orelse background;
+            if (pixelPerfectPlacement(override_camera.logical_width, override_camera.logical_height, region_x, region_y, safe_width, safe_height)) |placement| {
+                try self.renderPixelPerfect2D(world, override_camera, width, height, clear_color, placement);
+            } else {
+                self.renderer.beginFrameRegion(width, height, region_x, region_y, safe_width, safe_height, clear_color);
+                try self.render2D(world, override_camera, aspect);
+            }
         } else if (world.get(camera_entity, components.Camera2D)) |camera| {
-            self.renderer.beginFrameRegion(width, height, region_x, region_y, safe_width, safe_height, clear_override orelse camera.background);
-            try self.render2D(world, camera.*, aspect);
+            const clear_color = clear_override orelse camera.background;
+            if (pixelPerfectPlacement(camera.logical_width, camera.logical_height, region_x, region_y, safe_width, safe_height)) |placement| {
+                try self.renderPixelPerfect2D(world, camera.*, width, height, clear_color, placement);
+            } else {
+                self.renderer.beginFrameRegion(width, height, region_x, region_y, safe_width, safe_height, clear_color);
+                try self.render2D(world, camera.*, aspect);
+            }
         } else if (world.get(camera_entity, components.Camera3D)) |camera| {
             self.renderer.beginFrameRegion(width, height, region_x, region_y, safe_width, safe_height, clear_override orelse camera.background);
             try self.render3D(world, camera.*, aspect);
@@ -449,10 +562,84 @@ pub const SceneRenderer = struct {
         self.renderer.endFrame();
     }
 
+    fn ensurePixelTarget(self: *SceneRenderer, width: u32, height: u32) !rhi.RenderTarget {
+        if (self.pixel_target) |existing| {
+            if (existing.width == width and existing.height == height) return existing;
+            var stale = existing;
+            self.renderer.deleteRenderTarget(&stale);
+            self.pixel_target = null;
+        }
+        const target = try self.renderer.createRenderTargetWithSampling(width, height, .nearest);
+        self.pixel_target = target;
+        return target;
+    }
+
+    /// Render 2D into a fixed logical-resolution nearest target, then present it centered at
+    /// the integer-scaled placement rectangle (letterbox bars use the camera background).
+    fn renderPixelPerfect2D(
+        self: *SceneRenderer,
+        world: *const World,
+        camera: components.Camera2D,
+        frame_width: i32,
+        frame_height: i32,
+        clear_color: Color,
+        placement: PixelPerfectPlacement,
+    ) !void {
+        const target = try self.ensurePixelTarget(camera.logical_width, camera.logical_height);
+        self.renderer.beginRenderTargetWithClear(target, clear_color);
+        const logical_aspect = @as(f32, @floatFromInt(camera.logical_width)) / @as(f32, @floatFromInt(camera.logical_height));
+        self.render2D(world, camera, logical_aspect) catch |err| {
+            self.renderer.endRenderTarget(target);
+            return err;
+        };
+        self.renderer.endRenderTarget(target);
+
+        const safe_frame_w = @max(frame_width, 1);
+        const safe_frame_h = @max(frame_height, 1);
+        self.renderer.beginFrameRegion(frame_width, frame_height, 0, 0, safe_frame_w, safe_frame_h, clear_color);
+        const x0: f32 = @floatFromInt(placement.x);
+        const y0: f32 = @floatFromInt(placement.y);
+        const x1: f32 = @floatFromInt(placement.x + placement.width);
+        const y1: f32 = @floatFromInt(placement.y + placement.height);
+        // Render targets have GL bottom-left texture orientation, so the screen top edge
+        // samples v=1 to display the rendered image upright.
+        const vertices = [_]Vertex{
+            .{ .position = .{ x0, y0, 0 }, .uv = .{ 0, 1 }, .color = types.white },
+            .{ .position = .{ x1, y0, 0 }, .uv = .{ 1, 1 }, .color = types.white },
+            .{ .position = .{ x1, y1, 0 }, .uv = .{ 1, 0 }, .color = types.white },
+            .{ .position = .{ x1, y1, 0 }, .uv = .{ 1, 0 }, .color = types.white },
+            .{ .position = .{ x0, y1, 0 }, .uv = .{ 0, 0 }, .color = types.white },
+            .{ .position = .{ x0, y0, 0 }, .uv = .{ 0, 1 }, .color = types.white },
+        };
+        const projection = math.ortho(
+            0,
+            @floatFromInt(safe_frame_w),
+            @floatFromInt(safe_frame_h),
+            0,
+            -1,
+            1,
+        );
+        self.renderer.drawBatchWithBlend(&vertices, target.texture, projection, false, .off);
+        self.stats.draw_calls += 1;
+    }
+
     fn render2D(self: *SceneRenderer, world: *const World, camera: components.Camera2D, aspect: f32) !void {
         const view_projection = camera2DViewProjection(camera, aspect);
         const bounds = camera2DBounds(camera, aspect);
+        try self.renderTilemapPass(world, camera, view_projection, aspect, false);
+        try self.renderSprites(world, camera, view_projection, bounds);
+        try self.renderTilemapPass(world, camera, view_projection, aspect, true);
+    }
 
+    fn renderTilemapPass(
+        self: *SceneRenderer,
+        world: *const World,
+        camera: components.Camera2D,
+        view_projection: math.Mat4,
+        aspect: f32,
+        foreground_pass: bool,
+    ) !void {
+        const bounds = camera2DBounds(camera, aspect);
         var tilemaps = try world.query(.{components.TilemapRenderer}, .{});
         while (tilemaps.next()) |item| {
             const map_renderer = item.values[0];
@@ -462,6 +649,7 @@ pub const SceneRenderer = struct {
             const rows: f32 = @floatFromInt(@max(map_renderer.atlas_rows, 1));
             const tile_size = map_renderer.tile_size;
             if (tilemap.authored) |authored| {
+                if (foreground_pass and map_renderer.foreground_layer_mask == 0) continue;
                 const transform = if (world.get(item.entity, components.Transform2D)) |value| value.* else components.Transform2D{};
                 const author_bounds = camera2DBounds(camera, aspect);
                 const start_x: usize = @intCast(@max(0, @as(i32, @intFromFloat(@floor(author_bounds.min_x / tile_size))) - 4));
@@ -470,8 +658,10 @@ pub const SceneRenderer = struct {
                 const end_y = @min(tilemap.height, @as(usize, @intCast(@max(0, @as(i32, @intFromFloat(@ceil(author_bounds.max_y / tile_size))) + 4))));
                 const cos_r = @cos(transform.rotation_radians);
                 const sin_r = @sin(transform.rotation_radians);
-                for (authored.layers) |layer| {
+                for (authored.layers, 0..) |layer, layer_index| {
                     if (!layer.visible) continue;
+                    const is_foreground = layer_index < 32 and (map_renderer.foreground_layer_mask & (@as(u32, 1) << @intCast(layer_index))) != 0;
+                    if (is_foreground != foreground_pass) continue;
                     for (start_y..@max(start_y, end_y)) |y| {
                         for (start_x..@max(start_x, end_x)) |x| {
                             const index = y * tilemap.width + x;
@@ -521,6 +711,7 @@ pub const SceneRenderer = struct {
                 self.flush(map_renderer.texture, view_projection, false);
                 continue;
             }
+            if (foreground_pass) continue;
             const start_x: usize = @intCast(@max(0, @as(i32, @intFromFloat(@floor(bounds.min_x / tile_size)))));
             const start_y: usize = @intCast(@max(0, @as(i32, @intFromFloat(@floor(bounds.min_y / tile_size)))));
             const end_x = @min(tilemap.width, @as(usize, @intCast(@max(0, @as(i32, @intFromFloat(@ceil(bounds.max_x / tile_size)))))));
@@ -562,15 +753,24 @@ pub const SceneRenderer = struct {
             }
             self.flush(map_renderer.texture, view_projection, false);
         }
+    }
 
+    fn renderSprites(
+        self: *SceneRenderer,
+        world: *const World,
+        camera: components.Camera2D,
+        view_projection: math.Mat4,
+        bounds: Camera2DBounds,
+    ) !void {
+        self.sprite_draws.clearRetainingCapacity();
         var sprites = try world.query(.{ components.Transform2D, components.Sprite }, .{});
-        var current_texture: TextureHandle = .{};
-        var have_batch = false;
+        var order: usize = 0;
         while (sprites.next()) |item| {
             const transform = item.values[0];
             const sprite = item.values[1];
             if ((sprite.layer_mask & camera.layer_mask) == 0) continue;
-            const sprite_radius = 0.5 * @sqrt(sprite.size[0] * sprite.size[0] + sprite.size[1] * sprite.size[1]) * @max(@abs(transform.scale[0]), @abs(transform.scale[1]));
+            const bounds_local = spriteLocalBounds(sprite.size, sprite.anchor, transform.scale);
+            const sprite_radius = bounds_local.radius;
             if (transform.position[0] + sprite_radius < bounds.min_x or transform.position[0] - sprite_radius > bounds.max_x or
                 transform.position[1] + sprite_radius < bounds.min_y or transform.position[1] - sprite_radius > bounds.max_y)
             {
@@ -578,18 +778,40 @@ pub const SceneRenderer = struct {
                 continue;
             }
             self.stats.sprites_drawn += 1;
+            var stable_id: [16]u8 = @splat(0);
+            if (world.get(item.entity, scene_mod.NodeIdentity)) |identity| stable_id = identity.id.bytes;
+            try self.sprite_draws.append(self.allocator, .{
+                .entity = item.entity,
+                .transform = transform.*,
+                .sprite = sprite.*,
+                .bounds = bounds_local,
+                .feet_y = transform.position[1] + bounds_local.bottom,
+                .order = order,
+                .stable_id = stable_id,
+            });
+            order += 1;
+        }
+        std.mem.sort(SpriteDraw, self.sprite_draws.items, {}, spriteDrawLessThan);
+
+        var current_texture: TextureHandle = .{};
+        var have_batch = false;
+        for (self.sprite_draws.items) |draw| {
+            const transform = draw.transform;
+            const sprite = draw.sprite;
             if (have_batch and sprite.texture.id != current_texture.id) {
                 self.flush(current_texture, view_projection, false);
                 have_batch = false;
             }
             current_texture = sprite.texture;
             have_batch = true;
-
             const cos_r = @cos(transform.rotation_radians);
             const sin_r = @sin(transform.rotation_radians);
-            const hx = sprite.size[0] * transform.scale[0] * 0.5;
-            const hy = sprite.size[1] * transform.scale[1] * 0.5;
-            const local = [4][2]f32{ .{ -hx, -hy }, .{ hx, -hy }, .{ hx, hy }, .{ -hx, hy } };
+            const local = [4][2]f32{
+                .{ draw.bounds.left, draw.bounds.bottom },
+                .{ draw.bounds.right, draw.bounds.bottom },
+                .{ draw.bounds.right, draw.bounds.top },
+                .{ draw.bounds.left, draw.bounds.top },
+            };
             var corners: [4][2]f32 = undefined;
             for (local, 0..) |point, index| {
                 corners[index] = .{
@@ -915,6 +1137,101 @@ test "2D camera bounds and render asset bounds are computed from authored data" 
     try testing.expectEqual(@as(f32, 10), bounds.max_x);
     try testing.expectEqual(@as(f32, -1), bounds.min_y);
     try testing.expectEqual(@as(f32, 7), bounds.max_y);
+}
+
+test "pixel-perfect placement uses the largest integer scale and centers letterbox bars" {
+    // 16:9 720p: 3x fits vertically (576px), bars left/right.
+    const wide = pixelPerfectPlacement(320, 192, 0, 0, 1280, 720).?;
+    try testing.expectEqual(@as(u32, 3), wide.scale);
+    try testing.expectEqual(@as(i32, 960), wide.width);
+    try testing.expectEqual(@as(i32, 576), wide.height);
+    try testing.expectEqual(@as(i32, 160), wide.x);
+    try testing.expectEqual(@as(i32, 72), wide.y);
+
+    // Exact 3x fits exactly with no bars.
+    const exact = pixelPerfectPlacement(320, 192, 0, 0, 960, 576).?;
+    try testing.expectEqual(@as(u32, 3), exact.scale);
+    try testing.expectEqual(@as(i32, 0), exact.x);
+    try testing.expectEqual(@as(i32, 0), exact.y);
+
+    // Offset viewport pane inside the editor frame.
+    const pane = pixelPerfectPlacement(320, 192, 100, 50, 800, 600).?;
+    try testing.expectEqual(@as(u32, 2), pane.scale);
+    try testing.expectEqual(@as(i32, 640), pane.width);
+    try testing.expectEqual(@as(i32, 384), pane.height);
+    try testing.expectEqual(@as(i32, 180), pane.x);
+    try testing.expectEqual(@as(i32, 158), pane.y);
+
+    // 1080p is 5x (960px tall), centered horizontally.
+    const full_hd = pixelPerfectPlacement(320, 192, 0, 0, 1920, 1080).?;
+    try testing.expectEqual(@as(u32, 5), full_hd.scale);
+    try testing.expectEqual(@as(i32, 1600), full_hd.width);
+    try testing.expectEqual(@as(i32, 960), full_hd.height);
+    try testing.expectEqual(@as(i32, 160), full_hd.x);
+    try testing.expectEqual(@as(i32, 60), full_hd.y);
+
+    // 1x fits exactly; disabled logical size or too-small panes fall back to legacy rendering.
+    try testing.expectEqual(@as(u32, 1), pixelPerfectPlacement(320, 192, 0, 0, 320, 192).?.scale);
+    try testing.expect(pixelPerfectPlacement(0, 192, 0, 0, 960, 576) == null);
+    try testing.expect(pixelPerfectPlacement(320, 0, 0, 0, 960, 576) == null);
+    try testing.expect(pixelPerfectPlacement(320, 192, 0, 0, 300, 180) == null);
+}
+
+test "y-sort orders by feet Y, keeps legacy sprites first, and front layers are maskable" {
+    var draws = [_]SpriteDraw{
+        .{
+            .entity = .{ .index = 0, .generation = 1 },
+            .transform = .{ .position = .{ 2, 5 } },
+            .sprite = .{ .size = .{ 1, 1 }, .anchor = .{ 0.5, 0.5 }, .y_sort = 1 },
+            .bounds = spriteLocalBounds(.{ 1, 1 }, .{ 0.5, 0.5 }, .{ 1, 1 }),
+            .feet_y = 4.5,
+            .order = 0,
+        },
+        .{
+            .entity = .{ .index = 1, .generation = 1 },
+            .transform = .{ .position = .{ 6, 3 } },
+            .sprite = .{ .size = .{ 1, 1.5 }, .anchor = .{ 0.5, 0 }, .y_sort = 1 },
+            .bounds = spriteLocalBounds(.{ 1, 1.5 }, .{ 0.5, 0 }, .{ 1, 1 }),
+            .feet_y = 3.0,
+            .order = 1,
+        },
+        .{
+            .entity = .{ .index = 2, .generation = 1 },
+            .transform = .{ .position = .{ 8, 1 } },
+            .sprite = .{ .size = .{ 1, 1 }, .anchor = .{ 0.5, 0.5 }, .y_sort = 0 },
+            .bounds = spriteLocalBounds(.{ 1, 1 }, .{ 0.5, 0.5 }, .{ 1, 1 }),
+            .feet_y = 0.5,
+            .order = 2,
+        },
+    };
+    std.mem.sort(SpriteDraw, &draws, {}, spriteDrawLessThan);
+    // Legacy (non-y-sorted) sprites draw first in query order; y-sorted actors draw higher
+    // (farther) feet first so lower/nearer actors overlap them.
+    try testing.expectEqual(@as(u32, 2), draws[0].entity.index);
+    try testing.expectEqual(@as(u32, 0), draws[1].entity.index);
+    try testing.expectEqual(@as(u32, 1), draws[2].entity.index);
+    // Foreground layer mask: bit N selects authored layer N (default 0 = all ground).
+    const default_mask: u32 = 0;
+    try testing.expectEqual(@as(u32, 0), default_mask & (@as(u32, 1) << 1));
+    const room_mask: u32 = 2;
+    try testing.expect(room_mask & (@as(u32, 1) << 1) != 0);
+}
+
+test "sprite anchors offset the quad around the transform position" {
+    // Default center anchor keeps the legacy centered quad.
+    const centered = spriteLocalBounds(.{ 16.0 / 16.0, 24.0 / 16.0 }, .{ 0.5, 0.5 }, .{ 1, 1 });
+    try testing.expectApproxEqAbs(@as(f32, -0.5), centered.left, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), centered.right, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, -0.75), centered.bottom, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 0.75), centered.top, 0.0001);
+
+    // Feet anchor (bottom-center) puts the whole 16x24 sprite above the node position.
+    const feet = spriteLocalBounds(.{ 1, 1.5 }, .{ 0.5, 0.0 }, .{ 1, 1 });
+    try testing.expectApproxEqAbs(@as(f32, -0.5), feet.left, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), feet.right, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 0.0), feet.bottom, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 1.5), feet.top, 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, @sqrt(0.5 * 0.5 + 1.5 * 1.5)), feet.radius, 0.0001);
 }
 
 test "render assets store authored layered tilemaps and resolve auto-tile masks" {

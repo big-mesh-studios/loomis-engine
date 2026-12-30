@@ -302,6 +302,30 @@ export fn loomis_script_set_parent(child: f64, parent: f64) u32 {
     return @intFromBool(runtime.scriptSetParent(child, parent));
 }
 
+export fn loomis_script_enter_room(_: [*]const u8, _: usize, _: [*]const u8, _: usize) u32 {
+    return 0;
+}
+
+export fn loomis_script_storage_write(_: [*]const u8, _: usize, _: [*]const u8, _: usize) u32 {
+    return 0;
+}
+export fn loomis_script_storage_read(_: [*]const u8, _: usize, _: ?[*]u8, _: c_int) c_int {
+    return -1;
+}
+export fn loomis_script_storage_clear(_: [*]const u8, _: usize) u32 {
+    return 0;
+}
+
+export fn loomis_script_audio_play(_: [*]const u8, _: usize, _: [*]const u8, _: usize, _: f64, _: u32, _: f64) u32 {
+    return 0;
+}
+export fn loomis_script_audio_stop(_: [*]const u8, _: usize, _: f64) u32 {
+    return 0;
+}
+export fn loomis_script_audio_volume(_: [*]const u8, _: usize, _: f64, _: f64) u32 {
+    return 0;
+}
+
 export fn loomis_script_raycast3d(
     ox: f64,
     oy: f64,

@@ -108,6 +108,12 @@ extern fn loomis_host_pick_files() c_int;
 extern fn loomis_host_download_project() c_int;
 extern fn loomis_host_persistence_mode() c_int;
 extern fn loomis_host_request_fullscreen_landscape() void;
+extern fn loomis_host_storage_write(key: [*]const u8, key_len: usize, data: [*]const u8, data_len: usize) c_int;
+extern fn loomis_host_storage_read(key: [*]const u8, key_len: usize, out: [*]u8, capacity: usize) c_int;
+extern fn loomis_host_storage_clear(key: [*]const u8, key_len: usize) c_int;
+extern fn loomis_host_audio_play(asset: [*]const u8, asset_len: usize, channel: [*]const u8, channel_len: usize, volume: f32, loop: c_int, fade: f32) c_int;
+extern fn loomis_host_audio_stop(channel: [*]const u8, channel_len: usize, fade: f32) c_int;
+extern fn loomis_host_audio_volume(channel: [*]const u8, channel_len: usize, volume: f32, fade: f32) c_int;
 
 const CommandKind = enum(c_int) {
     none = 0,
@@ -1037,6 +1043,11 @@ pub const Runtime = struct {
     preview: project.session.PlaySession,
     play: project.session.PlaySession,
     scripts: script_runtime_mod.ScriptRuntime,
+    save_storage: std.StringHashMapUnmanaged([]u8) = .empty,
+    sound_handles: std.StringHashMapUnmanaged(u32) = .empty,
+    sound_channels: std.StringHashMapUnmanaged(u32) = .empty,
+    audio_mixer: loomis.audio.Mixer = .{},
+    sounds_loaded: bool = false,
     behavior_entries: std.ArrayList(BehaviorUiEntry) = .empty,
     definitions: []model.Definition = &.{},
     model_definitions: std.ArrayList(model_definition.ParsedDefinition) = .empty,
@@ -1545,6 +1556,21 @@ pub const Runtime = struct {
         self.scripts.stop();
         self.scripts.deinit();
         self.scripts = script_runtime_mod.ScriptRuntime.init(self.allocator);
+        self.scripts.setRoomHost(.{ .userdata = self, .enter_room = cbEditorEnterRoom });
+        self.scripts.setStorageHost(.{
+            .userdata = self,
+            .write = cbEditorStorageWrite,
+            .read = cbEditorStorageRead,
+            .clear = cbEditorStorageClear,
+        });
+        self.scripts.setSoundHost(.{
+            .userdata = self,
+            .play = cbEditorAudioPlay,
+            .stop = cbEditorAudioStop,
+            .volume = cbEditorAudioVolume,
+        });
+        self.clearSaveStorage();
+        self.clearSounds();
         self.play.stop();
         self.preview.stop();
         self.state.deinit();
@@ -3433,6 +3459,19 @@ pub const Runtime = struct {
             .dp_ratio = clampDpRatio(dp_ratio),
             .gpu = gpu,
         };
+        self.scripts.setRoomHost(.{ .userdata = self, .enter_room = cbEditorEnterRoom });
+        self.scripts.setStorageHost(.{
+            .userdata = self,
+            .write = cbEditorStorageWrite,
+            .read = cbEditorStorageRead,
+            .clear = cbEditorStorageClear,
+        });
+        self.scripts.setSoundHost(.{
+            .userdata = self,
+            .play = cbEditorAudioPlay,
+            .stop = cbEditorAudioStop,
+            .volume = cbEditorAudioVolume,
+        });
         self.node_clipboard = editor.history.Clipboard.init(allocator);
         self.recoveries = .empty;
         self.asset_catalog = .empty;
@@ -8429,13 +8468,10 @@ pub const Runtime = struct {
         if (!runtime.state.playing or !runtime.play.isRunning()) return;
         if (code >= 32 and code < 58) {
             const letter: u8 = @intCast('A' + (code - 32));
-            if (letter == 'E') {
-                runtime.scripts.keyEvent('F', down);
-            } else if (letter == 'Q') {
-                // Q is unused by the reference movement layout.
-            } else {
-                runtime.scripts.keyEvent(letter, down);
-            }
+            // Q (item), E (interact), P (pause), F/J (attack), and K (alternate item) all
+            // reach scripts directly; WASD/arrows drive movement. Existing 3D samples that
+            // use E for use/attack still map it through the legacy use axis in their scripts.
+            runtime.scripts.keyEvent(letter, down);
         } else if (code == 3) {
             runtime.scripts.keyEvent('F', down);
         } else if (code == loomis.ui.input.key_left) {
@@ -8967,6 +9003,7 @@ pub const Runtime = struct {
         const frame_start_ns: i96 = if (self.process_io orelse self.io) |io| std.Io.Clock.awake.now(io).nanoseconds else 0;
         const raw_dt: f32 = if (dt > 0.0 and std.math.isFinite(dt)) dt else 0.0;
         const clamped_dt = std.math.clamp(dt, 0.0, 0.05);
+        self.audio_mixer.update(clamped_dt);
         self.processUiCommands();
         if (self.state.isDirty() and !self.state.playing and self.prefab_edit == null and (builtin.target.os.tag == .freestanding or self.io != null)) {
             self.autosave_elapsed += raw_dt;
@@ -9809,6 +9846,256 @@ pub const Runtime = struct {
         self.ui_model_dirty = true;
         self.redraw_requested = true;
         self.setStatus(if (self.state.fullscreen) "Game mode: editor UI hidden" else "Editor UI restored");
+    }
+
+    fn clearSaveStorage(self: *Runtime) void {
+        var iterator = self.save_storage.iterator();
+        while (iterator.next()) |entry| {
+            self.allocator.free(entry.key_ptr.*);
+            self.allocator.free(entry.value_ptr.*);
+        }
+        self.save_storage.clearRetainingCapacity();
+    }
+
+    fn clearSounds(self: *Runtime) void {
+        var handles = self.sound_handles.keyIterator();
+        while (handles.next()) |key| self.allocator.free(key.*);
+        self.sound_handles.clearRetainingCapacity();
+        var channels = self.sound_channels.keyIterator();
+        while (channels.next()) |key| self.allocator.free(key.*);
+        self.sound_channels.clearRetainingCapacity();
+        self.audio_mixer.clear();
+        self.sounds_loaded = false;
+    }
+
+    fn ensureSoundsLoaded(self: *Runtime) void {
+        if (self.sounds_loaded) return;
+        self.sounds_loaded = true;
+        if (comptime builtin.target.cpu.arch == .wasm32) return;
+        const io = self.io orelse self.process_io orelse return;
+        const directory = self.project.project_dir orelse return;
+        for (self.project.manifest.sounds.items) |asset| {
+            if (!std.mem.endsWith(u8, asset.path, ".wav") and !std.mem.endsWith(u8, asset.path, ".WAV")) continue;
+            const full_path = std.fs.path.join(self.allocator, &.{ directory, asset.path }) catch continue;
+            defer self.allocator.free(full_path);
+            const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, self.allocator, .limited(16 * 1024 * 1024)) catch continue;
+            defer self.allocator.free(bytes);
+            var parsed = loomis.assets.wav.parse(self.allocator, bytes) catch continue;
+            defer parsed.deinit(self.allocator);
+            const handle = loomis.audio.upload(parsed.pcm, parsed.sample_rate, parsed.channels);
+            if (handle == 0) continue;
+            const name_copy = self.allocator.dupe(u8, asset.name) catch continue;
+            self.sound_handles.put(self.allocator, name_copy, handle) catch {
+                self.allocator.free(name_copy);
+            };
+        }
+    }
+
+    fn soundPlay(self: *Runtime, asset: []const u8, channel: []const u8, volume: f32, loop: bool, fade: f32) bool {
+        if (comptime builtin.target.cpu.arch == .wasm32) {
+            return loomis_host_audio_play(asset.ptr, asset.len, channel.ptr, channel.len, volume, @intFromBool(loop), fade) != 0;
+        }
+        self.ensureSoundsLoaded();
+        if (self.sound_channels.fetchRemove(channel)) |existing| {
+            self.audio_mixer.stop(existing.value, fade);
+            self.allocator.free(existing.key);
+        }
+        const handle = self.sound_handles.get(asset) orelse return false;
+        const mixer_channel = self.audio_mixer.play(handle, volume, loop);
+        if (mixer_channel == 0) return false;
+        if (fade > 0.0) {
+            self.audio_mixer.setVolume(mixer_channel, 0.0, 0.0);
+            self.audio_mixer.setVolume(mixer_channel, volume, fade);
+        }
+        const key_copy = self.allocator.dupe(u8, channel) catch return true;
+        self.sound_channels.put(self.allocator, key_copy, mixer_channel) catch self.allocator.free(key_copy);
+        return true;
+    }
+
+    fn soundStop(self: *Runtime, channel: []const u8, fade: f32) bool {
+        if (comptime builtin.target.cpu.arch == .wasm32) {
+            return loomis_host_audio_stop(channel.ptr, channel.len, fade) != 0;
+        }
+        if (self.sound_channels.fetchRemove(channel)) |existing| {
+            self.audio_mixer.stop(existing.value, fade);
+            self.allocator.free(existing.key);
+            return true;
+        }
+        return false;
+    }
+
+    fn soundVolume(self: *Runtime, channel: []const u8, volume: f32, fade: f32) bool {
+        if (comptime builtin.target.cpu.arch == .wasm32) {
+            return loomis_host_audio_volume(channel.ptr, channel.len, volume, fade) != 0;
+        }
+        const mixer_channel = self.sound_channels.get(channel) orelse return false;
+        self.audio_mixer.setVolume(mixer_channel, volume, fade);
+        return true;
+    }
+
+    fn cacheStorageValue(self: *Runtime, key: []const u8, data: []const u8) bool {
+        const value_copy = self.allocator.dupe(u8, data) catch return false;
+        if (self.save_storage.getPtr(key)) |existing| {
+            self.allocator.free(existing.*);
+            existing.* = value_copy;
+            return true;
+        }
+        const key_copy = self.allocator.dupe(u8, key) catch {
+            self.allocator.free(value_copy);
+            return false;
+        };
+        self.save_storage.put(self.allocator, key_copy, value_copy) catch {
+            self.allocator.free(key_copy);
+            self.allocator.free(value_copy);
+            return false;
+        };
+        return true;
+    }
+
+    fn saveFilePath(self: *Runtime, key: []const u8) ?[]u8 {
+        const directory = self.project.project_dir orelse return null;
+        var name_buffer: [128]u8 = undefined;
+        var name_len: usize = 0;
+        for (key) |char| {
+            if (name_len + 8 >= name_buffer.len) return null;
+            name_buffer[name_len] = if (std.ascii.isAlphanumeric(char) or char == '.' or char == '_' or char == '-') char else '_';
+            name_len += 1;
+        }
+        @memcpy(name_buffer[name_len .. name_len + 4], ".sav");
+        const base_name = name_buffer[0 .. name_len + 4];
+        return std.fs.path.join(self.allocator, &.{ directory, ".loomis", "saves", base_name }) catch null;
+    }
+
+    fn storageWrite(self: *Runtime, key: []const u8, data: []const u8) bool {
+        if (key.len == 0 or data.len == 0) return false;
+        _ = self.cacheStorageValue(key, data);
+        if (comptime builtin.target.cpu.arch == .wasm32) {
+            return loomis_host_storage_write(key.ptr, key.len, data.ptr, data.len) != 0;
+        }
+        const io = self.io orelse self.process_io orelse return true;
+        const path = self.saveFilePath(key) orelse return true;
+        defer self.allocator.free(path);
+        if (std.fs.path.dirname(path)) |parent| std.Io.Dir.cwd().createDirPath(io, parent) catch return false;
+        const temp_path = std.fmt.allocPrint(self.allocator, "{s}.tmp", .{path}) catch return false;
+        defer self.allocator.free(temp_path);
+        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = temp_path, .data = data }) catch return false;
+        std.Io.Dir.cwd().rename(temp_path, std.Io.Dir.cwd(), path, io) catch {
+            std.Io.Dir.cwd().deleteFile(io, temp_path) catch {};
+            return false;
+        };
+        return true;
+    }
+
+    fn storageRead(self: *Runtime, key: []const u8, out: []u8) i64 {
+        if (self.save_storage.get(key)) |value| {
+            if (out.len == 0) return @intCast(value.len);
+            if (out.len < value.len) return -1;
+            @memcpy(out[0..value.len], value);
+            return @intCast(value.len);
+        }
+        if (comptime builtin.target.cpu.arch == .wasm32) {
+            var key_buffer: [128]u8 = undefined;
+            if (key.len > key_buffer.len) return -1;
+            const key_len = key.len;
+            @memcpy(key_buffer[0..key_len], key);
+            if (out.len == 0) {
+                return loomis_host_storage_read(key_buffer[0..key_len].ptr, key_len, key_buffer[0..key_len].ptr, 0);
+            }
+            const read = loomis_host_storage_read(key_buffer[0..key_len].ptr, key_len, out.ptr, out.len);
+            if (read <= 0) return if (read == 0) 0 else -1;
+            _ = self.cacheStorageValue(key, out[0..@intCast(read)]);
+            return read;
+        }
+        const io = self.io orelse self.process_io orelse return -1;
+        const path = self.saveFilePath(key) orelse return -1;
+        defer self.allocator.free(path);
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, self.allocator, .limited(1024 * 1024)) catch return -1;
+        defer self.allocator.free(bytes);
+        _ = self.cacheStorageValue(key, bytes);
+        if (out.len == 0) return @intCast(bytes.len);
+        if (out.len < bytes.len) return -1;
+        @memcpy(out[0..bytes.len], bytes);
+        return @intCast(bytes.len);
+    }
+
+    fn storageClear(self: *Runtime, key: []const u8) bool {
+        if (self.save_storage.fetchRemove(key)) |removed| {
+            self.allocator.free(removed.key);
+            self.allocator.free(removed.value);
+        }
+        if (comptime builtin.target.cpu.arch == .wasm32) {
+            _ = loomis_host_storage_clear(key.ptr, key.len);
+            return true;
+        }
+        const io = self.io orelse self.process_io orelse return true;
+        const path = self.saveFilePath(key) orelse return true;
+        defer self.allocator.free(path);
+        std.Io.Dir.cwd().deleteFile(io, path) catch {};
+        return true;
+    }
+
+    fn findProjectSceneForRoom(self: *Runtime, room: []const u8) ?*project.session.SceneEntry {
+        if (self.project.findScene(room)) |entry| return entry;
+        for (self.project.scenes.items) |*entry| {
+            if (std.mem.eql(u8, entry.document.name, room)) return entry;
+            const stem = std.fs.path.stem(entry.path);
+            if (std.mem.eql(u8, stem, room)) return entry;
+        }
+        return null;
+    }
+
+    /// Queue a script-requested room transfer (`loomis.enter_room`). Resolves a project scene
+    /// by path, document name, or file stem and loads it as the room overlay in the live play
+    /// world. Persistent root-scene entities and script VMs stay alive.
+    pub fn scriptEnterRoom(self: *Runtime, room: []const u8, entry: []const u8) bool {
+        return self.scripts.enterRoom(room, entry);
+    }
+
+    pub fn scriptStorageWrite(self: *Runtime, key: []const u8, data: []const u8) bool {
+        return self.storageWrite(key, data);
+    }
+
+    pub fn scriptStorageRead(self: *Runtime, key: []const u8, out: []u8) i64 {
+        return self.storageRead(key, out);
+    }
+
+    pub fn scriptStorageClear(self: *Runtime, key: []const u8) bool {
+        return self.storageClear(key);
+    }
+
+    pub fn scriptAudioPlay(self: *Runtime, asset: []const u8, channel: []const u8, volume: f32, loop: bool, fade: f32) bool {
+        return self.scripts.audioPlay(asset, channel, volume, loop, fade);
+    }
+
+    pub fn scriptAudioStop(self: *Runtime, channel: []const u8, fade: f32) bool {
+        return self.scripts.audioStop(channel, fade);
+    }
+
+    pub fn scriptAudioVolume(self: *Runtime, channel: []const u8, volume: f32, fade: f32) bool {
+        return self.scripts.audioVolume(channel, volume, fade);
+    }
+
+    fn enterRoomFromScript(self: *Runtime, room: []const u8, entry: []const u8) bool {
+        if (!self.play.isPlaying()) return false;
+        const scene_entry = self.findProjectSceneForRoom(room) orelse {
+            self.setStatusFmt("enter_room failed: unknown room '{s}'", .{room});
+            return false;
+        };
+        if (self.play.rootDocument() == &scene_entry.document) {
+            self.setStatusFmt("enter_room failed: '{s}' is the active root scene", .{room});
+            return false;
+        }
+        _ = self.play.enterRoom(&scene_entry.document) catch |err| {
+            self.setStatusFmt("enter_room failed: {s}", .{@errorName(err)});
+            return false;
+        };
+        if (self.play.world()) |world| {
+            if (self.play.sceneRuntime()) |scene_rt| {
+                self.applyAuthoredTilemapsToDocument(world, scene_rt, &scene_entry.document);
+            }
+        }
+        self.setStatusFmt("Entered room {s} ({s})", .{ scene_entry.document.name, entry });
+        return true;
     }
 
     fn stopPlay(self: *Runtime) void {
@@ -13181,21 +13468,23 @@ pub const Runtime = struct {
         const scene_rt = session.sceneRuntime() orelse return;
         const world = session.world() orelse return;
         const collider_list = if (session == &self.play) &self.play_level_colliders else &self.preview_level_colliders;
-        self.applyAuthoredLevelsToWorld(world, scene_rt, collider_list);
+        const document = session.rootDocument() orelse &self.state.document;
+        self.applyAuthoredLevelsToDocument(world, scene_rt, collider_list, document);
     }
 
-    fn applyAuthoredLevelsToWorld(
+    fn applyAuthoredLevelsToDocument(
         self: *Runtime,
         world: *ecs.World,
         scene_rt: *scene_runtime.SceneRuntime,
         collider_list: *std.ArrayList(ecs.Entity),
+        document: *const scene_document.SceneDocument,
     ) void {
         for (collider_list.items) |entity| {
             if (world.isAlive(entity)) world.despawn(entity) catch {};
         }
         collider_list.clearRetainingCapacity();
 
-        for (self.state.document.nodes.items) |node| {
+        for (document.nodes.items) |node| {
             if (node.kind != .level) continue;
             const entity = scene_rt.entityFor(node.id) orelse continue;
             const mesh_comp = (world.getMut(entity, comp.MeshInstance3D) catch null) orelse continue;
@@ -13298,11 +13587,17 @@ pub const Runtime = struct {
     fn applyAuthoredTilemapsToSession(self: *Runtime, session: *project.session.PlaySession) void {
         const scene_rt = session.sceneRuntime() orelse return;
         const world = session.world() orelse return;
-        self.applyAuthoredTilemapsToWorld(world, scene_rt);
+        const document = session.rootDocument() orelse &self.state.document;
+        self.applyAuthoredTilemapsToDocument(world, scene_rt, document);
     }
 
-    fn applyAuthoredTilemapsToWorld(self: *Runtime, world: *ecs.World, scene_rt: *scene_runtime.SceneRuntime) void {
-        for (self.state.document.nodes.items) |node| {
+    fn applyAuthoredTilemapsToDocument(
+        self: *Runtime,
+        world: *ecs.World,
+        scene_rt: *scene_runtime.SceneRuntime,
+        document: *const scene_document.SceneDocument,
+    ) void {
+        for (document.nodes.items) |node| {
             if (node.kind != .tilemap) continue;
             const asset_name = node.tilemap_asset orelse continue;
             const entity = scene_rt.entityFor(node.id) orelse continue;
@@ -16601,6 +16896,11 @@ pub const Runtime = struct {
                     }
                     override_camera.center = self.editor_camera_2d.center;
                     override_camera.half_height = self.editor_camera_2d.half_height;
+                    // The free editor camera pans/zooms over the whole pane; pixel-perfect
+                    // letterboxing only applies to Play Here with the authored camera so the
+                    // editor's tile/screen coordinate mapping stays exact.
+                    override_camera.logical_width = 0;
+                    override_camera.logical_height = 0;
                     self.scene_renderer.renderCameraRegionWith2DOverride(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null, override_camera) catch {};
                 } else {
                     self.scene_renderer.renderCameraRegion(world, camera_entity, self.width, self.height, rx, ry, rw, rh, null) catch {};
@@ -18249,6 +18549,41 @@ pub const Runtime = struct {
         return @intCast(component_schema.components.len + @as(usize, @intCast(index)));
     }
 };
+
+fn cbEditorEnterRoom(userdata: ?*anyopaque, room: []const u8, entry: []const u8) bool {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+    return self.enterRoomFromScript(room, entry);
+}
+
+fn cbEditorStorageWrite(userdata: ?*anyopaque, key: []const u8, data: []const u8) bool {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+    return self.storageWrite(key, data);
+}
+
+fn cbEditorStorageRead(userdata: ?*anyopaque, key: []const u8, out: []u8) i64 {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return -1));
+    return self.storageRead(key, out);
+}
+
+fn cbEditorStorageClear(userdata: ?*anyopaque, key: []const u8) bool {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+    return self.storageClear(key);
+}
+
+fn cbEditorAudioPlay(userdata: ?*anyopaque, asset: []const u8, channel: []const u8, volume: f32, loop: bool, fade: f32) bool {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+    return self.soundPlay(asset, channel, volume, loop, fade);
+}
+
+fn cbEditorAudioStop(userdata: ?*anyopaque, channel: []const u8, fade: f32) void {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return));
+    _ = self.soundStop(channel, fade);
+}
+
+fn cbEditorAudioVolume(userdata: ?*anyopaque, channel: []const u8, volume: f32, fade: f32) void {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return));
+    _ = self.soundVolume(channel, volume, fade);
+}
 
 test "editor runtime module compiles" {
     _ = Runtime;

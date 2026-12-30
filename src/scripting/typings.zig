@@ -424,6 +424,54 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\---@return boolean
         \\function loomis.set_parent(child, parent) end
         \\
+        \\---Queue loading an authored room scene by path/name/stem, replacing the previous
+        \\---room overlay while keeping persistent root entities alive. `entry` names the door or
+        \\---spawn marker that project scripts should use when placing the player; a
+        \\---`room.entered` string event carrying `entry` is emitted after the swap.
+        \\---@param room string
+        \\---@param entry string|nil
+        \\---@return boolean queued
+        \\function loomis.enter_room(room, entry) end
+        \\
+        \\---Write a UTF-8 text value to the host's save-storage slot for `key`.
+        \\---@param key string
+        \\---@param value string
+        \\---@return boolean
+        \\function loomis.storage_write(key, value) end
+        \\
+        \\---Read a save-storage value; returns nil when missing or on failure.
+        \\---@param key string
+        \\---@return string?
+        \\function loomis.storage_read(key) end
+        \\
+        \\---Clear a save-storage slot.
+        \\---@param key string
+        \\---@return boolean
+        \\function loomis.storage_clear(key) end
+        \\
+        \\---Play a named manifest sound on a logical channel (for example "music" or "sfx").
+        \\---Replaces any sound currently active on that channel.
+        \\---@param asset string Manifest sound name
+        \\---@param channel string|nil Logical channel (defaults to asset)
+        \\---@param volume number|nil Default 1.0
+        \\---@param loop boolean|nil Default false
+        \\---@param fade_seconds number|nil Optional fade-in duration
+        \\---@return boolean
+        \\function loomis.audio_play(asset, channel, volume, loop, fade_seconds) end
+        \\
+        \\---Stop a named audio channel, optionally fading out.
+        \\---@param channel string
+        \\---@param fade_seconds number|nil
+        \\---@return boolean
+        \\function loomis.audio_stop(channel, fade_seconds) end
+        \\
+        \\---Fade (or set) a named audio channel's volume.
+        \\---@param channel string
+        \\---@param volume number
+        \\---@param fade_seconds number|nil
+        \\---@return boolean
+        \\function loomis.audio_volume(channel, volume, fade_seconds) end
+        \\
         \\---Queue inserting a zero-initialised component on an entity. Chain with set_field or
         \\---position setters before the frame ends to populate it.
         \\---@param entity LoomisEntity

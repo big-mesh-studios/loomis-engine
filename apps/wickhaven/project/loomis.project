@@ -1,0 +1,74 @@
+loomis_project = 2
+name = Wickhaven's Last Light
+scene = scenes/game.scene
+scene = scenes/pipeline_test.scene
+scene = scenes/room_shell.scene
+scene = scenes/room_a.scene
+scene = scenes/room_b.scene
+scene = scenes/room_village.scene
+scene = scenes/room_cliff_path.scene
+scene = scenes/room_pine_hollow.scene
+scene = scenes/room_lighthouse_approach.scene
+scene = scenes/room_lantern_entrance.scene
+scene = scenes/room_lantern_hub.scene
+scene = scenes/room_lantern_combat_a.scene
+scene = scenes/room_lantern_key_room.scene
+scene = scenes/room_lantern_combat_b.scene
+scene = scenes/room_lantern_item_room.scene
+scene = scenes/room_lantern_boss.scene
+scene = scenes/room_lantern_ending.scene
+texture = tiles_village = assets/tiles_village.png
+texture = hero = assets/hero.png
+texture = objects = assets/objects.png
+texture = font = assets/font.pgm
+tileset = pipeline_tiles = assets/pipeline.tileset
+tilemap = pipeline_map = assets/pipeline.tilemap
+tilemap = map_village = assets/maps/village.tilemap
+tilemap = map_cliff_path = assets/maps/cliff_path.tilemap
+tilemap = map_pine_hollow = assets/maps/pine_hollow.tilemap
+tilemap = map_lighthouse_approach = assets/maps/lighthouse_approach.tilemap
+tilemap = map_lantern_entrance = assets/maps/lantern_entrance.tilemap
+tilemap = map_lantern_hub = assets/maps/lantern_hub.tilemap
+tilemap = map_lantern_combat_a = assets/maps/lantern_combat_a.tilemap
+tilemap = map_lantern_key_room = assets/maps/lantern_key_room.tilemap
+tilemap = map_lantern_combat_b = assets/maps/lantern_combat_b.tilemap
+tilemap = map_lantern_item_room = assets/maps/lantern_item_room.tilemap
+tilemap = map_lantern_boss = assets/maps/lantern_boss.tilemap
+tilemap = map_lantern_ending = assets/maps/lantern_ending.tilemap
+sound = music_overworld = assets/audio/music_overworld.wav
+sound = music_dungeon = assets/audio/music_dungeon.wav
+sound = music_boss = assets/audio/music_boss.wav
+sound = sfx_sword = assets/audio/sfx_sword.wav
+sound = sfx_hit = assets/audio/sfx_hit.wav
+sound = sfx_hurt = assets/audio/sfx_hurt.wav
+sound = sfx_pickup = assets/audio/sfx_pickup.wav
+sound = sfx_chest = assets/audio/sfx_chest.wav
+sound = sfx_door = assets/audio/sfx_door.wav
+sound = sfx_menu = assets/audio/sfx_menu.wav
+sound = sfx_locked = assets/audio/sfx_locked.wav
+sound = sfx_bomb_place = assets/audio/sfx_bomb_place.wav
+sound = sfx_bomb_explode = assets/audio/sfx_bomb_explode.wav
+sound = sfx_shield_block = assets/audio/sfx_shield_block.wav
+sound = sfx_heal = assets/audio/sfx_heal.wav
+sound = sfx_boss_defeat = assets/audio/sfx_boss_defeat.wav
+script = rules = scripts/rules.luau
+script = content/layouts = scripts/content/layouts.luau
+script = content/rooms = scripts/content/rooms.luau
+script = content/dialogue = scripts/content/dialogue.luau
+script = lib/collision = scripts/lib/collision.luau
+script = lib/save = scripts/lib/save.luau
+script = content/validate = scripts/content/validate.luau
+script = content/animations = scripts/content/animations.luau
+script = lib/sprite_anim = scripts/lib/sprite_anim.luau
+script = game = scripts/game.luau
+script = room_test = scripts/room_test.luau
+script = probe_a = scripts/probe_a.luau
+script = probe_b = scripts/probe_b.luau
+scenario = pipeline_test = scenarios/pipeline_test.lscenario
+scenario = room_lifecycle = scenarios/room_lifecycle.lscenario
+scenario = slice_title = scenarios/slice_title.lscenario
+scenario = slice_village_pell = scenarios/slice_village_pell.lscenario
+scenario = slice_save = scenarios/slice_save.lscenario
+scenario = slice_continue = scenarios/slice_continue.lscenario
+scenario = slice_content = scenarios/slice_content.lscenario
+scenario = slice_room_transfer = scenarios/slice_room_transfer.lscenario

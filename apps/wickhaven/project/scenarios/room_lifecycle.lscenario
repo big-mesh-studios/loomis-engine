@@ -1,0 +1,47 @@
+# Headless room-lifecycle scenario: root shell stays loaded while Room A -> Room B -> Room A
+# transfer and place the persistent Player at the named spawn markers.
+loomis_scenario = 1
+name = room_lifecycle
+scene = scenes/room_shell.scene
+assert_entity = Room Controller
+assert_entity = Player
+assert_entity = HUD Status
+assert_field = HUD Status | ui.Text | text | none
+assert_no_entity = Room A Marker
+assert_no_entity = Room B Marker
+
+# Frames 1-2: controller requests Room A("start"), room loads, room.entered places the
+# persistent player at Spawn start (2, 3) and updates the persistent HUD.
+advance = 2
+assert_log = request A true
+assert_log = probe a start
+assert_entity = Room A Marker
+assert_entity = Room A Probe
+assert_no_entity = Room B Marker
+assert_field = HUD Status | ui.Text | text | start
+assert_position_x = Player | 2
+assert_position_y = Player | 3
+
+# Frames 3-5: controller requests Room B("west"); Room A entities/scripts are released,
+# Room B spawns, and the player moves to Spawn west (5, 4).
+advance = 3
+assert_log = entered start
+assert_log = request B true
+assert_log = probe b start
+assert_no_entity = Room A Marker
+assert_no_entity = Room A Probe
+assert_entity = Room B Marker
+assert_entity = Room B Probe
+assert_field = HUD Status | ui.Text | text | west
+assert_position_x = Player | 5
+assert_position_y = Player | 4
+
+# Frames 6-8: return to Room A through the east door; player lands at Spawn east (8, 3).
+advance = 3
+assert_log = request A2 true
+assert_entity = Room A Marker
+assert_no_entity = Room B Marker
+assert_no_entity = Room B Probe
+assert_field = HUD Status | ui.Text | text | east
+assert_position_x = Player | 8
+assert_position_y = Player | 3

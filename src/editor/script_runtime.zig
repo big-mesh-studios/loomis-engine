@@ -41,8 +41,46 @@ pub const ScriptInput = struct {
     jump_pulse: bool = false,
     slot_select_pulse: u8 = 0,
     slot_next_pulse: bool = false,
+    interact_held: bool = false,
+    interact_pulse: bool = false,
+    item_pulse: bool = false,
+    pause_pulse: bool = false,
     script_move_x: f32 = 0,
     script_move_y: f32 = 0,
+};
+
+/// Host hook for script-requested room/scene transfers. The host loads the named room into
+/// the live play world (keeping persistent entities and script VMs alive) and returns true
+/// when the transfer succeeded. ScriptRuntime dispatches `room.entered` / `room.failed`
+/// events after the callback so project scripts can place the player at an entry marker.
+pub const RoomHost = struct {
+    userdata: ?*anyopaque = null,
+    enter_room: ?*const fn (?*anyopaque, room: []const u8, entry: []const u8) bool = null,
+};
+
+/// Host hook for durable save-slot storage accessible to Luau (`loomis.storage_*`).
+/// `read` returns the byte length when `out` is empty (capacity query), or the number of
+/// bytes copied; negative means missing/failed.
+pub const StorageHost = struct {
+    userdata: ?*anyopaque = null,
+    write: ?*const fn (?*anyopaque, key: []const u8, data: []const u8) bool = null,
+    read: ?*const fn (?*anyopaque, key: []const u8, out: []u8) i64 = null,
+    clear: ?*const fn (?*anyopaque, key: []const u8) bool = null,
+};
+
+/// Host hook for asset-backed named audio channels (`loomis.audio_play/stop/volume`).
+/// `asset` is a manifest sound name, `channel` is a logical channel such as "music" or
+/// "sfx"; volume fades are expressed in seconds.
+pub const SoundHost = struct {
+    userdata: ?*anyopaque = null,
+    play: ?*const fn (?*anyopaque, asset: []const u8, channel: []const u8, volume: f32, loop: bool, fade: f32) bool = null,
+    stop: ?*const fn (?*anyopaque, channel: []const u8, fade: f32) void = null,
+    volume: ?*const fn (?*anyopaque, channel: []const u8, volume: f32, fade: f32) void = null,
+};
+
+const PendingRoomRequest = struct {
+    room: []u8,
+    entry: []u8,
 };
 
 const OwnedDeclaration = struct {
@@ -315,6 +353,10 @@ pub const ScriptRuntime = struct {
     event_log: ArrayList(ScriptEventLogEntry) = .empty,
     commands: ArrayList(ScriptCommand) = .empty,
     mesh_names: ArrayList(MeshName) = .empty,
+    room_host: RoomHost = .{},
+    storage_host: StorageHost = .{},
+    sound_host: SoundHost = .{},
+    pending_room: ?PendingRoomRequest = null,
     world: ?*World = null,
     world_ready: bool = false,
     script_check_budget: i32 = 100_000,
@@ -339,6 +381,7 @@ pub const ScriptRuntime = struct {
 
     pub fn deinit(self: *ScriptRuntime) void {
         self.stop();
+        self.clearPendingRoom();
         self.logs.deinit(self.allocator);
         self.behavior_value_arena.deinit();
         self.event_log.deinit(self.allocator);
@@ -359,6 +402,79 @@ pub const ScriptRuntime = struct {
     pub fn setCollisionMeshProvider(self: *ScriptRuntime, context: ?*anyopaque, bounds: ?collision_mod.MeshBoundsFn) void {
         self.collision_mesh_context = context;
         self.collision_mesh_bounds = bounds;
+    }
+
+    pub fn setRoomHost(self: *ScriptRuntime, host: RoomHost) void {
+        self.room_host = host;
+    }
+
+    pub fn setStorageHost(self: *ScriptRuntime, host: StorageHost) void {
+        self.storage_host = host;
+    }
+
+    pub fn setSoundHost(self: *ScriptRuntime, host: SoundHost) void {
+        self.sound_host = host;
+    }
+
+    pub fn audioPlay(self: *ScriptRuntime, asset: []const u8, channel: []const u8, volume: f32, loop: bool, fade: f32) bool {
+        const host = self.sound_host;
+        const callback = host.play orelse return false;
+        return callback(host.userdata, asset, channel, volume, loop, fade);
+    }
+
+    pub fn audioStop(self: *ScriptRuntime, channel: []const u8, fade: f32) bool {
+        const host = self.sound_host;
+        const callback = host.stop orelse return false;
+        callback(host.userdata, channel, fade);
+        return true;
+    }
+
+    pub fn audioVolume(self: *ScriptRuntime, channel: []const u8, volume: f32, fade: f32) bool {
+        const host = self.sound_host;
+        const callback = host.volume orelse return false;
+        callback(host.userdata, channel, volume, fade);
+        return true;
+    }
+
+    fn clearPendingRoom(self: *ScriptRuntime) void {
+        if (self.pending_room) |request| {
+            self.allocator.free(request.room);
+            self.allocator.free(request.entry);
+            self.pending_room = null;
+        }
+    }
+
+    /// Queue a room transfer requested from Luau (`loomis.enter_room`). The request is
+    /// processed at the end of the current script frame after queued ECS commands flush.
+    pub fn enterRoom(self: *ScriptRuntime, room: []const u8, entry: []const u8) bool {
+        if (self.room_host.enter_room == null) return false;
+        if (room.len == 0 or room.len > 120 or entry.len > 120) return false;
+        if (self.pending_room != null) return false;
+        const room_copy = self.allocator.dupe(u8, room) catch return false;
+        const entry_copy = self.allocator.dupe(u8, entry) catch {
+            self.allocator.free(room_copy);
+            return false;
+        };
+        self.pending_room = .{ .room = room_copy, .entry = entry_copy };
+        return true;
+    }
+
+    fn processRoomRequest(self: *ScriptRuntime, world: *World) void {
+        const request = self.pending_room orelse return;
+        self.pending_room = null;
+        defer {
+            self.allocator.free(request.room);
+            self.allocator.free(request.entry);
+        }
+        const room_host = self.room_host;
+        const callback = room_host.enter_room orelse return;
+        const ok = callback(room_host.userdata, request.room, request.entry);
+        if (ok) {
+            _ = self.emitEvent("room.entered", 3, 0, false, request.entry);
+        } else {
+            _ = self.emitEvent("room.failed", 3, 0, false, request.room);
+        }
+        _ = world;
     }
 
     pub fn setCollisionMeshRayProvider(self: *ScriptRuntime, context: ?*anyopaque, ray: ?collision_mod.MeshRayFn) void {
@@ -736,6 +852,7 @@ pub const ScriptRuntime = struct {
     }
 
     pub fn stop(self: *ScriptRuntime) void {
+        self.clearPendingRoom();
         while (self.behavior_instances.items.len != 0) {
             self.destroyBehaviorInstanceAt(self.behavior_instances.items.len - 1);
         }
@@ -1217,8 +1334,10 @@ pub const ScriptRuntime = struct {
         }
         self.flushEvents(world);
         self.applyCommands(world);
+        self.processRoomRequest(world);
         if (world.resourceMut(ScriptInput) catch null) |input| {
             input.use_pulse = false;
+            input.interact_pulse = false;
         }
     }
 
@@ -1230,9 +1349,19 @@ pub const ScriptRuntime = struct {
             'S', 's' => input.back = down,
             'A', 'a' => input.left = down,
             'D', 'd' => input.right = down,
-            'Q', 'q' => input.turn_left = down,
-            'E', 'e' => input.turn_right = down,
-            'F', 'f' => input.use_held = down,
+            'Q', 'q', 'K', 'k' => {
+                if (code == 'Q' or code == 'q') input.turn_left = down;
+                if (down) input.item_pulse = true;
+            },
+            'E', 'e' => {
+                input.turn_right = down;
+                input.interact_held = down;
+                if (down) input.interact_pulse = true;
+            },
+            'F', 'f', 'J', 'j' => input.use_held = down,
+            'P', 'p' => if (down) {
+                input.pause_pulse = true;
+            },
             '1'...'3' => if (down) {
                 input.slot_select_pulse = @intCast(code - '0');
             },
@@ -1480,6 +1609,17 @@ pub const ScriptRuntime = struct {
                 const next = input.slot_next_pulse;
                 input.slot_next_pulse = false;
                 break :blk if (next) 1 else 0;
+            },
+            7 => if (input.interact_held or input.interact_pulse) 1 else 0,
+            8 => blk: {
+                const item = input.item_pulse;
+                input.item_pulse = false;
+                break :blk if (item) 1 else 0;
+            },
+            9 => blk: {
+                const pause = input.pause_pulse;
+                input.pause_pulse = false;
+                break :blk if (pause) 1 else 0;
             },
             else => 0,
         };
@@ -2092,7 +2232,69 @@ fn scriptHost(self: *ScriptRuntime) luau.Host {
         .set_move_input = cbSetMoveInput,
         .request_jump = cbRequestJump,
         .set_parent = cbSetParent,
+        .enter_room = cbEnterRoom,
+        .storage_write = cbStorageWrite,
+        .storage_read = cbStorageRead,
+        .storage_clear = cbStorageClear,
+        .audio_play = cbAudioPlay,
+        .audio_stop = cbAudioStop,
+        .audio_volume = cbAudioVolume,
     };
+}
+
+fn cbAudioPlay(userdata: ?*anyopaque, asset: [*:0]const u8, channel: [*:0]const u8, volume: f64, loop: c_int, fade: f64) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
+    const vol: f32 = if (std.math.isFinite(volume)) @floatCast(volume) else 0.5;
+    const fade_seconds: f32 = if (std.math.isFinite(fade) and fade > 0) @floatCast(fade) else 0.0;
+    return @intFromBool(self.audioPlay(std.mem.sliceTo(asset, 0), std.mem.sliceTo(channel, 0), vol, loop != 0, fade_seconds));
+}
+
+fn cbAudioStop(userdata: ?*anyopaque, channel: [*:0]const u8, fade: f64) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
+    const fade_seconds: f32 = if (std.math.isFinite(fade) and fade > 0) @floatCast(fade) else 0.0;
+    return @intFromBool(self.audioStop(std.mem.sliceTo(channel, 0), fade_seconds));
+}
+
+fn cbAudioVolume(userdata: ?*anyopaque, channel: [*:0]const u8, volume: f64, fade: f64) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
+    const vol: f32 = if (std.math.isFinite(volume)) @floatCast(volume) else 0.5;
+    const fade_seconds: f32 = if (std.math.isFinite(fade) and fade > 0) @floatCast(fade) else 0.0;
+    return @intFromBool(self.audioVolume(std.mem.sliceTo(channel, 0), vol, fade_seconds));
+}
+
+fn cbEnterRoom(userdata: ?*anyopaque, room: [*:0]const u8, entry: [*:0]const u8) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
+    return @intFromBool(self.enterRoom(std.mem.sliceTo(room, 0), std.mem.sliceTo(entry, 0)));
+}
+
+fn cbStorageWrite(userdata: ?*anyopaque, key: [*:0]const u8, data: [*:0]const u8) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
+    const host = self.storage_host;
+    const callback = host.write orelse return 0;
+    return @intFromBool(callback(host.userdata, std.mem.sliceTo(key, 0), std.mem.sliceTo(data, 0)));
+}
+
+fn cbStorageRead(userdata: ?*anyopaque, key: [*:0]const u8, out: ?[*]u8, capacity: c_int) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return -1));
+    const host = self.storage_host;
+    const callback = host.read orelse return -1;
+    const key_slice = std.mem.sliceTo(key, 0);
+    if (capacity <= 0 or out == null) {
+        const needed = callback(host.userdata, key_slice, &.{});
+        if (needed < 0 or needed > std.math.maxInt(c_int)) return -1;
+        return @intCast(needed);
+    }
+    const cap: usize = @intCast(capacity);
+    const copied = callback(host.userdata, key_slice, out.?[0..cap]);
+    if (copied < 0 or copied > capacity) return -1;
+    return @intCast(copied);
+}
+
+fn cbStorageClear(userdata: ?*anyopaque, key: [*:0]const u8) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
+    const host = self.storage_host;
+    const callback = host.clear orelse return 0;
+    return @intFromBool(callback(host.userdata, std.mem.sliceTo(key, 0)));
 }
 
 fn cbInputAxis(userdata: ?*anyopaque, axis: i32) callconv(.c) f64 {

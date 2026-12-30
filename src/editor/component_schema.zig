@@ -105,10 +105,26 @@ pub const components = [_]ComponentSpec{
         .category = "Rendering",
         .fields = &.{
             .{ .name = "size", .label = "Size", .kind = .vector, .default_vector = &.{ 1, 1 }, .min = 0, .step = 0.1 },
+            .{ .name = "anchor", .label = "Anchor x, y (0,0 bottom-left, 1,1 top-right)", .kind = .vector, .default_vector = &.{ 0.5, 0.5 }, .min = 0, .max = 1, .step = 0.01 },
+            .{ .name = "y_sort", .label = "Y-sort (1 = sort by feet Y)", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 1 },
             .{ .name = "uv", .label = "UV u0, v_top, u1, v_bottom (top-left origin)", .kind = .vector, .default_vector = &.{ 0, 0, 1, 1 }, .step = 0.01 },
             .{ .name = "color", .label = "Color RGBA", .kind = .color, .default_vector = &.{ 1, 1, 1, 1 }, .min = 0, .max = 1, .step = 0.01 },
             .{ .name = "layer_mask", .label = "Layer mask", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .step = 1 },
             .{ .name = "texture_asset", .label = "Texture asset ID", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .step = 1 },
+        },
+    },
+    .{
+        .name = "render.TilemapRenderer",
+        .label = "Tilemap Renderer",
+        .category = "Rendering",
+        .fields = &.{
+            .{ .name = "tilemap", .label = "Tilemap handle", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0 },
+            .{ .name = "layer_mask", .label = "Layer mask", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0 },
+            .{ .name = "atlas_columns", .label = "Atlas columns", .kind = .unsigned_integer, .default_unsigned = 4, .min = 1 },
+            .{ .name = "atlas_rows", .label = "Atlas rows", .kind = .unsigned_integer, .default_unsigned = 1, .min = 1 },
+            .{ .name = "tile_size", .label = "Tile size (world units)", .kind = .number, .default_number = 1, .min = 0.0001, .step = 0.1 },
+            .{ .name = "dual_grid", .label = "Dual grid", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 1 },
+            .{ .name = "foreground_layer_mask", .label = "Foreground layer bits (bit N = layer N)", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0 },
         },
     },
     .{
@@ -135,6 +151,8 @@ pub const components = [_]ComponentSpec{
             .{ .name = "half_height", .label = "Half height", .kind = .number, .default_number = 6, .min = 0.01, .step = 0.1 },
             .{ .name = "layer_mask", .label = "Layer mask", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .step = 1 },
             .{ .name = "background", .label = "Background RGBA", .kind = .color, .default_vector = &.{ 20.0 / 255.0, 28.0 / 255.0, 44.0 / 255.0, 1 }, .min = 0, .max = 1, .step = 0.01 },
+            .{ .name = "logical_width", .label = "Logical width px (0 = off)", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .step = 1 },
+            .{ .name = "logical_height", .label = "Logical height px (0 = off)", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .step = 1 },
         },
     },
     .{

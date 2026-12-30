@@ -70,6 +70,12 @@ G1(loomis_gl_upload_element_buffer)
 G1(loomis_gl_upload_rgba_texture)
 G1(loomis_gl_use_program)
 G1(loomis_gl_viewport)
+#define G1V(name, value) __attribute__((used)) uint64_t name(uint64_t a, ...) { (void)a; return value; }
+G1V(loomis_audio_upload, 1)
+G1(loomis_audio_play)
+G1V(loomis_audio_play_channel, 1)
+G1(loomis_audio_stop)
+G1(loomis_audio_set_volume)
 
 #ifdef __cplusplus
 }

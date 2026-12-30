@@ -9,7 +9,7 @@
 (() => {
   "use strict";
 
-  const EXPECTED_ABI_VERSION = 5;
+  const EXPECTED_ABI_VERSION = 8;
 
   function installLuauHostBridge(options) {
     const luau = options && options.luau;
@@ -430,6 +430,127 @@
     ["set_parent", "iidd", (_userdata, child, parent) => {
       if (!getWasm() || !getWasm().loomis_script_set_parent) return 0;
       return getWasm().loomis_script_set_parent(child, parent);
+    }],
+    ["enter_room", "iiii", (_userdata, roomPointer, entryPointer) => {
+      if (!getWasm() || !getWasm().loomis_script_enter_room) return 0;
+      const room = encoder.encode(readLuauCString(roomPointer));
+      const entry = entryPointer ? encoder.encode(readLuauCString(entryPointer)) : new Uint8Array(0);
+      const roomBuffer = Math.max(room.length, 1);
+      const entryBuffer = Math.max(entry.length, 1);
+      const roomInEngine = getWasm().loomis_alloc(roomBuffer);
+      const entryInEngine = getWasm().loomis_alloc(entryBuffer);
+      if (!roomInEngine || !entryInEngine) {
+        if (roomInEngine) getWasm().loomis_free(roomInEngine, roomBuffer);
+        if (entryInEngine) getWasm().loomis_free(entryInEngine, entryBuffer);
+        return 0;
+      }
+      if (room.length > 0) new Uint8Array(getMemory().buffer, roomInEngine, room.length).set(room);
+      if (entry.length > 0) new Uint8Array(getMemory().buffer, entryInEngine, entry.length).set(entry);
+      const result = getWasm().loomis_script_enter_room(roomInEngine, room.length, entryInEngine, entry.length);
+      getWasm().loomis_free(roomInEngine, roomBuffer);
+      getWasm().loomis_free(entryInEngine, entryBuffer);
+      return result;
+    }],
+    ["storage_write", "iiii", (_userdata, keyPointer, dataPointer) => {
+      if (!getWasm() || !getWasm().loomis_script_storage_write) return 0;
+      const key = encoder.encode(readLuauCString(keyPointer));
+      const data = encoder.encode(readLuauCString(dataPointer));
+      const keyBuffer = Math.max(key.length, 1);
+      const dataBuffer = Math.max(data.length, 1);
+      const keyInEngine = getWasm().loomis_alloc(keyBuffer);
+      const dataInEngine = getWasm().loomis_alloc(dataBuffer);
+      if (!keyInEngine || !dataInEngine) {
+        if (keyInEngine) getWasm().loomis_free(keyInEngine, keyBuffer);
+        if (dataInEngine) getWasm().loomis_free(dataInEngine, dataBuffer);
+        return 0;
+      }
+      if (key.length > 0) new Uint8Array(getMemory().buffer, keyInEngine, key.length).set(key);
+      if (data.length > 0) new Uint8Array(getMemory().buffer, dataInEngine, data.length).set(data);
+      const result = getWasm().loomis_script_storage_write(keyInEngine, key.length, dataInEngine, data.length);
+      getWasm().loomis_free(keyInEngine, keyBuffer);
+      getWasm().loomis_free(dataInEngine, dataBuffer);
+      return result;
+    }],
+    ["storage_read", "iiiii", (_userdata, keyPointer, outPointer, capacity) => {
+      if (!getWasm() || !getWasm().loomis_script_storage_read) return -1;
+      const key = encoder.encode(readLuauCString(keyPointer));
+      const keyBuffer = Math.max(key.length, 1);
+      const keyInEngine = getWasm().loomis_alloc(keyBuffer);
+      if (!keyInEngine) return -1;
+      if (key.length > 0) new Uint8Array(getMemory().buffer, keyInEngine, key.length).set(key);
+      if (capacity <= 0 || !outPointer) {
+        const length = getWasm().loomis_script_storage_read(keyInEngine, key.length, 0, 0);
+        getWasm().loomis_free(keyInEngine, keyBuffer);
+        return length;
+      }
+      const outInEngine = getWasm().loomis_alloc(capacity);
+      if (!outInEngine) {
+        getWasm().loomis_free(keyInEngine, keyBuffer);
+        return -1;
+      }
+      const copied = getWasm().loomis_script_storage_read(keyInEngine, key.length, outInEngine, capacity);
+      if (copied > 0) {
+        const source = new Uint8Array(getMemory().buffer, outInEngine, copied);
+        luau.HEAPU8.set(source, outPointer);
+      }
+      getWasm().loomis_free(keyInEngine, keyBuffer);
+      getWasm().loomis_free(outInEngine, capacity);
+      return copied;
+    }],
+    ["storage_clear", "iii", (_userdata, keyPointer) => {
+      if (!getWasm() || !getWasm().loomis_script_storage_clear) return 0;
+      const key = encoder.encode(readLuauCString(keyPointer));
+      const keyBuffer = Math.max(key.length, 1);
+      const keyInEngine = getWasm().loomis_alloc(keyBuffer);
+      if (!keyInEngine) return 0;
+      if (key.length > 0) new Uint8Array(getMemory().buffer, keyInEngine, key.length).set(key);
+      const result = getWasm().loomis_script_storage_clear(keyInEngine, key.length);
+      getWasm().loomis_free(keyInEngine, keyBuffer);
+      return result;
+    }],
+    ["audio_play", "iiiidid", (_userdata, assetPointer, channelPointer, volume, loop, fade) => {
+      if (!getWasm() || !getWasm().loomis_script_audio_play) return 0;
+      const asset = encoder.encode(readLuauCString(assetPointer));
+      const channel = encoder.encode(readLuauCString(channelPointer));
+      const assetBuffer = Math.max(asset.length, 1);
+      const channelBuffer = Math.max(channel.length, 1);
+      const assetInEngine = getWasm().loomis_alloc(assetBuffer);
+      const channelInEngine = getWasm().loomis_alloc(channelBuffer);
+      if (!assetInEngine || !channelInEngine) {
+        if (assetInEngine) getWasm().loomis_free(assetInEngine, assetBuffer);
+        if (channelInEngine) getWasm().loomis_free(channelInEngine, channelBuffer);
+        return 0;
+      }
+      if (asset.length > 0) new Uint8Array(getMemory().buffer, assetInEngine, asset.length).set(asset);
+      if (channel.length > 0) new Uint8Array(getMemory().buffer, channelInEngine, channel.length).set(channel);
+      const result = getWasm().loomis_script_audio_play(
+        assetInEngine, asset.length, channelInEngine, channel.length, volume, loop, fade,
+      );
+      getWasm().loomis_free(assetInEngine, assetBuffer);
+      getWasm().loomis_free(channelInEngine, channelBuffer);
+      return result;
+    }],
+    ["audio_stop", "iiid", (_userdata, channelPointer, fade) => {
+      if (!getWasm() || !getWasm().loomis_script_audio_stop) return 0;
+      const channel = encoder.encode(readLuauCString(channelPointer));
+      const channelBuffer = Math.max(channel.length, 1);
+      const channelInEngine = getWasm().loomis_alloc(channelBuffer);
+      if (!channelInEngine) return 0;
+      if (channel.length > 0) new Uint8Array(getMemory().buffer, channelInEngine, channel.length).set(channel);
+      const result = getWasm().loomis_script_audio_stop(channelInEngine, channel.length, fade);
+      getWasm().loomis_free(channelInEngine, channelBuffer);
+      return result;
+    }],
+    ["audio_volume", "iiidd", (_userdata, channelPointer, volume, fade) => {
+      if (!getWasm() || !getWasm().loomis_script_audio_volume) return 0;
+      const channel = encoder.encode(readLuauCString(channelPointer));
+      const channelBuffer = Math.max(channel.length, 1);
+      const channelInEngine = getWasm().loomis_alloc(channelBuffer);
+      if (!channelInEngine) return 0;
+      if (channel.length > 0) new Uint8Array(getMemory().buffer, channelInEngine, channel.length).set(channel);
+      const result = getWasm().loomis_script_audio_volume(channelInEngine, channel.length, volume, fade);
+      getWasm().loomis_free(channelInEngine, channelBuffer);
+      return result;
     }],
     ];
 

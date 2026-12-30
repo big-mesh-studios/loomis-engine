@@ -11,6 +11,9 @@ const loomis = @import("loomis");
 const runtime_mod = @import("runtime.zig");
 const native_platform = @import("native_platform");
 const native_gl = native_platform.gl;
+comptime {
+    _ = native_platform.audio;
+}
 
 const key_backspace: c_int = 1;
 const key_tab: c_int = 2;

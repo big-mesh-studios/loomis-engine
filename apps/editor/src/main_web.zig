@@ -1048,6 +1048,82 @@ export fn loomis_script_set_parent(child: f64, parent: f64) u32 {
     return @intFromBool(runtime.scripts.setParent(child, parent));
 }
 
+export fn loomis_script_enter_room(
+    room: [*]const u8,
+    room_length: usize,
+    entry: [*]const u8,
+    entry_length: usize,
+) u32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.scriptEnterRoom(room[0..room_length], entry[0..entry_length]));
+}
+
+export fn loomis_script_storage_write(
+    key: [*]const u8,
+    key_length: usize,
+    data: [*]const u8,
+    data_length: usize,
+) u32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.scriptStorageWrite(key[0..key_length], data[0..data_length]));
+}
+
+export fn loomis_script_storage_read(
+    key: [*]const u8,
+    key_length: usize,
+    out: ?[*]u8,
+    capacity: c_int,
+) c_int {
+    if (!initialized) return -1;
+    if (capacity <= 0 or out == null) {
+        const needed = runtime.scriptStorageRead(key[0..key_length], &.{});
+        if (needed < 0 or needed > std.math.maxInt(c_int)) return -1;
+        return @intCast(needed);
+    }
+    const copied = runtime.scriptStorageRead(key[0..key_length], out.?[0..@intCast(capacity)]);
+    if (copied < 0 or copied > capacity) return -1;
+    return @intCast(copied);
+}
+
+export fn loomis_script_storage_clear(key: [*]const u8, key_length: usize) u32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.scriptStorageClear(key[0..key_length]));
+}
+
+export fn loomis_script_audio_play(
+    asset: [*]const u8,
+    asset_length: usize,
+    channel: [*]const u8,
+    channel_length: usize,
+    volume: f64,
+    loop: u32,
+    fade: f64,
+) u32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.scriptAudioPlay(
+        asset[0..asset_length],
+        channel[0..channel_length],
+        @floatCast(volume),
+        loop != 0,
+        @floatCast(fade),
+    ));
+}
+
+export fn loomis_script_audio_stop(channel: [*]const u8, channel_length: usize, fade: f64) u32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.scriptAudioStop(channel[0..channel_length], @floatCast(fade)));
+}
+
+export fn loomis_script_audio_volume(
+    channel: [*]const u8,
+    channel_length: usize,
+    volume: f64,
+    fade: f64,
+) u32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.scriptAudioVolume(channel[0..channel_length], @floatCast(volume), @floatCast(fade)));
+}
+
 export fn loomis_script_raycast3d(
     ox: f64,
     oy: f64,

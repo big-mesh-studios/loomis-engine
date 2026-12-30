@@ -853,6 +853,8 @@ pub const PlaySession = struct {
     pub const Runtime = struct {
         world: World,
         scene: scene_runtime.SceneRuntime,
+        root_document: *const scene_document.SceneDocument,
+        room_document: ?*const scene_document.SceneDocument = null,
     };
 
     pub fn init(allocator: Allocator) PlaySession {
@@ -939,7 +941,9 @@ pub const PlaySession = struct {
         runtime.scene = try scene_runtime.SceneRuntime.init(self.allocator, &runtime.world, definitions, binder);
         runtime.scene.prefabs = prefabs;
         errdefer runtime.scene.deinit();
-        _ = try runtime.scene.sync(document);
+        runtime.root_document = document;
+        runtime.room_document = null;
+        _ = try runtime.scene.syncDocuments(document, null);
         self.resetTiming();
         self.runtime = runtime;
     }
@@ -969,7 +973,40 @@ pub const PlaySession = struct {
 
     pub fn sync(self: *PlaySession, document: *const scene_document.SceneDocument) !scene_runtime.Stats {
         const runtime = self.runtime orelse return error.NotPlaying;
-        return runtime.scene.sync(document);
+        const stats = try runtime.scene.syncDocuments(document, runtime.room_document);
+        runtime.root_document = document;
+        return stats;
+    }
+
+    /// The persistent/root document (HUD, player, campaign controller) that stays loaded
+    /// across room changes. `sceneRuntime()` owns its entities in the shared world.
+    pub fn rootDocument(self: *PlaySession) ?*const scene_document.SceneDocument {
+        const runtime = self.runtime orelse return null;
+        return runtime.root_document;
+    }
+
+    pub fn roomDocument(self: *PlaySession) ?*const scene_document.SceneDocument {
+        const runtime = self.runtime orelse return null;
+        return runtime.room_document;
+    }
+
+    /// Load `document` as the active room overlay in the same world. Any previous room's
+    /// entities are detached and despawned; root-document entities stay alive. Node IDs must
+    /// be unique across the root and room documents.
+    pub fn enterRoom(self: *PlaySession, document: *const scene_document.SceneDocument) !scene_runtime.Stats {
+        const runtime = self.runtime orelse return error.NotPlaying;
+        const stats = try runtime.scene.syncOverlay(runtime.root_document, document);
+        runtime.room_document = document;
+        return stats;
+    }
+
+    /// Unload the active room overlay, leaving only the root document's entities alive.
+    pub fn leaveRoom(self: *PlaySession) !scene_runtime.Stats {
+        const runtime = self.runtime orelse return error.NotPlaying;
+        if (runtime.room_document == null) return .{};
+        const stats = try runtime.scene.syncOverlay(runtime.root_document, null);
+        runtime.room_document = null;
+        return stats;
     }
 };
 
@@ -1153,6 +1190,52 @@ test "play session starts a fresh forked world and discards gameplay mutations o
     try testing.expectEqual(@as(f32, 1), play.world().?.get(box_again, render.Transform3D).?.position[0]);
     const body_entity = play.sceneRuntime().?.entityFor(Id.derive(Id.fromWords(500, 4), "body")).?;
     try testing.expectEqual(@as(f32, 4), play.world().?.get(body_entity, render.Scale3D).?.scale[0]);
+}
+
+test "play session loads and replaces room overlays while keeping root entities alive" {
+    var root_doc = scene_document.SceneDocument.init(testing.allocator);
+    defer root_doc.deinit();
+    const root_id = Id.fromWords(510, 1);
+    try root_doc.addNode(.{ .id = root_id, .name = "Persistent", .kind = .group });
+
+    var room_a = scene_document.SceneDocument.init(testing.allocator);
+    defer room_a.deinit();
+    const room_a_id = Id.fromWords(511, 1);
+    try room_a.addNode(.{ .id = room_a_id, .name = "Room A", .kind = .group });
+
+    var room_b = scene_document.SceneDocument.init(testing.allocator);
+    defer room_b.deinit();
+    const room_b_id = Id.fromWords(512, 1);
+    try room_b.addNode(.{ .id = room_b_id, .name = "Room B", .kind = .group });
+
+    var play = PlaySession.init(testing.allocator);
+    defer play.deinit();
+    try play.start(&root_doc, &session_definitions, &.{}, .{});
+    try testing.expect(play.rootDocument() == &root_doc);
+    try testing.expect(play.roomDocument() == null);
+    const root_entity = play.sceneRuntime().?.entityFor(root_id).?;
+
+    _ = try play.enterRoom(&room_a);
+    try testing.expect(play.roomDocument() == &room_a);
+    try testing.expectEqual(@as(usize, 2), play.world().?.entityCount());
+    const room_a_entity = play.sceneRuntime().?.entityFor(room_a_id).?;
+    try testing.expect(play.world().?.isAlive(root_entity));
+    try testing.expect(play.world().?.isAlive(room_a_entity));
+
+    _ = try play.enterRoom(&room_b);
+    try testing.expectEqual(@as(usize, 2), play.world().?.entityCount());
+    try testing.expect(play.world().?.isAlive(root_entity));
+    try testing.expect(!play.world().?.isAlive(room_a_entity));
+    try testing.expect(play.world().?.isAlive(play.sceneRuntime().?.entityFor(room_b_id).?));
+
+    _ = try play.leaveRoom();
+    try testing.expect(play.roomDocument() == null);
+    try testing.expectEqual(@as(usize, 1), play.world().?.entityCount());
+    try testing.expect(play.world().?.isAlive(root_entity));
+
+    play.stop();
+    try testing.expectError(error.NotPlaying, play.enterRoom(&room_a));
+    try testing.expectError(error.NotPlaying, play.leaveRoom());
 }
 
 test "play session timing supports pause, step, slow motion, and reset" {

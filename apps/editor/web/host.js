@@ -41,6 +41,22 @@
   let imeJustEnded = false;
   let pasteInFlight = false;
   let dprMediaQuery = null;
+  let namedAudioContext = null;
+  let projectSoundPaths = new Map();
+  const namedAudioBuffers = new Map();
+  const namedAudioPending = new Map();
+  const namedAudioChannels = new Map();
+  const namedAudioPendingChannels = new Map();
+  let nextNamedAudioToken = 1;
+
+  if (typeof window !== "undefined") {
+    const resumeAudio = () => {
+      if (namedAudioContext && namedAudioContext.state === "suspended") namedAudioContext.resume().catch(() => {});
+    };
+    window.addEventListener("pointerdown", resumeAudio, { passive: true });
+    window.addEventListener("keydown", resumeAudio);
+    window.addEventListener("touchstart", resumeAudio, { passive: true });
+  }
 
   const KEY_BACKSPACE = 1;
   const KEY_TAB = 2;
@@ -1037,6 +1053,123 @@
       return 2;
     },
 
+    loomis_host_storage_write(keyPointer, keyLength, dataPointer, dataLength) {
+      if (!wasm) return 0;
+      try {
+        const key = "loomis.save." + decoder.decode(bytes(keyPointer, keyLength));
+        const value = decoder.decode(bytes(dataPointer, dataLength));
+        window.localStorage.setItem(key, value);
+        return 1;
+      } catch (error) {
+        console.error("[loomis] save storage write failed", error);
+        return 0;
+      }
+    },
+
+    loomis_host_storage_read(keyPointer, keyLength, outPointer, capacity) {
+      if (!wasm) return -1;
+      try {
+        const key = "loomis.save." + decoder.decode(bytes(keyPointer, keyLength));
+        const value = window.localStorage.getItem(key);
+        if (value === null) return -1;
+        const encoded = encoder.encode(value);
+        if (capacity <= 0 || !outPointer) return encoded.length;
+        if (capacity < encoded.length) return -1;
+        new Uint8Array(memory.buffer, outPointer, encoded.length).set(encoded);
+        return encoded.length;
+      } catch (error) {
+        console.error("[loomis] save storage read failed", error);
+        return -1;
+      }
+    },
+
+    loomis_host_storage_clear(keyPointer, keyLength) {
+      if (!wasm) return 0;
+      try {
+        const key = "loomis.save." + decoder.decode(bytes(keyPointer, keyLength));
+        window.localStorage.removeItem(key);
+        return 1;
+      } catch {
+        return 0;
+      }
+    },
+
+    // Engine audio imports (kept minimal; the editor plays project audio through the
+    // asset/channel host hooks below).
+    loomis_audio_upload() { return 0; },
+    loomis_audio_play() {},
+    loomis_audio_play_channel() { return 0; },
+    loomis_audio_stop() {},
+    loomis_audio_set_volume() {},
+
+    loomis_host_audio_play(assetPointer, assetLength, channelPointer, channelLength, volume, loop, fade) {
+      if (!wasm) return 0;
+      const asset = decoder.decode(bytes(assetPointer, assetLength));
+      const channel = decoder.decode(bytes(channelPointer, channelLength));
+      const path = projectSoundPaths.get(asset);
+      if (!path) return 0;
+      const token = nextNamedAudioToken++;
+      namedAudioPendingChannels.set(channel, token);
+      const start = (buffer) => {
+        if (!buffer || namedAudioPendingChannels.get(channel) !== token) return;
+        namedAudioPendingChannels.delete(channel);
+        stopNamedAudioChannel(channel, 0);
+        const ctx = ensureNamedAudioContext();
+        if (!ctx) return;
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.loop = loop !== 0;
+        const gain = ctx.createGain();
+        const vol = Math.max(0, volume);
+        if (fade > 0) {
+          gain.gain.setValueAtTime(0, ctx.currentTime);
+          gain.gain.linearRampToValueAtTime(vol, ctx.currentTime + fade);
+        } else {
+          gain.gain.value = vol;
+        }
+        source.connect(gain).connect(ctx.destination);
+        namedAudioChannels.set(channel, { source, gain, volume: vol });
+        source.onended = () => {
+          const entry = namedAudioChannels.get(channel);
+          if (entry && entry.source === source) namedAudioChannels.delete(channel);
+        };
+        source.start();
+      };
+      if (namedAudioBuffers.has(asset)) {
+        start(namedAudioBuffers.get(asset));
+      } else {
+        loadNamedAudioBuffer(asset, path).then(start);
+      }
+      return 1;
+    },
+
+    loomis_host_audio_stop(channelPointer, channelLength, fade) {
+      if (!wasm) return 0;
+      const channel = decoder.decode(bytes(channelPointer, channelLength));
+      namedAudioPendingChannels.delete(channel);
+      return stopNamedAudioChannel(channel, fade) ? 1 : 0;
+    },
+
+    loomis_host_audio_volume(channelPointer, channelLength, volume, fade) {
+      if (!wasm) return 0;
+      const channel = decoder.decode(bytes(channelPointer, channelLength));
+      const entry = namedAudioChannels.get(channel);
+      if (!entry) return 0;
+      const ctx = ensureNamedAudioContext();
+      if (!ctx) return 0;
+      const vol = Math.max(0, volume);
+      entry.volume = vol;
+      const now = ctx.currentTime;
+      entry.gain.gain.cancelScheduledValues(now);
+      if (fade > 0) {
+        entry.gain.gain.setValueAtTime(entry.gain.gain.value, now);
+        entry.gain.gain.linearRampToValueAtTime(vol, now + fade);
+      } else {
+        entry.gain.gain.setValueAtTime(vol, now);
+      }
+      return 1;
+    },
+
     // Editor full screen toggle: request the browser fullscreen in landscape
     // (exits when already fullscreen), matching the standalone game hosts.
     loomis_host_request_fullscreen_landscape() {
@@ -1868,6 +2001,7 @@
     const scenes = [];
     const scripts = [];
     const textures = [];
+    const sounds = [];
     const models = [];
     const prefabs = [];
     const dataSchemas = [];
@@ -1908,6 +2042,13 @@
           const name = value.slice(0, inner).trim();
           const path = value.slice(inner + 1).trim();
           if (name && path) textures.push({ name, path });
+        }
+      } else if (key === "sound") {
+        const inner = value.indexOf("=");
+        if (inner >= 0) {
+          const name = value.slice(0, inner).trim();
+          const path = value.slice(inner + 1).trim();
+          if (name && path) sounds.push({ name, path });
         }
       } else if (key === "model") {
         const inner = value.indexOf("=");
@@ -1981,7 +2122,7 @@
         }
       }
     }
-    return { scenes, scripts, textures, models, prefabs, dataSchemas, dataTables, scenarios, animations, meshes, tilesets, tilemaps, levels };
+    return { scenes, scripts, textures, sounds, models, prefabs, dataSchemas, dataTables, scenarios, animations, meshes, tilesets, tilemaps, levels };
   }
 
   function notifyHostStatus(message) {
@@ -2366,7 +2507,63 @@
     return data;
   }
 
+  function ensureNamedAudioContext() {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    if (!Context) return null;
+    if (!namedAudioContext) namedAudioContext = new Context();
+    if (namedAudioContext.state === "suspended") namedAudioContext.resume().catch(() => {});
+    return namedAudioContext;
+  }
+
+  async function loadNamedAudioBuffer(asset, relative) {
+    if (namedAudioBuffers.has(asset)) return namedAudioBuffers.get(asset);
+    if (namedAudioPending.has(asset)) return namedAudioPending.get(asset);
+    const promise = (async () => {
+      try {
+        const ctx = ensureNamedAudioContext();
+        if (!ctx) return null;
+        const bytes = await readActiveProjectFile(relative);
+        if (!bytes || bytes.length === 0) return null;
+        const buffer = await ctx.decodeAudioData(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+        namedAudioBuffers.set(asset, buffer);
+        return buffer;
+      } catch (error) {
+        console.warn("[loomis] could not load audio asset", asset, error);
+        return null;
+      } finally {
+        namedAudioPending.delete(asset);
+      }
+    })();
+    namedAudioPending.set(asset, promise);
+    return promise;
+  }
+
+  function stopNamedAudioChannel(channel, fade) {
+    const entry = namedAudioChannels.get(channel);
+    if (!entry) return false;
+    namedAudioChannels.delete(channel);
+    const ctx = namedAudioContext;
+    try {
+      if (ctx && fade > 0) {
+        const now = ctx.currentTime;
+        entry.gain.gain.cancelScheduledValues(now);
+        entry.gain.gain.setValueAtTime(entry.gain.gain.value, now);
+        entry.gain.gain.linearRampToValueAtTime(0, now + fade);
+        entry.source.stop(now + fade);
+      } else {
+        entry.source.stop();
+      }
+    } catch {}
+    return true;
+  }
+
   function applyProjectData(data) {
+    projectSoundPaths = new Map((data.project.sounds || []).map((sound) => [sound.name, sound.path]));
+    namedAudioBuffers.clear();
+    namedAudioPending.clear();
+    for (const entry of namedAudioChannels.values()) { try { entry.source.stop(); } catch {} }
+    namedAudioChannels.clear();
+    namedAudioPendingChannels.clear();
     preloadProjectData(
       data.manifestBytes,
       data.sceneEntries,
@@ -2909,6 +3106,7 @@
       const manifestBytes = encoder.encode(manifestText);
       const project = parseProjectManifest(manifestText);
       if (project.scenes.length === 0) throw new Error("loomis.project declares no scenes");
+      projectSoundPaths = new Map((project.sounds || []).map((sound) => [sound.name, sound.path]));
       const fetchProjectFile = async (relative) => {
         const response = await fetch(new URL(relative, projectBase), { cache: "no-store" });
         if (!response.ok) throw new Error(`project file request failed: ${relative} (${response.status})`);

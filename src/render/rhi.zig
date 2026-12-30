@@ -314,12 +314,20 @@ pub const BlendMode = enum {
     premultiplied,
 };
 
+pub const RenderTargetSampling = enum {
+    /// Smooth UI/3D targets: linear filtering with mipmaps.
+    linear_mipmap,
+    /// Pixel-art targets: nearest sampling with no mipmap generation.
+    nearest,
+};
+
 /// Offscreen colour texture and framebuffer owned by the renderer.
 pub const RenderTarget = struct {
     framebuffer: u32 = 0,
     texture: TextureHandle = .{},
     width: u32 = 0,
     height: u32 = 0,
+    sampling: RenderTargetSampling = .linear_mipmap,
 };
 
 pub const GpuMesh = struct {
@@ -478,6 +486,12 @@ pub const Renderer = struct {
 
     /// Create an RGBA colour-only render target with linear, mipmapped sampling.
     pub fn createRenderTarget(self: *Renderer, width: u32, height: u32) !RenderTarget {
+        return self.createRenderTargetWithSampling(width, height, .linear_mipmap);
+    }
+
+    /// Create an RGBA colour-only render target with an explicit sampling policy. Nearest
+    /// targets skip mipmap generation and are meant to be upscaled with `GL_NEAREST`.
+    pub fn createRenderTargetWithSampling(self: *Renderer, width: u32, height: u32, sampling: RenderTargetSampling) !RenderTarget {
         if (!self.initialized) return error.RendererNotInitialized;
         if (width == 0 or height == 0 or width > 8192 or height > 8192) return error.InvalidRenderTargetSize;
         if (!textureFitsLimit(width, height, self.backend.max_texture_size)) return error.TextureTooLarge;
@@ -486,7 +500,10 @@ pub const Renderer = struct {
         if (texture.id == 0) return error.TextureCreationFailed;
         gl.bindTexture2d(texture.id);
         gl.allocateRgbaTexture(@intCast(width), @intCast(height));
-        gl.textureLinearMipmapClamp();
+        switch (sampling) {
+            .linear_mipmap => gl.textureLinearMipmapClamp(),
+            .nearest => gl.textureNearestClamp(),
+        }
         const framebuffer = gl.createFramebuffer();
         if (framebuffer == 0) {
             gl.deleteTexture(texture.id);
@@ -500,7 +517,7 @@ pub const Renderer = struct {
             return error.IncompleteFramebuffer;
         }
         gl.bindFramebuffer(0);
-        return .{ .framebuffer = framebuffer, .texture = texture, .width = width, .height = height };
+        return .{ .framebuffer = framebuffer, .texture = texture, .width = width, .height = height, .sampling = sampling };
     }
 
     pub fn deleteRenderTarget(self: *Renderer, target: *RenderTarget) void {
@@ -517,6 +534,11 @@ pub const Renderer = struct {
 
     /// Bind a target for a transparent UI pass, clearing it to transparent black.
     pub fn beginRenderTarget(self: *Renderer, target: RenderTarget) void {
+        self.beginRenderTargetWithClear(target, .{ .r = 0, .g = 0, .b = 0, .a = 0 });
+    }
+
+    /// Bind a target and clear it to `clear` (for opaque scene targets such as pixel-art views).
+    pub fn beginRenderTargetWithClear(self: *Renderer, target: RenderTarget, clear: Color) void {
         gl.activeTextureZero();
         gl.bindFramebuffer(target.framebuffer);
         self.active_framebuffer = target.framebuffer;
@@ -526,16 +548,16 @@ pub const Renderer = struct {
         gl.viewport(self.frame_width, self.frame_height);
         self.setDepth(false);
         self.setCull(false);
-        gl.clear(0, 0, 0, 0);
+        gl.clear(clear.r, clear.g, clear.b, clear.a);
     }
 
-    /// Restore the default framebuffer and refresh mipmaps for the finished target texture.
+    /// Restore the default framebuffer and refresh mipmaps for mipmapped target textures.
     pub fn endRenderTarget(self: *Renderer, target: RenderTarget) void {
         gl.clearScissor();
         self.setDepth(false);
         gl.bindFramebuffer(0);
         self.active_framebuffer = 0;
-        if (target.texture.id != 0) {
+        if (target.texture.id != 0 and target.sampling == .linear_mipmap) {
             gl.activeTextureZero();
             gl.bindTexture2d(target.texture.id);
             gl.generateMipmap();

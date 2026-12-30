@@ -87,6 +87,12 @@ pub const Camera2D = struct {
     /// Bit N matches renderables whose layer_mask contains bit N.
     layer_mask: u32 = 1,
     background: Color = .{ .r = 20.0 / 255.0, .g = 28.0 / 255.0, .b = 44.0 / 255.0, .a = 1 },
+    /// Fixed logical resolution for pixel-art presentation. When both are nonzero, the 2D
+    /// scene renders into a nearest-sampled target of this size and is presented at the
+    /// largest integer scale that fits the viewport, centered with letterbox bars. Zero
+    /// disables pixel-perfect presentation and keeps the legacy stretch-to-region path.
+    logical_width: u32 = 0,
+    logical_height: u32 = 0,
 };
 
 pub const Camera3D = struct {
@@ -102,6 +108,13 @@ pub const Camera3D = struct {
 
 pub const Sprite = struct {
     size: [2]f32 = .{ 1, 1 },
+    /// Normalized anchor/pivot inside the sprite quad, from bottom-left `(0, 0)` to
+    /// top-right `(1, 1)`. The entity's `Transform2D.position` maps to this point, so the
+    /// default `(0.5, 0.5)` keeps the sprite centered while a feet anchor is `(0.5, 0)`.
+    anchor: [2]f32 = .{ 0.5, 0.5 },
+    /// Non-zero sorts this sprite with other y-sorted sprites by its foot (bottom) world Y,
+    /// drawing farther (higher-Y) sprites first and nearer (lower-Y) sprites in front.
+    y_sort: u32 = 0,
     /// Source rectangle `u0, v_top, u1, v_bottom` in a top-left-origin texture atlas (v=0 is
     /// the image's top edge, matching `ui.Image.uv`). Use 0,0,1,1 for a solid or whole texture.
     uv: [4]f32 = .{ 0, 0, 1, 1 },
@@ -125,6 +138,9 @@ pub const TilemapRenderer = struct {
     /// When non-zero, tilemap entries are corner samples on a dual grid and sprites are picked
     /// from the 16-tile atlas mask formed by the four corner samples around each cell.
     dual_grid: u32 = 0,
+    /// Bit N marks authored tile layer N as a foreground/overhead layer drawn after all
+    /// sprites (for example tree canopies or wall tops actors walk behind).
+    foreground_layer_mask: u32 = 0,
 };
 
 /// Authored typed data-record reference. `schema` names a project data schema and `record`

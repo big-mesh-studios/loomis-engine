@@ -1,6 +1,15 @@
 # Original top-down action-adventure demo plan
 
-Status: **proposed / not scheduled**
+Status: **Phase 1/2 slice implemented in editor + headless; host/delivery items open** —
+slice spec locked for *Wickhaven's Last Light* in
+[`action-adventure-slice-spec.md`](action-adventure-slice-spec.md); friction log in
+[`action-adventure-friction-log.md`](action-adventure-friction-log.md); review in
+[`action-adventure-suitability-review.md`](action-adventure-suitability-review.md).
+FL-001/FL-002, room lifecycle, tile collision/controller, Y-sorting/foreground layers, modal
+flow, the 12-room slice, save/continue schema + storage callbacks, touch overlay, and
+headless scenarios are implemented. Open: standalone Wickhaven hosts/builds and real-device/softlock/visual verification
+(FL-005). Durable save adapters and named audio
+playback are implemented for editor/headless/web editor hosts.
 
 This plan describes an original 16-bit-style top-down action-adventure demo for Loomis,
 inspired by the structure and feel of classic top-down adventure games such as *The Legend
@@ -147,6 +156,8 @@ Priorities are for the first playable vertical slice.
 | Save/load | Versioned save/continue, durable storage on native/browser/Android, corrupt-save handling, safe save points | `on_save_state`/`on_load_state` only preserve script state for hot reload; the internal ECS snapshot is not a public game-save facility | Engine storage adapters + project save schema | P0 |
 | Tile collision and character movement | Solid tiles, water/pits, four-direction movement with a collision box, door triggers, entity blocking, knockback without clipping | Slime Slasher uses custom arena clamping; Box2D and an internal 2D raycast exist, but there is no general script-facing 2D character controller | Luau library first; engine 2D queries only if needed | P0 |
 | 2D draw order and occlusion | Player and enemies Y-sorted, trees/roofs/walls drawing in front of actors, stable order independent of spawn order or texture batching | Tilemaps render first, then sprites grouped by texture; no Y-sort, priority, or foreground tile-layer relationship | Engine | P0 |
+| Pixel-perfect 2D presentation | Fixed 320×192 logical resolution, integer scaling and letterboxing in editor Play Here and standalone hosts | Textures sample nearest, but 2D cameras stretch into the full viewport region/aspect; no logical-resolution target, integer scale, or letterbox (spike FL-001) | Engine + editor + hosts | P1 |
+| Sprite foot anchor / pivot | Characters and props anchored at their feet for placement and Y-sorting | `render.Sprite` quads are centered on position; no anchor field (spike FL-002) | Engine | P1 |
 | Sprite animation | Named idle/walk/attack/shield/hurt/death/boss clips, loop/once, speed, completion, readable by gameplay | Sprites are static quads; scripts can write UVs/transforms manually, but there is no sprite-sheet playback system | Engine component or shared animation module | P1 |
 | Named audio | Background music loops, ambience if needed, several SFX, independent channels, volume, fades, browser audio unlock | PCM upload/play exists, but the scripting API exposes only a one-shot `play_sound` for a fixed blip | Engine | P1 |
 | Combat and interactions | Sword arc/shield/knockback/i-frames, projectiles, enemy AI, boss phases, drops, chests, doors, keys, switches, pickups | Slime Slasher has script-specific arc combat, chasing enemies, and hit flashes; nothing is reusable yet | Luau project library | P1 |
@@ -248,43 +259,87 @@ Lock this in Phase 0; treat every addition as a scope increase.
 
 ### Phase 0 — Pre-production and content lock
 
-- [ ] Choose the original title, premise, hero, NPCs, boss, item names, and visual direction;
-      check them against the legal guardrails above.
-- [ ] Write the one-page slice spec: room graph and door links, item/enemy/boss list, NPC
+- [x] Choose the original title, premise, hero, NPCs, boss, item names, and visual direction;
+      check them against the legal guardrails above. (Locked: *Wickhaven's Last Light* — Tavi,
+      The Snuffer, Signal Flares, original 16-color coastal palette; see slice spec.)
+- [x] Write the one-page slice spec: room graph and door links, item/enemy/boss list, NPC
       dialogue, save points, and the critical path from title to ending.
+      (`docs/action-adventure-slice-spec.md`)
 - [ ] Run a pixel-art pipeline spike: settle logical resolution, tile size, sprite sizes, foot
       anchors, palette, and how sprite sheets/atlases are imported. Confirm crisp integer
-      scaling in the editor and standalone hosts.
+      scaling in the editor and standalone hosts. (Spike run — findings in
+      `docs/action-adventure-art-pipeline-spike.md`, test room in `apps/wickhaven/project`;
+      320×192 / 16×16 tiles / 16-color palette / import flow locked. Nearest sampling works;
+      FL-001 (pixel-perfect presentation) and FL-002 (sprite anchors) are now implemented in
+      Phase 1 with tests — checkbox closes after real-device/desktop visual confirmation on
+      editor Play Here + standalone hosts, since local headless Chromium lost its WebGL
+      context.)
 - [ ] Produce the asset list and a `CREDITS.md` skeleton; commission or create the original
       tilesets, player/enemy/boss sprites, UI, font, music, and SFX. Use temporary
-      programmer art for engineering until final art lands.
-- [ ] Define the Luau data model for rooms, doors, items, enemies, dialogue, and flags, with
-      stable string IDs and validation rules.
+      programmer art for engineering until final art lands. (Asset list + skeleton done in
+      `apps/wickhaven/project/assets/CREDITS.md`; placeholder tile/hero/object sheets exist
+      for the spike room; remaining placeholders and final assets pending.)
+- [x] Define the Luau data model for rooms, doors, items, enemies, dialogue, and flags, with
+      stable string IDs and validation rules. (Slice spec section 8.)
 
 Exit: a locked slice spec, an art style test, placeholder content for engineering, and a
 provenance ledger with every planned asset accounted for.
 
 ### Phase 1 — Engine foundations and two-room gate
 
-- [ ] **Room lifecycle and transfers.** Register authored rooms, load/unload a room, enter at
+- [x] **Room lifecycle and transfers.** Register authored rooms, load/unload a room, enter at
       a named door, keep the campaign/HUD/modal state alive, release old room entities, and
-      validate room-door links.
-- [ ] **Campaign and room persistence.** Implement campaign state, sparse room-progress
-      overlays keyed by stable IDs, and deterministic RNG state.
-- [ ] **Save/load.** Define the versioned save schema and safe save points; expose save,
+      validate room-door links. (`PlaySession.enterRoom`/`leaveRoom` overlay via
+      `SceneRuntime.syncOverlay` without rewriting runtime-mutated root components;
+      `loomis.enter_room(room, entry)` + `room.entered`; old room entities/scripts detached
+      and despawned; two-room `room_lifecycle` scenario passes; `content/validate.luau`
+      checks door reciprocity, scenes/layouts, dialogue refs, reachability, critical content.)
+- [x] **Campaign and room persistence.** Implement campaign state, sparse room-progress
+      overlays keyed by stable IDs, and deterministic RNG state. (Slice implements campaign
+      state + sparse `room_id -> stable_id` progress in the Luau game layer over versioned
+      save callbacks; slice logic is deterministic and does not currently need RNG. Note:
+      campaign state is a Luau table, not an ECS resource — see review/FL-004 decision.)
+- [x] **Save/load.** Define the versioned save schema and safe save points; expose save,
       load, continue, and slot metadata to Luau; implement native, browser, and Android
-      storage adapters; add corrupt-save and older-save tests.
-- [ ] **Tile collision and controller.** Add a Luau AABB/tile collision helper with
+      storage adapters; add corrupt-save and older-save tests. (Versioned JSON schema,
+      `loomis.storage_write/read/clear` callbacks, pause/lamp/auto checkpoints, headless
+      save/continue scenarios, atomic `<project>/.loomis/saves/*.sav` native/Android files,
+      browser localStorage hooks, and corrupt/unsupported-version rejection checks done;
+      fresh-process durable Continue verified.)
+- [x] **Tile collision and controller.** Add a Luau AABB/tile collision helper with
       axis-separated four-direction movement, solid/water/pit tiles, door triggers, entity
-      blocking, and knockback clipping.
-- [ ] **2D ordering.** Add Y-sorting and foreground/overhead tile or sprite layers sufficient
+      blocking, and knockback clipping. (`lib/collision.luau` + layout grids; door transfers
+      and movement exercised by `slice_room_transfer` / dialogue scenarios.)
+- [x] **Pixel-perfect 2D presentation.** Add fixed logical-resolution (320×192) integer
+      scaling/letterboxing for authored 2D cameras in editor Play Here and standalone hosts,
+      with viewport/overlay coordinate mapping and tests (FL-001). `Camera2D.logical_width/
+      logical_height` render to a nearest logical-size target and integer-scale/letterbox it;
+      editor Play Here and standalone hosts use it automatically. Tests pass; real-device
+      visual confirmation still pending.
+- [x] **Sprite anchors.** Add a `render.Sprite` anchor/pivot field (default center; feet
+      anchored on characters/props) so placement and Y-sorting use the feet point directly
+      (FL-002). `render.Sprite.anchor` added with bottom-left origin, default center and feet
+      `(0.5, 0)`; renderer, schema, and unit tests updated.
+- [x] **2D ordering.** Add Y-sorting and foreground/overhead tile or sprite layers sufficient
       for characters to pass behind trees, walls, and each other; add ordering checks.
-- [ ] **Sprite animation.** Add a data-driven way to define and play named clips (loop/once,
-      speed, completion) from sprite sheets, driven by Luau gameplay.
-- [ ] **Named audio.** Expose asset-backed music/SFX channels with loops, volume, fades, and
-      browser audio-unlock handling.
-- [ ] **Modal input and transitions.** Provide input contexts that freeze gameplay while
+      (`render.Sprite.y_sort` feet-Y sorting with stable-ID tie break and
+      `render.TilemapRenderer.foreground_layer_mask`; unit test + room Foreground layers.)
+- [x] **Sprite animation.** Add a data-driven way to define and play named clips (loop/once,
+      speed, completion) from sprite sheets, driven by Luau gameplay. (`lib/sprite_anim.luau`
+      shared clip player with named clips/frames/fps/loop/once/speed/completion and UV-rect
+      helper; `content/animations.luau` hero idle/walk/attack clips; game drives hero clips;
+      validation checks loop progression + one-shot completion/restart. Engine-side clip
+      authoring UI remains a future editor refinement.)
+- [x] **Named audio.** Expose asset-backed music/SFX channels with loops, volume, fades, and
+      browser audio-unlock handling. (Engine `audio.Mixer`, `loomis.audio_play/stop/volume`
+      ABI 8, editor native/headless WAV handles + mixer, web editor WebAudio asset/channel
+      hooks with gesture unlock; music/SFX calls migrated to named API; `--cook` packs all
+      16 sounds. Standalone hosts reuse this via FL-005.)
+- [x] **Modal input and transitions.** Provide input contexts that freeze gameplay while
       dialogue/menus are open, plus a reusable fade/flash helper for room transfers.
+      (Project Luau modal state machine freezes gameplay for title/dialogue/banners/pause/
+      gameover/ending and room transitions use a timed Fade panel; keyboard + touch share the
+      same input axes/events.)
 
 Exit gate: in a throwaway two-room test project, the player walks through a door, is blocked
 by a solid tile and a tree, walks behind and in front of that tree correctly, opens a chest,
@@ -293,19 +348,26 @@ named SFX on native, browser, and Android.
 
 ### Phase 2 — Playable vertical slice
 
-- [ ] Build the project Luau action-adventure library: inventory/flags, damage, knockback,
+- [x] Build the project Luau action-adventure library: inventory/flags, damage, knockback,
       i-frames, shield, sword hit detection, projectiles, enemy AI, boss phases, drops,
-      chests/doors/keys/switches/pickups, and room triggers.
-- [ ] Build title/new game/continue, NPC dialogue paging, item banners, pause/save menu,
+      chests/doors/keys/switches/pickups, and room triggers. (`rules`, `lib/collision`,
+      `lib/save`, `content/rooms`, `content/dialogue`, `content/validate`, `game`; recovery
+      heart drops are not spawned, regular enemies respawn on room entry.)
+- [x] Build title/new game/continue, NPC dialogue paging, item banners, pause/save menu,
       game-over/retry, ending, and credits on top of the modal/persistence foundations.
-- [ ] Author the original overworld and dungeon rooms in the Loomis editor with real tilesets,
-      collision metadata, door links, sprites, and scene entities.
-- [ ] Implement the control map for keyboard and touch (movement, sword, interact, item,
+- [x] Author the original overworld and dungeon rooms in the Loomis editor with real tilesets,
+      collision metadata, door links, sprites, and scene entities. (12 generated room scenes/
+      tilemaps + game shell + generated layout-grid collision data + placeholder assets;
+      runtime pool sprites/controller-driven props; editor-openable project.)
+- [x] Implement the control map for keyboard and touch (movement, sword, interact, item,
       pause), with clear touch labels and a layout that works in portrait and landscape as
-      appropriate for the demo.
-- [ ] Wire all original music/SFX and add the short tutorial signs/dialogue needed to reach
-      the ending without external instructions.
-- [ ] Keep the slice within the content cap: one overworld hub, one 6–8 room dungeon, one
+      appropriate for the demo. (WASD/arrows + F/J attack, E interact, Q/K item, P pause;
+      `ui.Joystick` + USE/ATK/ITEM/MENU buttons; modal-safe; not device-tested yet.)
+- [x] Wire all original music/SFX and add the short tutorial signs/dialogue needed to reach
+      the ending without external instructions. (Original placeholder tracks/SFX, manifest,
+      named `loomis.audio_play/stop/volume` calls, editor native/headless + web editor
+      playback, signs and tutorial dialogue wired; standalone build verification under FL-005.)
+- [x] Keep the slice within the content cap: one overworld hub, one 6–8 room dungeon, one
       dungeon item, 2–3 regular enemies, one boss, 15–25 minutes.
 
 Exit: the slice is playable from title to ending in the editor and standalone builds, with
@@ -320,20 +382,29 @@ at least one working save/continue loop and an item that matters to the boss or 
       path; confirm the player cannot lose a required item or get stuck.
 - [ ] Add headless scenarios for collision/movement, door transfer, chest/state persistence,
       dialogue blocking input, save/load roundtrip, boss defeat, and ending flow; validate
-      room links and item/flag references at load.
+      room links and item/flag references at load. (Implemented scenarios: pipeline art,
+      room lifecycle, title/new game, Pell dialogue/shield, pause/save, continue, content/
+      room-link validation, key-driven door transfer. Chest persistence, combat/shield,
+      boss defeat, and full ending-flow scenarios remain.)
 - [ ] Complete the credits/licence screen and `CREDITS.md`; confirm no Zelda/Nintendo names,
-      logos, sprites, maps, music, or other protected material are present.
-- [ ] Write a short engine suitability review from the friction log: what worked, which
+      logos, sprites, maps, music, or other protected material are present. (Placeholder
+      `CREDITS.md` ledger updated; in-game ending includes a short credits line; final
+      asset/licence pass remains.)
+- [x] Write a short engine suitability review from the friction log: what worked, which
       capabilities required workarounds or game-specific Luau code, and which gaps merit
       general engine/editor work; link reproducible cases where possible.
+      (`docs/action-adventure-suitability-review.md`)
 - [ ] Produce native, Android, and optional browser builds of the same project without a
       bundled Chromium/NW.js/Electron runtime in the native build; add icons/version
-      metadata and document the save location.
+      metadata and document the save location. (Editor Play Here/headless only so far —
+      FL-005.)
 - [ ] Test on real devices: keyboard desktop, touch Android/browser, audio unlock, focus
-      changes, storage quota, rotation/orientation, and resume.
+      changes, storage quota, rotation/orientation, and resume. (Blocked locally by
+      Termux headless SwiftShader WebGL context loss; real device/desktop needed — FL-005.)
 - [ ] Profile room load time, Y-sort/batching cost, draw calls/sprites, and save size; record
       startup time, memory, and package size beside a comparable browser-shell build where
       one can be measured. Report measurements rather than assuming a performance lead.
+      (Not measured yet; save JSON is small text, no profiling run.)
 
 ## 8. Acceptance criteria
 

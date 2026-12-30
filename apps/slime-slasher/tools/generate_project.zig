@@ -257,6 +257,7 @@ pub fn main(init: std.process.Init) !void {
         } },
     });
     _ = try builder.addWith(health_panel, "HUD Health", .group, .{ 0, 0, 0 }, null, &.{
+        .{ .name = "ui.Layout", .overrides = &.{} },
         .{ .name = "ui.Text", .overrides = &.{
             .{ .field = "text", .value = "HP 5/5" },
             .{ .field = "pixel_size", .value = "20" },
@@ -282,6 +283,7 @@ pub fn main(init: std.process.Init) !void {
         } },
     });
     _ = try builder.addWith(wave_panel, "HUD Wave", .group, .{ 0, 0, 0 }, null, &.{
+        .{ .name = "ui.Layout", .overrides = &.{} },
         .{ .name = "ui.Text", .overrides = &.{
             .{ .field = "text", .value = "WAVE 1/3" },
             .{ .field = "pixel_size", .value = "15" },
@@ -307,6 +309,7 @@ pub fn main(init: std.process.Init) !void {
         } },
     });
     _ = try builder.addWith(score_panel, "HUD Score", .group, .{ 0, 0, 0 }, null, &.{
+        .{ .name = "ui.Layout", .overrides = &.{} },
         .{ .name = "ui.Text", .overrides = &.{
             .{ .field = "text", .value = "SCORE 0" },
             .{ .field = "pixel_size", .value = "20" },
@@ -332,6 +335,7 @@ pub fn main(init: std.process.Init) !void {
         } },
     });
     _ = try builder.addWith(message_panel, "HUD Message", .group, .{ 0, 0, 0 }, null, &.{
+        .{ .name = "ui.Layout", .overrides = &.{} },
         .{ .name = "ui.Text", .overrides = &.{
             .{ .field = "text", .value = "" },
             .{ .field = "pixel_size", .value = "21" },
@@ -381,6 +385,7 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "ui.Button", .overrides = &.{} },
     });
     _ = try builder.addWith(attack_button, "Touch Attack Label", .group, .{ 0, 0, 0 }, null, &.{
+        .{ .name = "ui.Layout", .overrides = &.{} },
         .{ .name = "ui.Text", .overrides = &.{
             .{ .field = "text", .value = "ATK" },
             .{ .field = "pixel_size", .value = "18" },

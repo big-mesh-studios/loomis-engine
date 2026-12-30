@@ -243,26 +243,91 @@ pub const SceneRuntime = struct {
     /// Reconcile the authored scene document into the bound ECS world. Entities whose stable
     /// IDs disappeared are despawned recursively; `reference_image` nodes are skipped.
     pub fn sync(self: *SceneRuntime, document: *const scene_document.SceneDocument) !Stats {
+        return self.syncDocuments(document, null);
+    }
+
+    /// Reconcile a base/persistent document plus an optional overlay document (for example a
+    /// loaded room) into one world. Node IDs must be unique across both documents. Entities
+    /// from an overlay that is no longer present (or when `overlay_document` is null) are
+    /// detached and despawned by the normal stale-entry path.
+    pub fn syncDocuments(
+        self: *SceneRuntime,
+        base_document: *const scene_document.SceneDocument,
+        overlay_document: ?*const scene_document.SceneDocument,
+    ) !Stats {
+        return self.syncDocumentsInternal(base_document, overlay_document, true);
+    }
+
+    /// Reconcile only the overlay room while leaving existing base/persistent entities and
+    /// their runtime-mutated components (player position, HUD state, script fields) untouched.
+    pub fn syncOverlay(
+        self: *SceneRuntime,
+        base_document: *const scene_document.SceneDocument,
+        overlay_document: ?*const scene_document.SceneDocument,
+    ) !Stats {
+        return self.syncDocumentsInternal(base_document, overlay_document, false);
+    }
+
+    fn syncDocumentsInternal(
+        self: *SceneRuntime,
+        base_document: *const scene_document.SceneDocument,
+        overlay_document: ?*const scene_document.SceneDocument,
+        resync_base: bool,
+    ) !Stats {
         var temp_arena = std.heap.ArenaAllocator.init(self.allocator);
         defer temp_arena.deinit();
         const temp = temp_arena.allocator();
 
-        var expanded_opt: ?prefab.Expanded = null;
-        defer if (expanded_opt) |*expanded| expanded.deinit();
-        const effective_document: *const scene_document.SceneDocument = if (prefab.hasPrefabInstances(document)) blk: {
-            expanded_opt = try prefab.expand(self.allocator, document, self.prefabs, self.definitions);
-            break :blk &expanded_opt.?.document;
-        } else document;
+        var base_expanded: ?prefab.Expanded = null;
+        defer if (base_expanded) |*expanded| expanded.deinit();
+        const base_effective: *const scene_document.SceneDocument = if (prefab.hasPrefabInstances(base_document)) blk: {
+            base_expanded = try prefab.expand(self.allocator, base_document, self.prefabs, self.definitions);
+            break :blk &base_expanded.?.document;
+        } else base_document;
 
-        var resolved = try model.expand(self.allocator, &effective_document.models, self.definitions);
-        defer resolved.deinit();
+        var overlay_expanded: ?prefab.Expanded = null;
+        defer if (overlay_expanded) |*expanded| expanded.deinit();
+        var overlay_effective: ?*const scene_document.SceneDocument = null;
+        if (overlay_document) |overlay| {
+            overlay_effective = if (prefab.hasPrefabInstances(overlay)) blk: {
+                overlay_expanded = try prefab.expand(self.allocator, overlay, self.prefabs, self.definitions);
+                break :blk &overlay_expanded.?.document;
+            } else overlay;
+        }
+
+        var base_resolved = try model.expand(self.allocator, &base_effective.models, self.definitions);
+        defer base_resolved.deinit();
+        var overlay_resolved: ?model.ResolvedScene = null;
+        defer if (overlay_resolved) |*resolved| resolved.deinit();
 
         var specs: ArrayList(RuntimeNodeSpec) = .empty;
         defer specs.deinit(self.allocator);
-        try self.buildSpecs(effective_document, &resolved, temp, &specs);
+        try self.buildSpecs(base_effective, &base_resolved, temp, &specs);
+        const base_spec_count = specs.items.len;
+        if (overlay_effective) |overlay_doc| {
+            overlay_resolved = try model.expand(self.allocator, &overlay_doc.models, self.definitions);
+            try self.buildSpecs(overlay_doc, &overlay_resolved.?, temp, &specs);
+        }
+
+        // Reject duplicate node IDs before touching the world so a bad overlay cannot leave a
+        // half-reconciled scene.
+        var unique_ids: std.AutoHashMapUnmanaged([16]u8, void) = .empty;
+        defer unique_ids.deinit(temp);
+        for (specs.items) |spec| {
+            if (unique_ids.contains(spec.id.bytes)) return error.DuplicateNodeId;
+            try unique_ids.put(temp, spec.id.bytes, {});
+        }
 
         self.seen.clearRetainingCapacity();
-        for (specs.items) |*spec| {
+        if (!resync_base) {
+            // Keep every base/persistent entity alive without rewriting its runtime-mutated
+            // components; only the overlay specs below are reconciled.
+            for (specs.items[0..base_spec_count]) |spec| {
+                try self.seen.put(self.allocator, spec.id.bytes, {});
+            }
+        }
+        const reconcile_start: usize = if (resync_base) 0 else base_spec_count;
+        for (specs.items[reconcile_start..]) |*spec| {
             try self.seen.put(self.allocator, spec.id.bytes, {});
 
             // Drop a mapping whose entity was despawned by gameplay before reusing the ID.
@@ -391,19 +456,16 @@ pub const SceneRuntime = struct {
             stats.despawned += 1;
         }
 
-        try self.syncBehaviors(effective_document);
+        try self.syncBehaviors(base_effective, overlay_effective);
         return stats;
     }
 
-    fn syncBehaviors(
+    fn collectBehaviorBindings(
         self: *SceneRuntime,
         document: *const scene_document.SceneDocument,
+        temp: Allocator,
+        bindings: *ArrayList(BehaviorBinding),
     ) !void {
-        const callback = self.binder.sync_behaviors orelse return;
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
-        defer arena.deinit();
-        const temp = arena.allocator();
-        var bindings: ArrayList(BehaviorBinding) = .empty;
         for (document.nodes.items) |node| {
             if (node.kind == .reference_image) continue;
             if (node.behaviors.len == 0) continue;
@@ -418,6 +480,20 @@ pub const SceneRuntime = struct {
                 });
             }
         }
+    }
+
+    fn syncBehaviors(
+        self: *SceneRuntime,
+        base_document: *const scene_document.SceneDocument,
+        overlay_document: ?*const scene_document.SceneDocument,
+    ) !void {
+        const callback = self.binder.sync_behaviors orelse return;
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const temp = arena.allocator();
+        var bindings: ArrayList(BehaviorBinding) = .empty;
+        try self.collectBehaviorBindings(base_document, temp, &bindings);
+        if (overlay_document) |overlay| try self.collectBehaviorBindings(overlay, temp, &bindings);
         try callback(self.binder.userdata, self.world, bindings.items);
     }
 
@@ -887,6 +963,67 @@ test "scene bridge reconciles plain nodes, transforms, components, hierarchy, an
     try testing.expectEqual(@as(usize, 0), second.spawned);
     try testing.expectEqual(@as(usize, 0), second.updated);
     try testing.expectEqual(@as(usize, 3), second.unchanged);
+}
+
+test "scene bridge syncDocuments overlays a room and releases it without touching root entities" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    _ = try world.registerComponent(ScriptMarker, "test.ScriptMarker");
+    var binder_state = TestBinder{};
+    var scene_runtime = try SceneRuntime.init(testing.allocator, &world, &bridge_definitions, .{
+        .userdata = &binder_state,
+        .attach = testAttach,
+        .detach = testDetach,
+    });
+    defer scene_runtime.deinit();
+
+    var root_doc = scene_document.SceneDocument.init(testing.allocator);
+    defer root_doc.deinit();
+    const root_id = Id.fromWords(70, 1);
+    try root_doc.addNode(.{ .id = root_id, .name = "Persistent", .kind = .group });
+
+    var room_a = scene_document.SceneDocument.init(testing.allocator);
+    defer room_a.deinit();
+    const room_a_id = Id.fromWords(70, 2);
+    try room_a.addNode(.{ .id = room_a_id, .name = "Room A", .kind = .group, .script = "probe_a" });
+
+    var room_b = scene_document.SceneDocument.init(testing.allocator);
+    defer room_b.deinit();
+    const room_b_id = Id.fromWords(70, 3);
+    try room_b.addNode(.{ .id = room_b_id, .name = "Room B", .kind = .group, .script = "probe_b" });
+
+    _ = try scene_runtime.syncDocuments(&root_doc, null);
+    try testing.expectEqual(@as(usize, 1), world.entityCount());
+    const root_entity = scene_runtime.entityFor(root_id).?;
+
+    _ = try scene_runtime.syncDocuments(&root_doc, &room_a);
+    try testing.expectEqual(@as(usize, 2), world.entityCount());
+    try testing.expect(world.isAlive(root_entity));
+    const room_a_entity = scene_runtime.entityFor(room_a_id).?;
+    try testing.expect(world.isAlive(room_a_entity));
+    try testing.expectEqual(@as(usize, 1), binder_state.attached);
+
+    _ = try scene_runtime.syncDocuments(&root_doc, &room_b);
+    try testing.expectEqual(@as(usize, 2), world.entityCount());
+    try testing.expect(world.isAlive(root_entity));
+    try testing.expect(!world.isAlive(room_a_entity));
+    const room_b_entity = scene_runtime.entityFor(room_b_id).?;
+    try testing.expect(world.isAlive(room_b_entity));
+    try testing.expectEqual(@as(usize, 2), binder_state.attached);
+    try testing.expectEqual(@as(usize, 1), binder_state.detached);
+
+    _ = try scene_runtime.syncDocuments(&root_doc, null);
+    try testing.expectEqual(@as(usize, 1), world.entityCount());
+    try testing.expect(world.isAlive(root_entity));
+    try testing.expect(!world.isAlive(room_b_entity));
+    try testing.expectEqual(@as(usize, 2), binder_state.detached);
+
+    var duplicate_doc = scene_document.SceneDocument.init(testing.allocator);
+    defer duplicate_doc.deinit();
+    try duplicate_doc.addNode(.{ .id = root_id, .name = "Colliding Room", .kind = .group });
+    try testing.expectError(error.DuplicateNodeId, scene_runtime.syncDocuments(&root_doc, &duplicate_doc));
+    try testing.expectEqual(@as(usize, 1), world.entityCount());
+    try testing.expect(world.isAlive(root_entity));
 }
 
 test "scene bridge expands model instances, applies overrides, and updates incrementally" {

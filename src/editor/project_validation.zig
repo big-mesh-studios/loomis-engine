@@ -244,6 +244,13 @@ fn findBehaviorDeclaration(
     return null;
 }
 
+fn nodeHasComponent(node: scene_document.SceneNode, component_name: []const u8) bool {
+    for (node.components) |component| {
+        if (std.mem.eql(u8, component.name, component_name)) return true;
+    }
+    return false;
+}
+
 fn componentU64(node: scene_document.SceneNode, component_name: []const u8, field_name: []const u8) ?u64 {
     for (node.components) |component| {
         if (!std.mem.eql(u8, component.name, component_name)) continue;
@@ -345,6 +352,15 @@ fn validateScene(
             }
         } else if (node.kind == .script) {
             try appendNodeIssue(list, arena, .warning, scene_index, scene_path, node_index, node, "script", "script node '{s}' has no script attached", .{node.name});
+        }
+
+        // UI layout/render traversal only visits children carrying ui.Layout. A ui.Text (or
+        // image) node without ui.Layout is silently invisible in every host; catch it here.
+        if (nodeHasComponent(node, "ui.Text") and !nodeHasComponent(node, "ui.Layout")) {
+            try appendNodeIssue(list, arena, .warning, scene_index, scene_path, node_index, node, "ui.Layout", "ui.Text node '{s}' has no ui.Layout component and will not be laid out or rendered", .{node.name});
+        }
+        if (nodeHasComponent(node, "ui.Image") and !nodeHasComponent(node, "ui.Layout")) {
+            try appendNodeIssue(list, arena, .warning, scene_index, scene_path, node_index, node, "ui.Layout", "ui.Image node '{s}' has no ui.Layout component and will not be laid out or rendered", .{node.name});
         }
 
         if (node.kind == .mesh) {

@@ -42,6 +42,13 @@ pub const Host = extern struct {
     set_move_input: ?*const fn (?*anyopaque, f64, f64) callconv(.c) void = null,
     request_jump: ?*const fn (?*anyopaque) callconv(.c) void = null,
     set_parent: ?*const fn (?*anyopaque, f64, f64) callconv(.c) c_int = null,
+    enter_room: ?*const fn (?*anyopaque, [*:0]const u8, [*:0]const u8) callconv(.c) c_int = null,
+    storage_write: ?*const fn (?*anyopaque, [*:0]const u8, [*:0]const u8) callconv(.c) c_int = null,
+    storage_read: ?*const fn (?*anyopaque, [*:0]const u8, ?[*]u8, c_int) callconv(.c) c_int = null,
+    storage_clear: ?*const fn (?*anyopaque, [*:0]const u8) callconv(.c) c_int = null,
+    audio_play: ?*const fn (?*anyopaque, [*:0]const u8, [*:0]const u8, f64, c_int, f64) callconv(.c) c_int = null,
+    audio_stop: ?*const fn (?*anyopaque, [*:0]const u8, f64) callconv(.c) c_int = null,
+    audio_volume: ?*const fn (?*anyopaque, [*:0]const u8, f64, f64) callconv(.c) c_int = null,
 };
 
 pub const BehaviorParamMeta = extern struct {

@@ -19,6 +19,14 @@ var sounds: [64]?Sound = @splat(null);
 var stream: ?*sdl.SDL_AudioStream = null;
 var audio_failed = false;
 
+const Channel = struct {
+    active: bool = false,
+    handle: u32 = 0,
+    volume: f32 = 0.5,
+    loop: bool = false,
+};
+var channels: [32]Channel = @splat(.{});
+
 pub fn init() void {}
 
 fn ensureStream() ?*sdl.SDL_AudioStream {
@@ -60,6 +68,10 @@ export fn loomis_audio_upload(sample_rate: u32, channels: u32, pcm: [*]const i16
 
 export fn loomis_audio_play(handle: u32, volume: f32, loop: u32) void {
     _ = loop; // Native one-shot backend; WebAudio honours loop.
+    playNow(handle, volume);
+}
+
+fn playNow(handle: u32, volume: f32) void {
     if (handle == 0 or handle >= sounds.len) return;
     const sound = sounds[handle] orelse return;
     const audio_stream = ensureStream() orelse return;
@@ -83,4 +95,28 @@ export fn loomis_audio_play(handle: u32, volume: f32, loop: u32) void {
     if (byte_count > std.math.maxInt(c_int)) return;
     _ = sdl.SDL_PutAudioStreamData(audio_stream, @ptrCast(scaled.ptr), @intCast(byte_count));
     _ = sdl.SDL_ResumeAudioStreamDevice(audio_stream);
+}
+
+export fn loomis_audio_play_channel(handle: u32, volume: f32, loop: u32) u32 {
+    if (handle == 0 or handle >= sounds.len) return 0;
+    for (&channels, 0..) |*slot, index| {
+        if (slot.active) continue;
+        slot.* = .{ .active = true, .handle = handle, .volume = std.math.clamp(volume, 0.0, 4.0), .loop = loop != 0 };
+        playNow(handle, slot.volume);
+        return @intCast(index + 1);
+    }
+    return 0;
+}
+
+export fn loomis_audio_stop(channel: u32) void {
+    if (channel == 0 or channel > channels.len) return;
+    channels[channel - 1].active = false;
+    if (stream) |audio_stream| {
+        _ = sdl.SDL_ClearAudioStream(audio_stream);
+    }
+}
+
+export fn loomis_audio_set_volume(channel: u32, volume: f32) void {
+    if (channel == 0 or channel > channels.len) return;
+    channels[channel - 1].volume = std.math.clamp(volume, 0.0, 4.0);
 }

@@ -1,0 +1,18 @@
+# New game -> walk east along the Wickhaven path through the door into Cliff Path.
+loomis_scenario = 1
+name = slice_room_transfer
+scene = scenes/game.scene
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 4
+assert_log = entered room room.village start
+key = D | down
+advance = 275
+key = D | up
+advance = 12
+assert_log = door east -> room.cliff_path
+assert_log = entered room room.cliff_path west
+assert_position_x = Player | 2.5
+assert_position_y = Player | 6

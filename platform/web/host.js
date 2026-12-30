@@ -28,9 +28,20 @@
   const framebuffers = new Map();
   const uniformLocations = new Map();
   const audioBuffers = new Map();
+  const audioChannels = new Map();
   let nextAudioHandle = 1;
+  let nextAudioChannel = 1;
   let audioContext = null;
   let nextHandle = 1;
+
+  function resumeAudioContext() {
+    if (audioContext && audioContext.state === "suspended") audioContext.resume().catch(() => {});
+  }
+  if (typeof window !== "undefined") {
+    window.addEventListener("pointerdown", resumeAudioContext, { passive: true });
+    window.addEventListener("keydown", resumeAudioContext);
+    window.addEventListener("touchstart", resumeAudioContext, { passive: true });
+  }
 
   function own(table, object) {
     const handle = nextHandle++;
@@ -411,10 +422,14 @@
     },
 
     loomis_audio_play(handle, volume, loop) {
+      imports.loomis_audio_play_channel(handle, volume, loop);
+    },
+
+    loomis_audio_play_channel(handle, volume, loop) {
       const buffer = audioBuffers.get(handle);
-      if (!buffer) return;
+      if (!buffer) return 0;
       const Context = window.AudioContext || window.webkitAudioContext;
-      if (!Context) return;
+      if (!Context) return 0;
       if (!audioContext) audioContext = new Context();
       if (audioContext.state === "suspended") audioContext.resume().catch(() => {});
       const source = audioContext.createBufferSource();
@@ -423,7 +438,70 @@
       const gain = audioContext.createGain();
       gain.gain.value = Math.max(0, volume);
       source.connect(gain).connect(audioContext.destination);
+      const channel = nextAudioChannel++;
+      audioChannels.set(channel, { source, gain, volume: Math.max(0, volume) });
+      source.onended = () => {
+        if (audioChannels.get(channel) && audioChannels.get(channel).source === source) audioChannels.delete(channel);
+      };
       source.start();
+      return channel;
+    },
+
+    loomis_audio_stop(channel) {
+      const entry = audioChannels.get(channel);
+      if (!entry) return;
+      audioChannels.delete(channel);
+      try { entry.source.stop(); } catch {}
+      try { entry.source.disconnect(); } catch {}
+      try { entry.gain.disconnect(); } catch {}
+    },
+
+    loomis_audio_set_volume(channel, volume) {
+      const entry = audioChannels.get(channel);
+      if (!entry) return;
+      entry.volume = Math.max(0, volume);
+      entry.gain.gain.value = entry.volume;
+    },
+
+    loomis_host_storage_write(keyPointer, keyLength, dataPointer, dataLength) {
+      if (!wasm) return 0;
+      try {
+        const key = "loomis.save." + decoder.decode(bytes(keyPointer, keyLength));
+        const value = decoder.decode(bytes(dataPointer, dataLength));
+        window.localStorage.setItem(key, value);
+        return 1;
+      } catch (error) {
+        console.error("[loomis] save storage write failed", error);
+        return 0;
+      }
+    },
+
+    loomis_host_storage_read(keyPointer, keyLength, outPointer, capacity) {
+      if (!wasm) return -1;
+      try {
+        const key = "loomis.save." + decoder.decode(bytes(keyPointer, keyLength));
+        const value = window.localStorage.getItem(key);
+        if (value === null) return -1;
+        const encoded = encoder.encode(value);
+        if (capacity <= 0 || !outPointer) return encoded.length;
+        if (capacity < encoded.length) return -1;
+        new Uint8Array(memory.buffer, outPointer, encoded.length).set(encoded);
+        return encoded.length;
+      } catch (error) {
+        console.error("[loomis] save storage read failed", error);
+        return -1;
+      }
+    },
+
+    loomis_host_storage_clear(keyPointer, keyLength) {
+      if (!wasm) return 0;
+      try {
+        const key = "loomis.save." + decoder.decode(bytes(keyPointer, keyLength));
+        window.localStorage.removeItem(key);
+        return 1;
+      } catch {
+        return 0;
+      }
     },
 
     // Typed proxy to the Emscripten-build Luau VM module. Engine callbacks call back into
