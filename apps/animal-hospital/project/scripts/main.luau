@@ -189,6 +189,9 @@ local ui = {
   game_over_overlay = 0,
   game_over_stats = 0,
   game_over_restart_button = 0,
+  debug_overlay = 0,
+  debug_toggle_button = 0,
+  debug_buttons = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 }
 
 local function bind_hud()
@@ -221,6 +224,11 @@ local function bind_hud()
   ui.game_over_overlay = loomis.find("Game Over Overlay")
   ui.game_over_stats = loomis.find("Game Over Stats")
   ui.game_over_restart_button = loomis.find("Game Over Restart Button")
+  ui.debug_overlay = loomis.find("Debug Overlay")
+  ui.debug_toggle_button = loomis.find("Debug Menu Button")
+  for i = 1, 14 do
+    ui.debug_buttons[i] = loomis.find("Debug Action " .. i)
+  end
   ui.hud_patience = loomis.find("HUD Patience")
   ui.hud_wallet = loomis.find("HUD Wallet")
   ui.hud_emergency = loomis.find("HUD Emergency")
@@ -294,6 +302,14 @@ local sh = {
   coins_earned = 0,
 }
 
+local dbg = {
+  open = false,
+  hide = function() end,
+  handle_click = function(_: any) return false end,
+  action = function(_: number) end,
+  test_room = function(_: string, _: number, _: number) end,
+}
+
 local mg = {
   kind = nil,
   patient = nil,
@@ -360,6 +376,9 @@ local function bind_touch_controls()
   end)
 
   loomis.on("ui.click", function(entity)
+    if dbg.handle_click(entity) then
+      return
+    end
     if mg.handle_click(entity) then
       return
     end
@@ -1880,7 +1899,7 @@ local function camera_ray()
 end
 
 local function update_interaction()
-  if sh.phase ~= "active" or perks_open or mg.kind ~= nil then
+  if sh.phase ~= "active" or perks_open or mg.kind ~= nil or dbg.open then
     current_target = nil
     set_hud(0, "")
     return
@@ -2388,14 +2407,14 @@ local function clear_emergency()
   update_emergency_hud()
 end
 
-local function spawn_emergency()
+local function spawn_emergency(forced_kind)
   if em.current ~= nil or sh.phase ~= "active" then return end
   em.counter += 1
   local location = em.locations[math.random(1, #em.locations)]
   local waypoint = WAYPOINTS[location.waypoint]
   local gx, gz = wx(waypoint[1]), wz(waypoint[2])
-  local emergency_kind = "fainted"
-  if sh.number == 2 or (sh.number > 2 and math.random() >= 0.5) then emergency_kind = "fire" end
+  local emergency_kind = forced_kind or "fainted"
+  if forced_kind == nil and (sh.number == 2 or (sh.number > 2 and math.random() >= 0.5)) then emergency_kind = "fire" end
   if emergency_kind == "fire" then
     local entity = spawn_mesh("fire", gx, -0.02, gz, 12.0, math.pi / 2)
     local label = "EXTINGUISH FIRE"
@@ -2901,13 +2920,13 @@ local function fixed_tick()
     pending_use = false
     if sh.phase == "report" then
       start_next_shift()
-    elseif sh.phase == "active" and not perks_open and mg.kind == nil and current_target ~= nil then
+    elseif sh.phase == "active" and not perks_open and mg.kind == nil and not dbg.open and current_target ~= nil then
       if current_target.kind == "prop" then
         interact_prop(current_target.id)
       elseif current_target.kind == "patient" then
         interact_patient(current_target.patient)
       end
-    elseif sh.phase == "active" and not perks_open and mg.kind == nil and current_target == nil then
+    elseif sh.phase == "active" and not perks_open and mg.kind == nil and not dbg.open and current_target == nil then
       local item = active_item()
       if item ~= nil and (item.kind == "energy" or item.kind == "chocolate") then consume_active_item() end
     end
@@ -3072,6 +3091,7 @@ function M.on_load_state(state, entity)
   end
   bind_hud()
   mg.close()
+  dbg.hide()
   if ui.shutter_entity ~= 0 then
     local y = SHUTTER_OPEN_Y + (SHUTTER_CLOSED_Y - SHUTTER_OPEN_Y) * shutter_progress
     loomis.set_position3d(ui.shutter_entity, -0.43, y, 1.27)
@@ -3126,6 +3146,156 @@ function M.on_load_state(state, entity)
   update_computer_panel()
 end
 
+dbg.hide = function()
+  dbg.open = false
+  if ui.debug_overlay ~= 0 then loomis.set_field(ui.debug_overlay, "ui.Layout", "visible", false) end
+end
+
+dbg.handle_click = function(entity)
+  if entity == ui.debug_toggle_button then
+    dbg.open = not dbg.open
+    if ui.debug_overlay ~= 0 then loomis.set_field(ui.debug_overlay, "ui.Layout", "visible", dbg.open) end
+    return true
+  end
+  if not dbg.open then return false end
+  for i = 1, #ui.debug_buttons do
+    if ui.debug_buttons[i] == entity then
+      dbg.action(i)
+      return true
+    end
+  end
+  return false
+end
+
+dbg.test_room = function(room, px, pz)
+  dbg.hide()
+  if sh.phase ~= "active" then
+    if ui.game_over_overlay ~= 0 then loomis.set_field(ui.game_over_overlay, "ui.Layout", "visible", false) end
+    sh.phase = "active"
+    em.collapse = false
+  end
+  close_perks_shop()
+  mg.close()
+  clear_emergency()
+  reset_reception_flow()
+  for _, p in ipairs(patients) do
+    if not p.dead and not p.departed then
+      p.dead = true
+      p.running = nil
+      despawn_patient_entity(p)
+    end
+  end
+  patients = {}
+  counter_patient = nil
+  for _, def in ipairs(WARD_DEFS) do
+    local ward = wards[def.number]
+    if ward ~= nil then
+      ward.patient = nil
+      refresh_ward_ui(def.number)
+    end
+  end
+  local patient = spawn_patient()
+  if counter_patient == patient then counter_patient = nil end
+  patient.at_counter = false
+  patient.running = nil
+  patient.step = nil
+  patient.co = coroutine.create(function()
+    local recovery = Actions.waitInBed(room)
+    if recovery == "recovered" then
+      patient.departed = true
+      despawn_patient_entity(patient)
+    end
+  end)
+  patient.step = stepOf(coroutine.resume(patient.co))
+  patient.running = beginAction(patient, patient.step)
+  if player_entity ~= nil and loomis.is_alive(player_entity) then
+    loomis.set_position3d(player_entity, px, 0.50, pz)
+  end
+  toast("DEBUG: " .. string.upper(room))
+end
+
+dbg.action = function(index)
+  if index == 1 then
+    wallet_cash += 500
+    update_wallet_hud()
+    toast("DEBUG: +$500")
+  elseif index == 2 then
+    change_sanity(50)
+    toast("DEBUG: SANITY 50")
+  elseif index == 3 then
+    change_sanity(20)
+    toast("DEBUG: SANITY 20")
+  elseif index == 4 then
+    dbg.hide()
+    change_sanity(0)
+  elseif index == 5 then
+    dbg.hide()
+    if sh.phase == "active" then
+      clear_emergency()
+      spawn_emergency("fire")
+    else
+      toast("DEBUG: START A SHIFT FIRST")
+    end
+  elseif index == 6 then
+    dbg.hide()
+    if sh.phase == "active" then
+      clear_emergency()
+      spawn_emergency("fainted")
+    else
+      toast("DEBUG: START A SHIFT FIRST")
+    end
+  elseif index == 7 then
+    dbg.hide()
+    if em.current ~= nil then clear_emergency() end
+    for _, p in ipairs(patients) do
+      if not p.dead and not p.departed then
+        p.dead = true
+        p.running = nil
+        despawn_patient_entity(p)
+      end
+    end
+    if ui.game_over_overlay ~= 0 then loomis.set_field(ui.game_over_overlay, "ui.Layout", "visible", false) end
+    player_sanity = 100
+    begin_shift(3)
+    update_wallet_hud()
+    update_sanity_feedback()
+    toast("DEBUG: SHIFT 3")
+  elseif index == 8 then
+    dbg.test_room("bed-6", -14.8, 0.6)
+  elseif index == 9 then
+    dbg.test_room("bed-7", -14.8, -7.6)
+  elseif index == 10 then
+    dbg.test_room("bed-8", -21.5, -3.45)
+  elseif index == 11 then
+    dbg.hide()
+    if sh.phase == "active" then
+      for _, p in ipairs(patients) do
+        if not p.dead and not p.departed then
+          p.dead = true
+          p.running = nil
+          despawn_patient_entity(p)
+        end
+      end
+      patients = {}
+      counter_patient = nil
+      show_shift_report()
+    end
+  elseif index == 12 then
+    if add_inventory_item({ kind = "extinguisher", label = "Fire Extinguisher", short = "Extinguisher" }) then
+      set_extinguisher_mounted(false)
+      toast("DEBUG: EXTINGUISHER")
+    end
+  elseif index == 13 then
+    add_inventory_item({ kind = "medicine", label = "IV Drops", short = "IV Drops" })
+    add_inventory_item({ kind = "medicine", label = "Scalpel", short = "Scalpel" })
+    add_inventory_item({ kind = "medicine", label = "Scissors", short = "Scissors" })
+    toast("DEBUG: SURGERY KIT")
+  elseif index == 14 then
+    dbg.hide()
+    restart_game()
+  end
+end
+
 function M.on_start(entity)
   player_entity = entity
   props = {}
@@ -3170,6 +3340,7 @@ function M.on_start(entity)
   wards = {}
   bind_hud()
   mg.close()
+  dbg.hide()
   if ui.game_over_overlay ~= 0 then loomis.set_field(ui.game_over_overlay, "ui.Layout", "visible", false) end
   bind_touch_controls()
   props = {}
