@@ -1,18 +1,21 @@
 -- Small AABB-vs-tile-grid collision helper driven by generated room layouts.
--- Layout rows are top-to-bottom; world tile y is 0 at the bottom, so row = 12 - ty.
+-- Layout rows are top-to-bottom; world tile y is 0 at the bottom, so row = height - ty.
+-- Bounds are data-driven from the generated layout's width/height (rooms are not fixed 20x12).
 local Collision = {}
 
 local SOLID = {
   ["#"] = true,
   ["w"] = true,
-  ["p"] = true,
   ["t"] = true,
-  ["c"] = true,
+  ["r"] = true,
+  ["h"] = true,
+  ["x"] = true,
 }
 
 function Collision.cell(grid, tx, ty)
-  if tx < 0 or tx > 19 or ty < 0 or ty > 11 then return "#" end
-  local row = 12 - ty
+  if not grid or not grid.width or not grid.height then return "#" end
+  if tx < 0 or tx >= grid.width or ty < 0 or ty >= grid.height then return "#" end
+  local row = grid.height - ty
   local line = grid.rows[row]
   if not line then return "#" end
   return string.sub(line, tx + 1, tx + 1)

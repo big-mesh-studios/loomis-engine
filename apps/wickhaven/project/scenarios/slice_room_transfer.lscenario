@@ -1,4 +1,5 @@
-# New game -> walk east along the Wickhaven path through the door into Cliff Path.
+# New game -> walk east along the Wickhaven path through the door into Cliff Path; the
+# enlarged Cliff Path enters with a snapped, clamped camera and a persistent hero/HUD.
 loomis_scenario = 1
 name = slice_room_transfer
 scene = scenes/game.scene
@@ -6,13 +7,16 @@ advance = 1
 key = E | down
 advance = 1
 key = E | up
-advance = 4
+advance = 24
 assert_log = entered room room.village start
+emit = test.set | string | x=41.5;y=13.5;facing=right
+advance = 2
 key = D | down
-advance = 275
+advance = 30
 key = D | up
 advance = 12
 assert_log = door east -> room.cliff_path
 assert_log = entered room room.cliff_path west
+assert_log = camera snap room.cliff_path enter x=10.0 y=14.0
 assert_position_x = Player | 2.5
-assert_position_y = Player | 6
+assert_position_y = Player | 14

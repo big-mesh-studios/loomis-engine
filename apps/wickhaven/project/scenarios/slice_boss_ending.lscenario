@@ -1,5 +1,6 @@
-# Headless check: Signal Flares break the Snuffer's coat and cocoon, sword hits clear both
-# phases, the Everflame unlocks the north door, and the Beacon Chamber ending returns to title.
+# Headless check: Signal Flares break the Snuffer's ash coat and cocoon, two full sword
+# combos clear each phase, the Everflame unlocks the north door, the Beacon Chamber ending
+# advances, and the title returns.
 loomis_scenario = 1
 name = slice_boss_ending
 scene = scenes/game.scene
@@ -13,55 +14,86 @@ assert_log = entered room room.village start
 emit = test.warp | string | room.lantern_boss,south
 advance = 4
 assert_log = entered room room.lantern_boss south
+assert_log = camera snap room.lantern_boss enter x=16.0 y=6.0
 emit = test.set | string | has_shield=true;has_flares=true
-emit = test.set | string | flares=8;health=5;max_health=5
-emit = test.set | string | x=8.8;y=8.0;fx=1;fy=0
+emit = test.set | string | flares=8;health=12;max_health=5
+emit = test.set | string | x=14.8;y=11.5;facing=right
 advance = 1
 
-# Break the ash coat with a flare, then strike while stunned.
+# Break the ash coat with a flare, then land two full sword combos while it is stunned.
 key = Q | down
 advance = 1
 key = Q | up
-advance = 46
-assert_log = boss flare hit hp 12
-emit = test.set | string | x=9.0;y=8.0;fx=1;fy=0
+advance = 80
+assert_log = boss flare hit hp 16
+emit = test.set | string | x=16.4;y=11.5;facing=right
 advance = 1
 key = F | down
 advance = 1
 key = F | up
-advance = 20
+advance = 24
 key = F | down
 advance = 1
 key = F | up
-advance = 20
+advance = 24
 key = F | down
 advance = 1
 key = F | up
-advance = 20
+advance = 24
+key = F | down
+advance = 1
+key = F | up
+advance = 24
+key = F | down
+advance = 1
+key = F | up
+advance = 24
+key = F | down
+advance = 1
+key = F | up
+advance = 24
 assert_log = boss phase 2
-
-# Crack the phase-two cocoon with a second flare, then finish it.
-emit = test.set | string | x=8.8;y=8.0;fx=1;fy=0
+assert_field = HUD Boss | ui.Text | text | THE SNUFFER  8/16  PHASE 2
+# Dismiss the phase-two banner.
+key = E | down
 advance = 1
+key = E | up
+advance = 1
+emit = test.set | string | x=15.2;y=11.5;facing=right
+advance = 1
+
+# Crack the phase-two cocoon with a second flare, then finish it with two combos.
 key = Q | down
 advance = 1
 key = Q | up
-advance = 46
-assert_log = boss flare hit hp 6
-emit = test.set | string | x=9.0;y=8.0;fx=1;fy=0
+advance = 80
+assert_log = boss flare hit hp 8
+emit = test.set | string | x=15.2;y=11.5;facing=right
 advance = 1
 key = F | down
 advance = 1
 key = F | up
-advance = 20
+advance = 24
 key = F | down
 advance = 1
 key = F | up
-advance = 20
+advance = 24
 key = F | down
 advance = 1
 key = F | up
-advance = 20
+advance = 24
+key = F | down
+advance = 1
+key = F | up
+advance = 24
+key = F | down
+advance = 1
+key = F | up
+advance = 24
+key = F | down
+advance = 1
+key = F | up
+advance = 24
 assert_log = boss defeated
 key = E | down
 advance = 1
@@ -70,7 +102,7 @@ advance = 2
 assert_log = progress saved room.lantern_boss
 
 # Collect the Everflame, dismiss its banner, and walk through the unlocked north door.
-emit = test.set | string | x=10;y=8.0
+emit = test.set | string | x=16.5;y=11.5
 advance = 2
 assert_log = pickup pickup.everflame
 key = E | down
@@ -78,9 +110,10 @@ advance = 1
 key = E | up
 advance = 2
 assert_log = ending ready save true
-emit = test.set | string | x=10;y=11.2
+emit = test.set | string | x=16;y=21.3
 advance = 4
 assert_log = entered room room.lantern_ending south
+assert_log = camera snap room.lantern_ending enter x=16.0 y=6.0
 assert_field = Ending Panel | ui.Layout | visible | true
 
 # Advance all three ending pages and return to the title.

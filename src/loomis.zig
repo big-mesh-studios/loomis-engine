@@ -96,6 +96,7 @@ pub const assets = struct {
     pub const obj = @import("assets/obj.zig");
     pub const png = @import("assets/png.zig");
     pub const wav = @import("assets/wav.zig");
+    pub const ogg = @import("assets/ogg.zig");
     pub const cook = @import("assets/cook.zig");
     pub const font_cook = @import("assets/font_cook.zig");
     pub const project_cook = @import("assets/project_cook.zig");

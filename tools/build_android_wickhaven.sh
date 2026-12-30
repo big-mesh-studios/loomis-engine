@@ -107,11 +107,14 @@ echo "Compiling Android NativeActivity glue, audio, and Luau bridge..."
 "$cc" "${cflags[@]}" -c "$root/platform/android/android_main.c" -o "$out/obj/android_main.o"
 "$cc" -O2 -fPIC -I"$root/platform/android" -c "$root/platform/android/android_audio.c" -o "$out/obj/android_audio.o"
 "$cxx" "${cxxflags[@]}" -c "$root/src/scripting/luau_bridge.cpp" -o "$out/obj/luau_bridge.o"
+# OGG Vorbis decoder used by the shared runtime for native/Android sound loading.
+"$cc" -O2 -fPIC -c "$root/third_party/stb_vorbis.c" -o "$out/obj/stb_vorbis.o"
 
 echo "Linking libloomis_android.so..."
 "$cxx" -shared -o "$out/lib/arm64-v8a/libloomis_android.so" \
   "$out/obj/android_main.o" \
   "$out/obj/android_audio.o" \
+  "$out/obj/stb_vorbis.o" \
   "$out/obj/native_app_glue.o" \
   "$out/obj/luau_bridge.o" \
   -Wl,--start-group \

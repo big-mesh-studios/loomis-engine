@@ -626,6 +626,7 @@ pub fn build(b: *std.Build) void {
             wickhaven_native_module.addImport("native_platform", native_platform_module);
             wickhaven_native_module.addImport("editor_runtime", wickhaven_runtime_module);
             wickhaven_native_module.link_libc = true;
+            wickhaven_native_module.addCSourceFile(.{ .file = b.path("third_party/stb_vorbis.c"), .flags = &.{} });
             wickhaven_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
             wickhaven_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
             wickhaven_native_module.linkSystemLibrary("SDL3", .{});
@@ -683,6 +684,7 @@ pub fn build(b: *std.Build) void {
             editor_native_module.addImport("sdl3", sdl3_module);
             editor_native_module.addImport("native_platform", native_platform_module);
             editor_native_module.link_libc = true;
+            editor_native_module.addCSourceFile(.{ .file = b.path("third_party/stb_vorbis.c"), .flags = &.{} });
             editor_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
             editor_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
             editor_native_module.linkSystemLibrary("SDL3", .{});
@@ -752,6 +754,7 @@ pub fn build(b: *std.Build) void {
         });
         smoke_module.addImport("loomis", loomis);
         smoke_module.link_libc = true;
+        smoke_module.addCSourceFile(.{ .file = b.path("third_party/stb_vorbis.c"), .flags = &.{} });
         smoke_module.addObjectFile(smoke_stubs_object);
         smoke_module.addObjectFile(smoke_luau_bridge_object);
         for ([_][]const u8{ "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {

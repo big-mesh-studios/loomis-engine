@@ -10045,26 +10045,43 @@ pub const Runtime = struct {
         self.sounds_loaded = false;
     }
 
-    fn ensureSoundsLoaded(self: *Runtime) void {
-        if (self.sounds_loaded) return;
-        self.sounds_loaded = true;
-        if (comptime builtin.target.cpu.arch == .wasm32) return;
-        const io = self.io orelse self.process_io orelse return;
-        const directory = self.project.project_dir orelse return;
-        for (self.project.manifest.sounds.items) |asset| {
-            if (!std.mem.endsWith(u8, asset.path, ".wav") and !std.mem.endsWith(u8, asset.path, ".WAV")) continue;
-            const full_path = std.fs.path.join(self.allocator, &.{ directory, asset.path }) catch continue;
+    fn ensureSoundLoaded(self: *Runtime, asset: []const u8) ?u32 {
+        if (self.sound_handles.get(asset)) |handle| return handle;
+        // Browsers decode manifest sounds through WebAudio, so native decoding (and the C
+        // Vorbis decoder it links) is compiled out of wasm targets entirely.
+        if (comptime builtin.target.cpu.arch == .wasm32) {
+            return null;
+        } else {
+            self.sounds_loaded = true;
+            const io = self.io orelse self.process_io orelse return null;
+            const directory = self.project.project_dir orelse return null;
+            var asset_path: ?[]const u8 = null;
+            for (self.project.manifest.sounds.items) |entry| {
+                if (std.mem.eql(u8, entry.name, asset)) {
+                    asset_path = entry.path;
+                    break;
+                }
+            }
+            const path = asset_path orelse return null;
+            const is_wav = std.mem.endsWith(u8, path, ".wav") or std.mem.endsWith(u8, path, ".WAV");
+            const is_ogg = std.mem.endsWith(u8, path, ".ogg") or std.mem.endsWith(u8, path, ".OGG");
+            if (!is_wav and !is_ogg) return null;
+            const full_path = std.fs.path.join(self.allocator, &.{ directory, path }) catch return null;
             defer self.allocator.free(full_path);
-            const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, self.allocator, .limited(16 * 1024 * 1024)) catch continue;
+            const bytes = std.Io.Dir.cwd().readFileAlloc(io, full_path, self.allocator, .limited(64 * 1024 * 1024)) catch return null;
             defer self.allocator.free(bytes);
-            var parsed = loomis.assets.wav.parse(self.allocator, bytes) catch continue;
+            var parsed = if (is_ogg)
+                loomis.assets.ogg.parse(self.allocator, bytes) catch return null
+            else
+                loomis.assets.wav.parse(self.allocator, bytes) catch return null;
             defer parsed.deinit(self.allocator);
             const handle = loomis.audio.upload(parsed.pcm, parsed.sample_rate, parsed.channels);
-            if (handle == 0) continue;
-            const name_copy = self.allocator.dupe(u8, asset.name) catch continue;
+            if (handle == 0) return null;
+            const name_copy = self.allocator.dupe(u8, asset) catch return handle;
             self.sound_handles.put(self.allocator, name_copy, handle) catch {
                 self.allocator.free(name_copy);
             };
+            return handle;
         }
     }
 
@@ -10072,12 +10089,11 @@ pub const Runtime = struct {
         if (comptime builtin.target.cpu.arch == .wasm32) {
             return loomis_host_audio_play(asset.ptr, asset.len, channel.ptr, channel.len, volume, @intFromBool(loop), fade) != 0;
         }
-        self.ensureSoundsLoaded();
+        const handle = self.ensureSoundLoaded(asset) orelse return false;
         if (self.sound_channels.fetchRemove(channel)) |existing| {
             self.audio_mixer.stop(existing.value, fade);
             self.allocator.free(existing.key);
         }
-        const handle = self.sound_handles.get(asset) orelse return false;
         const mixer_channel = self.audio_mixer.play(handle, volume, loop);
         if (mixer_channel == 0) return false;
         if (fade > 0.0) {

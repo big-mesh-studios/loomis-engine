@@ -1,13 +1,18 @@
 # Wickhaven's Last Light
 
 Original top-down 16-bit-style action-adventure demo for Loomis — the reference project for
-the action-adventure vertical slice.
+the action-adventure vertical slice. The **Living Slice** pass replaces the temporary
+placeholders with CC0 Ninja Adventure art/audio, enlarged scrolling maps with a smooth clamped
+camera, a composed hero (base + sword + shield layers), combo/parry/spin combat, Signal Flare
+tool puzzles, and a two-phase Snuffer boss.
 
 **Status:** playable slice in the editor (native/web), headless scenarios, and standalone
-native/browser/Android player builds; the standalone web target has been verified on a real
-device. Desktop native and Android hardware checks remain (see plan/friction log).
+native/browser/Android player builds. The standalone web target was verified on a real device
+before this pass; the rebuilt Living Slice web player still needs a final on-device visual
+check (local desktop/Android hardware checks remain pending, see below).
 
-- Locked slice spec: [`docs/action-adventure-slice-spec.md`](../../docs/action-adventure-slice-spec.md)
+- Slice spec: [`docs/action-adventure-slice-spec.md`](../../docs/action-adventure-slice-spec.md)
+- Living Slice plan: [`docs/action-adventure-living-slice-plan.md`](../../docs/action-adventure-living-slice-plan.md)
 - Parent plan: [`docs/action-adventure-demo-plan.md`](../../docs/action-adventure-demo-plan.md)
 - Suitability review: [`docs/action-adventure-suitability-review.md`](../../docs/action-adventure-suitability-review.md)
 - Friction log: [`docs/action-adventure-friction-log.md`](../../docs/action-adventure-friction-log.md)
@@ -24,9 +29,25 @@ and press **Play Here**. Headless check:
   apps/editor/assets/LatoLatin-Regular.ttf --scenarios
 ```
 
-Controls: WASD/arrows move; F/J attack; E interact/confirm; Q/K Signal Flares; P pause
-(or touch joystick + USE/ATK/ITEM/MENU). Title: E New Game, Q Continue. Dialogue/banners:
-E advances. Pause: E resume, Q save. Game over: E retry from last save, Q title.
+Controls (keyboard / touch):
+
+- **Move:** WASD/arrows or touch joystick.
+- **Attack / combo:** tap F/J (or ATK). Three timed taps chain a combo; the third hit is a
+  wider, heavier finisher.
+- **Guard / parry / spin:** hold F/J (or hold ATK) with the Lamp-Shield to brace. A front
+  block still turns aside blows automatically; raising the guard just before a hit lands is a
+  timed **parry** that stuns nearby enemies and reflects Wisp embers. Hold through the charge
+  glow, then release to unleash a **spin finisher**.
+- **Signal Flares:** Q/K (or ITEM). Flares toss forward, bounce off walls, blink, chain, and
+  burst — cracking walls, lighting braziers, breaking pots/bushes, and stunning the boss.
+- **Interact/confirm:** E (or USE). **Pause/save:** P (or MENU).
+- Title: E New Game, Q Continue. Dialogue/banners: E advances. Pause: E resume, Q save.
+  Game over: E retry from last save, Q title.
+
+Slice content: 12 areas (4 overworld + 8 dungeon) on 2–3 screen maps, 4 NPCs, 2 regular enemy
+archetypes (Brine Crawler lunge, Cinder Wisp embers) plus floor vents, a two-phase Snuffer
+boss, Signal Flares, one heart container, destructibles with drops, cracked walls, a brazier
+secret cache, and a 20–30 minute target.
 
 ## Standalone builds
 
@@ -56,7 +77,7 @@ Headless standalone player smoke (runtime player mode, key input, pause/save, mo
 ```
 
 Browser standalone host smoke (fake WebGL/WebAudio DOM shim; boots the built wasm + project,
-checks player mode, keyboard movement, localStorage save/Continue reload, and named audio):
+checks player mode, keyboard movement, localStorage save/Continue reload, and named OGG audio):
 
 ```sh
 WICKHAVEN_SMOKE_STORAGE=/tmp/wickhaven-web-storage.json \
@@ -66,8 +87,16 @@ WICKHAVEN_SMOKE_STORAGE=/tmp/wickhaven-web-storage.json \
 Cooked pack (optional for native `--pack` or deployment tooling):
 
 ```sh
-./build.sh wickhaven-cook                 # zig-out/wickhaven-project/wickhaven.pack
+zig build assetc
+./zig-out/bin/loomis-assetc cook apps/wickhaven/project /tmp/wickhaven.pack
+./zig-out/loomis_editor_headless_smoke apps/wickhaven/project \
+  apps/editor/assets/LatoLatin-Regular.ttf --pack /tmp/wickhaven.pack --scenarios
 ```
+
+Audio in all runtimes is **OGG Vorbis** (29 files: 6 music loops + 23 SFX, ~1.7 MB). Native,
+headless, and Android hosts decode OGG through `third_party/stb_vorbis.c` on first use;
+browsers decode through WebAudio. Android builds compile `stb_vorbis.c` with the NDK clang in
+`tools/build_android.sh` / `tools/build_android_wickhaven.sh`.
 
 Save locations:
 - Native: `<project>/.loomis/saves/<sanitized-key>.sav` (profile key is `save.continue`, so
@@ -84,28 +113,40 @@ the original placeholder lighthouse launcher icon in `platform/android/res-wickh
 These items cannot be completed in the local Termux/headless environment and are tracked under
 FL-005:
 
-- **Desktop native:** window/camera letterboxing at 16:9 and 5:3, keyboard movement/combat/
-  pause, music loop + overlapping SFX, focus loss/resume, save file under the project
-  `.loomis/saves/` and Continue after process restart.
-- **Browser:** real WebGL2 pixel scaling/letterboxing, keyboard + touch joystick/buttons,
-  WebAudio unlock on first gesture, localStorage save across page reload, fullscreen button,
-  orientation change, focus loss/resume, and storage-quota failure handling.
+- **Desktop native:** window/camera letterboxing at 16:9 and 5:3, keyboard movement/combo/
+  parry/spin/flare, enlarged map camera scrolling, pause, OGG music loop + overlapping SFX,
+  focus loss/resume, save file under the project `.loomis/saves/` and Continue after restart.
+- **Browser:** real WebGL2 pixel scaling/letterboxing, keyboard + touch joystick/buttons
+  (including hold-ATK guard/parry/charge-release spin), WebAudio unlock and OGG decode on
+  first gesture, localStorage save across page reload, fullscreen button, orientation change,
+  focus loss/resume, and storage-quota failure handling.
 - **Android:** install `wickhaven-android-debug.apk`, landscape touch controls, OpenSL ES
-  music loop + SFX, save under app-private `project/.loomis/saves/` surviving process restart,
-  home/app-switch resume, and rotation/lifecycle transitions.
+  OGG music loop + SFX, save under app-private `project/.loomis/saves/` surviving process
+  restart, home/app-switch resume, and rotation/lifecycle transitions.
 
 ## Regenerate content/tools
 
 ```sh
-python3 apps/wickhaven/tools/generate_spike_assets.py      # placeholder PNGs
-zig run --dep loomis -Mroot=apps/wickhaven/tools/generate_pipeline_test.zig -Mloomis=src/loomis.zig
+# 1. Curate the CC0 Ninja Adventure subset from a local unpacked copy of the full pack:
+#    https://pixel-boy.itch.io/ninja-adventure-asset-pack (pack not committed)
+python3 apps/wickhaven/tools/curate_ninja_assets.py "/path/to/Ninja Adventure - Asset Pack"
+# writes project/assets/{tiles_village,tiles_dungeon,hero_base,hero_sword,hero_shield,boss,objects}.png,
+# project/assets/audio/*.ogg, project/assets/curation_manifest.json,
+# project/scripts/content/atlas.luau, tools/generated_tiles.zig
+
+# 2. Regenerate the 12 enlarged room tilemaps/scenes, rooms/layouts Luau data, and game.scene:
 zig run --dep loomis -Mroot=apps/wickhaven/tools/generate_game_project.zig -Mloomis=src/loomis.zig
-python3 apps/wickhaven/tools/generate_audio.py             # placeholder music/SFX
+
+# 3. Regenerate the Phase 0 pixel-pipeline / room-lifecycle test rooms:
+zig run --dep loomis -Mroot=apps/wickhaven/tools/generate_pipeline_test.zig -Mloomis=src/loomis.zig
 ```
 
-`generate_game_project.zig` writes the 12 room tilemaps/scenes, generated
-`scripts/content/layouts.luau` collision/layout grids, and the persistent `scenes/game.scene`
-shell (camera, player, HUD/title/pause/ending panels, pooled sprites, touch controls).
+`generate_game_project.zig` writes `tiles_village.tileset`/`tiles_dungeon.tileset`, 12 room
+tilemaps/scenes (Ground + Detail + Foreground layers), generated `content/layouts.luau` and
+`content/rooms.luau`, and the persistent `scenes/game.scene` shell (camera, composed hero
+layers, boss sprite, 192-slot prop/entity pool, HUD/boss/room-title/title/pause/ending panels,
+touch controls). `curate_ninja_assets.py` reads the curated outputs back from
+`generated_tiles.zig` and `atlas.luau`.
 
 ## Project layout
 
@@ -114,58 +155,73 @@ apps/wickhaven/
   project/
     loomis.project
     scenes/                 -- game.scene shell + 12 room scenes + room-lifecycle test scenes
-    assets/                 -- tiles_village/hero/objects PNGs, font, pipeline tileset/tilemaps,
-                               audio/*, maps/*.tilemap, CREDITS.md
+    assets/                 -- curated Ninja Adventure PNGs, tilesets, font, pipeline test assets,
+                               audio/*.ogg (29), maps/*.tilemap, CREDITS.md, curation_manifest.json
     scripts/
-      rules.luau            -- tuning/constants/sound ids/save key
-      game.luau             -- persistent controller (state machine, combat, boss, rooms, UI)
-      content/layouts.luau  -- GENERATED room grids + scene/map refs
-      content/rooms.luau    -- room graph + doors, NPCs, enemies, chests, pickups, hazards
+      rules.luau            -- tuning/constants, map-size-aware door spawn/trigger, camera clamp
+      game.luau             -- persistent controller (state machine, camera, composed hero,
+                               combat/parry/spin, flares, braziers/cracks, boss, rooms, UI)
+      content/layouts.luau  -- GENERATED room grids + dimensions + scene/map refs
+      content/rooms.luau    -- GENERATED room graph + props/breakables/cracks/braziers/NPCs/enemies
+      content/atlas.luau    -- GENERATED object UV table for objects.png
+      content/animations.luau -- composed hero/sword/shield clip and offset tables
       content/dialogue.luau -- original dialogue, signs, banners, ending
-      content/validate.luau -- room/door/dialogue/critical-content validation
-      lib/collision.luau    -- AABB vs tile grid movement
+      content/validate.luau -- room/door/dimension/cell/content/atlas/animation validation
+      lib/collision.luau    -- data-driven AABB vs tile-grid movement
       lib/save.luau         -- versioned Continue JSON schema
       lib/sprite_anim.luau  -- shared named sprite-clip playback (frames/fps/loop/once)
-      content/animations.luau -- authored hero sprite clips
       room_test.luau, probe_a.luau, probe_b.luau -- two-room lifecycle test scripts
-    scenarios/              -- headless smoke/lifecycle/slice scenarios
-  tools/                    -- deterministic placeholder asset/audio/project generators
+    scenarios/              -- 17 headless smoke/lifecycle/slice scenarios
+  tools/                    -- asset curation script, deterministic project generators, web smoke
 ```
 
 ## Scenarios
 
-- `pipeline_test` — 320×192 pixel-art test room (anchors, UV frames, tilemap).
+- `pipeline_test` — 320×192 pixel-pipeline test room (anchors, UV frames, tilemap).
 - `room_lifecycle` — persistent root + Room A → Room B → Room A overlay transfers and spawn
   placement with old-room teardown.
-- `slice_title` — title → New Game → village loaded with persistent HUD/player.
-- `slice_village_pell` — walk to Old Pell, page dialogue, grant Lamp-Shield banner.
+- `slice_title` — title → New Game → village loaded with persistent HUD/player and hidden
+  composed layers.
+- `slice_village_pell` — page Old Pell's guard/parry/combo/flare hints, grant Lamp-Shield,
+  shield overlay becomes visible.
 - `slice_save` / `slice_continue` — pause save and Continue restore (in-runtime storage).
-- `slice_content` — validates 12-room door reciprocity, scenes/layouts, dialogue refs, and
-  reachability.
-- `slice_room_transfer` — keyboard-driven walk through the east door from village to Cliff
-  Path with spawn placement.
+- `slice_content` — validates 12-room graph, door reciprocity, enlarged map dimensions, cell
+  chars, door/item placement, dialogue/npc/sign refs, atlas entries, animation clips, save
+  schema, content cap, and critical content.
+- `slice_room_transfer` — keyboard walk through the enlarged village east door into Cliff
+  Path with a snapped clamped camera and spawn placement.
 - `slice_chest_persistence` — key chest opens once and stays opened across room re-entry.
-- `slice_shield_combat` — facing contact is blocked by the Lamp-Shield; two sword swings
-  defeat a Brine Crawler.
-- `slice_boss_ending` — Signal Flares break both Snuffer phases, sword hits defeat it,
-  Everflame unlocks the north door, ending pages advance, and the game returns to title.
+- `slice_shield_combat` — automatic facing block; two-hit combo defeats a Brine Crawler.
+- `slice_boss_ending` — two Signal Flare + two-combo cycles clear both Snuffer phases,
+  Everflame unlocks the north door, ending pages advance, title returns.
 - `slice_dialogue_blocking` — held movement input is frozen while dialogue/banner is open and
   resumes after closing it.
+- `slice_composed_hero` — shield idle/walk offsets, sword attack overlay, layer masks, and
+  facing-specific sword/shield positions.
+- `slice_camera_follow` — camera snap on entry, eased follow without teleport snap, and
+  clamping at all four edges of the enlarged village plus boss-arena entry.
+- `slice_spin_parry` — charged guard release spin kills a Crawler; timed guard parry stuns a
+  lunging Crawler.
+- `slice_flare_puzzle` — Flare Vault chest/rack, flare toss cracking the north wall, lighting
+  both braziers to open the secret cache, walking through the secret wall and collecting the
+  hidden heart.
+- `slice_ember_parry` — timed guard parry reflects a Wisp ember back and defeats the Wisp.
 
-Scenarios use project-local `test.warp` / `test.set` events emitted only by scenario files to
-place the player in a room/flag combination before exercising normal key input; normal play
-never emits `test.*` events.
+Scenarios use project-local `test.warp` / `test.set` / `test.probe` events emitted only by
+scenario files to place the player in a room/flag combination or request camera/game state
+probes before exercising normal key input; normal play never emits `test.*` events.
 
 ## Known gaps (see friction log FL-005)
 
-- Desktop/Android hardware visual/touch/audio testing (standalone web verified on the user's
-  device; local headless Chromium loses its WebGL context under SwiftShader). Native/browser
-  logic and web host boot/save/audio are also checked by the headless player and Node host
-  smokes.
-- Final original art/audio replacement remains post-slice production; the slice ships the
-  original placeholders recorded in `project/assets/CREDITS.md`.
+- Desktop/Android hardware visual/touch/audio testing (standalone web was verified on the
+  user's device before the Living Slice rebuild; rebuild still needs a final on-device check).
+  Native/browser logic and web host boot/save/OGG audio are also checked by the headless player
+  and Node host smokes.
+- Android APK is not built locally (no Android SDK/NDK in this environment); build scripts
+  compile and link the vendored `stb_vorbis.c` decoder via NDK clang.
 - Durable saves: native/headless/Android write `<project>/.loomis/saves/<key>.sav` atomically;
-  browser hosts use `localStorage` (`loomis.save.<key>`).
-- Named audio: engine mixer + `loomis.audio_play/stop/volume` (ABI 8), WAV music/SFX via
-  editor/headless/Android/native (SDL3 mixing) and WebAudio asset/channel hooks with gesture
-  unlock in browser hosts.
+  browser hosts use `localStorage` (`loomis.save.<key>`). The save content version remains 1;
+  restored positions are clamped to each enlarged map's bounds.
+- Named audio: engine mixer + `loomis.audio_play/stop/volume`, all `.ogg`; native/headless/
+  Android decode OGG lazily on first use through `stb_vorbis`, browser hosts decode through
+  WebAudio with gesture unlock.

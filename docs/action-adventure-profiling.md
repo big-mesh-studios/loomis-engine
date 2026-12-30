@@ -1,48 +1,53 @@
 # Wickhaven's Last Light — delivery profiling notes
 
-Date: 2026-12-30
+Date: 2026-12-30 (Living Slice pass)
 Environment: aarch64 Termux (Android/Bionic) host, Node 24 for browser-host harness,
 `zig 0.17.1`; no desktop GPU/SwiftShader WebGL context available locally.
 
-This is a first measurement pass, not a hardware performance claim. GPU timing, real WebGL
-draw-call counts, and Y-sort/batching cost still need the real-device pass tracked by FL-005.
+This is a headless/host measurement pass, not a hardware performance claim. GPU timing, real
+WebGL draw-call counts, and Y-sort/batching cost still need the real-device pass tracked by
+FL-005.
 
-## Measured here
+## Measured here (Living Slice)
 
 | Measurement | Value | Method / caveat |
 | --- | --- | --- |
-| Authored project tree | **828 KB**, 78 files | `find apps/wickhaven/project -path '*/.loomis' -prune ...` (excludes local saves/cook cache) |
-| Save slot JSON | **324 bytes** | `apps/wickhaven/project/.loomis/saves/save.continue.sav` after full ending save |
-| Browser player bundle | **4.1 MB** total | `zig-out/wickhaven-web` including authored project, font, host, Luau VM, wasm |
-| — `loomis_editor.wasm` | **1,767,587 bytes** | wasm32 ReleaseSmall build |
+| Authored project tree | **2.19 MB**, 104 files | `find apps/wickhaven/project` excluding local `.loomis` saves/cook cache |
+| — curated assets | **2.0 MB** | 29 OGGs (~1.7 MB), 7 PNGs (~60 KB), tilesets/maps/scenes/font/manifest/CREDITS |
+| Save slot JSON | **230 bytes** | `apps/wickhaven/project/.loomis/saves/save.continue.sav` after headless scenario run |
+| Cooked pack (`assetc cook`) | **18,701,193 bytes** | 8 textures, 29 OGG sounds (decoded PCM), 14 scripts, 51 items; source project stays 2.19 MB |
+| Browser player bundle | **5,248,859 bytes (~5.0 MiB)**, 110 files | `zig-out/wickhaven-web` after removing stale placeholder `hero.png`/old WAVs from earlier builds (project install tree is additive) |
+| — `loomis_editor.wasm` | **1,767,587 bytes** | wasm32 ReleaseSmall build of the shared runtime in player mode |
 | — `luau_web.mjs` | **963,698 bytes** | Emscripten single-file Luau VM module |
-| — content-hashed browser host | **146,910 bytes** | shared editor/standalone host script |
+| — content-hashed browser host | **148,259 bytes** | shared editor/standalone host script |
 | — Lato font | **148,540 bytes** | SIL OFL host UI font |
-| Native player executable | **3,378,104 bytes** | aarch64 SDL3/OpenGL/Luau build, stripped by ReleaseSmall |
-| Headless smoke executable | **~20 MB** | ReleaseSafe + debug symbols (test/smoke tool, not shipped) |
-| Comparable Slime Slasher web example | **1.8 MB** | existing `zig-out/slime-slasher-web` (different content scope/features; context only) |
-| Headless standalone player smoke | **133 ms** end-to-end | wall time for init + player-mode boot + key/pause/save/move frames (`--player-smoke`) |
-| Browser standalone boot | **403 ms** | Node host harness from page boot to player mode ready with fake WebGL/WebAudio/DOM; CPU-side only |
-| Browser wasm linear memory | **13,041,664 bytes (~12.4 MiB)** | `state().wasmMemoryBytes` after player boot + save/continue |
-| Browser CPU-side frame time | **avg 2.78 ms, p95 6.46 ms** over 65 frames | fake GL/WebAudio shim (no real rasterization or audio decode cost) |
-| Authored runtime scene shell | 1 logical 320×192 Camera2D, persistent player/HUD/title/pause/ending/touch widgets, 48 pooled sprite entities | `scenes/game.scene` + generator; room tilemaps are 20×12 tiles with ground + foreground layers |
+| Headless standalone player smoke | **~210 ms** wall time | `--player-smoke`, including OGG lazy-decode test path setup and boot/key/pause/save/move frames |
+| Browser standalone boot | **521.0 ms** | Node host harness from page boot to player mode ready with fake WebGL/WebAudio/DOM; CPU-side only |
+| Browser wasm linear memory | **19,333,120 bytes (~18.4 MiB)** | `state().wasmMemoryBytes` after player boot + save/continue (grew from the Living Slice atlas/pool/scene shell) |
+| Browser CPU-side frame time | **avg 2.62 ms, p95 7.14 ms** over 65 frames | fake GL/WebAudio shim (no real rasterization or audio decode cost) |
+| Authored runtime scene shell | 1 logical 320×192 Camera2D, camera, composed hero base/sword/shield, dedicated boss sprite, 192 pooled prop/entity sprites, HUD/boss/room-title/title/pause/ending/touch widgets | `scenes/game.scene` + generator; 12 room tilemaps are 32×22–54×32 tiles with Ground + Detail + Foreground layers |
+| Map scale / view | logical view 20×12 tiles (16px tiles at 320×192); rooms are 2–3 screens in each direction | overworld 44×26–54×32, dungeon 36×24–44×28, boss/ending 32×22 |
+| Headless scenarios | **17/17 PASS** | project directory and cooked pack; includes camera clamp/follow, composed hero offsets, spin/parry/ember-parry, flare puzzle/secret cache, boss ending |
 
 ## Browser host smoke metrics (Node 24)
 
 `node apps/wickhaven/tools/web_host_smoke.mjs zig-out/wickhaven-web` prints:
 
 ```text
-METRIC web_boot_ms=403.1 wasm_memory_bytes=13041664 frame_avg_ms=2.78 frame_p95_ms=6.46 frames=65
+METRIC web_boot_ms=521.0 wasm_memory_bytes=19333120 frame_avg_ms=2.62 frame_p95_ms=7.14 frames=65
 METRIC profiler="frame 16.7ms avg 16.6 peak 16.7 | draws 0 meshes 0/0 tiles 0 | ... GL 4096 (4096) tex 4096 lights 8 ..."
 ```
 
 The stub GL context intentionally does not submit real GPU work; `draws 0 / tiles 0` reflects
 that the stub cannot validate the GPU draw path. Use the real browser/device run (FL-005) for
-draw-call counts, Y-sort/batching timing, and room-load spikes.
+draw-call counts, Y-sort/batching timing, and room-load spikes. The shared native/headless/
+Android runtime now decodes OGG files lazily per asset (`ensureSoundLoaded`) instead of
+decoding all manifest sounds on first `audio_play`, avoiding a multi-track startup hitch and
+keeping idle memory lower.
 
 ## Save size and replay
 
-The full-ending save is a flat 324-byte JSON object with version fields, inventory flags,
+The save is a compact JSON object (230 bytes for the village save in the headless run) with version fields, inventory flags,
 sparse room progress (`room.lantern_boss:pickup.everflame=1`), and the current room/entry/x/y.
 The native file adapter writes temp+rename under `<project>/.loomis/saves/`; the browser
 standalone adapter writes `localStorage["loomis.save.save.continue"]`; fresh reload Continue

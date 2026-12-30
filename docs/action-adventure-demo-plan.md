@@ -1,6 +1,6 @@
 # Original top-down action-adventure demo plan
 
-Status: **Phases 0–2 slice complete; standalone hosts implemented and headless-verified;
+Status: **Phases 0–2 slice complete; standalone hosts implemented and headless-verified; Living Slice (CC0 Ninja Adventure art/audio, enlarged scrolling maps/camera, composed hero, combat/flare upgrades) implemented and headless-verified — see [`action-adventure-living-slice-plan.md`](action-adventure-living-slice-plan.md);
 real-device visual/touch/audio verification and profiling pending** — slice spec locked for
 *Wickhaven's Last Light* in [`action-adventure-slice-spec.md`](action-adventure-slice-spec.md);
 friction log in [`action-adventure-friction-log.md`](action-adventure-friction-log.md); review

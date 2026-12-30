@@ -1,0 +1,77 @@
+# Signal Flare tool use on the enlarged Flare Vault: chest -> 8 flares, a flare opens the
+# cracked north wall, two flares light the vault braziers, which opens the secret cache and
+# its heart pickup behind the secret wall.
+loomis_scenario = 1
+name = slice_flare_puzzle
+scene = scenes/game.scene
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 24
+assert_log = entered room room.village start
+
+emit = test.warp | string | room.lantern_item_room,south
+advance = 4
+assert_log = entered room room.lantern_item_room south
+
+# Flare chest.
+emit = test.set | string | has_flares=true;flares=0;health=2;max_health=3;x=8.2;y=17.5;facing=left
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 2
+assert_log = chest opened chest.item_room
+assert_field = HUD Stats | ui.Text | text | HP 2/3  KEYS 0  FLARES 4/8
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+
+# Toss a flare up the corridor to crack the north wall.
+emit = test.set | string | x=20;y=23.5;facing=up
+advance = 1
+key = Q | down
+advance = 1
+key = Q | up
+advance = 80
+assert_log = flare explode
+assert_log = cracked wall opened crack.item_boss
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+
+# Light the two flagged braziers; together they open the eastern secret cache.
+emit = test.set | string | x=10.5;y=9.5;facing=up
+advance = 1
+key = Q | down
+advance = 1
+key = Q | up
+advance = 80
+assert_log = brazier lit brazier.lantern_item_room.1
+emit = test.set | string | x=29.5;y=9.5;facing=up
+advance = 1
+key = Q | down
+advance = 1
+key = Q | up
+advance = 80
+assert_log = brazier lit brazier.lantern_item_room.2
+assert_log = secret opened flag.secret.item_room_open
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+
+# Walk through the opened secret wall and collect the hidden heart.
+emit = test.set | string | x=32.5;y=14.5;facing=right
+advance = 1
+key = D | down
+advance = 30
+key = D | up
+advance = 1
+emit = test.set | string | x=36.9;y=14.5;facing=right
+advance = 2
+assert_log = pickup pickup.item_secret_heart
+assert_field = HUD Stats | ui.Text | text | HP 3/3  KEYS 0  FLARES 1/8

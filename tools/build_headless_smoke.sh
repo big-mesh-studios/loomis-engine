@@ -80,6 +80,7 @@ zig build-obj -fPIC -OReleaseSafe -lc \
   --dep loomis \
   -Mroot="$root/apps/editor/src/main_headless_smoke.zig" \
   "$root/src/ui/font_stb.c" \
+  "$root/third_party/stb_vorbis.c" \
   -OReleaseSafe \
   -Mloomis="$root/src/loomis.zig" \
   -femit-bin="$main_obj"

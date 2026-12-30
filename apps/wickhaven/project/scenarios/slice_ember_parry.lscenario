@@ -1,0 +1,23 @@
+# Timed guard parry reflects a Cinder Wisp ember back at the wisp and defeats it.
+loomis_scenario = 1
+name = slice_ember_parry
+scene = scenes/game.scene
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 24
+assert_log = entered room room.village start
+
+emit = test.warp | string | room.lantern_key_room,south
+advance = 4
+assert_log = entered room room.lantern_key_room south
+emit = test.set | string | has_shield=true;health=3;x=9.0;y=12.5;facing=right
+advance = 1
+advance = 96
+key = F | down
+advance = 80
+assert_log = ember reflected
+assert_log = enemy defeated wisp
+key = F | up
+advance = 2

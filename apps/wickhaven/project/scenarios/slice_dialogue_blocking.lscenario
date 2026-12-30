@@ -1,4 +1,4 @@
-# Headless check: open dialogue freezes movement input until the conversation closes.
+# Open dialogue freezes movement input until the conversation and shield banner close.
 loomis_scenario = 1
 name = slice_dialogue_blocking
 scene = scenes/game.scene
@@ -6,10 +6,10 @@ advance = 1
 key = E | down
 advance = 1
 key = E | up
-advance = 20
+advance = 24
 assert_log = entered room room.village start
 
-emit = test.set | string | x=5.2;y=7.2;fx=1;fy=0
+emit = test.set | string | x=9.3;y=12.5;facing=left
 advance = 1
 key = E | down
 advance = 1
@@ -23,9 +23,13 @@ key = D | down
 advance = 20
 key = D | up
 advance = 1
-assert_position_x = Player | 5.2
+assert_position_x = Player | 9.3
 
-# Page through the conversation and shield banner, then movement works again.
+# Page through the four dialogue pages and the shield banner, then movement works again.
+key = E | down
+advance = 1
+key = E | up
+advance = 1
 key = E | down
 advance = 1
 key = E | up
@@ -49,4 +53,4 @@ key = D | down
 advance = 10
 key = D | up
 advance = 1
-assert_position_x = Player | 5.8
+assert_position_x = Player | 9.9

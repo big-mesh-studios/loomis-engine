@@ -1,4 +1,5 @@
-# Walk to Old Pell in Wickhaven, talk through the pages, and receive the Lamp-Shield.
+# Talk to Old Pell in Wickhaven, page through the new guard/parry/combo/flare hints, and
+# receive the Lamp-Shield; the shield overlay becomes visible afterward.
 loomis_scenario = 1
 name = slice_village_pell
 scene = scenes/game.scene
@@ -6,12 +7,10 @@ advance = 1
 key = E | down
 advance = 1
 key = E | up
-advance = 4
+advance = 24
+assert_log = entered room room.village start
 
-# Move from the start (3,4) to the path near Old Pell at (6,7.2).
-key = D | down
-advance = 35
-key = D | up
+emit = test.set | string | x=9.3;y=12.5;facing=left
 advance = 1
 key = E | down
 advance = 1
@@ -20,6 +19,11 @@ advance = 1
 assert_log = talk old_pell
 assert_field = HUD Message Panel | ui.Layout | visible | true
 
+# Page 2, 3, 4, then the grant banner (4 presses).
+key = E | down
+advance = 1
+key = E | up
+advance = 1
 key = E | down
 advance = 1
 key = E | up
@@ -33,10 +37,11 @@ advance = 1
 key = E | up
 advance = 1
 assert_log = shield granted
-assert_field = HUD Message | ui.Text | text | Lamp-Shield - Face a blow to turn it aside.
+assert_field = HUD Message | ui.Text | text | Lamp-Shield - Hold Attack to brace; a timed raise parries.
 key = E | down
 advance = 1
 key = E | up
 advance = 1
 assert_field = HUD Message Panel | ui.Layout | visible | false
 assert_field = HUD Stats | ui.Text | text | HP 3/3  KEYS 0  FLARES 0/8
+assert_field = Player Shield | render.Sprite | layer_mask | 1

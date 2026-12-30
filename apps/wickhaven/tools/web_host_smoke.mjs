@@ -407,7 +407,7 @@ async function main() {
   expect(saved.includes("room.village"), "saved Continue payload records the village room");
   const savedData = JSON.parse(saved);
   expect(Math.abs(savedData.x - movedPosition.x) < 0.05, "saved Continue payload records the moved player position");
-  expect(audioRecorder.decoded > 0, "named audio decoding requested WAV assets through WebAudio");
+  expect(audioRecorder.decoded > 0, "named audio decoding requested OGG assets through WebAudio");
   expect(audioRecorder.started.some((entry) => entry.loop), "named music channel started a looping WebAudio source");
   expect(audioRecorder.started.some((entry) => !entry.loop), "named SFX channel started a one-shot WebAudio source");
 

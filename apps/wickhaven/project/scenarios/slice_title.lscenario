@@ -1,24 +1,35 @@
-# Headless slice check: title screen -> New Game -> village loaded with persistent HUD/player.
+# Headless slice check: title screen -> New Game -> village loaded with persistent HUD/player
+# and composed hero layers hidden until the room (and shield) are active.
 loomis_scenario = 1
 name = slice_title
 scene = scenes/game.scene
 assert_entity = Game Controller
 assert_entity = Player
+assert_entity = Player Sword
+assert_entity = Player Shield
+assert_entity = Boss
 assert_entity = HUD Stats
 assert_field = Title Panel | ui.Layout | visible | true
 assert_no_entity = Room Map
 advance = 1
 assert_log = wickhaven start
+assert_log = save validation ok
+assert_log = animation validation ok
+assert_log = atlas validation ok
+assert_log = content validated 12 rooms
 key = E | down
 advance = 1
 key = E | up
-advance = 3
+advance = 4
 assert_log = new game
 assert_log = entered room room.village start
+assert_log = camera snap room.village enter x=12.5 y=8.5
 assert_log = room loaded room.village start
 assert_entity = Room Map
 assert_field = Title Panel | ui.Layout | visible | false
 assert_field = HUD Stats | ui.Text | text | HP 3/3  KEYS 0  FLARES 0/8
-assert_position_x = Player | 4
-assert_position_y = Player | 6
+assert_position_x = Player | 12.5
+assert_position_y = Player | 8.5
 assert_field = Player | render.Sprite | layer_mask | 1
+assert_field = Player Sword | render.Sprite | layer_mask | 0
+assert_field = Player Shield | render.Sprite | layer_mask | 0

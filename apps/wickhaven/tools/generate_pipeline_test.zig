@@ -4,8 +4,8 @@
 //!   zig run --dep loomis -Mroot=apps/wickhaven/tools/generate_pipeline_test.zig -Mloomis=src/loomis.zig
 //!
 //! It writes `assets/pipeline.tileset`, `assets/pipeline.tilemap`, and
-//! `scenes/pipeline_test.scene` into apps/wickhaven/project. The source PNGs are produced by
-//! `tools/generate_spike_assets.py`.
+//! `scenes/pipeline_test.scene` into apps/wickhaven/project. The source PNGs are the curated
+//! Ninja Adventure atlases produced by `tools/curate_ninja_assets.py`.
 
 const std = @import("std");
 const loomis = @import("loomis");
@@ -152,7 +152,7 @@ fn addTileSprite(
     tile_index: u32,
     texture_id: []const u8,
 ) !void {
-    const uv_text = try uvForTile(arena, 8, 2, tile_index);
+    const uv_text = try uvForTile(arena, 16, 8, tile_index);
     _ = try builder.addWith(null, name, .sprite, position, &.{
         .{ .name = "render.Sprite", .overrides = &.{
             .{ .field = "size", .value = "1, 1" },
@@ -172,7 +172,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
 
     // ---- Tileset: tiles_village.png is 8x2 tiles of 16x16 (128x32) ----
-    var tileset = try tile_assets.Tileset.init(temp, "tiles_village", 128, 32, 16, 16, 0, 0);
+    var tileset = try tile_assets.Tileset.init(temp, "tiles_village", 256, 128, 16, 16, 0, 0);
     defer tileset.deinit();
     const tileset_bytes = try tile_assets.encodeTileset(temp, &tileset);
     try writeFile(io, "apps/wickhaven/project/assets/pipeline.tileset", tileset_bytes);
@@ -227,7 +227,7 @@ pub fn main(init: std.process.Init) !void {
     try doc.setName("Wickhaven Pipeline Test");
     var builder = NodeBuilder{ .allocator = temp, .arena = temp, .doc = &doc };
 
-    const hero_texture = try std.fmt.allocPrint(temp, "{d}", .{ui_texture.idFromName("hero")});
+    const hero_texture = try std.fmt.allocPrint(temp, "{d}", .{ui_texture.idFromName("hero_base")});
     const objects_texture = try std.fmt.allocPrint(temp, "{d}", .{ui_texture.idFromName("objects")});
 
     _ = try builder.addWith(null, "Main Camera 2D", .camera2d, .{ 0, 0, 0 }, &.{
@@ -248,10 +248,10 @@ pub fn main(init: std.process.Init) !void {
     // maps Transform2D.position directly to the feet point, so no half-height offset is needed.
     var frame_index: u32 = 0;
     while (frame_index < 4) : (frame_index += 1) {
-        const uv_left = @as(f32, @floatFromInt(frame_index)) * 0.25;
+        const uv_left = @as(f32, @floatFromInt(frame_index)) * 0.125;
         const name = try std.fmt.allocPrint(temp, "Hero Frame {d}", .{frame_index});
         const x = 4.0 + @as(f32, @floatFromInt(frame_index)) * 1.5;
-        try addSprite(&builder, temp, name, .{ x, 3.0, 0 }, .{ 1.0, 1.5 }, .{ 0.5, 0.0 }, .{ uv_left, 0, uv_left + 0.25, 1 }, hero_texture);
+        try addSprite(&builder, temp, name, .{ x, 3.0, 0 }, .{ 2.0, 2.0 }, .{ 0.5, 0.0 }, .{ uv_left, 0, uv_left + 0.125, 0.25 }, hero_texture);
     }
     // Feet marker at the first hero's foot anchor point (4, 3).
     try addTileSprite(&builder, temp, "Foot Marker", .{ 4, 3, 0 }, 10, objects_texture);
@@ -307,7 +307,7 @@ fn writeRoomTestScenes(temp: std.mem.Allocator, io: std.Io, hero_texture: []cons
             } },
         });
         _ = try builder.addWithScript(null, "Room Controller", .group, .{ 0, 0, 0 }, "room_test", &.{});
-        try addSprite(&builder, temp, "Player", .{ 1, 1, 0 }, .{ 1.0, 1.5 }, .{ 0.5, 0.0 }, .{ 0, 0, 0.25, 1 }, hero_texture);
+        try addSprite(&builder, temp, "Player", .{ 1, 1, 0 }, .{ 2.0, 2.0 }, .{ 0.5, 0.0 }, .{ 0, 0, 0.125, 0.25 }, hero_texture);
         const hud_root = try builder.addWith(null, "HUD Root", .group, .{ 0, 0, 0 }, &.{
             .{ .name = "ui.Root", .overrides = &.{.{ .field = "enabled", .value = "true" }} },
             .{ .name = "ui.Layout", .overrides = &.{
