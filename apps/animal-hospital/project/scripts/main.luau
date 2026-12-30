@@ -54,13 +54,52 @@ local NAG_LINES = {
   [1500] = "Hello Hello Hello!!! Does anybody work here!!!",
 }
 
-local ANOMALY_LINES = {
-  [0] = "Hello... it is cold inside my mouth.",
-  [240] = "Do you like my new teeth?",
-  [600] = "",
-  [780] = "We have been waiting for a very long time.",
-  [1140] = "Please do not take my picture.",
-  [1500] = "Open the shutter. Let us in. Let us in.",
+local ANOMALY_PROFILES = {
+  {
+    id = "mouth",
+    weight = 1,
+    photo_chance = 0.65,
+    photo_text = "RECEPTION PHOTO: THE PATIENT CASTS TWO SHADOWS.",
+    drain = 1,
+    lines = {
+      [0] = "Hello... it is cold inside my mouth.",
+      [240] = "Do you like my new teeth?",
+      [600] = "",
+      [780] = "We have been waiting for a very long time.",
+      [1140] = "Please do not take my picture.",
+      [1500] = "Open the shutter. Let us in. Let us in.",
+    },
+  },
+  {
+    id = "watcher",
+    weight = 1,
+    photo_chance = 0.75,
+    photo_text = "RECEPTION PHOTO: IT IS STARING AT THE CAMERA FROM THE WRONG ANGLE.",
+    drain = 2,
+    lines = {
+      [0] = "I can see you from here.",
+      [300] = "Do not turn your back on me.",
+      [600] = "",
+      [780] = "I know where you are standing.",
+      [1140] = "Why are you moving away?",
+      [1500] = "Look at me. Look at me.",
+    },
+  },
+  {
+    id = "stretcher",
+    weight = 1,
+    photo_chance = 0.75,
+    photo_text = "RECEPTION PHOTO: THE PATIENT IS MUCH TALLER IN THE PHOTOGRAPH.",
+    drain = 1,
+    lines = {
+      [0] = "I am not tall enough yet.",
+      [300] = "Do you have a taller chair?",
+      [600] = "",
+      [780] = "My bones feel too short.",
+      [1140] = "Let me stretch for a moment.",
+      [1500] = "I can almost reach the ceiling.",
+    },
+  },
 }
 
 local MESH_CACHE = {}
@@ -691,15 +730,51 @@ local function reveal_anomaly(patient)
 end
 
 local function update_patient_mouth(patient)
-  if not patient.is_anomaly or patient.mouth_entity == nil or patient.mouth_entity == 0 then return end
-  local target = 0.0
-  if patient.anomaly_revealed or (patient.mouth_until or 0) > tick_count then target = 1.0 end
-  local open = patient.mouth_open or 0.0
-  if open ~= target then
-    open += (target - open) * 0.35
-    if math.abs(open - target) < 0.01 then open = target end
-    patient.mouth_open = open
-    apply_mouth_scale(patient)
+  if patient.mouth_entity ~= nil and patient.mouth_entity ~= 0 then
+    local target = 0.0
+    if patient.anomaly_revealed or (patient.mouth_until or 0) > tick_count then target = 1.0 end
+    local open = patient.mouth_open or 0.0
+    if open ~= target then
+      open += (target - open) * 0.35
+      if math.abs(open - target) < 0.01 then open = target end
+      patient.mouth_open = open
+      apply_mouth_scale(patient)
+    end
+  end
+  if not patient.is_anomaly or patient.anomaly_profile == nil then return end
+  local profile = patient.anomaly_profile
+  local waiting_at_counter = not patient.dead and not patient.departed and patient.at_counter and patient.running ~= nil and
+    patient.running.type == "waitAtCounter" and patient.running.outcome == nil
+  if profile.id == "watcher" then
+    if waiting_at_counter and player_entity ~= nil and loomis.is_alive(player_entity) then
+      local px, pz = wx(patient.at[1]), wz(patient.at[3])
+      local plx, _, plz = loomis.get_position3d(player_entity)
+      if plx ~= nil then
+        local target_yaw = math.atan2(plx - px, plz - pz)
+        local current_yaw = patient.track_yaw or patient.yaw
+        local delta = target_yaw - current_yaw
+        while delta > math.pi do delta -= math.pi * 2 end
+        while delta < -math.pi do delta += math.pi * 2 end
+        local next_yaw = current_yaw + delta * 0.06
+        patient.track_yaw = next_yaw
+        local tilt = math.sin(tick_count * 0.05) * 0.10
+        loomis.set_vector(patient.entity, "render.Transform3D", "rotation", quat_mul(yaw_quat(next_yaw), x_quat(tilt)))
+      end
+    end
+  elseif profile.id == "stretcher" then
+    local target = 1.0
+    if waiting_at_counter and tick_count < (patient.stretch_until or 0) then target = 1.45 end
+    local factor = patient.stretch_factor or 1.0
+    if factor ~= target then
+      factor += (target - factor) * 0.22
+      if math.abs(factor - target) < 0.01 then factor = target end
+      patient.stretch_factor = factor
+      if patient.running == nil or patient.running.type ~= "waitInBed" then
+        local base = patient.current_scale or patient.pose.stand_scale
+        local thin = base / math.sqrt(factor)
+        loomis.set_vector(patient.entity, "render.Scale3D", "scale", { thin, base * factor, thin })
+      end
+    end
   end
 end
 
@@ -707,10 +782,19 @@ local function update_anomaly_clues()
   local patient = counter_patient
   if patient == nil or not patient.is_anomaly or patient.anomaly_revealed then return end
   if not patient.at_counter or patient.running == nil or patient.running.type ~= "waitAtCounter" or patient.running.outcome ~= nil then return end
+  local profile = patient.anomaly_profile
+  if profile == nil then return end
   patient.next_clue_tick = patient.next_clue_tick or (tick_count + 120)
   if tick_count >= patient.next_clue_tick then
-    patient.mouth_until = tick_count + 14
-    patient.next_clue_tick = tick_count + math.random(150, 270)
+    if profile.id == "mouth" then
+      patient.mouth_until = tick_count + 14
+      patient.next_clue_tick = tick_count + math.random(150, 270)
+    elseif profile.id == "stretcher" then
+      patient.stretch_until = tick_count + 42
+      patient.next_clue_tick = tick_count + math.random(180, 300)
+    else
+      patient.next_clue_tick = tick_count + math.random(150, 270)
+    end
   end
 end
 
@@ -958,6 +1042,9 @@ local function begin_patient_care(patient, room)
   patient.surgery_ticks_left = 0
   patient.surgery_last_second = -1
   patient.surgery_done = false
+  patient.stretch_factor = 1
+  patient.stretch_until = 0
+  patient.track_yaw = nil
   if patient.is_surgery then
     patient.problem = "Surgery"
     patient.treatment = nil
@@ -1351,7 +1438,7 @@ local function interact_prop(id)
     end
     if counter_patient ~= nil and not counter_patient.dead and not counter_patient.departed then
       if counter_patient.photo_clue then
-        set_hud(1, "RECEPTION PHOTO: THE PATIENT CASTS TWO SHADOWS.")
+        set_hud(1, counter_patient.photo_text or "RECEPTION PHOTO: THE PATIENT CASTS TWO SHADOWS.")
       else
         set_hud(1, "RECEPTION PHOTO: NOTHING UNUSUAL.")
       end
@@ -1657,7 +1744,8 @@ local function tickAction(patient, running)
       end
       return false
     end
-    local lines = if patient.is_anomaly then ANOMALY_LINES else NAG_LINES
+    local lines = NAG_LINES
+    if patient.is_anomaly and patient.anomaly_profile ~= nil then lines = patient.anomaly_profile.lines end
     local line = lines[running.ticks]
     if line ~= nil then narrate(patient.name, line) end
     running.ticks += 1
@@ -1724,6 +1812,20 @@ spawn_patient = function()
   local entity = spawn_mesh(kind.mesh, gx, pose.stand_y, gz, pose.stand_scale, math.pi)
   local anomaly_chance = if sh.number <= 1 then 0.0 else 0.45
   local is_anomaly = math.random() < anomaly_chance
+  local profile = nil
+  if is_anomaly then
+    local total_weight = 0
+    for _, candidate in ipairs(ANOMALY_PROFILES) do total_weight += candidate.weight or 1 end
+    local roll = math.random() * total_weight
+    for _, candidate in ipairs(ANOMALY_PROFILES) do
+      roll -= candidate.weight or 1
+      if roll <= 0 then
+        profile = candidate
+        break
+      end
+    end
+    profile = profile or ANOMALY_PROFILES[1]
+  end
   local patient = {
     id = id,
     name = kind.name,
@@ -1755,8 +1857,14 @@ spawn_patient = function()
     at_counter = false,
     patience_ticks_left = PATIENCE_TICKS,
     is_anomaly = is_anomaly,
-    photo_clue = is_anomaly and math.random() < 0.65,
+    anomaly_profile = profile,
+    anomaly_drain = if profile ~= nil then (profile.drain or 1) else 1,
+    photo_clue = profile ~= nil and math.random() < (profile.photo_chance or 0.65),
+    photo_text = if profile ~= nil then profile.photo_text else nil,
     anomaly_revealed = false,
+    stretch_factor = 1,
+    stretch_until = 0,
+    track_yaw = nil,
     mouth_entity = 0,
     mouth_base_scale = kind.mouth_scale,
     mouth_open = 0,
@@ -1764,7 +1872,7 @@ spawn_patient = function()
     next_clue_tick = nil,
     current_scale = pose.stand_scale,
   }
-  if is_anomaly then create_mouth_overlay(patient, kind) end
+  if is_anomaly and profile ~= nil and profile.id == "mouth" then create_mouth_overlay(patient, kind) end
   sh.spawned += 1
   counter_patient = patient
   patient.co = coroutine.create(function() patientJourney(patient) end)
@@ -2359,7 +2467,7 @@ local function fixed_tick()
   local admitted_anomalies = 0
   for _, patient in ipairs(patients) do
     if patient.admitted_anomaly and not patient.dead and not patient.departed and not patient.recovery_done then
-      admitted_anomalies += 1
+      admitted_anomalies += patient.anomaly_drain or 1
     end
   end
   if sh.phase == "active" and admitted_anomalies > 0 then
