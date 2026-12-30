@@ -21,3 +21,6 @@ apps/sandbox/project/.loomis/
 
 # Android local APK staging
 android-out/
+
+__pycache__/
+*.pyc
