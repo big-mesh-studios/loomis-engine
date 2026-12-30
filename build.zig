@@ -792,6 +792,7 @@ pub fn build(b: *std.Build) void {
         .target = android_target,
         .optimize = optimize,
         .pic = true,
+        .link_libc = true,
     });
     android_engine_loomis.addCSourceFile(.{ .file = b.path("src/ui/font_stb.c"), .flags = &.{} });
     const android_engine_module = b.createModule(.{
@@ -799,6 +800,7 @@ pub fn build(b: *std.Build) void {
         .target = android_target,
         .optimize = optimize,
         .pic = true,
+        .link_libc = true,
     });
     android_engine_module.addImport("loomis", android_engine_loomis);
     const android_engine_lib = b.addLibrary(.{
@@ -821,6 +823,7 @@ pub fn build(b: *std.Build) void {
         .target = android_target,
         .optimize = optimize,
         .pic = true,
+        .link_libc = true,
     });
     android_editor_runtime.addImport("loomis", android_engine_loomis);
     const android_editor_module = b.createModule(.{
@@ -828,6 +831,7 @@ pub fn build(b: *std.Build) void {
         .target = android_target,
         .optimize = optimize,
         .pic = true,
+        .link_libc = true,
     });
     android_editor_module.addImport("loomis", android_engine_loomis);
     android_editor_module.addImport("editor_runtime", android_editor_runtime);
