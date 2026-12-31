@@ -223,7 +223,12 @@ local ui = {
   game_over_restart_button = 0,
   debug_overlay = 0,
   debug_toggle_button = 0,
-  debug_buttons = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+  debug_buttons = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+  class_overlay = 0,
+  class_balance = 0,
+  class_buttons = { 0, 0, 0, 0 },
+  class_labels = { 0, 0, 0, 0 },
+  class_close_button = 0,
 }
 
 local function bind_hud()
@@ -258,8 +263,15 @@ local function bind_hud()
   ui.game_over_restart_button = loomis.find("Game Over Restart Button")
   ui.debug_overlay = loomis.find("Debug Overlay")
   ui.debug_toggle_button = loomis.find("Debug Menu Button")
-  for i = 1, 16 do
+  for i = 1, 18 do
     ui.debug_buttons[i] = loomis.find("Debug Action " .. i)
+  end
+  ui.class_overlay = loomis.find("Class Overlay")
+  ui.class_balance = loomis.find("Class Balance")
+  ui.class_close_button = loomis.find("Class Close Button")
+  for i = 1, 4 do
+    ui.class_buttons[i] = loomis.find("Class Action " .. i)
+    ui.class_labels[i] = loomis.find("Class Action " .. i .. " Label")
   end
   ui.hud_patience = loomis.find("HUD Patience")
   ui.hud_wallet = loomis.find("HUD Wallet")
@@ -345,6 +357,25 @@ local dbg = {
   test_room = function(_: string, _: number, _: number) end,
 }
 
+local prog = {
+  stock = {},
+  open = false,
+  class_id = "intern",
+  unlocked = { intern = true },
+  perk_nerves = false,
+  classes = {
+    { id = "intern", cost = 0 },
+    { id = "nurse", cost = 40 },
+    { id = "surgeon", cost = 70 },
+    { id = "paramedic", cost = 55 },
+  },
+  handle_click = function(_: any) return false end,
+  close = function() end,
+  open_menu = function() end,
+  update_ui = function() end,
+  roll_stock = function() end,
+}
+
 local mg = {
   kind = nil,
   patient = nil,
@@ -411,6 +442,9 @@ local function bind_touch_controls()
   end)
 
   loomis.on("ui.click", function(entity)
+    if prog.handle_click(entity) then
+      return
+    end
     if dbg.handle_click(entity) then
       return
     end
@@ -520,8 +554,8 @@ local perks_open = false
 local perk_fast_forms = false
 local perk_fast_dna = false
 local perk_fast_recovery = false
-local PERK_PRICES = { forms = 80, dna = 110, recovery = 115 }
-local CONSUMABLE_PRICES = { energy = 35, chocolate = 25 }
+local PERK_PRICES = { forms = 80, dna = 110, recovery = 115, nerves = 140 }
+local CONSUMABLE_PRICES = { energy = 35, chocolate = 25, coffee = 45 }
 sh.phase = "active"
 local counter_patient = nil
 local next_arrival_tick = 0
@@ -635,6 +669,7 @@ local function bind_fixed_props()
     { id = "shutter", label = "USE SHUTTER", node = "Shutter Button" },
     { id = "xray-machine", label = "USE X-RAY MACHINE", node = "Ward 6 X-Ray Machine" },
     { id = "heart-monitor", label = "USE HEART MONITOR", node = "Ward 7 Heart Monitor" },
+    { id = "class-terminal", label = "USE CLASS TERMINAL", node = "Class Terminal" },
   }
   for _, entry in ipairs(fixed) do
     local entity = loomis.find(entry.node)
@@ -739,29 +774,66 @@ local function ward_for_room(room)
 end
 
 local function bind_perk_items()
+  local old_ids = {}
+  for prop_id in pairs(props) do
+    if string.match(prop_id, "^perk%-") or string.match(prop_id, "^consumable%-") then
+      table.insert(old_ids, prop_id)
+    end
+  end
+  for _, prop_id in ipairs(old_ids) do
+    local prop = props[prop_id]
+    if prop ~= nil then
+      prop_by_entity[prop.entity] = nil
+      props[prop_id] = nil
+    end
+  end
   local items = {
-    { id = "forms", owned = perk_fast_forms, node = "Perk Item Fast Forms", label = "BUY FAST FORMS - $80" },
-    { id = "dna", owned = perk_fast_dna, node = "Perk Item Fast DNA", label = "BUY FAST DNA - $110" },
-    { id = "recovery", owned = perk_fast_recovery, node = "Perk Item Fast Recovery", label = "BUY FAST RECOVERY - $115" },
+    { id = "forms", kind = "perk", owned = perk_fast_forms, node = "Perk Item Fast Forms", label = "BUY FAST FORMS - $80" },
+    { id = "dna", kind = "perk", owned = perk_fast_dna, node = "Perk Item Fast DNA", label = "BUY FAST DNA - $110" },
+    { id = "recovery", kind = "perk", owned = perk_fast_recovery, node = "Perk Item Fast Recovery", label = "BUY FAST RECOVERY - $115" },
+    { id = "nerves", kind = "perk", owned = prog.perk_nerves, node = "Perk Item Steady Nerves", label = "BUY STEADY NERVES - $140" },
+    { id = "energy", kind = "consumable", owned = false, node = "Perk Item Energy Drink", label = "BUY ENERGY DRINK - $35" },
+    { id = "chocolate", kind = "consumable", owned = false, node = "Perk Item Chocolate", label = "BUY CHOCOLATE - $25" },
+    { id = "coffee", kind = "consumable", owned = false, node = "Perk Item Coffee", label = "BUY COFFEE - $45" },
   }
+  local stock_empty = true
+  for _ in pairs(prog.stock) do
+    stock_empty = false
+    break
+  end
   for _, item in ipairs(items) do
     local entity = find_alive(item.node)
     if entity ~= 0 then
-      if item.owned then
+      local in_stock = stock_empty or prog.stock[item.id] == true
+      if item.owned or not in_stock then
         loomis.set_field(entity, "render.MeshInstance3D", "layer_mask", 0)
       else
         loomis.set_field(entity, "render.MeshInstance3D", "layer_mask", 6)
-        add_prop("perk-" .. item.id, item.label, entity)
+        local prefix = if item.kind == "perk" then "perk-" else "consumable-"
+        add_prop(prefix .. item.id, item.label, entity)
       end
     end
   end
-  local consumables = {
-    { id = "energy", node = "Perk Item Energy Drink", label = "BUY ENERGY DRINK - $35" },
-    { id = "chocolate", node = "Perk Item Chocolate", label = "BUY CHOCOLATE - $25" },
+end
+
+prog.roll_stock = function()
+  local pool = {}
+  local owned = {
+    forms = perk_fast_forms,
+    dna = perk_fast_dna,
+    recovery = perk_fast_recovery,
+    nerves = prog.perk_nerves,
   }
-  for _, item in ipairs(consumables) do
-    local entity = find_alive(item.node)
-    if entity ~= 0 then add_prop("consumable-" .. item.id, item.label, entity) end
+  for _, id in ipairs({ "forms", "dna", "recovery", "nerves", "energy", "chocolate", "coffee" }) do
+    if not owned[id] then table.insert(pool, id) end
+  end
+  for i = #pool, 2, -1 do
+    local j = math.random(1, i)
+    pool[i], pool[j] = pool[j], pool[i]
+  end
+  prog.stock = {}
+  for i = 1, math.min(5, #pool) do
+    prog.stock[pool[i]] = true
   end
 end
 
@@ -1296,7 +1368,9 @@ local function complete_surgery(patient)
   patient.surgery_done = true
   patient.surgery_stage = 6
   patient.surgery_ticks_left = 0
-  local recovery_total = if perk_fast_recovery then 40 * TICKS_PER_SECOND else RECOVERY_TICKS
+  local recovery_total = RECOVERY_TICKS
+  if prog.class_id == "nurse" then recovery_total = 45 * TICKS_PER_SECOND end
+  if perk_fast_recovery then recovery_total = 40 * TICKS_PER_SECOND end
   patient.recovery_running = true
   patient.recovery_ticks_left = recovery_total
   patient.recovery_last_second = math.ceil(recovery_total / TICKS_PER_SECOND)
@@ -1328,8 +1402,10 @@ local function handle_surgery_patient(patient)
     remove_active_item()
     patient.surgery_started = true
     patient.surgery_stage = 2
-    patient.surgery_ticks_left = SURGERY_TICKS
-    patient.surgery_last_second = math.ceil(SURGERY_TICKS / TICKS_PER_SECOND)
+    local surgery_total = SURGERY_TICKS
+    if prog.class_id == "surgeon" then surgery_total += 15 * TICKS_PER_SECOND end
+    patient.surgery_ticks_left = surgery_total
+    patient.surgery_last_second = math.ceil(surgery_total / TICKS_PER_SECOND)
     toast("SURGERY STARTED - 45 SECONDS")
     narrate(patient.name, "Start quickly, doctor!")
     loomis.play_sound(3, 0.4, false)
@@ -1528,7 +1604,9 @@ end
 
 local function apply_medicine_to_patient(patient, medicine)
   if patient.treatment ~= nil and medicine == patient.treatment then
-    local recovery_total = if perk_fast_recovery then 40 * TICKS_PER_SECOND else RECOVERY_TICKS
+    local recovery_total = RECOVERY_TICKS
+    if prog.class_id == "nurse" then recovery_total = 45 * TICKS_PER_SECOND end
+    if perk_fast_recovery then recovery_total = 40 * TICKS_PER_SECOND end
     patient.recovery_running = true
     patient.recovery_ticks_left = recovery_total
     patient.recovery_last_second = math.ceil(recovery_total / TICKS_PER_SECOND)
@@ -1814,6 +1892,10 @@ local function interact_prop(id)
     mg.start_heart(ward_patient(7))
     return
   end
+  if id == "class-terminal" then
+    prog.open_menu()
+    return
+  end
   local machine_ward = tonumber(string.match(id, "^ward%-machine%-(%d+)$"))
   if machine_ward ~= nil then
     use_dna_machine(machine_ward)
@@ -1964,7 +2046,7 @@ local function camera_ray()
 end
 
 local function update_interaction()
-  if sh.phase ~= "active" or perks_open or mg.kind ~= nil or dbg.open then
+  if sh.phase ~= "active" or perks_open or mg.kind ~= nil or dbg.open or prog.open then
     current_target = nil
     set_hud(0, "")
     return
@@ -2082,7 +2164,7 @@ local function update_interaction()
     set_hud(0, "E / CLICK: " .. target.label)
   else
     local item = active_item()
-    if item ~= nil and (item.kind == "energy" or item.kind == "chocolate") then
+    if item ~= nil and (item.kind == "energy" or item.kind == "chocolate" or item.kind == "coffee") then
       set_hud(0, "E / CLICK: USE " .. string.upper(item.label))
     else
       set_hud(0, "")
@@ -2517,6 +2599,7 @@ local function spawn_emergency(forced_kind)
   local location = em.locations[math.random(1, #em.locations)]
   local waypoint = WAYPOINTS[location.waypoint]
   local gx, gz = wx(waypoint[1]), wz(waypoint[2])
+  local emergency_extra = if prog.class_id == "paramedic" then 15 * TICKS_PER_SECOND else 0
   local emergency_kind = forced_kind or "fainted"
   if forced_kind == nil then
     if sh.number == 2 then
@@ -2554,7 +2637,7 @@ local function spawn_emergency(forced_kind)
       fire_entities = fires,
       label = label,
       location = "LOBBY",
-      ticks_left = 30 * TICKS_PER_SECOND,
+      ticks_left = 30 * TICKS_PER_SECOND + emergency_extra,
       kind = "burning",
       base_y = kind.stand_y,
       start_x = start_x,
@@ -2579,7 +2662,7 @@ local function spawn_emergency(forced_kind)
       entity = entity,
       label = label,
       location = location.name,
-      ticks_left = em.duration_ticks,
+      ticks_left = em.duration_ticks + emergency_extra,
       kind = "fire",
     }
     em.spawned = true
@@ -2605,7 +2688,7 @@ local function spawn_emergency(forced_kind)
     entity = entity,
     label = label,
     location = location.name,
-    ticks_left = em.duration_ticks,
+    ticks_left = em.duration_ticks + emergency_extra,
     kind = "fainted",
   }
   em.spawned = true
@@ -2729,7 +2812,8 @@ end
 
 buy_perk = function(id)
   local price = PERK_PRICES[id] or 0
-  local owned = (id == "forms" and perk_fast_forms) or (id == "dna" and perk_fast_dna) or (id == "recovery" and perk_fast_recovery)
+  local owned = (id == "forms" and perk_fast_forms) or (id == "dna" and perk_fast_dna) or
+    (id == "recovery" and perk_fast_recovery) or (id == "nerves" and prog.perk_nerves)
   if owned then return end
   if wallet_cash < price then
     toast("NOT ENOUGH CASH")
@@ -2740,6 +2824,7 @@ buy_perk = function(id)
   if id == "forms" then perk_fast_forms = true end
   if id == "dna" then perk_fast_dna = true end
   if id == "recovery" then perk_fast_recovery = true end
+  if id == "nerves" then prog.perk_nerves = true end
   local perk_prop = props["perk-" .. id]
   if perk_prop ~= nil then
     prop_by_entity[perk_prop.entity] = nil
@@ -2766,9 +2851,14 @@ buy_consumable = function(id)
     loomis.play_sound(0, 0.2, false)
     return
   end
-  local item = if id == "energy"
-    then { kind = "energy", label = "Energy Drink", short = "Energy" }
-    else { kind = "chocolate", label = "Chocolate", short = "Chocolate" }
+  local item
+  if id == "energy" then
+    item = { kind = "energy", label = "Energy Drink", short = "Energy" }
+  elseif id == "coffee" then
+    item = { kind = "coffee", label = "Coffee", short = "Coffee" }
+  else
+    item = { kind = "chocolate", label = "Chocolate", short = "Chocolate" }
+  end
   wallet_cash -= price
   add_inventory_item(item)
   update_wallet_hud()
@@ -2778,10 +2868,10 @@ end
 
 local function consume_active_item()
   local item = active_item()
-  if item == nil or (item.kind ~= "energy" and item.kind ~= "chocolate") then return end
+  if item == nil or (item.kind ~= "energy" and item.kind ~= "chocolate" and item.kind ~= "coffee") then return end
   remove_active_item()
   if item.kind == "energy" then
-    energy_boost_ticks = 20 * TICKS_PER_SECOND
+    energy_boost_ticks = (if prog.class_id == "paramedic" then 30 else 20) * TICKS_PER_SECOND
     if player_entity ~= nil then
       loomis.insert(player_entity, "first_person.SpeedModifier")
       loomis.set_field(player_entity, "first_person.SpeedModifier", "multiplier", 1.6)
@@ -2791,6 +2881,10 @@ local function consume_active_item()
   elseif item.kind == "chocolate" then
     change_sanity(player_sanity + 25)
     toast("CHOCOLATE - SANITY RESTORED")
+    loomis.play_sound(3, 0.35, false)
+  elseif item.kind == "coffee" then
+    change_sanity(player_sanity + 30)
+    toast("COFFEE - SANITY RESTORED")
     loomis.play_sound(3, 0.35, false)
   end
 end
@@ -2822,6 +2916,7 @@ end
 
 local function show_shift_report()
   close_perks_shop()
+  prog.close()
   mg.close()
   clear_emergency()
   sh.phase = "report"
@@ -2848,6 +2943,7 @@ trigger_sanity_collapse = function()
   em.collapse = true
   sh.phase = "gameover"
   close_perks_shop()
+  prog.close()
   mg.close()
   clear_emergency()
   reset_reception_flow()
@@ -2875,8 +2971,88 @@ trigger_sanity_collapse = function()
   loomis.play_sound(1, 0.5, false)
 end
 
+prog.close = function()
+  prog.open = false
+  if ui.class_overlay ~= 0 then loomis.set_field(ui.class_overlay, "ui.Layout", "visible", false) end
+end
+
+prog.update_ui = function()
+  if ui.class_balance ~= 0 then
+    set_text(ui.class_balance, "ui.Text", "ANIMAL COINS: " .. tostring(wallet_coins))
+  end
+  for i, class in ipairs(prog.classes) do
+    local label = ui.class_labels[i]
+    if label ~= 0 then
+      local text
+      if prog.class_id == class.id then
+        text = "EQUIPPED"
+      elseif prog.unlocked[class.id] then
+        text = "SELECT"
+      else
+        text = "UNLOCK " .. tostring(class.cost) .. " AC"
+      end
+      set_text(label, "ui.Text", text)
+    end
+  end
+end
+
+prog.open_menu = function()
+  if sh.phase ~= "active" then
+    toast("FINISH THE SHIFT FIRST")
+    return
+  end
+  close_perks_shop()
+  mg.close()
+  dbg.hide()
+  prog.open = true
+  if ui.class_overlay ~= 0 then loomis.set_field(ui.class_overlay, "ui.Layout", "visible", true) end
+  prog.update_ui()
+  set_hud(0, "")
+  set_joystick_axis(touch_joystick, 0, 0)
+end
+
+prog.handle_click = function(entity)
+  if not prog.open then return false end
+  if entity == ui.class_close_button then
+    prog.close()
+    return true
+  end
+  for i, class in ipairs(prog.classes) do
+    if ui.class_buttons[i] == entity then
+      if prog.class_id == class.id then return true end
+      if prog.unlocked[class.id] then
+        prog.class_id = class.id
+        toast("CLASS SELECTED: " .. string.upper(class.id))
+        loomis.play_sound(3, 0.35, false)
+        prog.update_ui()
+      elseif wallet_coins >= class.cost then
+        wallet_coins -= class.cost
+        prog.unlocked[class.id] = true
+        prog.class_id = class.id
+        update_wallet_hud()
+        toast("UNLOCKED CLASS: " .. string.upper(class.id))
+        loomis.play_sound(3, 0.45, false)
+        prog.update_ui()
+      else
+        toast("NOT ENOUGH ANIMAL COINS")
+        loomis.play_sound(0, 0.2, false)
+      end
+      return true
+    end
+  end
+  return false
+end
+
 restart_game = function()
+  local keep_coins = wallet_coins
+  local keep_class = prog.class_id
+  local keep_unlocked = prog.unlocked
+  local keep_nerves = prog.perk_nerves
+  local keep_forms = perk_fast_forms
+  local keep_dna = perk_fast_dna
+  local keep_recovery = perk_fast_recovery
   if ui.game_over_overlay ~= 0 then loomis.set_field(ui.game_over_overlay, "ui.Layout", "visible", false) end
+  prog.close()
   reset_reception_flow()
   clear_emergency()
   mg.close()
@@ -2884,6 +3060,17 @@ restart_game = function()
     loomis.set_position3d(player_entity, -1.90, 0.50, 1.80)
   end
   M.on_start(player_entity)
+  wallet_coins = keep_coins
+  prog.class_id = keep_class
+  prog.unlocked = keep_unlocked
+  prog.perk_nerves = keep_nerves
+  perk_fast_forms = keep_forms
+  perk_fast_dna = keep_dna
+  perk_fast_recovery = keep_recovery
+  prog.roll_stock()
+  bind_perk_items()
+  update_wallet_hud()
+  prog.update_ui()
 end
 
 local function check_shift_complete()
@@ -2898,6 +3085,7 @@ end
 
 local function begin_shift(number)
   mg.close()
+  prog.close()
   sh.number = number
   sh.target = SHIFT_PATIENT_COUNTS[math.min(number, #SHIFT_PATIENT_COUNTS)]
   sh.spawned = 0
@@ -2943,6 +3131,8 @@ local function begin_shift(number)
   if ui.hud_patience ~= 0 then loomis.set_field(ui.hud_patience, "ui.Layout", "visible", false) end
   set_text(ui.hud_patience, "ui.Text", "")
   reset_reception_flow()
+  prog.roll_stock()
+  bind_perk_items()
   for _, def in ipairs(WARD_DEFS) do
     local ward = wards[def.number]
     if ward ~= nil then
@@ -3073,7 +3263,7 @@ local function fixed_tick()
   local admitted_anomalies = 0
   for _, patient in ipairs(patients) do
     if patient.admitted_anomaly and not patient.dead and not patient.departed and not patient.recovery_done then
-      admitted_anomalies += patient.anomaly_drain or 1
+      admitted_anomalies += (patient.anomaly_drain or 1) * (if prog.perk_nerves then 0.5 else 1)
     end
   end
   if sh.phase == "active" and admitted_anomalies > 0 then
@@ -3105,15 +3295,15 @@ local function fixed_tick()
     pending_use = false
     if sh.phase == "report" then
       start_next_shift()
-    elseif sh.phase == "active" and not perks_open and mg.kind == nil and not dbg.open and current_target ~= nil then
+    elseif sh.phase == "active" and not perks_open and mg.kind == nil and not dbg.open and not prog.open and current_target ~= nil then
       if current_target.kind == "prop" then
         interact_prop(current_target.id)
       elseif current_target.kind == "patient" then
         interact_patient(current_target.patient)
       end
-    elseif sh.phase == "active" and not perks_open and mg.kind == nil and not dbg.open and current_target == nil then
+    elseif sh.phase == "active" and not perks_open and mg.kind == nil and not dbg.open and not prog.open and current_target == nil then
       local item = active_item()
-      if item ~= nil and (item.kind == "energy" or item.kind == "chocolate") then consume_active_item() end
+      if item ~= nil and (item.kind == "energy" or item.kind == "chocolate" or item.kind == "coffee") then consume_active_item() end
     end
   end
   if computer_processing then
@@ -3196,6 +3386,12 @@ function M.on_save_state(entity)
     perk_fast_forms = perk_fast_forms,
     perk_fast_dna = perk_fast_dna,
     perk_fast_recovery = perk_fast_recovery,
+    progression_state = {
+      class_id = prog.class_id,
+      unlocked = prog.unlocked,
+      stock = prog.stock,
+      perk_nerves = prog.perk_nerves,
+    },
     shutter_closed = shutter_closed,
     shutter_progress = shutter_progress,
     next_arrival_tick = next_arrival_tick,
@@ -3237,6 +3433,12 @@ function M.on_load_state(state, entity)
   active_slot = state.active_slot or 1
   player_sanity = state.player_sanity or 100
   energy_boost_ticks = state.energy_boost_ticks or 0
+  local saved_prog = state.progression_state or {}
+  prog.class_id = saved_prog.class_id or "intern"
+  prog.unlocked = saved_prog.unlocked or { intern = true }
+  if prog.unlocked.intern == nil then prog.unlocked.intern = true end
+  prog.stock = saved_prog.stock or {}
+  prog.perk_nerves = saved_prog.perk_nerves or false
   local saved_emergency = state.emergency_state or {}
   em.current = saved_emergency.current or state.emergency
   em.spawned = saved_emergency.spawned or state.emergency_spawned or false
@@ -3280,6 +3482,7 @@ function M.on_load_state(state, entity)
   end
   bind_hud()
   mg.close()
+  prog.close()
   dbg.hide()
   if ui.shutter_entity ~= 0 then
     local y = SHUTTER_OPEN_Y + (SHUTTER_CLOSED_Y - SHUTTER_OPEN_Y) * shutter_progress
@@ -3522,6 +3725,15 @@ dbg.action = function(index)
       loomis.set_position3d(player_entity, -1.90, 0.50, 1.80)
     end
     toast("DEBUG: " .. string.upper(profile_to_spawn))
+  elseif index == 17 then
+    wallet_coins += 100
+    update_wallet_hud()
+    prog.update_ui()
+    toast("DEBUG: +100 ANIMAL COINS")
+  elseif index == 18 then
+    prog.roll_stock()
+    bind_perk_items()
+    toast("DEBUG: SHOP STOCK REROLLED")
   end
 end
 
@@ -3566,9 +3778,15 @@ function M.on_start(entity)
   perk_fast_forms = false
   perk_fast_dna = false
   perk_fast_recovery = false
+  prog.open = false
+  prog.class_id = "intern"
+  prog.unlocked = { intern = true }
+  prog.stock = {}
+  prog.perk_nerves = false
   wards = {}
   bind_hud()
   mg.close()
+  prog.close()
   dbg.hide()
   if ui.game_over_overlay ~= 0 then loomis.set_field(ui.game_over_overlay, "ui.Layout", "visible", false) end
   bind_touch_controls()

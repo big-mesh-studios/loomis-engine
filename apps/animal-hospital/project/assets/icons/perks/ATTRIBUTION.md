@@ -14,3 +14,5 @@ by the same pipeline as the medicine icons.
 | `fire_extinguisher.png` | Fire Extinguisher | 🧯 `1f9ef` |
 | `fire.png` | Fire | 🔥 `1f525` |
 | `bracket.png` | Fire Extinguisher Bracket | Original pixel art |
+| `coffee.png` | Coffee | ☕ `2615` |
+| `nerves.png` | Steady Nerves | 🧠 `1f9e0` |

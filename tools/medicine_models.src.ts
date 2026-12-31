@@ -37,7 +37,7 @@ export const MEDICINE_ICONS = [
   "cough_syrup",
 ] as const;
 
-export const PERK_ICONS = ["fast_forms", "fast_dna", "fast_recovery", "energy_drink", "chocolate", "fire_extinguisher", "fire", "bracket"] as const;
+export const PERK_ICONS = ["fast_forms", "fast_dna", "fast_recovery", "energy_drink", "chocolate", "fire_extinguisher", "fire", "bracket", "coffee", "nerves"] as const;
 
 export const SURGERY_ICONS = ["scalpel", "scissors", "organ", "transplant", "antibiotics"] as const;
 

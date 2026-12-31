@@ -232,6 +232,7 @@ pub fn build(b: *std.Build) void {
         "assets/models/perks/fast_dna.3mf",
         "assets/models/perks/fast_forms.3mf",
         "assets/models/perks/fast_recovery.3mf",
+        "assets/models/perks/nerves.3mf",
         "assets/models/printer.3mf",
         "assets/models/solid.3mf",
         "assets/models/vending-machine.3mf",
