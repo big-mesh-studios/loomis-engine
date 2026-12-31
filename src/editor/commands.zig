@@ -12,6 +12,7 @@ const scene_document = @import("../scene_document.zig");
 const state_mod = @import("state.zig");
 const history_mod = @import("history.zig");
 const component_schema = @import("component_schema.zig");
+const behavior_schema = @import("../behavior_schema.zig");
 
 const Allocator = std.mem.Allocator;
 const EditorState = state_mod.EditorState;
@@ -23,6 +24,70 @@ pub const HostScene = struct {
     path: []const u8,
     active: bool,
     dirty: bool,
+};
+
+/// One project script returned by the host. Strings are allocated from the request arena.
+pub const HostScript = struct {
+    name: []const u8,
+    path: []const u8,
+    selected: bool = false,
+    valid: bool = true,
+    diagnostic: []const u8 = "",
+    /// Full source is only populated by `read_script`.
+    source: []const u8 = "",
+    /// Declared behavior name, when the script declares one.
+    behavior: ?[]const u8 = null,
+};
+
+pub const HostBehaviorParam = struct {
+    name: []const u8,
+    label: []const u8 = "",
+    kind: []const u8,
+    default: []const u8 = "",
+    options: []const []const u8 = &.{},
+    schema: []const u8 = "",
+    min: ?f64 = null,
+    max: ?f64 = null,
+    step: ?f64 = null,
+};
+
+pub const HostBehavior = struct {
+    name: []const u8,
+    label: []const u8 = "",
+    script: []const u8 = "",
+    params: []const HostBehaviorParam = &.{},
+};
+
+pub const HostCodeDiagnostic = struct {
+    /// 1-based source line and byte column.
+    line: usize = 1,
+    column: usize = 1,
+    end_line: usize = 1,
+    end_column: usize = 1,
+    message: []const u8 = "",
+};
+
+/// Snapshot of the Luau code editor owned by the host runtime.
+pub const HostCodeEditorState = struct {
+    open: bool = false,
+    selected_script: []const u8 = "",
+    script_name: []const u8 = "",
+    script_path: []const u8 = "",
+    dirty: bool = false,
+    buffer_revision: u64 = 0,
+    buffer_length: usize = 0,
+    /// 1-based caret line and byte column; `caret_offset` is a 0-based byte offset.
+    caret_line: usize = 1,
+    caret_column: usize = 1,
+    caret_offset: usize = 0,
+    status: []const u8 = "",
+    script_valid: bool = true,
+    script_diagnostic: []const u8 = "",
+    analysis_available: bool = true,
+    analysis_checked: bool = false,
+    analysis_pending: bool = false,
+    diagnostics: []const HostCodeDiagnostic = &.{},
+    source: []const u8 = "",
 };
 
 pub const Host = struct {
@@ -40,6 +105,22 @@ pub const Host = struct {
     list_scenes: ?*const fn (?*anyopaque, Allocator) anyerror![]HostScene = null,
     open_scene: ?*const fn (?*anyopaque, []const u8) bool = null,
     create_scene: ?*const fn (?*anyopaque) bool = null,
+    /// Script listing/reading. Both allocate result strings from the request arena.
+    list_scripts: ?*const fn (?*anyopaque, Allocator) anyerror![]HostScript = null,
+    read_script: ?*const fn (?*anyopaque, Allocator, ?[]const u8) anyerror!?HostScript = null,
+    create_script: ?*const fn (?*anyopaque, []const u8, ?[]const u8) bool = null,
+    select_script: ?*const fn (?*anyopaque, []const u8) bool = null,
+    reload_script: ?*const fn (?*anyopaque, []const u8) bool = null,
+    /// Script-declared behavior schemas.
+    list_behaviors: ?*const fn (?*anyopaque, Allocator) anyerror![]HostBehavior = null,
+    /// Built-in Luau code editor host state and operations.
+    code_editor_state: ?*const fn (?*anyopaque, Allocator) anyerror!HostCodeEditorState = null,
+    code_editor_open: ?*const fn (?*anyopaque, []const u8) bool = null,
+    code_editor_close: ?*const fn (?*anyopaque, bool) bool = null,
+    code_editor_save: ?*const fn (?*anyopaque) bool = null,
+    code_editor_revert: ?*const fn (?*anyopaque) bool = null,
+    code_editor_set_source: ?*const fn (?*anyopaque, []const u8) bool = null,
+    code_editor_replace_range: ?*const fn (?*anyopaque, usize, usize, []const u8) bool = null,
 };
 
 pub const Options = struct {
@@ -103,7 +184,7 @@ pub fn handle(
     } else emptyArguments(arena);
 
     if (std.mem.eql(u8, kind, "query")) {
-        const handled = try handleQuery(&out, allocator, state, name, arguments, options);
+        const handled = try handleQuery(&out, allocator, arena, state, name, arguments, options);
         if (!handled) {
             _ = try writeError(&out, allocator, state.revision, "unknown_query", "Unknown query");
         }
@@ -120,6 +201,7 @@ pub fn handle(
     const handled = try handleCommand(
         &out,
         allocator,
+        arena,
         state,
         name,
         arguments,
@@ -149,6 +231,7 @@ fn emptyArguments(allocator: Allocator) std.json.ObjectMap {
 fn handleQuery(
     out: *List,
     allocator: Allocator,
+    arena: Allocator,
     state: *const EditorState,
     name: []const u8,
     args: std.json.ObjectMap,
@@ -279,12 +362,107 @@ fn handleQuery(
         try out.append(allocator, '}');
         return true;
     }
+    if (std.mem.eql(u8, name, "script.list")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose project scripts");
+            return true;
+        };
+        const list_scripts = host.list_scripts orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose project scripts");
+            return true;
+        };
+        const scripts = list_scripts(host.userdata, arena) catch |err| {
+            try writeHostError(out, allocator, state, "script_failed", "Could not list scripts", err);
+            return true;
+        };
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"scripts\":[");
+        for (scripts, 0..) |script, index| {
+            if (index != 0) try out.append(allocator, ',');
+            try appendHostScript(out, allocator, &script, false);
+        }
+        try out.appendSlice(allocator, "]}}");
+        return true;
+    }
+    if (std.mem.eql(u8, name, "script.get")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose project scripts");
+            return true;
+        };
+        const read_script = host.read_script orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose project scripts");
+            return true;
+        };
+        var resolved_name: ?[]const u8 = null;
+        if (args.get("name")) |value| switch (value) {
+            .string => |text| resolved_name = text,
+            .null => {},
+            else => {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'name' must be a string or null");
+                return true;
+            },
+        };
+        const script = (read_script(host.userdata, arena, resolved_name) catch |err| {
+            try writeHostError(out, allocator, state, "script_failed", "Could not read script", err);
+            return true;
+        }) orelse {
+            _ = try writeError(out, allocator, state.revision, "not_found", if (resolved_name == null) "No script is selected" else "No script has that name");
+            return true;
+        };
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":");
+        try appendHostScript(out, allocator, &script, true);
+        try out.append(allocator, '}');
+        return true;
+    }
+    if (std.mem.eql(u8, name, "schema.list_behaviors")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose behavior schemas");
+            return true;
+        };
+        const list_behaviors = host.list_behaviors orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose behavior schemas");
+            return true;
+        };
+        const behaviors = list_behaviors(host.userdata, arena) catch |err| {
+            try writeHostError(out, allocator, state, "behavior_failed", "Could not list behavior schemas", err);
+            return true;
+        };
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"behaviors\":[");
+        for (behaviors, 0..) |behavior, index| {
+            if (index != 0) try out.append(allocator, ',');
+            try appendHostBehavior(out, allocator, &behavior);
+        }
+        try out.appendSlice(allocator, "]}}");
+        return true;
+    }
+    if (std.mem.eql(u8, name, "code_editor.get_state")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const code_editor_state = host.code_editor_state orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const editor_state = code_editor_state(host.userdata, arena) catch |err| {
+            try writeHostError(out, allocator, state, "code_editor_failed", "Could not read code editor state", err);
+            return true;
+        };
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":");
+        try appendCodeEditorState(out, allocator, &editor_state);
+        try out.append(allocator, '}');
+        return true;
+    }
     return false;
 }
 
 fn handleCommand(
     out: *List,
     allocator: Allocator,
+    arena: Allocator,
     state: *EditorState,
     name: []const u8,
     args: std.json.ObjectMap,
@@ -922,6 +1100,590 @@ fn handleCommand(
         presentation_changed.* = true;
         return true;
     }
+    if (std.mem.eql(u8, name, "scene.node.set_script")) {
+        if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const script_value = args.get("script") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing argument 'script' (string or null)");
+            return true;
+        };
+        const script_name: ?[]const u8 = switch (script_value) {
+            .null => null,
+            .string => |text| text,
+            else => {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'script' must be a string or null");
+                return true;
+            },
+        };
+        if (script_name) |name_text| {
+            const host = options.host orelse {
+                _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose project scripts");
+                return true;
+            };
+            const read_script = host.read_script orelse {
+                _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose project scripts");
+                return true;
+            };
+            if ((read_script(host.userdata, arena, name_text) catch null) == null) {
+                _ = try writeError(out, allocator, state.revision, "not_found", "No script has that name");
+                return true;
+            }
+        }
+        const node = try editableNode(out, allocator, state, args) orelse return true;
+        const changed = state.setNodeScript(node.id, script_name) catch |err| {
+            try writeHistoryError(out, allocator, state, err);
+            return true;
+        };
+        try writeMutationOk(out, allocator, state, changed, "node", state.document.findNodeConst(node.id).?);
+        applied.* = true;
+        document_changed.* = changed;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "scene.node.add_behavior")) {
+        if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const node = try editableNode(out, allocator, state, args) orelse return true;
+        const behavior_name = stringField(args, "behavior") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'behavior'");
+            return true;
+        };
+        if (try lookupBehavior(out, allocator, arena, state, options, behavior_name) == null) return true;
+        const changed = state.addNodeBehavior(node.id, behavior_name) catch |err| {
+            try writeHistoryError(out, allocator, state, err);
+            return true;
+        };
+        try writeMutationOk(out, allocator, state, changed, "node", state.document.findNodeConst(node.id).?);
+        applied.* = true;
+        document_changed.* = changed;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "scene.node.remove_behavior")) {
+        if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const node = try editableNode(out, allocator, state, args) orelse return true;
+        const behavior_name = stringField(args, "behavior") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'behavior'");
+            return true;
+        };
+        const changed = state.removeNodeBehavior(node.id, behavior_name) catch |err| {
+            try writeHistoryError(out, allocator, state, err);
+            return true;
+        };
+        try writeMutationOk(out, allocator, state, changed, "node", state.document.findNodeConst(node.id).?);
+        applied.* = true;
+        document_changed.* = changed;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "scene.node.set_behavior_param")) {
+        if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const node = try editableNode(out, allocator, state, args) orelse return true;
+        const behavior_name = stringField(args, "behavior") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'behavior'");
+            return true;
+        };
+        const param_name = stringField(args, "param") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'param'");
+            return true;
+        };
+        const host_behavior = try lookupBehavior(out, allocator, arena, state, options, behavior_name) orelse return true;
+        const host_param = findHostBehaviorParam(host_behavior, param_name) orelse {
+            _ = try writeError(out, allocator, state.revision, "unknown_param", "No such parameter on that behavior");
+            return true;
+        };
+        if (!nodeHasBehavior(node, behavior_name)) {
+            _ = try writeError(out, allocator, state.revision, "behavior_missing", "Add the behavior before setting one of its parameters");
+            return true;
+        }
+        const value_json = args.get("value") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing argument 'value'");
+            return true;
+        };
+        const text = (try jsonValueToText(allocator, value_json)) orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Parameter value must be a string, number, boolean, or array of numbers");
+            return true;
+        };
+        defer allocator.free(text);
+        const param_decl = try hostParamToDecl(out, allocator, state, host_param) orelse return true;
+        var parsed = behavior_schema.parseValue(allocator, &param_decl, text) catch |err| {
+            try writeHostError(out, allocator, state, "invalid_value", "Value is not valid for this behavior parameter", err);
+            return true;
+        };
+        defer parsed.deinit(allocator);
+        const changed = state.setNodeBehaviorParam(node.id, behavior_name, param_name, parsed.value) catch |err| {
+            try writeHistoryError(out, allocator, state, err);
+            return true;
+        };
+        try writeMutationOk(out, allocator, state, changed, "node", state.document.findNodeConst(node.id).?);
+        applied.* = true;
+        document_changed.* = changed;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "scene.node.clear_behavior_param")) {
+        if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const node = try editableNode(out, allocator, state, args) orelse return true;
+        const behavior_name = stringField(args, "behavior") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'behavior'");
+            return true;
+        };
+        const param_name = stringField(args, "param") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'param'");
+            return true;
+        };
+        const host_behavior = try lookupBehavior(out, allocator, arena, state, options, behavior_name) orelse return true;
+        if (findHostBehaviorParam(host_behavior, param_name) == null) {
+            _ = try writeError(out, allocator, state.revision, "unknown_param", "No such parameter on that behavior");
+            return true;
+        }
+        const changed = state.clearNodeBehaviorParam(node.id, behavior_name, param_name) catch |err| {
+            try writeHistoryError(out, allocator, state, err);
+            return true;
+        };
+        try writeMutationOk(out, allocator, state, changed, "node", state.document.findNodeConst(node.id).?);
+        applied.* = true;
+        document_changed.* = changed;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "script.create")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose project scripts");
+            return true;
+        };
+        const create_script = host.create_script orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose project scripts");
+            return true;
+        };
+        const raw_name = stringField(args, "name") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'name'");
+            return true;
+        };
+        const script_name = std.mem.trim(u8, raw_name, " \t\r\n");
+        if (script_name.len == 0 or script_name.len > 96) {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Script name must contain 1-96 characters");
+            return true;
+        }
+        for (script_name) |char| {
+            if (!(std.ascii.isAlphanumeric(char) or char == '_' or char == '-')) {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Script name may use only letters, numbers, '_' and '-'");
+                return true;
+            }
+        }
+        var source: ?[]const u8 = null;
+        if (args.get("source")) |value| switch (value) {
+            .null => {},
+            .string => |text| {
+                if (!std.unicode.utf8ValidateSlice(text)) {
+                    _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'source' must be valid UTF-8");
+                    return true;
+                }
+                if (text.len > 4 * 1024 * 1024) {
+                    _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'source' is too large");
+                    return true;
+                }
+                source = text;
+            },
+            else => {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'source' must be a string or null");
+                return true;
+            },
+        };
+        if (!create_script(host.userdata, script_name, source)) {
+            _ = try writeError(out, allocator, state.revision, "script_create_failed", "The editor could not create that script; the name may already exist or the project may not be writable");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true,\"script\":");
+        var appended = false;
+        if (host.read_script) |read_script| {
+            if (read_script(host.userdata, arena, script_name) catch null) |created| {
+                try appendHostScript(out, allocator, &created, true);
+                appended = true;
+            }
+        }
+        if (!appended) {
+            try out.appendSlice(allocator, "{\"name\":");
+            try appendJsonString(out, allocator, script_name);
+            try out.append(allocator, '}');
+        }
+        try out.appendSlice(allocator, "}}");
+        applied.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "script.select")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose project scripts");
+            return true;
+        };
+        const select_script = host.select_script orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose project scripts");
+            return true;
+        };
+        const script_name = stringField(args, "name") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'name'");
+            return true;
+        };
+        if (host.code_editor_state) |code_editor_state| {
+            const editor_state = code_editor_state(host.userdata, arena) catch |err| {
+                try writeHostError(out, allocator, state, "code_editor_failed", "Could not read code editor state", err);
+                return true;
+            };
+            if (editor_state.open and editor_state.dirty and !std.mem.eql(u8, editor_state.script_name, script_name)) {
+                _ = try writeError(out, allocator, state.revision, "code_editor_dirty", "The code editor has unsaved changes; save or revert before selecting another script");
+                return true;
+            }
+        }
+        if (!select_script(host.userdata, script_name)) {
+            _ = try writeError(out, allocator, state.revision, "not_found", "No script has that name or it cannot be selected");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true,\"selected\":");
+        try appendJsonString(out, allocator, script_name);
+        try out.append(allocator, '}');
+        applied.* = true;
+        presentation_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "script.reload")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose project scripts");
+            return true;
+        };
+        const read_script = host.read_script orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose project scripts");
+            return true;
+        };
+        const reload_script = host.reload_script orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose project scripts");
+            return true;
+        };
+        var requested_name: ?[]const u8 = null;
+        if (args.get("name")) |value| switch (value) {
+            .string => |text| requested_name = text,
+            .null => {},
+            else => {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'name' must be a string or null");
+                return true;
+            },
+        };
+        const before = (read_script(host.userdata, arena, requested_name) catch |err| {
+            try writeHostError(out, allocator, state, "script_failed", "Could not read script", err);
+            return true;
+        }) orelse {
+            _ = try writeError(out, allocator, state.revision, "not_found", if (requested_name == null) "No script is selected" else "No script has that name");
+            return true;
+        };
+        const reloaded = reload_script(host.userdata, before.name);
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true,\"reloaded\":");
+        try out.appendSlice(allocator, if (reloaded) "true" else "false");
+        try out.appendSlice(allocator, ",\"script\":");
+        if (read_script(host.userdata, arena, before.name) catch null) |after| {
+            try appendHostScript(out, allocator, &after, true);
+        } else {
+            try appendHostScript(out, allocator, &before, true);
+        }
+        try out.appendSlice(allocator, "}}");
+        applied.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "code_editor.open")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const code_editor_state = host.code_editor_state orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const open_editor = host.code_editor_open orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const read_script = host.read_script orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose project scripts");
+            return true;
+        };
+        var requested_name: ?[]const u8 = null;
+        if (args.get("name")) |value| switch (value) {
+            .string => |text| requested_name = text,
+            .null => {},
+            else => {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'name' must be a string or null");
+                return true;
+            },
+        };
+        const before = code_editor_state(host.userdata, arena) catch |err| {
+            try writeHostError(out, allocator, state, "code_editor_failed", "Could not read code editor state", err);
+            return true;
+        };
+        const script = (read_script(host.userdata, arena, requested_name) catch |err| {
+            try writeHostError(out, allocator, state, "script_failed", "Could not read script", err);
+            return true;
+        }) orelse {
+            _ = try writeError(out, allocator, state.revision, "not_found", if (requested_name == null) "No script is selected" else "No script has that name");
+            return true;
+        };
+        if (before.open and before.dirty and !std.mem.eql(u8, before.script_name, script.name)) {
+            _ = try writeError(out, allocator, state.revision, "code_editor_dirty", "The code editor has unsaved changes; save or revert before opening another script");
+            return true;
+        }
+        if (!open_editor(host.userdata, script.name)) {
+            _ = try writeError(out, allocator, state.revision, "code_editor_open_failed", "The editor could not open that script in the code editor");
+            return true;
+        }
+        const after = code_editor_state(host.userdata, arena) catch |err| {
+            try writeHostError(out, allocator, state, "code_editor_failed", "Could not read code editor state", err);
+            return true;
+        };
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true,\"editor\":");
+        try appendCodeEditorState(out, allocator, &after);
+        try out.appendSlice(allocator, "}}");
+        applied.* = true;
+        presentation_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "code_editor.close")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const code_editor_state = host.code_editor_state orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const close_editor = host.code_editor_close orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const before = code_editor_state(host.userdata, arena) catch |err| {
+            try writeHostError(out, allocator, state, "code_editor_failed", "Could not read code editor state", err);
+            return true;
+        };
+        if (!before.open) {
+            _ = try writeError(out, allocator, state.revision, "not_open", "No code editor is open");
+            return true;
+        }
+        if (!try requireBufferRevision(out, allocator, state, args, before.buffer_revision)) return true;
+        var discard = false;
+        if (args.get("discard")) |value| switch (value) {
+            .bool => |flag| discard = flag,
+            .null => {},
+            else => {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'discard' must be a boolean");
+                return true;
+            },
+        };
+        if (before.dirty and !discard) {
+            _ = try writeError(out, allocator, state.revision, "code_editor_dirty", "The code editor has unsaved changes; save or revert first, or pass discard=true");
+            return true;
+        }
+        if (!close_editor(host.userdata, discard)) {
+            _ = try writeError(out, allocator, state.revision, "code_editor_close_failed", "The editor could not close the code editor");
+            return true;
+        }
+        const after = code_editor_state(host.userdata, arena) catch |err| {
+            try writeHostError(out, allocator, state, "code_editor_failed", "Could not read code editor state", err);
+            return true;
+        };
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true,\"editor\":");
+        try appendCodeEditorState(out, allocator, &after);
+        try out.appendSlice(allocator, "}}");
+        applied.* = true;
+        presentation_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "code_editor.save")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const code_editor_state = host.code_editor_state orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const save_editor = host.code_editor_save orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const before = code_editor_state(host.userdata, arena) catch |err| {
+            try writeHostError(out, allocator, state, "code_editor_failed", "Could not read code editor state", err);
+            return true;
+        };
+        if (!before.open) {
+            _ = try writeError(out, allocator, state.revision, "not_open", "No code editor is open");
+            return true;
+        }
+        if (!try requireBufferRevision(out, allocator, state, args, before.buffer_revision)) return true;
+        if (!save_editor(host.userdata)) {
+            _ = try writeError(out, allocator, state.revision, "save_failed", "The editor could not save the script; check the editor status message");
+            return true;
+        }
+        const after = code_editor_state(host.userdata, arena) catch |err| {
+            try writeHostError(out, allocator, state, "code_editor_failed", "Could not read code editor state", err);
+            return true;
+        };
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"saved\":true,\"changed\":");
+        try out.appendSlice(allocator, if (before.dirty) "true" else "false");
+        try out.appendSlice(allocator, ",\"editor\":");
+        try appendCodeEditorState(out, allocator, &after);
+        try out.appendSlice(allocator, "}}");
+        applied.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "code_editor.revert")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const code_editor_state = host.code_editor_state orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const revert_editor = host.code_editor_revert orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const before = code_editor_state(host.userdata, arena) catch |err| {
+            try writeHostError(out, allocator, state, "code_editor_failed", "Could not read code editor state", err);
+            return true;
+        };
+        if (!before.open) {
+            _ = try writeError(out, allocator, state.revision, "not_open", "No code editor is open");
+            return true;
+        }
+        if (!try requireBufferRevision(out, allocator, state, args, before.buffer_revision)) return true;
+        if (!revert_editor(host.userdata)) {
+            _ = try writeError(out, allocator, state.revision, "code_editor_revert_failed", "The editor could not revert the code editor buffer");
+            return true;
+        }
+        const after = code_editor_state(host.userdata, arena) catch |err| {
+            try writeHostError(out, allocator, state, "code_editor_failed", "Could not read code editor state", err);
+            return true;
+        };
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":");
+        try out.appendSlice(allocator, if (before.dirty) "true" else "false");
+        try out.appendSlice(allocator, ",\"editor\":");
+        try appendCodeEditorState(out, allocator, &after);
+        try out.appendSlice(allocator, "}}");
+        applied.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "code_editor.set_source")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const code_editor_state = host.code_editor_state orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const set_source = host.code_editor_set_source orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const source = stringField(args, "source") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'source'");
+            return true;
+        };
+        if (!std.unicode.utf8ValidateSlice(source) or source.len > 4 * 1024 * 1024) {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'source' must be valid UTF-8 no larger than 4 MiB");
+            return true;
+        }
+        const before = code_editor_state(host.userdata, arena) catch |err| {
+            try writeHostError(out, allocator, state, "code_editor_failed", "Could not read code editor state", err);
+            return true;
+        };
+        if (!before.open) {
+            _ = try writeError(out, allocator, state.revision, "not_open", "No code editor is open");
+            return true;
+        }
+        if (!try requireBufferRevision(out, allocator, state, args, before.buffer_revision)) return true;
+        const changed = !std.mem.eql(u8, before.source, source);
+        if (!set_source(host.userdata, source)) {
+            _ = try writeError(out, allocator, state.revision, "code_editor_edit_failed", "The editor could not replace the code editor buffer");
+            return true;
+        }
+        const after = code_editor_state(host.userdata, arena) catch |err| {
+            try writeHostError(out, allocator, state, "code_editor_failed", "Could not read code editor state", err);
+            return true;
+        };
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":");
+        try out.appendSlice(allocator, if (changed) "true" else "false");
+        try out.appendSlice(allocator, ",\"editor\":");
+        try appendCodeEditorState(out, allocator, &after);
+        try out.appendSlice(allocator, "}}");
+        applied.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "code_editor.replace_range")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const code_editor_state = host.code_editor_state orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const replace_range = host.code_editor_replace_range orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the Luau code editor");
+            return true;
+        };
+        const start = try integerArgument(out, allocator, state, args, "start") orelse return true;
+        const end = try integerArgument(out, allocator, state, args, "end") orelse return true;
+        if (start > end) {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'start' must not be greater than 'end'");
+            return true;
+        }
+        const text = stringField(args, "text") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'text'");
+            return true;
+        };
+        if (!std.unicode.utf8ValidateSlice(text) or text.len > 4 * 1024 * 1024) {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'text' must be valid UTF-8 no larger than 4 MiB");
+            return true;
+        }
+        const before = code_editor_state(host.userdata, arena) catch |err| {
+            try writeHostError(out, allocator, state, "code_editor_failed", "Could not read code editor state", err);
+            return true;
+        };
+        if (!before.open) {
+            _ = try writeError(out, allocator, state.revision, "not_open", "No code editor is open");
+            return true;
+        }
+        if (!try requireBufferRevision(out, allocator, state, args, before.buffer_revision)) return true;
+        if (end > before.source.len or start > before.source.len) {
+            _ = try writeError(out, allocator, state.revision, "out_of_range", "Edit range is outside the current code editor buffer");
+            return true;
+        }
+        if (!isUtf8Boundary(before.source, start) or !isUtf8Boundary(before.source, end)) {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Edit range must fall on UTF-8 character boundaries");
+            return true;
+        }
+        const changed = !(start == end and text.len == 0);
+        if (!replace_range(host.userdata, start, end, text)) {
+            _ = try writeError(out, allocator, state.revision, "code_editor_edit_failed", "The editor could not edit the code editor buffer");
+            return true;
+        }
+        const after = code_editor_state(host.userdata, arena) catch |err| {
+            try writeHostError(out, allocator, state, "code_editor_failed", "Could not read code editor state", err);
+            return true;
+        };
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":");
+        try out.appendSlice(allocator, if (changed) "true" else "false");
+        try out.appendSlice(allocator, ",\"editor\":");
+        try appendCodeEditorState(out, allocator, &after);
+        try out.appendSlice(allocator, "}}");
+        applied.* = true;
+        return true;
+    }
     if (std.mem.eql(u8, name, "history.undo") or std.mem.eql(u8, name, "history.redo")) {
         if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "History edits are disabled while Play is running");
         if (!try requireRevision(out, allocator, state, args)) return true;
@@ -1326,6 +2088,230 @@ fn appendOptionalString(out: *List, allocator: Allocator, value: ?[]const u8) !v
     } else {
         try out.appendSlice(allocator, "null");
     }
+}
+
+fn integerArgument(
+    out: *List,
+    allocator: Allocator,
+    state: *const EditorState,
+    args: std.json.ObjectMap,
+    name: []const u8,
+) !?usize {
+    const value = args.get(name) orelse {
+        var message_buffer: [96]u8 = undefined;
+        const message = std.fmt.bufPrint(&message_buffer, "Missing integer argument '{s}'", .{name}) catch "Missing integer argument";
+        _ = try writeError(out, allocator, state.revision, "invalid_arguments", message);
+        return null;
+    };
+    return switch (value) {
+        .integer => |integer| if (integer >= 0) @as(usize, @intCast(integer)) else {
+            var message_buffer: [128]u8 = undefined;
+            const message = std.fmt.bufPrint(&message_buffer, "'{s}' must be a non-negative integer", .{name}) catch "Argument must be a non-negative integer";
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", message);
+            return null;
+        },
+        else => {
+            var message_buffer: [128]u8 = undefined;
+            const message = std.fmt.bufPrint(&message_buffer, "'{s}' must be a non-negative integer", .{name}) catch "Argument must be a non-negative integer";
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", message);
+            return null;
+        },
+    };
+}
+
+fn requireBufferRevision(
+    out: *List,
+    allocator: Allocator,
+    state: *const EditorState,
+    args: std.json.ObjectMap,
+    current: u64,
+) !bool {
+    const expected = switch (args.get("expected_buffer_revision") orelse {
+        _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing integer argument 'expected_buffer_revision'");
+        return false;
+    }) {
+        .integer => |integer| if (integer >= 0) @as(u64, @intCast(integer)) else {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'expected_buffer_revision' must be a non-negative integer");
+            return false;
+        },
+        else => {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'expected_buffer_revision' must be a non-negative integer");
+            return false;
+        },
+    };
+    if (expected != current) {
+        var message_buffer: [192]u8 = undefined;
+        const message = std.fmt.bufPrint(&message_buffer, "Code editor buffer changed: expected buffer revision {d}, current buffer revision is {d}. Re-read before retrying.", .{ expected, current }) catch "Code editor buffer changed. Re-read before retrying.";
+        _ = try writeError(out, allocator, state.revision, "conflict", message);
+        return false;
+    }
+    return true;
+}
+
+fn isUtf8Boundary(text: []const u8, offset: usize) bool {
+    if (offset > text.len) return false;
+    if (offset == text.len) return true;
+    return (text[offset] & 0xC0) != 0x80;
+}
+
+fn nodeHasBehavior(node: *const SceneNode, behavior_name: []const u8) bool {
+    for (node.behaviors) |behavior| {
+        if (std.mem.eql(u8, behavior.name, behavior_name)) return true;
+    }
+    return false;
+}
+
+fn findHostBehaviorParam(behavior: *const HostBehavior, param_name: []const u8) ?*const HostBehaviorParam {
+    for (behavior.params) |*param| {
+        if (std.mem.eql(u8, param.name, param_name)) return param;
+    }
+    return null;
+}
+
+fn lookupBehavior(
+    out: *List,
+    allocator: Allocator,
+    arena: Allocator,
+    state: *const EditorState,
+    options: Options,
+    behavior_name: []const u8,
+) !?*const HostBehavior {
+    const host = options.host orelse {
+        _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose behavior schemas");
+        return null;
+    };
+    const list_behaviors = host.list_behaviors orelse {
+        _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose behavior schemas");
+        return null;
+    };
+    const behaviors = list_behaviors(host.userdata, arena) catch |err| {
+        try writeHostError(out, allocator, state, "behavior_failed", "Could not list behavior schemas", err);
+        return null;
+    };
+    for (behaviors) |*behavior| {
+        if (std.mem.eql(u8, behavior.name, behavior_name)) return behavior;
+    }
+    _ = try writeError(out, allocator, state.revision, "unknown_behavior", "No script declares that behavior");
+    return null;
+}
+
+fn hostParamToDecl(
+    out: *List,
+    allocator: Allocator,
+    state: *const EditorState,
+    param: *const HostBehaviorParam,
+) !?behavior_schema.ParamDecl {
+    const kind = std.meta.stringToEnum(behavior_schema.ParamKind, param.kind) orelse {
+        _ = try writeError(out, allocator, state.revision, "unknown_param", "Behavior parameter has an unknown type");
+        return null;
+    };
+    return .{
+        .name = param.name,
+        .label = param.label,
+        .kind = kind,
+        .options = param.options,
+        .default = .{ .f64 = 0 },
+        .schema = param.schema,
+        .min = param.min,
+        .max = param.max,
+        .step = param.step,
+    };
+}
+
+fn appendHostScript(out: *List, allocator: Allocator, script: *const HostScript, include_source: bool) !void {
+    try out.appendSlice(allocator, "{\"name\":");
+    try appendJsonString(out, allocator, script.name);
+    try out.appendSlice(allocator, ",\"path\":");
+    try appendJsonString(out, allocator, script.path);
+    try appendBoolField(out, allocator, "selected", script.selected);
+    try appendBoolField(out, allocator, "valid", script.valid);
+    try out.appendSlice(allocator, ",\"diagnostic\":");
+    try appendJsonString(out, allocator, script.diagnostic);
+    try out.appendSlice(allocator, ",\"behavior\":");
+    try appendOptionalString(out, allocator, script.behavior);
+    if (include_source) {
+        try out.appendSlice(allocator, ",\"source\":");
+        try appendJsonString(out, allocator, script.source);
+    }
+    try out.append(allocator, '}');
+}
+
+fn appendHostBehavior(out: *List, allocator: Allocator, behavior: *const HostBehavior) !void {
+    try out.appendSlice(allocator, "{\"name\":");
+    try appendJsonString(out, allocator, behavior.name);
+    try out.appendSlice(allocator, ",\"label\":");
+    try appendJsonString(out, allocator, behavior.label);
+    try out.appendSlice(allocator, ",\"script\":");
+    try appendJsonString(out, allocator, behavior.script);
+    try out.appendSlice(allocator, ",\"params\":[");
+    for (behavior.params, 0..) |param, index| {
+        if (index != 0) try out.append(allocator, ',');
+        try out.appendSlice(allocator, "{\"name\":");
+        try appendJsonString(out, allocator, param.name);
+        try out.appendSlice(allocator, ",\"label\":");
+        try appendJsonString(out, allocator, param.label);
+        try out.appendSlice(allocator, ",\"kind\":");
+        try appendJsonString(out, allocator, param.kind);
+        try out.appendSlice(allocator, ",\"default\":");
+        try appendJsonString(out, allocator, param.default);
+        if (param.min) |minimum| try appendFmt(out, allocator, ",\"min\":{d}", .{minimum});
+        if (param.max) |maximum| try appendFmt(out, allocator, ",\"max\":{d}", .{maximum});
+        if (param.step) |step| try appendFmt(out, allocator, ",\"step\":{d}", .{step});
+        if (param.options.len > 0) {
+            try out.appendSlice(allocator, ",\"choices\":[");
+            for (param.options, 0..) |choice, choice_index| {
+                if (choice_index != 0) try out.append(allocator, ',');
+                try appendJsonString(out, allocator, choice);
+            }
+            try out.append(allocator, ']');
+        }
+        if (param.schema.len > 0) {
+            try out.appendSlice(allocator, ",\"schema\":");
+            try appendJsonString(out, allocator, param.schema);
+        }
+        try out.append(allocator, '}');
+    }
+    try out.appendSlice(allocator, "]}");
+}
+
+fn appendCodeEditorState(out: *List, allocator: Allocator, editor_state: *const HostCodeEditorState) !void {
+    try out.appendSlice(allocator, "{\"open\":");
+    try out.appendSlice(allocator, if (editor_state.open) "true" else "false");
+    try out.appendSlice(allocator, ",\"selected_script\":");
+    try appendJsonString(out, allocator, editor_state.selected_script);
+    try out.appendSlice(allocator, ",\"script_name\":");
+    try appendJsonString(out, allocator, editor_state.script_name);
+    try out.appendSlice(allocator, ",\"script_path\":");
+    try appendJsonString(out, allocator, editor_state.script_path);
+    try appendBoolField(out, allocator, "dirty", editor_state.dirty);
+    try appendFmt(out, allocator, ",\"buffer_revision\":{d}", .{editor_state.buffer_revision});
+    try appendFmt(out, allocator, ",\"buffer_length\":{d}", .{editor_state.buffer_length});
+    try appendFmt(out, allocator, ",\"caret_line\":{d}", .{editor_state.caret_line});
+    try appendFmt(out, allocator, ",\"caret_column\":{d}", .{editor_state.caret_column});
+    try appendFmt(out, allocator, ",\"caret_offset\":{d}", .{editor_state.caret_offset});
+    try out.appendSlice(allocator, ",\"status\":");
+    try appendJsonString(out, allocator, editor_state.status);
+    try appendBoolField(out, allocator, "script_valid", editor_state.script_valid);
+    try out.appendSlice(allocator, ",\"script_diagnostic\":");
+    try appendJsonString(out, allocator, editor_state.script_diagnostic);
+    try appendBoolField(out, allocator, "analysis_available", editor_state.analysis_available);
+    try appendBoolField(out, allocator, "analysis_checked", editor_state.analysis_checked);
+    try appendBoolField(out, allocator, "analysis_pending", editor_state.analysis_pending);
+    try out.appendSlice(allocator, ",\"diagnostics\":[");
+    for (editor_state.diagnostics, 0..) |diagnostic, index| {
+        if (index != 0) try out.append(allocator, ',');
+        try appendFmt(out, allocator, "{{\"line\":{d},\"column\":{d},\"end_line\":{d},\"end_column\":{d},\"message\":", .{
+            diagnostic.line,
+            diagnostic.column,
+            diagnostic.end_line,
+            diagnostic.end_column,
+        });
+        try appendJsonString(out, allocator, diagnostic.message);
+        try out.append(allocator, '}');
+    }
+    try out.appendSlice(allocator, "],\"source\":");
+    try appendJsonString(out, allocator, editor_state.source);
+    try out.append(allocator, '}');
 }
 
 fn appendBoolField(out: *List, allocator: Allocator, name: []const u8, value: bool) !void {

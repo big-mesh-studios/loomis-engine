@@ -255,13 +255,26 @@ pub const CodeBuffer = struct {
         self.revision +%= 1;
     }
 
-    /// Replace the byte range `[start, end)` with plain text (used by completion insertion).
+    /// Replace the byte range `[start, end)` with plain text (used by completion insertion and
+    /// agent range edits). Like `insertText`, line endings are normalized to LF.
     pub fn replaceRange(self: *CodeBuffer, start: usize, end: usize, value: []const u8) !void {
         const length = self.text.items.len;
         const from = @min(start, length);
         const to = @min(@max(end, from), length);
-        try self.text.replaceRange(self.allocator, from, to - from, value);
-        self.caret = from + value.len;
+        var normalized: ArrayList(u8) = .empty;
+        defer normalized.deinit(self.allocator);
+        var index: usize = 0;
+        while (index < value.len) : (index += 1) {
+            const byte = value[index];
+            if (byte == '\r') {
+                if (index + 1 < value.len and value[index + 1] == '\n') continue;
+                try normalized.append(self.allocator, '\n');
+            } else {
+                try normalized.append(self.allocator, byte);
+            }
+        }
+        try self.text.replaceRange(self.allocator, from, to - from, normalized.items);
+        self.caret = from + normalized.items.len;
         self.preferred_column = null;
         self.dirty = true;
         self.revision +%= 1;
@@ -517,6 +530,20 @@ test "code buffer inserts, normalizes line endings, deletes, and moves by lines"
     try testing.expectEqual(@as(f32, 2.0), buffer.scroll_line);
     buffer.scrollBy(5, 2);
     try testing.expectEqual(@as(f32, 1.0), buffer.scroll_line);
+}
+
+test "code buffer range replacement normalizes line endings and advances revision" {
+    var buffer = CodeBuffer.init(testing.allocator);
+    defer buffer.deinit();
+    try buffer.setText("local x = 1\nreturn x");
+    const before = buffer.revision;
+    try buffer.replaceRange(0, 0, "-- agent\r\n");
+    try testing.expectEqualStrings("-- agent\nlocal x = 1\nreturn x", buffer.slice());
+    try testing.expectEqual(before + 1, buffer.revision);
+    try testing.expectEqual(@as(usize, 9), buffer.caret);
+    try buffer.replaceRange(9, 14, "y");
+    try testing.expectEqualStrings("-- agent\ny x = 1\nreturn x", buffer.slice());
+    try testing.expect(buffer.dirty);
 }
 
 test "code buffer supports fractional scrolling and visible-line queries" {

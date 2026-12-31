@@ -3,6 +3,8 @@
 The web editor can optionally connect out to a separate relay process that exposes an MCP
 endpoint for agents. The editor itself stays a static site: building or opening it normally does
 not require Python, a relay, or any special server. GitHub Pages can host the editor unchanged.
+The native editor can also connect outbound to the same relay with `--agent-relay` and
+`--editor-token` (see below).
 
 ```
 static editor tab  --outbound WebSocket-->  relay  <--HTTP MCP--  agent
@@ -47,6 +49,55 @@ editor.
 The built `zig-out/editor-web` directory can be uploaded to GitHub Pages as-is. The normal page
 continues to work without an agent connection.
 
+## Native editor
+
+The native SDL3 editor can connect outbound to the same relay. It prints a ready-to-run native
+command line with the relay URL and editor token. For example, with fixed tokens:
+
+```sh
+LOOMIS_MCP_EDITOR_TOKEN=dev-editor LOOMIS_MCP_AGENT_TOKEN=dev-agent \
+  ./serve-editor-mcp.sh http://127.0.0.1:8000/ 8765
+
+./run-editor-native.sh \
+  --agent-relay ws://127.0.0.1:8765/editor \
+  --editor-token dev-editor
+```
+
+`--mcp-relay` is accepted as an alias for `--agent-relay`; `--agent-token` is accepted as an
+alias for `--editor-token`. The URL can also come from `LOOMIS_AGENT_RELAY` /
+`LOOMIS_MCP_RELAY_URL` and the editor token from `LOOMIS_MCP_EDITOR_TOKEN` /
+`LOOMIS_AGENT_TOKEN`. Native relay support currently uses plain `ws://`; use a loopback TLS
+tunnel if the relay is remote. Requests are still executed on the editor's main loop, and the
+status bar shows the relay connection state.
+
+## Connecting OpenCode
+
+Set the agent token in the environment (use the same value passed to the relay as
+`LOOMIS_MCP_AGENT_TOKEN` or `--agent-token`), then add the relay as a remote MCP server in
+OpenCode V2 config (`~/.config/opencode/opencode.jsonc` or project `opencode.jsonc`):
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "loomis-editor": {
+        "type": "remote",
+        "url": "http://127.0.0.1:8765/mcp",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer {env:LOOMIS_MCP_AGENT_TOKEN}"
+        }
+      }
+    }
+  }
+}
+```
+
+Run `opencode mcp list` to confirm the server is connected. OpenCode reloads MCP config on save;
+`/reload` forces a full reload. The MCP URL is the `public-url` plus `/mcp` (printed by the
+relay).
+
 A page served over HTTPS can only open a `wss://` WebSocket. The local relay above speaks plain
 HTTP/WebSocket, so it works with a locally served (`http://`) editor. For GitHub Pages, deploy
 the relay behind a TLS reverse proxy and start it with the public addresses:
@@ -70,28 +121,43 @@ Queries:
 - `editor_get_state`: scene name, revision, dirty flag, selection, and undo/redo status
 - `scene_get_tree` and `scene_get_node` (node details include components and behaviour names)
 - `schema_list_components`: component fields, kinds, defaults, ranges, and enum choices
+- `schema_list_behaviors`: script-declared behaviors, owning scripts, parameters, kinds,
+  defaults, ranges, choices, and data schemas
 - `project_list_scenes`: scene paths, active scene, and dirty flags
+- `script_list`, `script_get`: project scripts with paths, selection, compile diagnostics,
+  declared behavior names, and optional full source
+- `code_editor_get_state`: open Luau script, dirty state, buffer revision, caret, diagnostics,
+  saved compile status, and current buffer source
 
 Commands:
 
 - Node authoring: create group, create built-in cube, rename, transform, visibility, lock/unlock,
   reparent, duplicate, and subtree delete
 - Components: add, remove, set a field, and clear a field back to its default
+- Behaviors and scripts on nodes: attach/remove script-declared behaviors, override/clear behavior
+  parameters, and set/clear a node's script attachment
+- Scripts and Luau code editor: create/select/reload scripts, open/close the built-in code editor,
+  revert or save the buffer, set the entire buffer, or replace a byte range. Buffer edits require
+  `expected_buffer_revision` from `code_editor_get_state` and stay in memory until
+  `code_editor_save`
 - Selection and presentation: select nodes, set panel, tool, gizmo, reset the viewport camera
 - History and saving: undo, redo, `project_save`
 - Project scenes: create a scene, open another scene by path
 - Play mode: enter/leave through the editor's normal validation and forked-world path
 
-Document-changing commands require `expected_revision` from the latest read. If the user edits
-in between, the command returns a conflict instead of overwriting that change. The revision also
+Scene-document commands require `expected_revision` from the latest read. If the user edits in
+between, the command returns a conflict instead of overwriting that change. The revision also
 changes on undo/redo and when another document is loaded. Commands reject locked nodes and edits
-inside prefab instance trees.
+inside prefab instance trees. Code editor commands use a separate `expected_buffer_revision`
+because script buffers are runtime-owned, not part of the scene document history; closing a dirty
+editor fails unless `discard=true` is passed explicitly.
 
 Saving uses whichever path the open editor already uses (project folder, browser storage, or
 download), so an agent does not get a separate filesystem capability. A successful save does not
-change the document revision and does not add an undo entry.
+change the document revision and does not add an undo entry. Code editor Luau diagnostics may be
+pending immediately after an edit; re-read `code_editor_get_state` after a frame to see updated
+analysis.
 
-Still not exposed: script/code editing and file creation, asset import/catalog operations,
-behaviour add/remove and parameter editing (the script-declared schema is not wired into the
-catalog yet), and prefab source/override authoring. A browser refresh discards unsaved changes
-just as it does for manual edits.
+Still not exposed: asset import/catalog operations, prefab source/override authoring, reference
+image and model param/override authoring, and tilemap/level/terrain/data asset authoring. A
+browser refresh discards unsaved changes just as it does for manual edits.

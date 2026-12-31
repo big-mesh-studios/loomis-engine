@@ -531,6 +531,179 @@ TOOLS = [
         "_kind": "command",
         "_command": "history.redo",
     },
+    {
+        "name": "script_list",
+        "description": "List project scripts with name, path, selected state, validity, compile diagnostic, and declared behavior name when present.",
+        "inputSchema": _obj({}),
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "query",
+        "_command": "script.list",
+    },
+    {
+        "name": "script_get",
+        "description": "Read one script's metadata and full source. Omit name to read the currently selected script.",
+        "inputSchema": _obj({"name": {"type": ["string", "null"]}}),
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "query",
+        "_command": "script.get",
+    },
+    {
+        "name": "schema_list_behaviors",
+        "description": "List behavior contracts declared by project scripts, including parameter ids, kinds, defaults, limits, choices, and owning script.",
+        "inputSchema": _obj({}),
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "query",
+        "_command": "schema.list_behaviors",
+    },
+    {
+        "name": "code_editor_get_state",
+        "description": "Read the Luau code editor state: open script, dirty flag, buffer revision, buffer length, caret position, saved compile status, Luau analysis diagnostics, and current buffer source. Line and column numbers are 1-based; buffer offsets are 0-based byte offsets.",
+        "inputSchema": _obj({}),
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "query",
+        "_command": "code_editor.get_state",
+    },
+    {
+        "name": "script_create",
+        "description": "Create a new Luau script under scripts/<name>.luau, add it to the project manifest, and select it. Optional source initializes the file; otherwise a starter comment is used. Names may contain only letters, numbers, '_' and '-'.",
+        "inputSchema": _obj(
+            {
+                "name": {"type": "string", "minLength": 1, "maxLength": 96},
+                "source": {"type": ["string", "null"]},
+            },
+            ["name"],
+        ),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "script.create",
+    },
+    {
+        "name": "script_select",
+        "description": "Select a project script in the Scripts panel. Fails if the code editor has unsaved changes on a different script.",
+        "inputSchema": _obj({"name": {"type": "string"}}, ["name"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "script.select",
+    },
+    {
+        "name": "script_reload",
+        "description": "Reload a script from disk (native) or the current in-memory definition (browser) and recompute its Luau diagnostic. Omit name to reload the selected script.",
+        "inputSchema": _obj({"name": {"type": ["string", "null"]}}),
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "script.reload",
+    },
+    {
+        "name": "code_editor_open",
+        "description": "Open a project script in the built-in Luau code editor. Omit name to open the selected script. Fails if the editor already has unsaved changes on another script and returns the editor state including buffer_revision.",
+        "inputSchema": _obj({"name": {"type": ["string", "null"]}}),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "code_editor.open",
+    },
+    {
+        "name": "code_editor_close",
+        "description": "Close the Luau code editor. Requires the latest expected_buffer_revision. Fails while the buffer has unsaved changes unless discard=true is passed.",
+        "inputSchema": _obj({"expected_buffer_revision": REVISION, "discard": {"type": "boolean"}}, ["expected_buffer_revision"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "code_editor.close",
+    },
+    {
+        "name": "code_editor_save",
+        "description": "Save the current code editor buffer through the host's normal script save path and hot-reload the script runtime. Requires the latest expected_buffer_revision. The result reports saved compile validity and diagnostics.",
+        "inputSchema": _obj({"expected_buffer_revision": REVISION}, ["expected_buffer_revision"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "code_editor.save",
+    },
+    {
+        "name": "code_editor_revert",
+        "description": "Discard code editor buffer edits by reverting to the last saved/loaded snapshot. Requires the latest expected_buffer_revision.",
+        "inputSchema": _obj({"expected_buffer_revision": REVISION}, ["expected_buffer_revision"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "code_editor.revert",
+    },
+    {
+        "name": "code_editor_set_source",
+        "description": "Replace the full code editor buffer with new Luau source. Changes are in-memory until code_editor_save. Requires the latest expected_buffer_revision; edit ranges must be valid UTF-8 and line endings normalize to LF.",
+        "inputSchema": _obj({"source": {"type": "string"}, "expected_buffer_revision": REVISION}, ["source", "expected_buffer_revision"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "code_editor.set_source",
+    },
+    {
+        "name": "code_editor_replace_range",
+        "description": "Replace the 0-based byte range [start, end) in the code editor buffer with text. Use start == end to insert. Offsets must fall on UTF-8 boundaries and line endings normalize to LF. Changes are in-memory until code_editor_save. Requires the latest expected_buffer_revision.",
+        "inputSchema": _obj(
+            {
+                "start": {"type": "integer", "minimum": 0},
+                "end": {"type": "integer", "minimum": 0},
+                "text": {"type": "string"},
+                "expected_buffer_revision": REVISION,
+            },
+            ["start", "end", "text", "expected_buffer_revision"],
+        ),
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "code_editor.replace_range",
+    },
+    {
+        "name": "scene_set_node_script",
+        "description": "Set or clear the script attached to a regular scene node. Pass script as a script name or null to clear it. Requires the latest document revision; locked nodes and prefab instance trees are rejected.",
+        "inputSchema": _obj(
+            {"id": NODE_ID, "script": {"type": ["string", "null"]}, "expected_revision": REVISION},
+            ["id", "script", "expected_revision"],
+        ),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "scene.node.set_script",
+    },
+    {
+        "name": "scene_add_behavior",
+        "description": "Attach a script-declared behavior to a regular scene node. Read schema_list_behaviors for available behavior names. Requires the latest document revision.",
+        "inputSchema": _obj(
+            {"id": NODE_ID, "behavior": {"type": "string"}, "expected_revision": REVISION},
+            ["id", "behavior", "expected_revision"],
+        ),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "scene.node.add_behavior",
+    },
+    {
+        "name": "scene_remove_behavior",
+        "description": "Remove a script-declared behavior from a regular scene node, including its parameter overrides. Requires the latest document revision.",
+        "inputSchema": _obj(
+            {"id": NODE_ID, "behavior": {"type": "string"}, "expected_revision": REVISION},
+            ["id", "behavior", "expected_revision"],
+        ),
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "scene.node.remove_behavior",
+    },
+    {
+        "name": "scene_set_behavior_param",
+        "description": "Set one behavior parameter override on a regular scene node. Use schema_list_behaviors for parameter names and default textual forms; strings, numbers and booleans are accepted. Requires the latest document revision.",
+        "inputSchema": _obj(
+            {"id": NODE_ID, "behavior": {"type": "string"}, "param": {"type": "string"}, "value": {}, "expected_revision": REVISION},
+            ["id", "behavior", "param", "value", "expected_revision"],
+        ),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "scene.node.set_behavior_param",
+    },
+    {
+        "name": "scene_clear_behavior_param",
+        "description": "Remove an explicit behavior parameter override so the parameter falls back to its declared default. Requires the latest document revision.",
+        "inputSchema": _obj(
+            {"id": NODE_ID, "behavior": {"type": "string"}, "param": {"type": "string"}, "expected_revision": REVISION},
+            ["id", "behavior", "param", "expected_revision"],
+        ),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "scene.node.clear_behavior_param",
+    },
 ]
 
 TOOLS_BY_NAME = {tool["name"]: tool for tool in TOOLS}
@@ -661,11 +834,12 @@ class Handler(BaseHTTPRequestHandler):
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": (
-                    "Controls a live Loomis editor tab. Read editor_get_state or scene_get_tree first. "
+                    "Controls a live Loomis editor session (browser tab or native editor). Read editor_get_state or scene_get_tree first. "
                     "Every edit requires expected_revision from the latest read; a conflict means the user "
                     "or another agent changed the document, so read again before retrying. Edits appear "
                     "immediately in the editor and share its undo history. Regular scene nodes, components, "
-                    "scene switching/creation, save, and viewport/play presentation are exposed; script/file editing and prefab-specific authoring are not exposed yet."
+                    "script-declared behaviors, scripts, the Luau code editor, scene switching/creation, save, "
+                    "and viewport/play presentation are exposed; asset import, prefab-specific, and other asset authoring are not exposed yet."
                 ),
             }
             self._send_json(200, {"jsonrpc": "2.0", "id": request_id, "result": result}, {"Mcp-Session-Id": secrets.token_hex(16)})
@@ -789,6 +963,7 @@ def main() -> None:
     print(f"MCP endpoint: {public_url.rstrip('/')}/mcp")
     print("MCP header:   Authorization: Bearer " + agent_token)
     print("Editor link:  " + relay.fragment())
+    print("Native editor: ./run-editor-native.sh --agent-relay " + relay.public_ws_url() + "/editor --editor-token " + editor_token)
     print("Open the editor normally without the fragment to leave agent control disabled.")
     sys.stdout.flush()
     try:

@@ -9,6 +9,7 @@ const std = @import("std");
 const sdl = @import("sdl3");
 const loomis = @import("loomis");
 const runtime_mod = @import("runtime.zig");
+const native_agent_bridge = @import("native_agent_bridge.zig");
 const native_platform = @import("native_platform");
 const native_gl = native_platform.gl;
 comptime {
@@ -751,6 +752,8 @@ pub fn main(init: std.process.Init) !void {
     var cook_output: ?[]const u8 = null;
     var pack_path: ?[]const u8 = null;
     var external_editor: ?[]const u8 = init.environ_map.get("LOOMIS_EXTERNAL_EDITOR");
+    var agent_relay_url: ?[]const u8 = init.environ_map.get("LOOMIS_AGENT_RELAY") orelse init.environ_map.get("LOOMIS_MCP_RELAY_URL");
+    var agent_relay_token: ?[]const u8 = init.environ_map.get("LOOMIS_MCP_EDITOR_TOKEN") orelse init.environ_map.get("LOOMIS_AGENT_TOKEN");
     var positional: [2][]const u8 = undefined;
     var positional_count: usize = 0;
     var argument_index: usize = 1;
@@ -776,9 +779,30 @@ pub fn main(init: std.process.Init) !void {
             external_editor = args[argument_index];
         } else if (std.mem.startsWith(u8, argument, "--editor=")) {
             external_editor = argument["--editor=".len..];
+        } else if (std.mem.eql(u8, argument, "--agent-relay") or std.mem.eql(u8, argument, "--mcp-relay")) {
+            if (argument_index + 1 >= args.len) return error.MissingAgentRelayUrl;
+            argument_index += 1;
+            agent_relay_url = args[argument_index];
+        } else if (std.mem.startsWith(u8, argument, "--agent-relay=")) {
+            agent_relay_url = argument["--agent-relay=".len..];
+        } else if (std.mem.startsWith(u8, argument, "--mcp-relay=")) {
+            agent_relay_url = argument["--mcp-relay=".len..];
+        } else if (std.mem.eql(u8, argument, "--editor-token") or std.mem.eql(u8, argument, "--agent-token")) {
+            if (argument_index + 1 >= args.len) return error.MissingAgentToken;
+            argument_index += 1;
+            agent_relay_token = args[argument_index];
+        } else if (std.mem.startsWith(u8, argument, "--editor-token=")) {
+            agent_relay_token = argument["--editor-token=".len..];
+        } else if (std.mem.startsWith(u8, argument, "--agent-token=")) {
+            agent_relay_token = argument["--agent-token=".len..];
         } else if (positional_count < positional.len) {
             positional[positional_count] = argument;
             positional_count += 1;
+        }
+    }
+    if (agent_relay_url) |relay_url| {
+        if (relay_url.len == 0) {
+            agent_relay_url = null;
         }
     }
     const project_dir: []const u8 = if (positional_count >= 1) positional[0] else "apps/editor/project";
@@ -961,6 +985,25 @@ pub fn main(init: std.process.Init) !void {
     };
     var folder_dialog_open = false;
 
+    var agent_bridge: ?*native_agent_bridge.Bridge = null;
+    defer if (agent_bridge) |bridge| bridge.destroy();
+    if (agent_relay_url) |relay_url| {
+        if (!std.mem.startsWith(u8, relay_url, "ws://")) {
+            std.debug.print("loomis-editor: --agent-relay currently requires a ws:// URL (got {s})\n", .{relay_url});
+            return error.UnsupportedRelayScheme;
+        }
+        if (agent_relay_token == null or agent_relay_token.?.len == 0) {
+            std.debug.print("loomis-editor: --agent-relay also needs --editor-token (or LOOMIS_MCP_EDITOR_TOKEN)\n", .{});
+            return error.MissingAgentToken;
+        }
+        agent_bridge = native_agent_bridge.Bridge.start(init.gpa, init.io, relay_url, agent_relay_token.?) catch |err| {
+            std.debug.print("loomis-editor: could not start agent relay bridge: {s}\n", .{@errorName(err)});
+            return err;
+        };
+        runtime.setAgentRelayStatus(.connecting);
+        std.debug.print("loomis-editor: connecting to agent relay {s}\n", .{relay_url});
+    }
+
     defer _ = sdl.SDL_StopTextInput(window);
 
     var running = true;
@@ -971,6 +1014,7 @@ pub fn main(init: std.process.Init) !void {
     var pointer_captured = false;
     while (running) {
         pollFolderPicker(&runtime, window, init.io, &watches, &folder_dialog_open);
+        pollAgentBridge(agent_bridge, &runtime, init.gpa);
         const loop_now = sdl.SDL_GetTicks();
         if (loop_now -% last_script_check >= 500) {
             last_script_check = loop_now;
@@ -1002,9 +1046,38 @@ pub fn main(init: std.process.Init) !void {
                 }
             }
         } else {
-            if (!sdl.SDL_WaitEventTimeout(&event, 250)) continue;
+            const idle_timeout: c_int = if (agent_bridge != null) 16 else 250;
+            if (!sdl.SDL_WaitEventTimeout(&event, idle_timeout)) continue;
             dispatchEvent(&event, &runtime, window, &pixel_width, &pixel_height, &running, &pointer_captured);
             syncTextInput(window, &runtime, &text_input_active);
         }
+    }
+}
+
+fn pollAgentBridge(
+    bridge: ?*native_agent_bridge.Bridge,
+    runtime: *runtime_mod.Runtime,
+    allocator: std.mem.Allocator,
+) void {
+    const active = bridge orelse return;
+    const state = active.currentState();
+    runtime.setAgentRelayStatus(std.enums.fromInt(loomis.editor.state.AgentRelayStatus, @intFromEnum(state)) orelse .unavailable);
+    while (active.popRequest()) |request| {
+        const request_id = request.id;
+        const payload = request.payload;
+        defer allocator.free(request_id);
+        defer allocator.free(payload);
+        const response = runtime.handleAgentRequest(allocator, payload) catch |err| {
+            const fallback = std.fmt.allocPrint(
+                allocator,
+                "{{\"api_version\":1,\"ok\":false,\"error\":{{\"code\":\"internal\",\"message\":\"Editor could not handle the request: {s}\"}}}}",
+                .{@errorName(err)},
+            ) catch continue;
+            defer allocator.free(fallback);
+            active.sendResponse(request_id, fallback);
+            continue;
+        };
+        defer allocator.free(response);
+        active.sendResponse(request_id, response);
     }
 }

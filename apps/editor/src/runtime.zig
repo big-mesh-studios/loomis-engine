@@ -7329,8 +7329,8 @@ pub const Runtime = struct {
             .copy_script_path => self.applyShellCommand(.copy_script_path, 0),
             .open_script_editor => self.openSelectedScriptInCodeEditor(),
             .close_script_editor => self.closeCodeEditor(false),
-            .save_script_editor => self.saveCodeEditor(),
-            .revert_script_editor => self.revertCodeEditor(),
+            .save_script_editor => _ = self.saveCodeEditor(),
+            .revert_script_editor => _ = self.revertCodeEditor(),
             .code_editor_goto_error => self.codeEditorGotoError(),
             .connect_folder => self.applyShellCommand(.connect_folder, 0),
             .import_project => self.applyShellCommand(.import_project, 0),
@@ -9268,7 +9268,7 @@ pub const Runtime = struct {
                     self.redraw_requested = true;
                 }
                 if (primary and key == loomis.ui.input.key_letter_base + 18) { // Ctrl/Cmd+S
-                    self.saveCodeEditor();
+                    _ = self.saveCodeEditor();
                     return;
                 }
                 if (key == loomis.ui.input.key_escape) {
@@ -15105,48 +15105,54 @@ pub const Runtime = struct {
     }
 
     fn createScript(self: *Runtime, raw_name: []const u8) void {
+        _ = self.createScriptWithSource(raw_name, null);
+    }
+
+    fn createScriptWithSource(self: *Runtime, raw_name: []const u8, source_override: ?[]const u8) bool {
         self.asset_catalog_dirty = true;
         const requested = std.mem.trim(u8, raw_name, " \t\r\n");
         const name = if (requested.len == 0) "new_script" else requested;
         for (name) |char| {
             if (!(std.ascii.isAlphanumeric(char) or char == '_' or char == '-')) {
                 self.setStatus("Script name may use letters, numbers, _ and -");
-                return;
+                return false;
             }
         }
         if (self.scripts.definitionIndex(name) != null) {
             self.setStatusFmt("Script already exists: {s}", .{name});
-            return;
+            return false;
         }
-        const path = std.fmt.allocPrint(self.allocator, "scripts/{s}.luau", .{name}) catch return;
+        const path = std.fmt.allocPrint(self.allocator, "scripts/{s}.luau", .{name}) catch return false;
         defer self.allocator.free(path);
-        const source = "-- Loomis Luau script\n\n";
+        const source = source_override orelse "-- Loomis Luau script\n\n";
         self.scripts.addDefinition(name, path, source) catch |err| {
             self.setStatusFmt("Script creation failed: {s}", .{@errorName(err)});
-            return;
+            return false;
         };
         self.scripts.validateAllDefinitions();
         const manifest_allocator = self.project.manifest.arena.allocator();
-        const owned_name = manifest_allocator.dupe(u8, name) catch return;
-        const owned_path = manifest_allocator.dupe(u8, path) catch return;
-        self.project.manifest.scripts.append(manifest_allocator, .{ .name = owned_name, .path = owned_path }) catch return;
+        const owned_name = manifest_allocator.dupe(u8, name) catch return false;
+        const owned_path = manifest_allocator.dupe(u8, path) catch return false;
+        self.project.manifest.scripts.append(manifest_allocator, .{ .name = owned_name, .path = owned_path }) catch return false;
         self.project.manifest_dirty = true;
         var created_file = false;
         if (comptime builtin.target.os.tag == .freestanding) {
             created_file = loomis_host_write_file(path.ptr, path.len, source.ptr, source.len) != 0;
         } else if (self.io) |io| {
             if (self.project.project_dir) |project_dir| {
-                const full_path = std.fs.path.join(self.allocator, &.{ project_dir, path }) catch return;
+                const full_path = std.fs.path.join(self.allocator, &.{ project_dir, path }) catch return true;
                 defer self.allocator.free(full_path);
                 if (std.fs.path.dirname(full_path)) |directory| {
                     std.Io.Dir.cwd().createDirPath(io, directory) catch |err| {
                         self.setStatusFmt("Script directory creation failed: {s}", .{@errorName(err)});
-                        return;
+                        return true;
                     };
                 }
                 std.Io.Dir.cwd().writeFile(io, .{ .sub_path = full_path, .data = source }) catch |err| {
                     self.setStatusFmt("Script file write failed: {s}", .{@errorName(err)});
-                    return;
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    return true;
                 };
                 self.notifyFileWritten(path);
                 created_file = true;
@@ -15160,6 +15166,7 @@ pub const Runtime = struct {
         } else {
             self.setStatusFmt("Created script {s}", .{name});
         }
+        return true;
     }
 
     pub fn reloadScriptSource(self: *Runtime, name: []const u8, source: []const u8) bool {
@@ -15188,25 +15195,32 @@ pub const Runtime = struct {
         };
         const name = self.allocator.dupe(u8, definition.name) catch return;
         defer self.allocator.free(name);
-        const path = self.allocator.dupe(u8, definition.path) catch return;
+        _ = self.reloadScriptByName(name);
+    }
+
+    fn reloadScriptByName(self: *Runtime, script_name: []const u8) bool {
+        const definition_index = self.scripts.definitionIndex(script_name) orelse return false;
+        const definition = self.scripts.definitionAt(definition_index) orelse return false;
+        const name = self.allocator.dupe(u8, definition.name) catch return false;
+        defer self.allocator.free(name);
+        const path = self.allocator.dupe(u8, definition.path) catch return false;
         defer self.allocator.free(path);
         if (builtin.target.os.tag != .freestanding) {
             if (self.io) |io| {
                 if (self.project.project_dir) |project_dir| {
-                    const full_path = std.fs.path.join(self.allocator, &.{ project_dir, path }) catch return;
+                    const full_path = std.fs.path.join(self.allocator, &.{ project_dir, path }) catch return false;
                     defer self.allocator.free(full_path);
                     const source = std.Io.Dir.cwd().readFileAlloc(io, full_path, self.allocator, .limited(4 * 1024 * 1024)) catch |err| {
                         self.setStatusFmt("reload read failed: {s}", .{@errorName(err)});
-                        return;
+                        return false;
                     };
                     defer self.allocator.free(source);
-                    _ = self.reloadScriptSource(name, source);
-                    return;
+                    return self.reloadScriptSource(name, source);
                 }
             }
         }
         const source = self.scripts.scriptSource(name) orelse "";
-        _ = self.reloadScriptSource(name, source);
+        return self.reloadScriptSource(name, source);
     }
 
     fn copyScriptPath(self: *Runtime, path: []const u8) bool {
@@ -15370,19 +15384,22 @@ pub const Runtime = struct {
         }
     }
 
-    fn revertCodeEditor(self: *Runtime) void {
+    fn revertCodeEditor(self: *Runtime) bool {
         var state = if (self.code_editor) |*value| value else {
             self.setStatus("No code editor open");
-            return;
+            return false;
         };
-        const snapshot = self.allocator.dupe(u8, state.saved_snapshot) catch return;
+        const snapshot = self.allocator.dupe(u8, state.saved_snapshot) catch return false;
         defer self.allocator.free(snapshot);
-        state.buffer.setText(snapshot) catch return;
+        state.buffer.setText(snapshot) catch return false;
+        state.completion_visible = false;
+        state.completion_pending = false;
         state.ensureCaretVisible(self.codeEditorVisibleLineCount());
         state.setStatus("Reverted changes");
         self.ui_model_dirty = true;
         self.redraw_requested = true;
         self.setStatus("Reverted script edits");
+        return true;
     }
 
     fn syncCodeEditorAfterReload(self: *Runtime, script_name: []const u8) void {
@@ -15400,15 +15417,15 @@ pub const Runtime = struct {
         }
     }
 
-    fn saveCodeEditor(self: *Runtime) void {
+    fn saveCodeEditor(self: *Runtime) bool {
         var state = if (self.code_editor) |*value| value else {
             self.setStatus("No code editor open");
-            return;
+            return false;
         };
         const definition = self.scripts.definitionAt(state.script_index) orelse {
             state.setStatus("Script no longer exists");
             self.setStatus("Script no longer exists");
-            return;
+            return false;
         };
         if (!std.mem.eql(u8, definition.name, state.name())) {
             // Script list changed; try to re-resolve by name.
@@ -15417,14 +15434,14 @@ pub const Runtime = struct {
             } else {
                 state.setStatus("Script no longer exists");
                 self.setStatus("Script no longer exists");
-                return;
+                return false;
             }
         }
-        const name = self.allocator.dupe(u8, state.name()) catch return;
+        const name = self.allocator.dupe(u8, state.name()) catch return false;
         defer self.allocator.free(name);
-        const source = self.allocator.dupe(u8, state.buffer.slice()) catch return;
+        const source = self.allocator.dupe(u8, state.buffer.slice()) catch return false;
         defer self.allocator.free(source);
-        const path = self.allocator.dupe(u8, state.path()) catch return;
+        const path = self.allocator.dupe(u8, state.path()) catch return false;
         defer self.allocator.free(path);
 
         var wrote_file = false;
@@ -15432,7 +15449,7 @@ pub const Runtime = struct {
             wrote_file = loomis_host_write_file(path.ptr, path.len, source.ptr, source.len) != 0;
         } else if (self.io) |io| {
             if (self.project.project_dir) |project_dir| {
-                const full_path = std.fs.path.join(self.allocator, &.{ project_dir, path }) catch return;
+                const full_path = std.fs.path.join(self.allocator, &.{ project_dir, path }) catch return false;
                 defer self.allocator.free(full_path);
                 if (std.fs.path.dirname(full_path)) |directory| {
                     std.Io.Dir.cwd().createDirPath(io, directory) catch {};
@@ -15442,7 +15459,7 @@ pub const Runtime = struct {
                     self.setStatusFmt("Script save failed: {s}", .{@errorName(err)});
                     self.ui_model_dirty = true;
                     self.redraw_requested = true;
-                    return;
+                    return false;
                 };
                 self.notifyFileWritten(path);
                 wrote_file = true;
@@ -15467,6 +15484,7 @@ pub const Runtime = struct {
         self.syncCodeEditorAfterReload(name);
         self.ui_model_dirty = true;
         self.redraw_requested = true;
+        return true;
     }
 
     fn codeEditorGotoError(self: *Runtime) void {
@@ -20642,6 +20660,221 @@ pub const Runtime = struct {
         return self.project.sceneCount() > before;
     }
 
+    fn agentHostScript(
+        self: *Runtime,
+        arena: Allocator,
+        definition: *const script_runtime_mod.ScriptDefinition,
+        index: usize,
+        include_source: bool,
+    ) !editor.commands.HostScript {
+        return .{
+            .name = try arena.dupe(u8, definition.name),
+            .path = try arena.dupe(u8, definition.path),
+            .selected = index == self.selected_script,
+            .valid = definition.valid and definition.diagnostic.len == 0,
+            .diagnostic = try arena.dupe(u8, definition.diagnostic),
+            .source = if (include_source) try arena.dupe(u8, definition.source) else "",
+            .behavior = if (definition.declaration) |owned| try arena.dupe(u8, owned.decl.name) else null,
+        };
+    }
+
+    fn agentListScripts(userdata: ?*anyopaque, arena: Allocator) ![]editor.commands.HostScript {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return error.InvalidHost));
+        const scripts = try arena.alloc(editor.commands.HostScript, self.scripts.definitionCount());
+        for (self.scripts.definitions.items, 0..) |*definition, index| {
+            scripts[index] = try self.agentHostScript(arena, definition, index, false);
+        }
+        return scripts;
+    }
+
+    fn agentReadScript(userdata: ?*anyopaque, arena: Allocator, name: ?[]const u8) !?editor.commands.HostScript {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return error.InvalidHost));
+        const index = if (name) |script_name|
+            self.scripts.definitionIndex(script_name) orelse return null
+        else blk: {
+            if (self.selected_script >= self.scripts.definitionCount()) return null;
+            break :blk self.selected_script;
+        };
+        const definition = self.scripts.definitionAt(index) orelse return null;
+        return try self.agentHostScript(arena, definition, index, true);
+    }
+
+    fn agentCreateScript(userdata: ?*anyopaque, name: []const u8, source: ?[]const u8) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        return self.createScriptWithSource(name, source);
+    }
+
+    fn agentSelectScript(userdata: ?*anyopaque, name: []const u8) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const index = self.scripts.definitionIndex(name) orelse return false;
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open and code_editor.isDirty() and code_editor.script_index != index) return false;
+        }
+        self.selectScript(@intCast(index));
+        return self.selected_script == index;
+    }
+
+    fn agentReloadScript(userdata: ?*anyopaque, name: []const u8) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        return self.reloadScriptByName(name);
+    }
+
+    fn agentListBehaviors(userdata: ?*anyopaque, arena: Allocator) ![]editor.commands.HostBehavior {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return error.InvalidHost));
+        var count: usize = 0;
+        for (self.scripts.definitions.items) |definition| {
+            if (!definition.valid or definition.declaration == null) continue;
+            count += 1;
+        }
+        const behaviors = try arena.alloc(editor.commands.HostBehavior, count);
+        var write_index: usize = 0;
+        for (self.scripts.definitions.items) |definition| {
+            const owned = definition.declaration orelse continue;
+            if (!definition.valid) continue;
+            const decl = &owned.decl;
+            const params = try arena.alloc(editor.commands.HostBehaviorParam, decl.params.len);
+            for (decl.params, 0..) |*param, param_index| {
+                const default_value = behavior_schema.resolveValue(param, null);
+                const default_text = behavior_schema.formatValue(arena, param, default_value) catch try arena.dupe(u8, "");
+                var options: []const []const u8 = &.{};
+                if (param.options.len > 0) {
+                    const choices = try arena.alloc([]const u8, param.options.len);
+                    for (param.options, 0..) |option, choice_index| {
+                        choices[choice_index] = try arena.dupe(u8, option);
+                    }
+                    options = choices;
+                }
+                params[param_index] = .{
+                    .name = try arena.dupe(u8, param.name),
+                    .label = try arena.dupe(u8, param.displayLabel()),
+                    .kind = @tagName(param.kind),
+                    .default = default_text,
+                    .options = options,
+                    .schema = try arena.dupe(u8, param.schema),
+                    .min = param.min,
+                    .max = param.max,
+                    .step = param.step,
+                };
+            }
+            behaviors[write_index] = .{
+                .name = try arena.dupe(u8, decl.name),
+                .label = try arena.dupe(u8, decl.displayLabel()),
+                .script = try arena.dupe(u8, definition.name),
+                .params = params,
+            };
+            write_index += 1;
+        }
+        return behaviors;
+    }
+
+    fn agentCodeEditorState(userdata: ?*anyopaque, arena: Allocator) !editor.commands.HostCodeEditorState {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return error.InvalidHost));
+        var result = editor.commands.HostCodeEditorState{};
+        if (self.scripts.definitionAt(self.selected_script)) |definition| {
+            result.selected_script = try arena.dupe(u8, definition.name);
+        }
+        const state = if (self.code_editor) |*value| value else return result;
+        if (!state.open) return result;
+        result.open = true;
+        result.script_name = try arena.dupe(u8, state.name());
+        result.script_path = try arena.dupe(u8, state.path());
+        result.dirty = state.isDirty();
+        result.buffer_revision = state.buffer.revision;
+        result.buffer_length = state.buffer.slice().len;
+        const caret = state.buffer.caretPosition();
+        result.caret_line = caret.line + 1;
+        result.caret_column = caret.column + 1;
+        result.caret_offset = state.buffer.caret;
+        result.status = try arena.dupe(u8, state.statusText());
+        result.source = try arena.dupe(u8, state.buffer.slice());
+        if (self.scripts.definitionAt(state.script_index)) |definition| {
+            result.script_valid = definition.valid and definition.diagnostic.len == 0;
+            result.script_diagnostic = try arena.dupe(u8, definition.diagnostic);
+        }
+        result.analysis_available = state.analysis_available;
+        const analysis_is_current = state.analysis_checked and
+            state.analysis_has_revision and state.analysis_last_revision == state.buffer.revision;
+        result.analysis_checked = analysis_is_current;
+        result.analysis_pending = state.analysis_available and
+            (state.analysis_dirty or state.completion_pending or !analysis_is_current);
+        if (analysis_is_current and state.diagnostic_count > 0) {
+            const diagnostics = try arena.alloc(editor.commands.HostCodeDiagnostic, state.diagnostic_count);
+            for (state.diagnostics[0..state.diagnostic_count], 0..) |diagnostic, index| {
+                diagnostics[index] = .{
+                    .line = diagnostic.line + 1,
+                    .column = diagnostic.column + 1,
+                    .end_line = diagnostic.end_line + 1,
+                    .end_column = diagnostic.end_column + 1,
+                    .message = try arena.dupe(u8, diagnostic.messageSlice()),
+                };
+            }
+            result.diagnostics = diagnostics;
+        }
+        return result;
+    }
+
+    fn agentCodeEditorOpen(userdata: ?*anyopaque, name: []const u8) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const index = self.scripts.definitionIndex(name) orelse return false;
+        if (self.code_editor) |*existing| {
+            if (existing.open and existing.script_index == index and std.mem.eql(u8, existing.name(), name)) {
+                self.selected_script = index;
+                return true;
+            }
+            if (existing.open and existing.isDirty()) return false;
+        }
+        self.selected_script = index;
+        self.openSelectedScriptInCodeEditor();
+        const state = if (self.code_editor) |*value| value else return false;
+        return state.open and std.mem.eql(u8, state.name(), name);
+    }
+
+    fn agentCodeEditorClose(userdata: ?*anyopaque, force: bool) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        self.closeCodeEditor(force);
+        return !self.codeEditorIsOpen();
+    }
+
+    fn agentCodeEditorSave(userdata: ?*anyopaque) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        return self.saveCodeEditor();
+    }
+
+    fn agentCodeEditorRevert(userdata: ?*anyopaque) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        return self.revertCodeEditor();
+    }
+
+    fn agentCodeEditorSetSource(userdata: ?*anyopaque, source: []const u8) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const state = if (self.code_editor) |*value| value else return false;
+        if (!state.open) return false;
+        const previous_caret: usize = state.buffer.caret;
+        state.buffer.setText(source) catch return false;
+        state.buffer.setCaret(@min(previous_caret, state.buffer.slice().len));
+        state.completion_visible = false;
+        state.completion_pending = false;
+        state.setStatus("Updated script buffer");
+        state.ensureCaretVisible(self.codeEditorVisibleLineCount());
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        return true;
+    }
+
+    fn agentCodeEditorReplaceRange(userdata: ?*anyopaque, start: usize, end: usize, text: []const u8) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const state = if (self.code_editor) |*value| value else return false;
+        if (!state.open) return false;
+        state.buffer.replaceRange(start, end, text) catch return false;
+        state.completion_visible = false;
+        state.completion_pending = false;
+        state.setStatus("Updated script buffer");
+        state.ensureCaretVisible(self.codeEditorVisibleLineCount());
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        return true;
+    }
+
     pub fn handleAgentRequest(self: *Runtime, allocator: Allocator, request_bytes: []const u8) ![]u8 {
         const result = try editor.commands.handle(allocator, &self.state, request_bytes, .{
             .playing = self.state.playing,
@@ -20654,6 +20887,19 @@ pub const Runtime = struct {
                 .list_scenes = agentListScenes,
                 .open_scene = agentOpenScene,
                 .create_scene = agentCreateScene,
+                .list_scripts = agentListScripts,
+                .read_script = agentReadScript,
+                .create_script = agentCreateScript,
+                .select_script = agentSelectScript,
+                .reload_script = agentReloadScript,
+                .list_behaviors = agentListBehaviors,
+                .code_editor_state = agentCodeEditorState,
+                .code_editor_open = agentCodeEditorOpen,
+                .code_editor_close = agentCodeEditorClose,
+                .code_editor_save = agentCodeEditorSave,
+                .code_editor_revert = agentCodeEditorRevert,
+                .code_editor_set_source = agentCodeEditorSetSource,
+                .code_editor_replace_range = agentCodeEditorReplaceRange,
             },
         });
         if (result.command_applied) {

@@ -78,6 +78,17 @@ fn smokeStroke(runtime: *runtime_mod.Runtime, from: [2]f32, to: [2]f32) void {
     _ = runtime.frame(0);
 }
 
+fn smokeAgentEditorRevision(allocator: std.mem.Allocator, response: []const u8) !i64 {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    var parsed = try std.json.parseFromSlice(std.json.Value, arena.allocator(), response, .{});
+    defer parsed.deinit();
+    const data = parsed.value.object.get("data") orelse return error.MissingData;
+    const editor = data.object.get("editor") orelse data;
+    const revision = editor.object.get("buffer_revision") orelse return error.MissingRevision;
+    return revision.integer;
+}
+
 fn smokeCopyTree(io: std.Io, allocator: std.mem.Allocator, source: []const u8, dest: []const u8) !void {
     const cwd = std.Io.Dir.cwd();
     cwd.deleteTree(io, dest) catch {};
@@ -813,6 +824,63 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     _ = runtime.frame(0);
     try smokeExpect(runtime.debugUiRect("code-editor-area") == null, "smoke: code editor closes after scroll test");
     try smokeExpect(runtime.debugUiRect("topbar") != null and runtime.debugUiRect("viewport") != null, "smoke: closing code editor restores the normal editor shell");
+
+    // Agent command surface: script/behavior queries and the Luau code editor lifecycle.
+    {
+        const agent_allocator = std.heap.page_allocator;
+        const listed = try runtime.handleAgentRequest(agent_allocator, "{\"kind\":\"query\",\"name\":\"script.list\"}");
+        defer agent_allocator.free(listed);
+        try smokeExpect(std.mem.indexOf(u8, listed, "\"scripts\":[") != null and std.mem.indexOf(u8, listed, "\"name\":\"jelly\"") != null, "smoke: agent script_list exposes project scripts");
+        const fetched = try runtime.handleAgentRequest(agent_allocator, "{\"kind\":\"query\",\"name\":\"script.get\",\"arguments\":{\"name\":\"pickup\"}}");
+        defer agent_allocator.free(fetched);
+        try smokeExpect(std.mem.indexOf(u8, fetched, "\"behavior\":\"Pickup\"") != null and std.mem.indexOf(u8, fetched, "loomis.behavior") != null, "smoke: agent script_get returns source and declared behavior");
+        const behaviors = try runtime.handleAgentRequest(agent_allocator, "{\"kind\":\"query\",\"name\":\"schema.list_behaviors\"}");
+        defer agent_allocator.free(behaviors);
+        try smokeExpect(std.mem.indexOf(u8, behaviors, "\"name\":\"Pickup\"") != null and std.mem.indexOf(u8, behaviors, "\"name\":\"amount\"") != null, "smoke: agent schema_list_behaviors exposes script-declared schema");
+
+        const opened = try runtime.handleAgentRequest(agent_allocator, "{\"kind\":\"command\",\"name\":\"code_editor.open\",\"arguments\":{\"name\":\"jelly\"}}");
+        defer agent_allocator.free(opened);
+        try smokeExpect(std.mem.indexOf(u8, opened, "\"open\":true") != null and std.mem.indexOf(u8, opened, "\"script_name\":\"jelly\"") != null, "smoke: agent code_editor_open opens script");
+        const open_revision = try smokeAgentEditorRevision(agent_allocator, opened);
+        const edit_request = try std.fmt.allocPrint(
+            agent_allocator,
+            "{{\"kind\":\"command\",\"name\":\"code_editor.replace_range\",\"arguments\":{{\"start\":0,\"end\":0,\"text\":\"-- agent\\n\",\"expected_buffer_revision\":{d}}}}}",
+            .{open_revision},
+        );
+        defer agent_allocator.free(edit_request);
+        const edited = try runtime.handleAgentRequest(agent_allocator, edit_request);
+        defer agent_allocator.free(edited);
+        try smokeExpect(std.mem.indexOf(u8, edited, "\"dirty\":true") != null and std.mem.startsWith(u8, runtime.debugCodeEditorBufferSlice(), "-- agent\n"), "smoke: agent code_editor_replace_range edits buffer");
+        const edit_revision = try smokeAgentEditorRevision(agent_allocator, edited);
+        const stale_request = try std.fmt.allocPrint(
+            agent_allocator,
+            "{{\"kind\":\"command\",\"name\":\"code_editor.revert\",\"arguments\":{{\"expected_buffer_revision\":{d}}}}}",
+            .{open_revision},
+        );
+        defer agent_allocator.free(stale_request);
+        const stale = try runtime.handleAgentRequest(agent_allocator, stale_request);
+        defer agent_allocator.free(stale);
+        try smokeExpect(std.mem.indexOf(u8, stale, "\"code\":\"conflict\"") != null, "smoke: stale code editor buffer revision returns conflict");
+        const revert_request = try std.fmt.allocPrint(
+            agent_allocator,
+            "{{\"kind\":\"command\",\"name\":\"code_editor.revert\",\"arguments\":{{\"expected_buffer_revision\":{d}}}}}",
+            .{edit_revision},
+        );
+        defer agent_allocator.free(revert_request);
+        const reverted = try runtime.handleAgentRequest(agent_allocator, revert_request);
+        defer agent_allocator.free(reverted);
+        try smokeExpect(std.mem.indexOf(u8, reverted, "\"dirty\":false") != null and !std.mem.startsWith(u8, runtime.debugCodeEditorBufferSlice(), "-- agent\n"), "smoke: agent code_editor_revert restores saved source");
+        const revert_revision = try smokeAgentEditorRevision(agent_allocator, reverted);
+        const close_request = try std.fmt.allocPrint(
+            agent_allocator,
+            "{{\"kind\":\"command\",\"name\":\"code_editor.close\",\"arguments\":{{\"expected_buffer_revision\":{d}}}}}",
+            .{revert_revision},
+        );
+        defer agent_allocator.free(close_request);
+        const closed = try runtime.handleAgentRequest(agent_allocator, close_request);
+        defer agent_allocator.free(closed);
+        try smokeExpect(std.mem.indexOf(u8, closed, "\"open\":false") != null and runtime.debugUiRect("code-editor-area") == null, "smoke: agent code_editor_close closes editor");
+    }
 
     // Project folder switching: the panel asks the host for a native folder dialog, and the
     // runtime can reopen a saved project folder from disk.

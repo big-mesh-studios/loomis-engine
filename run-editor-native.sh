@@ -4,8 +4,9 @@ set -eu
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$script_dir"
 binary="$script_dir/zig-out/loomis_editor_native"
-project="${1:-$script_dir/apps/editor/project}"
-if [ "$#" -gt 0 ]; then
+project="$script_dir/apps/editor/project"
+if [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ]; then
+    project="$1"
     shift
 fi
 

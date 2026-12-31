@@ -77,6 +77,65 @@ is not on `PATH`. The built site remains fully static. To let an MCP agent contr
 tab, start the optional separate relay with `./serve-editor-mcp.sh` and open the printed pairing
 link; see `docs/editor-mcp.md` (including static/HTTPS hosting).
 
+Native editor agent relay:
+
+The native editor can also connect outbound to the same relay. Start the relay with fixed editor
+and agent tokens so your client configuration stays stable, then use the `Native editor:` command
+line printed by the relay (or pass the flags yourself):
+
+```sh
+LOOMIS_MCP_EDITOR_TOKEN=dev-editor LOOMIS_MCP_AGENT_TOKEN=dev-agent \
+  ./serve-editor-mcp.sh http://127.0.0.1:8000/ 8765
+
+./run-editor-native.sh \
+  --agent-relay ws://127.0.0.1:8765/editor \
+  --editor-token dev-editor
+```
+
+`--agent-relay`/`--mcp-relay` accepts a `ws://` relay URL and `--editor-token` (or the
+`LOOMIS_MCP_EDITOR_TOKEN` environment variable) supplies the editor connection token printed by
+the relay. `LOOMIS_AGENT_RELAY` can supply the URL as well. The native bridge currently speaks
+plain `ws://`; use the local relay or a TLS tunnel that terminates WebSocket on loopback. The
+editor's status bar shows the relay connection state, and the same versioned query/command
+surface (including scene, script, behavior, and Luau code editor commands) is available to MCP
+agents. See [`docs/editor-mcp.md`](docs/editor-mcp.md).
+
+Connect OpenCode to the editor MCP server:
+
+Keep the agent token in an environment variable rather than in the config file (it must match
+the `LOOMIS_MCP_AGENT_TOKEN`/`--agent-token` used when starting the relay):
+
+```sh
+export LOOMIS_MCP_AGENT_TOKEN=dev-agent
+```
+
+Add a remote server under `mcp.servers` in your global
+`~/.config/opencode/opencode.jsonc` (or project `opencode.jsonc`), disabling OAuth because the
+relay uses a bearer header:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "loomis-editor": {
+        "type": "remote",
+        "url": "http://127.0.0.1:8765/mcp",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer {env:LOOMIS_MCP_AGENT_TOKEN}"
+        }
+      }
+    }
+  }
+}
+```
+
+Check the connection with `opencode mcp list` (OpenCode watches config files and reloads MCP
+servers live; `/reload` forces a full reload if needed). Start the relay and connect an editor
+(native or browser) before calling editor tools. The relay prints the MCP endpoint URL and the
+paired editor link/command on startup.
+
 Android arm64 debug APK:
 
 ```sh
