@@ -147,9 +147,10 @@ UI shell on both native and browser targets.
   zoom, two-finger pinch zoom/pan on touch, one-pointer panning with the Pan tool from anywhere in
   the canvas, and middle/right-mouse or Alt-drag panning without leaving the active drawing tool.
   **Edit Colour** opens an RGBA picker popup for the selected palette swatch (or the current
-  custom/eyedropped colour) with red/green/blue/alpha sliders, a live swatch/hex readout, and
-  Apply/Cancel; applying updates the selected palette entry and drawing colour without dirtying
-  the pixel document. Saving verifies the encoded RGBA8 PNG by decoding it
+  custom/eyedropped colour) with red/green/blue/alpha sliders and editable numeric text fields
+  (commit on Enter/focus loss), a live swatch/hex readout, and Apply/Cancel; applying updates the
+  selected palette entry and drawing colour without dirtying the pixel document. Saving verifies
+  the encoded RGBA8 PNG by decoding it
   first, checks the on-open source baseline on native so external changes are not overwritten,
   writes atomically through a temporary file, and reloads the runtime texture and tilemap/sprite
   users. Dirty close asks **Save & Close / Discard / Cancel** in-screen; failed saves keep the

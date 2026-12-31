@@ -3991,6 +3991,13 @@ pub const Runtime = struct {
         return false;
     }
 
+    fn pixelEditorColorTextInputActive(self: *const Runtime) bool {
+        const session = if (self.pixel_editor) |active| active else return false;
+        if (!session.color_picker_open) return false;
+        if (self.editor_shell) |*shell| return shell.input.edit != null;
+        return false;
+    }
+
     fn logicalSafeArea(self: *const Runtime) [4]f32 {
         const safe_scale = @max(self.dp_ratio, 0.001);
         return .{
@@ -7196,6 +7203,7 @@ pub const Runtime = struct {
             .pixel_editor_color_cancel,
             .pixel_editor_color_apply,
             .pixel_editor_color_channel,
+            .pixel_editor_color_channel_text,
             => self.pixelEditorAction(action),
             .refresh_assets => {
                 self.asset_catalog_dirty = true;
@@ -9470,7 +9478,7 @@ pub const Runtime = struct {
                 return;
             }
         }
-        if (self.pixel_editor != null) return;
+        if (self.pixel_editor != null and !self.pixelEditorColorTextInputActive()) return;
         if (self.state.playing and self.play.isRunning() and self.activeTextInput() == null and codepoint == ' ') {
             self.scripts.requestJump();
             return;
@@ -9511,7 +9519,7 @@ pub const Runtime = struct {
                 return;
             }
         }
-        if (self.pixel_editor != null) return;
+        if (self.pixel_editor != null and !self.pixelEditorColorTextInputActive()) return;
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 shell.imeBegin();
@@ -9542,7 +9550,7 @@ pub const Runtime = struct {
                 return;
             }
         }
-        if (self.pixel_editor != null) return;
+        if (self.pixel_editor != null and !self.pixelEditorColorTextInputActive()) return;
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 shell.imeUpdate(text);
@@ -9579,7 +9587,7 @@ pub const Runtime = struct {
                 return;
             }
         }
-        if (self.pixel_editor != null) return;
+        if (self.pixel_editor != null and !self.pixelEditorColorTextInputActive()) return;
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 shell.imeCommit(text);
@@ -9613,7 +9621,7 @@ pub const Runtime = struct {
                 return;
             }
         }
-        if (self.pixel_editor != null) return;
+        if (self.pixel_editor != null and !self.pixelEditorColorTextInputActive()) return;
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 shell.imeCancel();
@@ -9645,7 +9653,7 @@ pub const Runtime = struct {
                 return;
             }
         }
-        if (self.pixel_editor != null) return;
+        if (self.pixel_editor != null and !self.pixelEditorColorTextInputActive()) return;
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 if (text.len > 0) shell.imeUpdate(text) else shell.imeCancel();
@@ -9682,7 +9690,7 @@ pub const Runtime = struct {
                 return;
             }
         }
-        if (self.pixel_editor != null) return;
+        if (self.pixel_editor != null and !self.pixelEditorColorTextInputActive()) return;
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 if (shell.textInputUtf8(text)) {
@@ -16632,6 +16640,7 @@ pub const Runtime = struct {
             },
             .pixel_editor_open_color_picker => {
                 if (session.confirm_close) return;
+                self.clearExclusiveShellInput();
                 session.color_picker_open = true;
                 session.color_picker_draft = session.color;
                 session.color_picker_target = session.palette_index;
@@ -16641,9 +16650,21 @@ pub const Runtime = struct {
                 if (!session.color_picker_open or change.channel >= 4) return;
                 session.color_picker_draft[change.channel] = change.value;
             },
+            .pixel_editor_color_channel_text => |change| {
+                if (!session.color_picker_open or change.channel >= 4) return;
+                const raw = std.mem.trim(u8, change.text.slice(), " \t\r\n");
+                const parsed = std.fmt.parseInt(u16, raw, 10) catch {
+                    session.setStatus("RGBA values must be 0-255");
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    return;
+                };
+                session.color_picker_draft[change.channel] = @intCast(@min(parsed, 255));
+            },
             .pixel_editor_color_cancel => {
                 session.color_picker_open = false;
                 session.color_picker_target = null;
+                self.clearExclusiveShellInput();
                 session.setStatus("Colour unchanged");
             },
             .pixel_editor_color_apply => {
@@ -16659,6 +16680,7 @@ pub const Runtime = struct {
                 }
                 session.color_picker_open = false;
                 session.color_picker_target = null;
+                self.clearExclusiveShellInput();
                 session.setStatus("Colour updated");
             },
             .pixel_editor_zoom => |direction| self.pixelEditorZoom(direction),
@@ -16999,7 +17021,17 @@ pub const Runtime = struct {
         if (session.color_picker_open) {
             if (key == loomis.ui.input.key_escape) {
                 self.pixelEditorAction(.pixel_editor_color_cancel);
-            } else if (key == loomis.ui.input.key_enter) {
+                return;
+            }
+            if (self.editor_shell) |*shell| {
+                if (shell.input.edit != null and shell.keyDown(key, modifiers)) {
+                    self.processShellActions();
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                    return;
+                }
+            }
+            if (key == loomis.ui.input.key_enter) {
                 self.pixelEditorAction(.pixel_editor_color_apply);
             }
             return;

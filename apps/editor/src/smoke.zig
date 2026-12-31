@@ -2204,6 +2204,18 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         const palette_after_cancel = runtime.debugPixelEditorPaletteColor(4);
         try smokeExpect(!runtime.debugPixelEditorColorPickerOpen() and std.mem.eql(u8, &palette_after_cancel, &palette_after_edit), "smoke: cancelling RGBA picker keeps the palette unchanged");
         try smokeExpect(std.mem.eql(u8, &runtime.debugPixelEditorColor(), &palette_after_edit), "smoke: cancelling RGBA picker keeps the drawing colour");
+        try smokeClickId(runtime, "btn-pixel-edit-color");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "pixel-color-value-1");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugTextInputActive(), "smoke: clicking an RGBA value activates text editing");
+        smokeSelectAllAndType(runtime, "77");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPixelEditorColorPickerOpen() and std.mem.indexOf(u8, runtime.textInputValue(), "77") != null, "smoke: typing into an RGBA text field keeps the picker open");
+        try smokeClickId(runtime, "btn-pixel-color-apply");
+        _ = runtime.frame(0);
+        const palette_after_text = runtime.debugPixelEditorPaletteColor(4);
+        try smokeExpect(palette_after_text[1] == 77 and std.mem.eql(u8, &runtime.debugPixelEditorColor(), &palette_after_text), "smoke: applying an edited RGBA text field updates the palette colour");
 
         try smokeClickId(runtime, "btn-pixel-toggle-grid");
         _ = runtime.frame(0);

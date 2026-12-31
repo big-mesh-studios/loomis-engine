@@ -685,6 +685,7 @@ pub const Action = union(enum) {
     pixel_editor_color_cancel,
     pixel_editor_color_apply,
     pixel_editor_color_channel: struct { channel: u8, value: u8 },
+    pixel_editor_color_channel_text: struct { channel: u8, text: FixedText },
     refresh_assets,
     set_asset_query: FixedText,
     clear_asset_query,
@@ -829,6 +830,7 @@ const TextAction = union(enum) {
     data_new_record_id,
     data_search,
     data_picker_query,
+    pixel_color_channel: u8,
 };
 
 fn makeFixedText(text: []const u8) FixedText {
@@ -4885,12 +4887,12 @@ pub const Shell = struct {
                 const channel_value_key = std.fmt.bufPrint(&channel_value_key_buffer, "pixel-color-value-{d}", .{channel_index}) catch continue;
                 var channel_value_buffer: [8]u8 = undefined;
                 const channel_value = std.fmt.bufPrint(&channel_value_buffer, "{d}", .{pixel.color_draft[channel_index]}) catch "";
-                const value_entity = try self.text(channel_value_key, channel_row, channel_value, 11.5, palette.text, .{
-                    .width = .{ .px = 32 },
-                    .height = .{ .px = 18 },
+                const value_entity = try self.textInputField(channel_value_key, channel_row, channel_value, .{ .pixel_color_channel = @intCast(channel_index) }, .{
+                    .width = .{ .px = 44 },
+                    .height = .{ .px = 22 },
                     .flex_shrink = 0,
-                }, null);
-                if (self.world.getMut(value_entity, components.Text) catch null) |label| label.alignment = .right;
+                });
+                if (self.world.getMut(value_entity, components.TextInput) catch null) |input| input.kind = .numeric;
             }
             const picker_actions = try self.container("pixel-color-picker-actions", panel, .{
                 .width = .{ .percent = 100 },
@@ -5372,6 +5374,12 @@ pub const Shell = struct {
                         },
                         .data_picker_query => {
                             self.actions.append(self.allocator, .{ .set_data_picker_query = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
+                        .pixel_color_channel => |channel| {
+                            self.actions.append(self.allocator, .{ .pixel_editor_color_channel_text = .{
+                                .channel = channel,
+                                .text = makeFixedTextFromCopy(copy, length),
+                            } }) catch {};
                         },
                     }
                 },
@@ -6451,6 +6459,19 @@ test "editor shell pixel editor builds an exclusive screen and restores the norm
             try testing.expect(channel.value >= 250);
         },
         else => return error.ExpectedPixelColorChannelAction,
+    }
+    shell.clearActions();
+    try testing.expect(shell.focusKey("pixel-color-value-1"));
+    _ = shell.keyDown(ui.input.key_letter_base + 0, ui.input.modifier_ctrl);
+    try testing.expect(shell.input.textInputUtf8(&shell.world, "77"));
+    _ = shell.keyDown(ui.input.key_enter, 0);
+    try testing.expect(shell.actions.items.len > 0);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .pixel_editor_color_channel_text => |change| {
+            try testing.expectEqual(@as(u8, 1), change.channel);
+            try testing.expectEqualStrings("77", change.text.slice());
+        },
+        else => return error.ExpectedPixelColorTextAction,
     }
     shell.clearActions();
     const apply_color = shell.debugRect("btn-pixel-color-apply").?;
