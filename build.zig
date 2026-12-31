@@ -426,6 +426,45 @@ pub fn build(b: *std.Build) void {
         wickhaven_web_step.dependOn(&b.addInstallFileWithDir(luau_web_module, .prefix, "wickhaven-web/luau_web.mjs").step);
     }
 
+    // Editor-only Luau Analysis module (completion + live diagnostics). Kept separate from
+    // luau_web so standalone game builds do not carry the type checker.
+    var luau_analysis_web_output: ?std.Build.LazyPath = null;
+    var luau_analysis_web_build_step: ?*std.Build.Step = null;
+    if (emxx != null and luau_prefix != null and luau_wasm_lib != null) {
+        const analysis_wasm_lib = b.pathJoin(&.{ luau_wasm_lib.?, "libLuau.Analysis.a" });
+        if (std.Io.Dir.cwd().access(b.graph.io, analysis_wasm_lib, .{})) |_| {
+            const web_analysis = b.addSystemCommand(&.{ emxx.?, "-O2", "-std=c++17", "-fexceptions" });
+            for ([_][]const u8{ "VM", "Compiler", "Ast", "Common", "Analysis", "Config" }) |include_dir| {
+                web_analysis.addArg(b.fmt("-I{s}/include/{s}", .{ luau_prefix.?, include_dir }));
+            }
+            web_analysis.addFileArg(b.path("src/scripting/luau_analysis.cpp"));
+            web_analysis.addArg("-Wl,--start-group");
+            for ([_][]const u8{ "Analysis", "Config", "Compiler", "Ast", "VM", "Bytecode", "Common" }) |library| {
+                web_analysis.addFileArg(.{
+                    .cwd_relative = b.pathJoin(&.{ luau_wasm_lib.?, b.fmt("libLuau.{s}.a", .{library}) }),
+                });
+            }
+            web_analysis.addArgs(&.{
+                "-Wl,--end-group",
+                "--no-entry",
+                "-sMODULARIZE=1",
+                "-sEXPORT_ES6=1",
+                "-sENVIRONMENT=web,node",
+                "-sSINGLE_FILE=1",
+                "-sALLOW_MEMORY_GROWTH=1",
+                "-sINITIAL_MEMORY=33554432",
+                "-sMAXIMUM_MEMORY=268435456",
+                "-sSTACK_SIZE=1048576",
+                "-sEXPORTED_FUNCTIONS=[\"_loomis_analysis_create\",\"_loomis_analysis_destroy\",\"_loomis_analysis_reset\",\"_loomis_analysis_set_source\",\"_loomis_analysis_remove_source\",\"_loomis_analysis_set_specifier\",\"_loomis_analysis_check\",\"_loomis_analysis_complete\",\"_loomis_analysis_free\",\"_malloc\",\"_free\"]",
+                "-sEXPORTED_RUNTIME_METHODS=[\"HEAPU8\"]",
+                "-o",
+            });
+            const analysis_web_module = web_analysis.addOutputFileArg("luau_analysis_web.mjs");
+            luau_analysis_web_output = analysis_web_module;
+            luau_analysis_web_build_step = &web_analysis.step;
+        } else |_| {}
+    }
+
     const editor_web_step = b.step("editor-web", "Build the Loomis editor for the browser");
     const editor_native_step = b.step("editor-native", "Build the Loomis editor natively with SDL3 + OpenGL");
 
@@ -462,6 +501,14 @@ pub fn build(b: *std.Build) void {
         ).step);
         wickhaven_web_step.dependOn(&b.addFail(
             "the Wickhaven web build needs em++ and the Luau wasm libraries; run ./bootstrap.sh web (or pass -Demxx=... -Ddeps-prefix=...)",
+        ).step);
+    }
+    if (luau_analysis_web_output != null and luau_analysis_web_build_step != null) {
+        editor_web_step.dependOn(luau_analysis_web_build_step.?);
+        editor_web_step.dependOn(&b.addInstallFileWithDir(luau_analysis_web_output.?, .prefix, "editor-web/luau_analysis_web.mjs").step);
+    } else {
+        editor_web_step.dependOn(&b.addFail(
+            "the editor web analysis build needs em++ and Luau.Analysis wasm libraries; rebuild web deps with tools/build_web_deps.sh",
         ).step);
     }
 
@@ -678,6 +725,15 @@ pub fn build(b: *std.Build) void {
             editor_luau_bridge.addArg("-o");
             const editor_luau_bridge_object = editor_luau_bridge.addOutputFileArg("editor_luau_bridge.o");
 
+            const editor_luau_analysis = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC" });
+            for ([_][]const u8{ "VM", "Compiler", "Ast", "Common", "Analysis", "Config" }) |include_dir| {
+                editor_luau_analysis.addArg(b.fmt("-I{s}/include/{s}", .{ lp, include_dir }));
+            }
+            editor_luau_analysis.addArg("-c");
+            editor_luau_analysis.addFileArg(b.path("src/scripting/luau_analysis.cpp"));
+            editor_luau_analysis.addArg("-o");
+            const editor_luau_analysis_object = editor_luau_analysis.addOutputFileArg("editor_luau_analysis.o");
+
             const editor_native_module = b.createModule(.{
                 .root_source_file = b.path("apps/editor/src/main_native.zig"),
                 .target = target,
@@ -692,7 +748,8 @@ pub fn build(b: *std.Build) void {
             editor_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
             editor_native_module.linkSystemLibrary("SDL3", .{});
             editor_native_module.addObjectFile(editor_luau_bridge_object);
-            for ([_][]const u8{ "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {
+            editor_native_module.addObjectFile(editor_luau_analysis_object);
+            for ([_][]const u8{ "Analysis", "Config", "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {
                 editor_native_module.addObjectFile(.{
                     .cwd_relative = b.pathJoin(&.{ lp, "lib", b.fmt("libLuau.{s}.a", .{library}) }),
                 });
@@ -750,6 +807,15 @@ pub fn build(b: *std.Build) void {
         smoke_luau_bridge.addArg("-o");
         const smoke_luau_bridge_object = smoke_luau_bridge.addOutputFileArg("editor_luau_bridge_headless.o");
 
+        const smoke_luau_analysis = b.addSystemCommand(&.{ cxx, "-O2", "-std=c++17", "-fPIC" });
+        for ([_][]const u8{ "VM", "Compiler", "Ast", "Common", "Analysis", "Config" }) |include_dir| {
+            smoke_luau_analysis.addArg(b.fmt("-I{s}/include/{s}", .{ lp, include_dir }));
+        }
+        smoke_luau_analysis.addArg("-c");
+        smoke_luau_analysis.addFileArg(b.path("src/scripting/luau_analysis.cpp"));
+        smoke_luau_analysis.addArg("-o");
+        const smoke_luau_analysis_object = smoke_luau_analysis.addOutputFileArg("editor_luau_analysis_headless.o");
+
         const smoke_module = b.createModule(.{
             .root_source_file = b.path("apps/editor/src/main_headless_smoke.zig"),
             .target = target,
@@ -760,7 +826,8 @@ pub fn build(b: *std.Build) void {
         smoke_module.addCSourceFile(.{ .file = b.path("third_party/stb_vorbis.c"), .flags = &.{} });
         smoke_module.addObjectFile(smoke_stubs_object);
         smoke_module.addObjectFile(smoke_luau_bridge_object);
-        for ([_][]const u8{ "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {
+        smoke_module.addObjectFile(smoke_luau_analysis_object);
+        for ([_][]const u8{ "Analysis", "Config", "VM", "Compiler", "Ast", "Bytecode", "Common" }) |library| {
             smoke_module.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ lp, "lib", b.fmt("libLuau.{s}.a", .{library}) }) });
         }
         addCxxRuntime(b, cxx, smoke_module);

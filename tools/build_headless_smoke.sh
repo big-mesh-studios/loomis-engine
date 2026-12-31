@@ -20,7 +20,7 @@ cc_bin=${CC:-cc}
 out="$root/zig-out/loomis_editor_headless_smoke"
 
 need_bootstrap=0
-for lib in VM Compiler Ast Bytecode Common; do
+for lib in VM Compiler Ast Bytecode Common Analysis Config; do
   [ -f "$luau_prefix/lib/libLuau.$lib.a" ] || need_bootstrap=1
 done
 if [ "$need_bootstrap" -ne 0 ]; then
@@ -71,6 +71,7 @@ work="$work_dir"
 main_obj="$work/loomis_editor_headless_smoke_main.o"
 stubs_obj="$work/headless_stubs.o"
 bridge_obj="$work/editor_luau_bridge_headless.o"
+analysis_obj="$work/editor_luau_analysis_headless.o"
 tls_obj="$work/tls_align.o"
 
 # Build the Zig entry object with libc linked so it exports a C `main` instead of Zig's
@@ -94,6 +95,13 @@ done
 bridge_args+=(-c "$root/src/scripting/luau_bridge.cpp" -o "$bridge_obj")
 "${bridge_args[@]}"
 
+analysis_args=("$cxx" -O2 -std=c++17 -fPIC)
+for include_dir in VM Compiler Ast Common Analysis Config; do
+  analysis_args+=("-I$luau_prefix/include/$include_dir")
+done
+analysis_args+=(-c "$root/src/scripting/luau_analysis.cpp" -o "$analysis_obj")
+"${analysis_args[@]}"
+
 # TLS alignment shim for Termux/Bionic + Zig-produced objects.
 cat > "$work/tls_align.S" <<'ASM'
 .section .tdata,"awT",@progbits
@@ -110,6 +118,9 @@ link_args=(
   "$main_obj"
   "$stubs_obj"
   "$bridge_obj"
+  "$analysis_obj"
+  "$luau_prefix/lib/libLuau.Analysis.a"
+  "$luau_prefix/lib/libLuau.Config.a"
   "$luau_prefix/lib/libLuau.VM.a"
   "$luau_prefix/lib/libLuau.Compiler.a"
   "$luau_prefix/lib/libLuau.Ast.a"

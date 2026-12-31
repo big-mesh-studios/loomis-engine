@@ -714,3 +714,88 @@ test "typing generator emits behavior declaration classes and lifecycle hooks" {
     try testing.expect(std.mem.indexOf(u8, text, "---@field update? LoomisBehaviorPickupUpdate") != null);
     try testing.expect(std.mem.indexOf(u8, text, "---@alias LoomisBehaviorPickupStart fun(self: LoomisBehaviorPickup)") != null);
 }
+
+/// Luau-native `declare` definitions for the editor analysis frontend. Unlike the LuaLS
+/// metadata above (which external editors consume), Luau's Analysis library parses this
+/// module as a definition file to type `loomis.*` and reject unknown globals.
+pub const analysis_definitions =
+    \\type LoomisBehaviorParamSpec = {
+    \\    type: string,
+    \\    label: string?,
+    \\    default: any,
+    \\    min: number?,
+    \\    max: number?,
+    \\    step: number?,
+    \\    options: {string}?,
+    \\    schema: string?,
+    \\}
+    \\type LoomisBehaviorSelf = {
+    \\    entity: number,
+    \\    params: {[string]: any},
+    \\}
+    \\type LoomisBehaviorDeclaration = {
+    \\    name: string,
+    \\    label: string?,
+    \\    params: {[string]: LoomisBehaviorParamSpec}?,
+    \\    start: ((LoomisBehaviorSelf) -> ())?,
+    \\    on_start: ((LoomisBehaviorSelf) -> ())?,
+    \\    update: ((LoomisBehaviorSelf, number) -> ())?,
+    \\    destroy: ((LoomisBehaviorSelf) -> ())?,
+    \\    on_destroy: ((LoomisBehaviorSelf) -> ())?,
+    \\}
+    \\declare loomis: {
+    \\    log: (message: string) -> (),
+    \\    input_axis: (axis: number) -> number,
+    \\    set_move_input: (strafe: number, forward: number) -> (),
+    \\    jump: () -> (),
+    \\    move_player: (dx: number, dy: number) -> (),
+    \\    orbit_camera: (yaw: number, pitch: number, zoom: number) -> (),
+    \\    find: (name: string) -> number,
+    \\    get_position2d: (entity: number) -> (number?, number?),
+    \\    set_position2d: (entity: number, x: number, y: number) -> boolean,
+    \\    get_position3d: (entity: number) -> (number?, number?, number?),
+    \\    set_position3d: (entity: number, x: number, y: number, z: number) -> boolean,
+    \\    play_sound: (sound: number, volume: number, loop: boolean) -> (),
+    \\    get_field: (entity: number, component: string, field: string) -> any,
+    \\    set_field: (entity: number, component: string, field: string, value: any) -> boolean,
+    \\    get_text: (entity: number, component: string, field: string) -> string?,
+    \\    set_text: (entity: number, component: string, field: string, value: string) -> boolean,
+    \\    raycast3d: (ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, max_distance: number?, layer_mask: number?) -> any,
+    \\    overlap_sphere3d: (x: number, y: number, z: number, radius: number, layer_mask: number?) -> {number},
+    \\    move_and_slide: (entity: number, dx: number, dy: number, dz: number) -> any,
+    \\    query: (component1: string, component2: string?, component3: string?) -> {number},
+    \\    despawn: (entity: number) -> boolean,
+    \\    is_alive: (entity: number) -> boolean,
+    \\    spawn: () -> number,
+    \\    set_parent: (child: number, parent: number) -> boolean,
+    \\    enter_room: (room: string, entry: string?) -> boolean,
+    \\    storage_write: (key: string, value: string) -> boolean,
+    \\    storage_read: (key: string) -> string?,
+    \\    storage_clear: (key: string) -> boolean,
+    \\    audio_play: (asset: string, channel: string?, volume: number?, loop: boolean?, fade_seconds: number?) -> boolean,
+    \\    audio_stop: (channel: string, fade_seconds: number?) -> boolean,
+    \\    audio_volume: (channel: string, volume: number, fade_seconds: number?) -> boolean,
+    \\    insert: (entity: number, component: string) -> boolean,
+    \\    remove: (entity: number, component: string) -> boolean,
+    \\    get_vector: (entity: number, component: string, field: string) -> {number}?,
+    \\    set_vector: (entity: number, component: string, field: string, values: {number}) -> boolean,
+    \\    get_scale3d: (entity: number) -> (number?, number?, number?),
+    \\    set_scale3d: (entity: number, x: number, y: number?, z: number?) -> boolean,
+    \\    emit: (name: string, value: any) -> boolean,
+    \\    on: (name: string, callback: (any) -> ()) -> number,
+    \\    off: (subscription: number) -> boolean,
+    \\    time: () -> number,
+    \\    dt: () -> number,
+    \\    start: (fn: (...any) -> (), ...any) -> number,
+    \\    cancel: (handle: number) -> boolean,
+    \\    wait: (seconds: number) -> (),
+    \\    after: (seconds: number, callback: () -> ()) -> number,
+    \\    every: (seconds: number, callback: () -> ()) -> number,
+    \\    mesh: (name: string) -> number,
+    \\    set_hud: (slot: number, text: string) -> boolean,
+    \\    set_hud_panel: (label: string, value: number, max: number) -> boolean,
+    \\    behavior: (declaration: LoomisBehaviorDeclaration) -> LoomisBehaviorDeclaration,
+    \\    register_component: (declaration: LoomisBehaviorDeclaration) -> LoomisBehaviorDeclaration,
+    \\}
+    \\
+;

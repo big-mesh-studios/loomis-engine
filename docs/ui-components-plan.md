@@ -573,3 +573,9 @@ dependency.
   above the keyboard so diagnostics stay visible; entering play fullscreen on Android
   requests sensor-landscape and restores free rotation when leaving fullscreen or stopping
   play.
+
+- 2026-12-31: Added editor-only Luau analysis tooling (`Luau.Analysis` bridge) for the
+  built-in code editor: debounced live diagnostics with red squiggle marks and a
+  type-aware member-access completion popup (`loomis.*` definitions generated alongside
+  the LuaLS metadata), while keeping the runtime VM artifact free of the type checker.
+  The popup triggers only after `variable.` member access to avoid covering mobile typing.

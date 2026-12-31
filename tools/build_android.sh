@@ -66,8 +66,8 @@ fi
 
 deps_root="$LOOMIS_ANDROID_DEPS_PREFIX"
 luau_prefix=${LOOMIS_ANDROID_LUAU_PREFIX:-"$deps_root/luau/$LOOMIS_LUAU_VERSION"}
-if [ ! -f "$luau_prefix/lib/libLuau.VM.a" ]; then
-  echo "Android editor dependencies missing under $deps_root; run ./bootstrap.sh android first" >&2
+if [ ! -f "$luau_prefix/lib/libLuau.VM.a" ] || [ ! -f "$luau_prefix/lib/libLuau.Analysis.a" ] || [ ! -f "$luau_prefix/include/Analysis/Luau/Frontend.h" ]; then
+  echo "Android editor dependencies missing under $deps_root (including Luau.Analysis); run ./bootstrap.sh android first" >&2
   exit 2
 fi
 
@@ -104,6 +104,8 @@ cxxflags=(
   -I"$luau_prefix/include/Compiler"
   -I"$luau_prefix/include/Ast"
   -I"$luau_prefix/include/Common"
+  -I"$luau_prefix/include/Analysis"
+  -I"$luau_prefix/include/Config"
 )
 
 echo "Compiling Android NativeActivity glue and Luau bridge..."
@@ -111,6 +113,7 @@ echo "Compiling Android NativeActivity glue and Luau bridge..."
 "$cc" "${cflags[@]}" -c "$root/platform/android/android_main.c" -o "$out/obj/android_main.o"
 "$cc" "${cflags[@]}" -c "$root/platform/android/android_audio.c" -o "$out/obj/android_audio.o"
 "$cxx" "${cxxflags[@]}" -c "$root/src/scripting/luau_bridge.cpp" -o "$out/obj/luau_bridge.o"
+"$cxx" "${cxxflags[@]}" -c "$root/src/scripting/luau_analysis.cpp" -o "$out/obj/luau_analysis.o"
 # OGG Vorbis decoder used by the shared runtime for native/Android sound loading.
 "$cc" -O2 -fPIC -c "$root/third_party/stb_vorbis.c" -o "$out/obj/stb_vorbis.o"
 
@@ -121,8 +124,11 @@ echo "Linking libloomis_android.so..."
   "$out/obj/stb_vorbis.o" \
   "$out/obj/native_app_glue.o" \
   "$out/obj/luau_bridge.o" \
+  "$out/obj/luau_analysis.o" \
   -Wl,--start-group \
   "$root/zig-out/android/libloomis_android_editor_core.a" \
+  "$luau_prefix/lib/libLuau.Analysis.a" \
+  "$luau_prefix/lib/libLuau.Config.a" \
   "$luau_prefix/lib/libLuau.VM.a" \
   "$luau_prefix/lib/libLuau.Compiler.a" \
   "$luau_prefix/lib/libLuau.Ast.a" \

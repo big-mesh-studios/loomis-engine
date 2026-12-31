@@ -7,7 +7,7 @@
 #   - cmake and ninja on PATH
 #
 # Prefixes are installed under ${LOOMIS_ANDROID_DEPS_PREFIX:-${LOOMIS_DEPS_PREFIX:-$HOME/.local/share/loomis}/android}:
-#   luau/0.751       include/{VM,Compiler,Ast,Common}, lib/libLuau.*.a
+#   luau/0.751       include/{VM,Compiler,Ast,Common,Analysis,Config}, lib/libLuau.*.a
 # Existing prefixes are reused so CI can cache them.
 set -euo pipefail
 
@@ -42,7 +42,7 @@ fi
 
 luau_prefix="$prefix_root/luau/$LOOMIS_LUAU_VERSION"
 
-if [ -f "$luau_prefix/lib/libLuau.VM.a" ]; then
+if [ -f "$luau_prefix/lib/libLuau.VM.a" ] && [ -f "$luau_prefix/lib/libLuau.Analysis.a" ] && [ -f "$luau_prefix/include/Analysis/Luau/Frontend.h" ]; then
   echo "Android dependencies already present under $prefix_root"
   exit 0
 fi
@@ -62,11 +62,14 @@ echo "Building Luau $LOOMIS_LUAU_VERSION for $abi..."
 luau_src="$work/luau-$LOOMIS_LUAU_VERSION"
 git clone --depth 1 --branch "$LOOMIS_LUAU_VERSION" https://github.com/luau-lang/luau.git "$luau_src" >/dev/null
 mkdir -p "$luau_prefix/include" "$luau_prefix/lib"
-rm -rf "$luau_prefix/include/VM" "$luau_prefix/include/Compiler" "$luau_prefix/include/Ast" "$luau_prefix/include/Common"
+rm -rf "$luau_prefix/include/VM" "$luau_prefix/include/Compiler" "$luau_prefix/include/Ast" "$luau_prefix/include/Common" \
+  "$luau_prefix/include/Analysis" "$luau_prefix/include/Config"
 cp -a "$luau_src/VM/include" "$luau_prefix/include/VM"
 cp -a "$luau_src/Compiler/include" "$luau_prefix/include/Compiler"
 cp -a "$luau_src/Ast/include" "$luau_prefix/include/Ast"
 cp -a "$luau_src/Common/include" "$luau_prefix/include/Common"
+cp -a "$luau_src/Analysis/include" "$luau_prefix/include/Analysis"
+cp -a "$luau_src/Config/include" "$luau_prefix/include/Config"
 cmake -S "$luau_src" -B "$work/luau-build" "${cmake_common[@]}" \
   -DLUAU_BUILD_CLI=OFF \
   -DLUAU_BUILD_TESTS=OFF \
@@ -74,7 +77,7 @@ cmake -S "$luau_src" -B "$work/luau-build" "${cmake_common[@]}" \
   -DLUAU_BUILD_SHARED=OFF \
   -DCMAKE_CXX_FLAGS="-fexceptions" \
   -DCMAKE_C_FLAGS="-fexceptions" >/dev/null
-cmake --build "$work/luau-build" --target Luau.VM Luau.Compiler Luau.Ast Luau.Bytecode Luau.Common -j2 >/dev/null
+cmake --build "$work/luau-build" --target Luau.VM Luau.Compiler Luau.Ast Luau.Bytecode Luau.Common Luau.Analysis Luau.Config -j2 >/dev/null
 cp "$work/luau-build"/libLuau.*.a "$luau_prefix/lib/"
 
 echo "Android dependencies ready under $prefix_root:"

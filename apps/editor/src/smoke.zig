@@ -754,6 +754,35 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeExpect(code_fling_frames > 1 and code_fling_frames < 240, "smoke: code editor fling animates over multiple frames");
     try smokeExpect(runtime.debugCodeEditorScrollLine() > code_wheel_scroll + 1.0, "smoke: code editor fling carries release velocity");
     try smokeExpect(!runtime.needsRedraw(), "smoke: settled code editor stops requesting redraws");
+    // Live analysis diagnostics and type-aware completion without saving.
+    runtime.debugCodeEditorSetSource("local value = 1");
+    _ = runtime.frame(0.05);
+    _ = runtime.frame(0.05);
+    _ = runtime.frame(0.05);
+    try smokeExpect(!runtime.debugCodeEditorCompletionVisible(), "smoke: normal typing does not open completion popup");
+    runtime.debugCodeEditorSetSource("local broken = missing_symbol\nloomis.fi");
+    _ = runtime.frame(0.05);
+    _ = runtime.frame(0.05);
+    _ = runtime.frame(0.05);
+    try smokeExpect(runtime.debugCodeEditorDiagnosticCount() > 0, "smoke: live analysis reports diagnostics before save");
+    try smokeExpect(runtime.debugCodeEditorDiagnosticLine(0) == 0, "smoke: live diagnostic maps to the edited line");
+    try smokeExpect(runtime.debugUiRect("code-line-0-code-m0-0") != null, "smoke: live diagnostic renders a red squiggle mark");
+    try smokeExpect(runtime.debugCodeEditorCompletionVisible(), "smoke: analysis opens completion popup");
+    try smokeExpect(runtime.debugUiRect("code-completion-popup") != null, "smoke: completion popup renders in the code area");
+    const completion_count = runtime.debugCodeEditorCompletionCount();
+    var completion_has_find = false;
+    var completion_index: usize = 0;
+    while (completion_index < completion_count) : (completion_index += 1) {
+        if (std.mem.eql(u8, runtime.debugCodeEditorCompletionLabel(completion_index), "find")) completion_has_find = true;
+    }
+    try smokeExpect(completion_count > 0 and completion_has_find, "smoke: completion includes loomis API members");
+    runtime.keyDown(key_enter, 0);
+    runtime.keyUp(key_enter, 0);
+    _ = runtime.frame(0.05);
+    try smokeExpect(!runtime.debugCodeEditorCompletionVisible(), "smoke: accepting completion dismisses popup");
+    try smokeExpect(std.mem.indexOf(u8, runtime.debugCodeEditorBufferSlice(), "loomis.find()") != null, "smoke: accepting completion inserts the selected member");
+    try smokeClickId(runtime, "btn-code-revert");
+    _ = runtime.frame(0);
     runtime.keyDown(key_escape, 0);
     runtime.keyUp(key_escape, 0);
     _ = runtime.frame(0);

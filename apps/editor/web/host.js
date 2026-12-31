@@ -28,6 +28,8 @@
   let gl = null;
   let luau = null;
   let luauHostPointer = 0;
+  let analysis = null;
+  const analysisResultAllocations = new Map();
   let wasm = null;
   let memory = null;
   let ready = false;
@@ -817,6 +819,154 @@
       const count = Math.min(encoded.length, capacity);
       if (count > 0) new Uint8Array(memory.buffer, pointer, count).set(encoded.subarray(0, count));
       return count;
+    },
+
+    // Editor-only Luau analysis bridge. JSON results are copied into Zig wasm memory; the
+    // returned pointer is freed through loomis_analysis_free (tracked in JS by size).
+    loomis_analysis_create(definitionsPointer, definitionsLength) {
+      if (!analysis || !memory || definitionsLength < 0) return 0;
+      const definitions = new Uint8Array(memory.buffer, definitionsPointer, definitionsLength).slice();
+      const ptr = analysis._malloc(Math.max(definitions.length, 1));
+      if (!ptr) return 0;
+      if (definitions.length > 0) analysis.HEAPU8.set(definitions, ptr);
+      const id = analysis._loomis_analysis_create(ptr, definitionsLength);
+      analysis._free(ptr);
+      return id || 0;
+    },
+
+    loomis_analysis_destroy(session) {
+      if (analysis && session) analysis._loomis_analysis_destroy(session);
+    },
+
+    loomis_analysis_reset(session) {
+      if (!analysis || !session) return 1;
+      return analysis._loomis_analysis_reset(session);
+    },
+
+    loomis_analysis_set_source(session, namePointer, nameLength, sourcePointer, sourceLength) {
+      if (!analysis || !memory || !session || nameLength <= 0 || sourceLength < 0) return 1;
+      const name = nameLength > 0 ? new Uint8Array(memory.buffer, namePointer, nameLength).slice() : new Uint8Array(0);
+      const source = sourceLength > 0 ? new Uint8Array(memory.buffer, sourcePointer, sourceLength).slice() : new Uint8Array(0);
+      const nameInAnalysis = analysis._malloc(name.length);
+      const sourceInAnalysis = analysis._malloc(Math.max(source.length, 1));
+      if (!nameInAnalysis || !sourceInAnalysis) {
+        if (nameInAnalysis) analysis._free(nameInAnalysis);
+        if (sourceInAnalysis) analysis._free(sourceInAnalysis);
+        return 1;
+      }
+      analysis.HEAPU8.set(name, nameInAnalysis);
+      if (source.length > 0) analysis.HEAPU8.set(source, sourceInAnalysis);
+      const status = analysis._loomis_analysis_set_source(
+        session,
+        nameInAnalysis,
+        name.length,
+        sourceInAnalysis,
+        source.length,
+      );
+      analysis._free(nameInAnalysis);
+      analysis._free(sourceInAnalysis);
+      return status;
+    },
+
+    loomis_analysis_remove_source(session, namePointer, nameLength) {
+      if (!analysis || !memory || !session || nameLength <= 0) return 1;
+      const name = new Uint8Array(memory.buffer, namePointer, nameLength).slice();
+      const nameInAnalysis = analysis._malloc(name.length);
+      if (!nameInAnalysis) return 1;
+      analysis.HEAPU8.set(name, nameInAnalysis);
+      const status = analysis._loomis_analysis_remove_source(session, nameInAnalysis, name.length);
+      analysis._free(nameInAnalysis);
+      return status;
+    },
+
+    loomis_analysis_set_specifier(session, specifierPointer, specifierLength, modulePointer, moduleLength) {
+      if (!analysis || !memory || !session || specifierLength <= 0 || moduleLength <= 0) return 1;
+      const specifier = new Uint8Array(memory.buffer, specifierPointer, specifierLength).slice();
+      const module = new Uint8Array(memory.buffer, modulePointer, moduleLength).slice();
+      const specifierInAnalysis = analysis._malloc(specifier.length);
+      const moduleInAnalysis = analysis._malloc(module.length);
+      if (!specifierInAnalysis || !moduleInAnalysis) {
+        if (specifierInAnalysis) analysis._free(specifierInAnalysis);
+        if (moduleInAnalysis) analysis._free(moduleInAnalysis);
+        return 1;
+      }
+      analysis.HEAPU8.set(specifier, specifierInAnalysis);
+      analysis.HEAPU8.set(module, moduleInAnalysis);
+      const status = analysis._loomis_analysis_set_specifier(
+        session,
+        specifierInAnalysis,
+        specifier.length,
+        moduleInAnalysis,
+        module.length,
+      );
+      analysis._free(specifierInAnalysis);
+      analysis._free(moduleInAnalysis);
+      return status;
+    },
+
+    loomis_analysis_check(session, modulePointer, moduleLength) {
+      if (!analysis || !memory || !session || moduleLength <= 0) return 0;
+      const module = new Uint8Array(memory.buffer, modulePointer, moduleLength).slice();
+      const moduleInAnalysis = analysis._malloc(module.length);
+      if (!moduleInAnalysis) return 0;
+      analysis.HEAPU8.set(module, moduleInAnalysis);
+      const resultPointer = analysis._loomis_analysis_check(session, moduleInAnalysis, module.length);
+      analysis._free(moduleInAnalysis);
+      let text = "{\"diagnostics\":[]}";
+      if (resultPointer) {
+        let end = resultPointer;
+        while (analysis.HEAPU8[end] !== 0) end += 1;
+        text = decoder.decode(analysis.HEAPU8.slice(resultPointer, end));
+        analysis._loomis_analysis_free(resultPointer);
+      }
+      const encoded = encoder.encode(text);
+      const size = encoded.length + 1;
+      const enginePointer = wasm.loomis_alloc(size);
+      if (!enginePointer) return 0;
+      new Uint8Array(memory.buffer, enginePointer, size).set(encoded);
+      new Uint8Array(memory.buffer, enginePointer + encoded.length, 1)[0] = 0;
+      analysisResultAllocations.set(enginePointer, size);
+      return enginePointer;
+    },
+
+    loomis_analysis_complete(session, modulePointer, moduleLength, line, column) {
+      if (!analysis || !memory || !session || moduleLength <= 0) return 0;
+      const module = new Uint8Array(memory.buffer, modulePointer, moduleLength).slice();
+      const moduleInAnalysis = analysis._malloc(module.length);
+      if (!moduleInAnalysis) return 0;
+      analysis.HEAPU8.set(module, moduleInAnalysis);
+      const resultPointer = analysis._loomis_analysis_complete(
+        session,
+        moduleInAnalysis,
+        module.length,
+        line,
+        column,
+      );
+      analysis._free(moduleInAnalysis);
+      let text = "{\"items\":[]}";
+      if (resultPointer) {
+        let end = resultPointer;
+        while (analysis.HEAPU8[end] !== 0) end += 1;
+        text = decoder.decode(analysis.HEAPU8.slice(resultPointer, end));
+        analysis._loomis_analysis_free(resultPointer);
+      }
+      const encoded = encoder.encode(text);
+      const size = encoded.length + 1;
+      const enginePointer = wasm.loomis_alloc(size);
+      if (!enginePointer) return 0;
+      new Uint8Array(memory.buffer, enginePointer, size).set(encoded);
+      new Uint8Array(memory.buffer, enginePointer + encoded.length, 1)[0] = 0;
+      analysisResultAllocations.set(enginePointer, size);
+      return enginePointer;
+    },
+
+    loomis_analysis_free(pointer) {
+      if (!pointer || !wasm) return;
+      const size = analysisResultAllocations.get(pointer);
+      if (size) {
+        wasm.loomis_free(pointer, size);
+        analysisResultAllocations.delete(pointer);
+      }
     },
 
     // Typed proxy to the Emscripten-build Luau VM module. Engine callbacks call back into
@@ -3367,6 +3517,14 @@
         getWasm: () => wasm,
         getMemory: () => memory,
       });
+
+      try {
+        const analysisFactory = await import(`./luau_analysis_web.mjs?v=${loadToken}`);
+        analysis = await analysisFactory.default();
+      } catch (error) {
+        analysis = null;
+        console.warn("[loomis] Luau analysis module unavailable", error);
+      }
 
       const { instance } = await WebAssembly.instantiate(await wasmResponse.arrayBuffer(), {
         env: imports,

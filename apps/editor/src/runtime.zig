@@ -108,6 +108,15 @@ extern fn loomis_host_pick_files() c_int;
 extern fn loomis_host_download_project() c_int;
 extern fn loomis_host_persistence_mode() c_int;
 extern fn loomis_host_request_fullscreen_landscape() void;
+extern fn loomis_analysis_create(definitions: [*]const u8, length: i32) i32;
+extern fn loomis_analysis_destroy(session: i32) void;
+extern fn loomis_analysis_reset(session: i32) i32;
+extern fn loomis_analysis_set_source(session: i32, name: [*]const u8, name_length: i32, source: [*]const u8, source_length: i32) i32;
+extern fn loomis_analysis_remove_source(session: i32, name: [*]const u8, name_length: i32) i32;
+extern fn loomis_analysis_set_specifier(session: i32, specifier: [*]const u8, specifier_length: i32, module: [*]const u8, module_length: i32) i32;
+extern fn loomis_analysis_check(session: i32, module: [*]const u8, module_length: i32) ?[*:0]u8;
+extern fn loomis_analysis_complete(session: i32, module: [*]const u8, module_length: i32, line: i32, column: i32) ?[*:0]u8;
+extern fn loomis_analysis_free(pointer: ?*anyopaque) void;
 extern fn loomis_host_storage_write(key: [*]const u8, key_len: usize, data: [*]const u8, data_len: usize) c_int;
 extern fn loomis_host_storage_read(key: [*]const u8, key_len: usize, out: [*]u8, capacity: usize) c_int;
 extern fn loomis_host_storage_clear(key: [*]const u8, key_len: usize) c_int;
@@ -951,6 +960,83 @@ const DataPickerTarget = struct {
 };
 
 const code_editor_line_height: f32 = 20.0;
+const code_editor_max_diagnostics = 16;
+const code_editor_max_completions = 48;
+const code_editor_visible_completions = 8;
+const code_editor_analysis_debounce: f32 = 0.12;
+const code_editor_completion_debounce: f32 = 0.14;
+
+fn analysisCopyText(dest: []u8, text: []const u8) usize {
+    const length = @min(text.len, dest.len);
+    if (length > 0) @memcpy(dest[0..length], text[0..length]);
+    return length;
+}
+
+fn analysisJsonUsize(value: std.json.Value) ?usize {
+    return switch (value) {
+        .integer => |integer| if (integer >= 0) @intCast(integer) else null,
+        .float => |float| if (float >= 0 and @floor(float) == float) @intFromFloat(float) else null,
+        else => null,
+    };
+}
+
+fn analysisJsonString(value: std.json.Value) ?[]const u8 {
+    return switch (value) {
+        .string => |string| string,
+        else => null,
+    };
+}
+
+fn analysisJsonBool(value: std.json.Value) bool {
+    return switch (value) {
+        .bool => |boolean| boolean,
+        else => false,
+    };
+}
+
+const CodeDiagnostic = struct {
+    line: usize = 0,
+    column: usize = 0,
+    end_line: usize = 0,
+    end_column: usize = 0,
+    message: [256]u8 = @splat(0),
+    message_len: usize = 0,
+
+    fn messageSlice(self: *const CodeDiagnostic) []const u8 {
+        return self.message[0..self.message_len];
+    }
+};
+
+const CodeCompletionItem = struct {
+    label: [64]u8 = @splat(0),
+    label_len: usize = 0,
+    kind: [16]u8 = @splat(0),
+    kind_len: usize = 0,
+    detail: [192]u8 = @splat(0),
+    detail_len: usize = 0,
+    insert_text: [64]u8 = @splat(0),
+    insert_text_len: usize = 0,
+    deprecated: bool = false,
+    parentheses: u8 = 0,
+    replace_dot_with_colon: bool = false,
+
+    fn labelSlice(self: *const CodeCompletionItem) []const u8 {
+        return self.label[0..self.label_len];
+    }
+
+    fn kindSlice(self: *const CodeCompletionItem) []const u8 {
+        return self.kind[0..self.kind_len];
+    }
+
+    fn detailSlice(self: *const CodeCompletionItem) []const u8 {
+        return self.detail[0..self.detail_len];
+    }
+
+    fn insertSlice(self: *const CodeCompletionItem) []const u8 {
+        if (self.insert_text_len > 0) return self.insert_text[0..self.insert_text_len];
+        return self.labelSlice();
+    }
+};
 
 const CodeEditorState = struct {
     open: bool = false,
@@ -977,6 +1063,22 @@ const CodeEditorState = struct {
     scroll_fling: loomis.ui.input.AxisFling = .{},
     clock: f64 = 0,
     event_time: ?f64 = null,
+    analysis_available: bool = true,
+    analysis_has_revision: bool = false,
+    analysis_checked: bool = false,
+    analysis_last_revision: u64 = 0,
+    analysis_dirty: bool = false,
+    analysis_timer: f32 = 0,
+    diagnostics: [code_editor_max_diagnostics]CodeDiagnostic = @splat(.{}),
+    diagnostic_count: usize = 0,
+    completion_items: [code_editor_max_completions]CodeCompletionItem = @splat(.{}),
+    completion_count: usize = 0,
+    completion_selected: usize = 0,
+    completion_window_start: usize = 0,
+    completion_visible: bool = false,
+    completion_pending: bool = false,
+    completion_timer: f32 = 0,
+    completion_base_col: usize = 0,
 
     fn deinit(self: *CodeEditorState, allocator: Allocator) void {
         self.buffer.deinit();
@@ -1239,6 +1341,7 @@ pub const Runtime = struct {
     authored_camera_far: f32 = 200,
     selected_script: usize = 0,
     code_editor: ?CodeEditorState = null,
+    analysis_session: i32 = 0,
     scene_counter: u64 = 2,
     typing_status: [160]u8 = @splat(0),
     typing_status_len: usize = 0,
@@ -1562,6 +1665,7 @@ pub const Runtime = struct {
 
     fn clearProjectData(self: *Runtime) void {
         self.stopUiScrollMomentum();
+        self.codeEditorAnalysisDestroy();
         self.clearBehaviorEntries();
         self.clearPlayEdits();
         if (self.node_clipboard) |*clipboard| clipboard.clear();
@@ -5165,7 +5269,23 @@ pub const Runtime = struct {
                             },
                         };
                     }
-                    line_rows[row] = .{ .spans = spans };
+                    var mark_count: usize = 0;
+                    for (code_editor.diagnostics[0..code_editor.diagnostic_count]) |diagnostic| {
+                        if (diagnostic.line == line_index) mark_count += 1;
+                    }
+                    const marks = try arena.alloc(editor_ui_mod.CodeLineMark, mark_count);
+                    var mark_index: usize = 0;
+                    for (code_editor.diagnostics[0..code_editor.diagnostic_count]) |diagnostic| {
+                        if (diagnostic.line != line_index) continue;
+                        const start_col = @min(diagnostic.column, line_text.len);
+                        const end_limit = if (diagnostic.end_line == line_index) @min(diagnostic.end_column, line_text.len) else line_text.len;
+                        const end_col = @max(end_limit, @min(start_col + 1, line_text.len));
+                        const start_x = self.ui_fonts.rangeWidth(0, 13.0 * self.font_scale, line_text[0..start_col]);
+                        const end_x = self.ui_fonts.rangeWidth(0, 13.0 * self.font_scale, line_text[0..end_col]);
+                        marks[mark_index] = .{ .start_x = start_x, .width = @max(end_x - start_x, 8.0) };
+                        mark_index += 1;
+                    }
+                    line_rows[row] = .{ .spans = spans, .marks = marks };
                 }
 
                 const caret = code_editor.buffer.caretPosition();
@@ -5182,11 +5302,22 @@ pub const Runtime = struct {
                 var diag_lines: []const []const u8 = &.{};
                 var has_error = false;
                 var error_line: usize = 0;
-                if (self.scripts.definitionAt(code_editor.script_index)) |definition| {
+                if (code_editor.analysis_checked) {
+                    if (code_editor.diagnostic_count > 0) {
+                        has_error = true;
+                        error_line = code_editor.diagnostics[0].line + 1;
+                        const display_count = @min(code_editor.diagnostic_count, 4);
+                        const list = try arena.alloc([]const u8, display_count);
+                        for (0..display_count) |diag_index| {
+                            const diagnostic = &code_editor.diagnostics[diag_index];
+                            list[diag_index] = std.fmt.allocPrint(arena, "Line {d}: {s}", .{ diagnostic.line + 1, diagnostic.messageSlice() }) catch "";
+                        }
+                        diag_lines = list;
+                    }
+                } else if (self.scripts.definitionAt(code_editor.script_index)) |definition| {
                     if (definition.diagnostic.len > 0) {
                         has_error = true;
                         if (editor.code_editor.diagnosticLine(definition.diagnostic)) |line| error_line = line;
-                        // Split diagnostic into a few display lines.
                         var diag_list: std.ArrayList([]const u8) = .empty;
                         var it = std.mem.splitScalar(u8, definition.diagnostic, '\n');
                         while (it.next()) |line| {
@@ -5195,11 +5326,46 @@ pub const Runtime = struct {
                             diag_list.append(arena, trimmed) catch break;
                             if (diag_list.items.len >= 4) break;
                         }
-                        if (diag_list.items.len == 0) {
-                            diag_list.append(arena, definition.diagnostic) catch {};
-                        }
+                        if (diag_list.items.len == 0) diag_list.append(arena, definition.diagnostic) catch {};
                         diag_lines = diag_list.items;
                     }
+                }
+
+                const area_height = @as(f32, @floatFromInt(code_editor.visible_lines)) * code_editor_line_height + 8.0;
+                var completion_items_view: []const editor_ui_mod.CodeCompletionItemView = &.{};
+                var completion_window_start: usize = 0;
+                var completion_x: f32 = 0;
+                var completion_y: f32 = 0;
+                if (code_editor.completion_visible and code_editor.completion_count > 0) {
+                    completion_window_start = @min(code_editor.completion_window_start, code_editor.completion_count - 1);
+                    const visible_completion_count = @min(code_editor.completion_count - completion_window_start, code_editor_visible_completions);
+                    const completion_views = try arena.alloc(editor_ui_mod.CodeCompletionItemView, visible_completion_count);
+                    for (0..visible_completion_count) |index| {
+                        const item = &code_editor.completion_items[completion_window_start + index];
+                        completion_views[index] = .{
+                            .label = item.labelSlice(),
+                            .kind = item.kindSlice(),
+                            .detail = item.detailSlice(),
+                        };
+                    }
+                    completion_items_view = completion_views;
+                    const popup_height = @as(f32, @floatFromInt(visible_completion_count)) * 19.0 + 8.0;
+                    const caret_relative = if (caret_line >= first_line)
+                        @as(f32, @floatFromInt(caret_line - first_line)) - scroll_fraction
+                    else
+                        0.0;
+                    var popup_y = 4.0 + caret_relative * code_editor_line_height + 22.0;
+                    if (popup_y + popup_height > area_height - 2.0) {
+                        popup_y = 4.0 + caret_relative * code_editor_line_height - popup_height - 2.0;
+                    }
+                    completion_y = std.math.clamp(popup_y, 4.0, @max(area_height - popup_height - 4.0, 4.0));
+                    const logical_width: f32 = @floatFromInt(self.logicalViewportSize()[0]);
+                    const estimated_area_width = @max(@min(logical_width - 16.0, 880.0) - 20.0, 120.0);
+                    completion_x = std.math.clamp(
+                        46.0 + caret_x + 4.0,
+                        4.0,
+                        @max(estimated_area_width - 324.0, 4.0),
+                    );
                 }
 
                 code_editor_view = .{
@@ -5215,12 +5381,18 @@ pub const Runtime = struct {
                     .caret_x = caret_x,
                     .line_height = 20,
                     .gutter_width = 46,
-                    .area_height = @as(f32, @floatFromInt(code_editor.visible_lines)) * code_editor_line_height + 8.0,
+                    .area_height = area_height,
                     .error_line = error_line,
                     .diagnostic_lines = diag_lines,
                     .has_error = has_error,
                     .status = code_editor.statusText(),
                     .visible_lines = code_editor.visible_lines,
+                    .completion_open = code_editor.completion_visible and completion_items_view.len > 0,
+                    .completion_items = completion_items_view,
+                    .completion_selected = code_editor.completion_selected,
+                    .completion_window_start = completion_window_start,
+                    .completion_x = completion_x,
+                    .completion_y = completion_y,
                 };
             }
         }
@@ -8438,6 +8610,8 @@ pub const Runtime = struct {
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
                 code_editor.stopScroll();
+                code_editor.completion_visible = false;
+                code_editor.completion_pending = false;
                 if (dy != 0 and std.math.isFinite(dy)) {
                     // Wheel delta is in pixels; keep the historical three-lines-per-40px
                     // sensitivity while allowing continuous fractional line scrolling.
@@ -8655,6 +8829,29 @@ pub const Runtime = struct {
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
                 const primary = (modifiers & (loomis.ui.input.modifier_ctrl | loomis.ui.input.modifier_gui)) != 0;
+                if (code_editor.completion_visible) {
+                    if (key == loomis.ui.input.key_up) {
+                        self.codeEditorMoveCompletion(code_editor, -1);
+                        return;
+                    }
+                    if (key == loomis.ui.input.key_down) {
+                        self.codeEditorMoveCompletion(code_editor, 1);
+                        return;
+                    }
+                    if (key == loomis.ui.input.key_enter or key == loomis.ui.input.key_tab) {
+                        self.codeEditorAcceptCompletion(code_editor);
+                        return;
+                    }
+                    if (key == loomis.ui.input.key_escape) {
+                        code_editor.completion_visible = false;
+                        self.ui_model_dirty = true;
+                        self.redraw_requested = true;
+                        return;
+                    }
+                    code_editor.completion_visible = false;
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                }
                 if (primary and key == loomis.ui.input.key_letter_base + 18) { // Ctrl/Cmd+S
                     self.saveCodeEditor();
                     return;
@@ -9205,7 +9402,7 @@ pub const Runtime = struct {
         return self.redraw_requested or
             (self.state.playing and self.play.isRunning()) or
             self.ui_model_dirty or self.preview_dirty or geometry_busy or
-            self.uiScrollAnimating();
+            self.uiScrollAnimating() or self.codeEditorAnalysisBusy();
     }
 
     pub fn uiScrollAnimating(self: *const Runtime) bool {
@@ -14539,6 +14736,7 @@ pub const Runtime = struct {
     pub fn reloadScriptSource(self: *Runtime, name: []const u8, source: []const u8) bool {
         self.asset_catalog_dirty = true;
         const ok = self.scripts.reloadScript(name, source);
+        self.codeEditorAnalysisUpdateScript(name, source);
         self.ui_model_dirty = true;
         self.redraw_requested = true;
         if (ok) {
@@ -14601,6 +14799,7 @@ pub const Runtime = struct {
     }
 
     fn codeEditorDiagnosticDisplayLineCount(self: *const Runtime, state: *const CodeEditorState) usize {
+        if (state.analysis_checked) return @min(state.diagnostic_count, 4);
         const definition = self.scripts.definitionAt(state.script_index) orelse return 0;
         if (definition.diagnostic.len == 0) return 0;
         var count: usize = 0;
@@ -14887,11 +15086,309 @@ pub const Runtime = struct {
         return .{ .line = line_index, .column = best_col };
     }
 
+    fn codeEditorAnalysisDestroy(self: *Runtime) void {
+        if (self.analysis_session == 0) return;
+        loomis_analysis_destroy(self.analysis_session);
+        self.analysis_session = 0;
+    }
+
+    fn codeEditorAnalysisSetSpecifiers(self: *Runtime, name: []const u8) void {
+        if (self.analysis_session == 0 or name.len == 0) return;
+        const session = self.analysis_session;
+        _ = loomis_analysis_set_specifier(session, name.ptr, @intCast(name.len), name.ptr, @intCast(name.len));
+        var buffer: [192]u8 = undefined;
+        const forms = [_][]const u8{ "./", "", };
+        for (forms) |prefix| {
+            const dotted = std.fmt.bufPrint(&buffer, "{s}{s}", .{ prefix, name }) catch continue;
+            _ = loomis_analysis_set_specifier(session, dotted.ptr, @intCast(dotted.len), name.ptr, @intCast(name.len));
+        }
+        var buffer_luau: [192]u8 = undefined;
+        for (forms) |prefix| {
+            const dotted = std.fmt.bufPrint(&buffer_luau, "{s}{s}.luau", .{ prefix, name }) catch continue;
+            _ = loomis_analysis_set_specifier(session, dotted.ptr, @intCast(dotted.len), name.ptr, @intCast(name.len));
+        }
+    }
+
+    fn codeEditorAnalysisEnsureSession(self: *Runtime, state: *CodeEditorState) bool {
+        if (self.analysis_session != 0) return true;
+        if (!state.analysis_available) return false;
+        const definitions = loomis.scripting.typings.analysis_definitions;
+        self.analysis_session = loomis_analysis_create(definitions.ptr, @intCast(definitions.len));
+        if (self.analysis_session == 0) {
+            state.analysis_available = false;
+            return false;
+        }
+        const count = self.scripts.definitionCount();
+        for (0..count) |index| {
+            const definition = self.scripts.definitionAt(index) orelse continue;
+            if (definition.name.len == 0) continue;
+            _ = loomis_analysis_set_source(
+                self.analysis_session,
+                definition.name.ptr,
+                @intCast(definition.name.len),
+                definition.source.ptr,
+                @intCast(definition.source.len),
+            );
+            self.codeEditorAnalysisSetSpecifiers(definition.name);
+        }
+        return true;
+    }
+
+    fn codeEditorAnalysisUpdateScript(self: *Runtime, name: []const u8, source: []const u8) void {
+        if (self.analysis_session == 0 or name.len == 0) return;
+        _ = loomis_analysis_set_source(
+            self.analysis_session,
+            name.ptr,
+            @intCast(name.len),
+            source.ptr,
+            @intCast(source.len),
+        );
+    }
+
+    fn codeEditorAnalysisSetActiveSource(self: *Runtime, state: *CodeEditorState) bool {
+        if (!self.codeEditorAnalysisEnsureSession(state)) return false;
+        const name = state.name();
+        if (name.len == 0) return false;
+        const source = state.buffer.slice();
+        _ = loomis_analysis_set_source(
+            self.analysis_session,
+            name.ptr,
+            @intCast(name.len),
+            source.ptr,
+            @intCast(source.len),
+        );
+        return true;
+    }
+
+    fn codeEditorRunCheck(self: *Runtime, state: *CodeEditorState) void {
+        state.analysis_dirty = false;
+        if (!self.codeEditorAnalysisSetActiveSource(state)) return;
+        const name = state.name();
+        const pointer = loomis_analysis_check(self.analysis_session, name.ptr, @intCast(name.len));
+        if (pointer) |result_ptr| {
+            defer loomis_analysis_free(result_ptr);
+            self.codeEditorParseDiagnostics(state, std.mem.span(result_ptr));
+        }
+        state.analysis_checked = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn codeEditorParseDiagnostics(self: *Runtime, state: *CodeEditorState, json: []const u8) void {
+        _ = self;
+        var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena_state.deinit();
+        const root = std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), json, .{ .allocate = .alloc_always }) catch return;
+        if (root != .object) return;
+        if (root.object.get("error") != null) return;
+        const diagnostics_value = root.object.get("diagnostics") orelse return;
+        if (diagnostics_value != .array) return;
+        state.diagnostic_count = 0;
+        for (diagnostics_value.array.items) |item| {
+            if (state.diagnostic_count >= code_editor_max_diagnostics) break;
+            if (item != .object) continue;
+            const object = item.object;
+            var diagnostic = CodeDiagnostic{};
+            diagnostic.line = analysisJsonUsize(object.get("line") orelse continue) orelse continue;
+            diagnostic.column = analysisJsonUsize(object.get("column") orelse continue) orelse 0;
+            diagnostic.end_line = analysisJsonUsize(object.get("endLine") orelse continue) orelse diagnostic.line;
+            diagnostic.end_column = analysisJsonUsize(object.get("endColumn") orelse continue) orelse diagnostic.column;
+            const message = analysisJsonString(object.get("message") orelse continue) orelse "";
+            diagnostic.message_len = analysisCopyText(&diagnostic.message, message);
+            state.diagnostics[state.diagnostic_count] = diagnostic;
+            state.diagnostic_count += 1;
+        }
+    }
+
+    /// Return the byte column where a member completion replacement starts when the caret is
+    /// directly after `variable.` or `variable.prefix`. Completion is intentionally only
+    /// triggered in member-access context so normal typing never opens a popup.
+    fn codeEditorCompletionBase(self: *const Runtime, state: *const CodeEditorState) ?usize {
+        _ = self;
+        const caret = state.buffer.caretPosition();
+        const line_text = state.buffer.lineSlice(caret.line);
+        const column = @min(caret.column, line_text.len);
+        var base = column;
+        while (base > 0) {
+            const byte = line_text[base - 1];
+            if (!(byte == '_' or std.ascii.isAlphanumeric(byte))) break;
+            base -= 1;
+        }
+        if (base == 0 or line_text[base - 1] != '.') return null;
+        const dot_index = base - 1;
+        var quote: u8 = 0;
+        var escaped = false;
+        var scan: usize = 0;
+        while (scan < dot_index) : (scan += 1) {
+            const byte = line_text[scan];
+            if (quote != 0) {
+                if (escaped) {
+                    escaped = false;
+                } else if (byte == '\\') {
+                    escaped = true;
+                } else if (byte == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (byte == '"' or byte == '\'') {
+                quote = byte;
+            } else if (byte == '-' and scan + 1 < dot_index and line_text[scan + 1] == '-') {
+                return null;
+            }
+        }
+        if (quote != 0) return null;
+        var anchor = dot_index;
+        while (anchor > 0 and (line_text[anchor - 1] == ' ' or line_text[anchor - 1] == '\t')) anchor -= 1;
+        if (anchor == 0) return null;
+        const previous = line_text[anchor - 1];
+        if (previous == ')' or previous == ']' or previous == '}') return base;
+        if (!(previous == '_' or std.ascii.isAlphanumeric(previous))) return null;
+        var token_start = anchor;
+        while (token_start > 0) {
+            const byte = line_text[token_start - 1];
+            if (!(byte == '_' or std.ascii.isAlphanumeric(byte))) break;
+            token_start -= 1;
+        }
+        const token = line_text[token_start..anchor];
+        if (token.len == 0) return null;
+        if (std.ascii.isDigit(token[0])) {
+            var all_digits = true;
+            for (token) |byte| {
+                if (!std.ascii.isDigit(byte)) {
+                    all_digits = false;
+                    break;
+                }
+            }
+            if (all_digits) return null;
+        }
+        return base;
+    }
+
+    fn codeEditorShouldTriggerCompletion(self: *const Runtime, state: *const CodeEditorState) bool {
+        return self.codeEditorCompletionBase(state) != null;
+    }
+
+    fn codeEditorRunCompletion(self: *Runtime, state: *CodeEditorState) void {
+        state.completion_pending = false;
+        if (!self.codeEditorShouldTriggerCompletion(state)) {
+            state.completion_visible = false;
+            return;
+        }
+        if (!self.codeEditorAnalysisSetActiveSource(state)) return;
+        const caret = state.buffer.caretPosition();
+        const line_text = state.buffer.lineSlice(caret.line);
+        const column = @min(caret.column, line_text.len);
+        const name = state.name();
+        const pointer = loomis_analysis_complete(
+            self.analysis_session,
+            name.ptr,
+            @intCast(name.len),
+            @intCast(caret.line),
+            @intCast(column),
+        );
+        const base = self.codeEditorCompletionBase(state) orelse column;
+        state.completion_base_col = base;
+        state.completion_count = 0;
+        state.completion_selected = 0;
+        state.completion_window_start = 0;
+        state.completion_visible = false;
+        if (pointer) |result_ptr| {
+            defer loomis_analysis_free(result_ptr);
+            self.codeEditorParseCompletions(state, std.mem.span(result_ptr), line_text[base..column]);
+        }
+        if (state.completion_count > 0) {
+            state.completion_visible = true;
+            state.follow_caret = true;
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn codeEditorParseCompletions(self: *Runtime, state: *CodeEditorState, json: []const u8, prefix: []const u8) void {
+        _ = self;
+        var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena_state.deinit();
+        const root = std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), json, .{ .allocate = .alloc_always }) catch return;
+        if (root != .object) return;
+        if (root.object.get("error") != null) return;
+        const items_value = root.object.get("items") orelse return;
+        if (items_value != .array) return;
+        for (items_value.array.items) |value| {
+            if (state.completion_count >= code_editor_max_completions) break;
+            if (value != .object) continue;
+            const object = value.object;
+            var item = CodeCompletionItem{};
+            const label = analysisJsonString(object.get("label") orelse continue) orelse continue;
+            if (label.len == 0) continue;
+            if (prefix.len > 0 and !std.mem.startsWith(u8, label, prefix)) continue;
+            item.label_len = analysisCopyText(&item.label, label);
+            if (object.get("kind")) |kind_value| {
+                if (analysisJsonString(kind_value)) |kind| item.kind_len = analysisCopyText(&item.kind, kind);
+            }
+            if (object.get("detail")) |detail_value| {
+                if (analysisJsonString(detail_value)) |detail| item.detail_len = analysisCopyText(&item.detail, detail);
+            }
+            if (object.get("insertText")) |insert_value| {
+                if (analysisJsonString(insert_value)) |insert| item.insert_text_len = analysisCopyText(&item.insert_text, insert);
+            }
+            if (object.get("deprecated")) |deprecated_value| item.deprecated = analysisJsonBool(deprecated_value);
+            if (object.get("replaceDotWithColon")) |replace_value| item.replace_dot_with_colon = analysisJsonBool(replace_value);
+            if (object.get("parentheses")) |parens_value| {
+                if (analysisJsonString(parens_value)) |parens| {
+                    if (std.mem.eql(u8, parens, "cursorAfter")) item.parentheses = 1 else if (std.mem.eql(u8, parens, "cursorInside")) item.parentheses = 2;
+                }
+            }
+            state.completion_items[state.completion_count] = item;
+            state.completion_count += 1;
+        }
+    }
+
+    fn codeEditorAnalysisBusy(self: *const Runtime) bool {
+        if (self.code_editor) |*state| {
+            if (state.open and state.analysis_available and (state.analysis_dirty or state.completion_pending)) return true;
+        }
+        return false;
+    }
+
     fn codeEditorUpdate(self: *Runtime, dt: f32) void {
-        if (!std.math.isFinite(dt) or dt <= 0) return;
+        if (!std.math.isFinite(dt) or dt < 0) return;
         const state = if (self.code_editor) |*value| value else return;
         if (!state.open) return;
-        state.clock += dt;
+        if (dt > 0) state.clock += dt;
+
+        if (!state.analysis_has_revision or state.buffer.revision != state.analysis_last_revision) {
+            state.analysis_has_revision = true;
+            state.analysis_last_revision = state.buffer.revision;
+            state.diagnostic_count = 0;
+            state.analysis_checked = false;
+            const completion_context = self.codeEditorCompletionBase(state) != null;
+            if (!completion_context) {
+                state.completion_visible = false;
+                state.completion_pending = false;
+            }
+            if (state.analysis_available) {
+                state.analysis_dirty = true;
+                state.analysis_timer = code_editor_analysis_debounce;
+                if (completion_context) {
+                    state.completion_pending = true;
+                    state.completion_timer = code_editor_completion_debounce;
+                }
+            }
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+        }
+        if (dt > 0) {
+            if (state.analysis_dirty) {
+                state.analysis_timer -= dt;
+                if (state.analysis_timer <= 0) self.codeEditorRunCheck(state);
+            }
+            if (state.completion_pending) {
+                state.completion_timer -= dt;
+                if (state.completion_timer <= 0) self.codeEditorRunCompletion(state);
+            }
+        }
+
         if (!state.scroll_fling.isActive()) return;
         state.visible_lines = self.codeEditorVisibleLineCount();
         const max_scroll: f32 = @floatFromInt(state.buffer.maxScroll(state.visible_lines));
@@ -14906,6 +15403,64 @@ pub const Runtime = struct {
             self.redraw_requested = true;
         }
         if (!state.scroll_fling.isActive()) state.scroll_fling = .{};
+    }
+
+    fn codeEditorMoveCompletion(self: *Runtime, state: *CodeEditorState, delta: isize) void {
+        if (state.completion_count == 0) return;
+        var next: isize = @as(isize, @intCast(state.completion_selected)) + delta;
+        const count: isize = @intCast(state.completion_count);
+        if (next < 0) next = count - 1;
+        if (next >= count) next = 0;
+        state.completion_selected = @intCast(next);
+        if (state.completion_selected < state.completion_window_start) {
+            state.completion_window_start = state.completion_selected;
+        } else if (state.completion_selected >= state.completion_window_start + code_editor_visible_completions) {
+            state.completion_window_start = state.completion_selected - code_editor_visible_completions + 1;
+        }
+        state.completion_visible = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn codeEditorAcceptCompletion(self: *Runtime, state: *CodeEditorState) void {
+        if (!state.completion_visible or state.completion_count == 0) return;
+        if (state.completion_selected >= state.completion_count) state.completion_selected = state.completion_count - 1;
+        const item = &state.completion_items[state.completion_selected];
+        const caret = state.buffer.caretPosition();
+        const line_text = state.buffer.lineSlice(caret.line);
+        const caret_column = @min(caret.column, line_text.len);
+        var start_column = @min(state.completion_base_col, caret_column);
+        var prefix: []const u8 = "";
+        if (item.replace_dot_with_colon and start_column > 0 and line_text[start_column - 1] == '.') {
+            start_column -= 1;
+            prefix = ":";
+        }
+        var insert_buffer: [192]u8 = undefined;
+        var insert_len: usize = 0;
+        if (prefix.len + item.insertSlice().len + 2 <= insert_buffer.len) {
+            @memcpy(insert_buffer[insert_len..][0..prefix.len], prefix);
+            insert_len += prefix.len;
+            const text = item.insertSlice();
+            @memcpy(insert_buffer[insert_len..][0..text.len], text);
+            insert_len += text.len;
+            if (item.parentheses != 0) {
+                insert_buffer[insert_len] = '(';
+                insert_buffer[insert_len + 1] = ')';
+                insert_len += 2;
+            }
+            const line_start = state.buffer.lineStart(caret.line);
+            state.buffer.replaceRange(
+                line_start + start_column,
+                line_start + caret_column,
+                insert_buffer[0..insert_len],
+            ) catch return;
+            if (item.parentheses == 2) state.buffer.caret -|= 1;
+            state.ensureCaretVisible(state.visible_lines);
+        }
+        state.completion_visible = false;
+        state.completion_pending = false;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
     }
 
     fn codeEditorLaunchFling(self: *Runtime, state: *CodeEditorState, x: f32, y: f32) void {
@@ -14928,6 +15483,27 @@ pub const Runtime = struct {
         const state = if (self.code_editor) |*value| value else return false;
         if (!state.open) return false;
         state.stopScroll();
+        if (state.completion_visible) {
+            if (self.editor_shell) |*shell| {
+                const point = self.shellPointerCoords(x, y);
+                const visible_count = @min(state.completion_count -| state.completion_window_start, code_editor_visible_completions);
+                for (0..visible_count) |row_index| {
+                    var key_buffer: [48]u8 = undefined;
+                    const key = std.fmt.bufPrint(&key_buffer, "code-completion-{d}", .{row_index}) catch continue;
+                    const rect = shell.debugRect(key) orelse continue;
+                    if (point[0] >= rect.x and point[0] <= rect.x + rect.width and
+                        point[1] >= rect.y and point[1] <= rect.y + rect.height)
+                    {
+                        state.completion_selected = state.completion_window_start + row_index;
+                        self.codeEditorAcceptCompletion(state);
+                        return true;
+                    }
+                }
+            }
+            state.completion_visible = false;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+        }
         // Let shell handle buttons (Save/Revert/Close/Go to line).
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(x, y);
@@ -18541,6 +19117,62 @@ pub const Runtime = struct {
             if (state.open) return self.codeEditorVisibleLineCount();
         }
         return 0;
+    }
+
+    pub fn debugCodeEditorDiagnosticCount(self: *const Runtime) usize {
+        if (self.code_editor) |state| {
+            if (state.open) return state.diagnostic_count;
+        }
+        return 0;
+    }
+
+    pub fn debugCodeEditorDiagnosticLine(self: *const Runtime, index: usize) i32 {
+        if (self.code_editor) |state| {
+            if (state.open and index < state.diagnostic_count) return @intCast(state.diagnostics[index].line);
+        }
+        return -1;
+    }
+
+    pub fn debugCodeEditorCompletionVisible(self: *const Runtime) bool {
+        if (self.code_editor) |state| {
+            if (state.open) return state.completion_visible;
+        }
+        return false;
+    }
+
+    pub fn debugCodeEditorCompletionCount(self: *const Runtime) usize {
+        if (self.code_editor) |state| {
+            if (state.open) return state.completion_count;
+        }
+        return 0;
+    }
+
+    pub fn debugCodeEditorCompletionLabel(self: *const Runtime, index: usize) []const u8 {
+        if (self.code_editor) |state| {
+            if (state.open and index < state.completion_count) return state.completion_items[index].labelSlice();
+        }
+        return "";
+    }
+
+    pub fn debugCodeEditorBufferSlice(self: *const Runtime) []const u8 {
+        if (self.code_editor) |state| {
+            if (state.open) return state.buffer.slice();
+        }
+        return "";
+    }
+
+    pub fn debugCodeEditorSetSource(self: *Runtime, source: []const u8) void {
+        if (self.code_editor) |*state| {
+            if (!state.open) return;
+            state.buffer.setText(source) catch return;
+            state.buffer.setCaret(state.buffer.slice().len);
+            state.follow_caret = true;
+            state.visible_lines = self.codeEditorVisibleLineCount();
+            state.buffer.ensureCaretVisible(state.visible_lines);
+            state.completion_visible = false;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+        }
     }
 
     pub fn scrollUiElementIntoView(self: *Runtime, id: []const u8) void {

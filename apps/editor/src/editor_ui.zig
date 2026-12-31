@@ -320,11 +320,29 @@ pub const CodeSpan = struct {
     kind: CodeSpanKind = .plain,
 };
 
+pub const CodeLineMark = struct {
+    start_x: f32,
+    width: f32,
+};
+
 pub const CodeLineView = struct {
     spans: []const CodeSpan = &.{},
+    marks: []const CodeLineMark = &.{},
+};
+
+pub const CodeCompletionItemView = struct {
+    label: []const u8 = "",
+    kind: []const u8 = "",
+    detail: []const u8 = "",
 };
 
 pub const CodeEditorView = struct {
+    completion_open: bool = false,
+    completion_items: []const CodeCompletionItemView = &.{},
+    completion_selected: usize = 0,
+    completion_window_start: usize = 0,
+    completion_x: f32 = 0,
+    completion_y: f32 = 0,
     open: bool = false,
     script_name: []const u8 = "",
     script_path: []const u8 = "",
@@ -1402,6 +1420,27 @@ pub const Shell = struct {
                     label.overflow = .clip;
                 }
             }
+            for (line_view.marks, 0..) |mark, mark_index| {
+                const segment_count: usize = @intFromFloat(@ceil(@max(mark.width, 4.0) / 4.0));
+                const capped = @min(segment_count, 80);
+                for (0..capped) |segment_index| {
+                    var mark_key_buffer: [80]u8 = undefined;
+                    const mark_key = std.fmt.bufPrint(&mark_key_buffer, "{s}-m{d}-{d}", .{ code_key, mark_index, segment_index }) catch continue;
+                    const segment_x = mark.start_x + @as(f32, @floatFromInt(segment_index)) * 4.0;
+                    const wave: f32 = if (segment_index % 2 == 1) 1.0 else 0.0;
+                    _ = try self.container(mark_key, code_row, .{
+                        .position = .absolute,
+                        .left = .{ .px = segment_x },
+                        .top = .{ .px = code.line_height - 4.0 + wave },
+                        .width = .{ .px = @min(4.0, @max(mark.start_x + mark.width - segment_x, 1.0)) },
+                        .height = .{ .px = 2.0 },
+                    }, .{
+                        .background = types.Color{ .r = 0.96, .g = 0.25, .b = 0.25, .a = 1 },
+                        .border_width = 0,
+                        .corner_radius = 1,
+                    });
+                }
+            }
         }
         if (code.caret_line >= code.first_line and code.caret_line < code.first_line + code.lines.len) {
             const relative_row: f32 = @as(f32, @floatFromInt(code.caret_line - code.first_line)) - code.scroll_fraction;
@@ -1416,6 +1455,76 @@ pub const Shell = struct {
                 .border_width = 0,
                 .corner_radius = 1,
             });
+        }
+        if (code.completion_open and code.completion_items.len > 0) {
+            const popup = try self.container("code-completion-popup", area, .{
+                .position = .absolute,
+                .left = .{ .px = code.completion_x },
+                .top = .{ .px = code.completion_y },
+                .width = .{ .px = 320 },
+                .flex_direction = .column,
+                .gap = 1,
+                .padding = .{
+                    .left = .{ .px = 4 },
+                    .right = .{ .px = 4 },
+                    .top = .{ .px = 4 },
+                    .bottom = .{ .px = 4 },
+                },
+                .overflow = .hidden,
+            }, .{
+                .background = types.Color{ .r = 0.075, .g = 0.095, .b = 0.135, .a = 0.98 },
+                .border = palette.input_border,
+                .border_width = 1,
+                .corner_radius = palette.radius_small,
+            });
+            for (code.completion_items, 0..) |item, row_index| {
+                var row_key_buffer: [40]u8 = undefined;
+                const row_key = std.fmt.bufPrint(&row_key_buffer, "code-completion-{d}", .{row_index}) catch continue;
+                const absolute_index = code.completion_window_start + row_index;
+                const selected = absolute_index == code.completion_selected;
+                const row = try self.container(row_key, popup, .{
+                    .width = .{ .percent = 100 },
+                    .height = .{ .px = 18 },
+                    .flex_direction = .row,
+                    .align_items = .center,
+                    .gap = 6,
+                    .padding = .{
+                        .left = .{ .px = 4 },
+                        .right = .{ .px = 4 },
+                    },
+                    .overflow = .hidden,
+                    .flex_shrink = 0,
+                }, if (selected) .{
+                    .background = types.Color{ .r = 0.18, .g = 0.26, .b = 0.40, .a = 0.95 },
+                    .border_width = 0,
+                    .corner_radius = 2,
+                } else null);
+                var child_key_buffer: [80]u8 = undefined;
+                _ = try self.text(
+                    std.fmt.bufPrint(&child_key_buffer, "{s}-label", .{row_key}) catch continue,
+                    row,
+                    item.label,
+                    11.5,
+                    if (selected) types.Color{ .r = 0.96, .g = 0.98, .b = 1.0, .a = 1 } else palette.text,
+                    .{ .width = .auto, .height = .auto, .flex_shrink = 0 },
+                    null,
+                );
+                if (item.detail.len > 0) {
+                    const detail_entity = try self.text(
+                        std.fmt.bufPrint(&child_key_buffer, "{s}-detail", .{row_key}) catch continue,
+                        row,
+                        item.detail,
+                        10.5,
+                        palette.muted_text,
+                        .{ .width = .auto, .height = .auto, .flex_grow = 1, .flex_basis = .{ .px = 0 }, .flex_shrink = 1 },
+                        null,
+                    );
+                    if (self.world.getMut(detail_entity, components.Text) catch null) |label| {
+                        label.wrap = false;
+                        label.overflow = .ellipsis;
+                    }
+                }
+            }
         }
 
         const diagnostic_border = if (code.has_error)

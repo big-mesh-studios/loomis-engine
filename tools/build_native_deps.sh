@@ -5,7 +5,7 @@
 # Usage: tools/build_native_deps.sh
 # Prefixes are installed under ${LOOMIS_DEPS_PREFIX:-~/.local/share/loomis}:
 #   sdl3/3.4.22       include/SDL3, lib/libSDL3.*
-#   luau/0.751        include/{VM,Compiler,Ast,Common}, lib/libLuau.*.a
+#   luau/0.751        include/{VM,Compiler,Ast,Common,Analysis,Config}, lib/libLuau.*.a
 # Existing prefixes are reused so this script is safe to call on every build.
 set -euo pipefail
 
@@ -24,7 +24,9 @@ sdl3_ready() {
 
 luau_ready() {
   [ -f "$luau_prefix/include/VM/lua.h" ] || return 1
-  for library in VM Compiler Ast Bytecode Common; do
+  [ -f "$luau_prefix/include/Analysis/Luau/Frontend.h" ] || return 1
+  [ -f "$luau_prefix/include/Config/Luau/Config.h" ] || return 1
+  for library in VM Compiler Ast Bytecode Common Analysis Config; do
     [ -f "$luau_prefix/lib/libLuau.$library.a" ] || return 1
   done
 }
@@ -73,15 +75,18 @@ if ! luau_ready; then
     -DLUAU_BUILD_SHARED=OFF \
     -DCMAKE_CXX_FLAGS="-fexceptions" \
     -DCMAKE_C_FLAGS="-fexceptions" >/dev/null
-  cmake --build "$luau_build" --target Luau.VM Luau.Compiler Luau.Ast Luau.Bytecode Luau.Common -j "$jobs"
+  cmake --build "$luau_build" --target Luau.VM Luau.Compiler Luau.Ast Luau.Bytecode Luau.Common Luau.Analysis Luau.Config -j "$jobs"
   mkdir -p "$luau_prefix/include" "$luau_prefix/lib"
   rm -rf "$luau_prefix/include/VM" "$luau_prefix/include/Compiler" \
-    "$luau_prefix/include/Ast" "$luau_prefix/include/Common"
+    "$luau_prefix/include/Ast" "$luau_prefix/include/Common" \
+    "$luau_prefix/include/Analysis" "$luau_prefix/include/Config"
   cp -a "$luau_src/VM/include" "$luau_prefix/include/VM"
   cp -a "$luau_src/Compiler/include" "$luau_prefix/include/Compiler"
   cp -a "$luau_src/Ast/include" "$luau_prefix/include/Ast"
   cp -a "$luau_src/Common/include" "$luau_prefix/include/Common"
-  for library in VM Compiler Ast Bytecode Common; do
+  cp -a "$luau_src/Analysis/include" "$luau_prefix/include/Analysis"
+  cp -a "$luau_src/Config/include" "$luau_prefix/include/Config"
+  for library in VM Compiler Ast Bytecode Common Analysis Config; do
     cp "$luau_build/libLuau.$library.a" "$luau_prefix/lib/"
   done
 fi

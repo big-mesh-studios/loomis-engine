@@ -189,6 +189,7 @@ pub const CodeBuffer = struct {
     /// Fractional index of the line at the top edge of the viewport. Whole values align
     /// lines to the top; fractional values allow smooth pixel scrolling and fling motion.
     scroll_line: f32 = 0,
+    revision: u64 = 0,
     dirty: bool = false,
 
     pub fn init(allocator: Allocator) CodeBuffer {
@@ -210,6 +211,7 @@ pub const CodeBuffer = struct {
         self.preferred_column = null;
         self.scroll_line = 0;
         self.dirty = false;
+        self.revision +%= 1;
     }
 
     pub fn setText(self: *CodeBuffer, source: []const u8) !void {
@@ -250,6 +252,19 @@ pub const CodeBuffer = struct {
         self.caret = at + normalized.items.len;
         self.preferred_column = null;
         self.dirty = true;
+        self.revision +%= 1;
+    }
+
+    /// Replace the byte range `[start, end)` with plain text (used by completion insertion).
+    pub fn replaceRange(self: *CodeBuffer, start: usize, end: usize, value: []const u8) !void {
+        const length = self.text.items.len;
+        const from = @min(start, length);
+        const to = @min(@max(end, from), length);
+        try self.text.replaceRange(self.allocator, from, to - from, value);
+        self.caret = from + value.len;
+        self.preferred_column = null;
+        self.dirty = true;
+        self.revision +%= 1;
     }
 
     pub fn insertCodepoint(self: *CodeBuffer, codepoint: u21) !void {
@@ -266,6 +281,7 @@ pub const CodeBuffer = struct {
         self.caret = start;
         self.preferred_column = null;
         self.dirty = true;
+        self.revision +%= 1;
         return true;
     }
 
@@ -275,6 +291,7 @@ pub const CodeBuffer = struct {
         self.text.replaceRange(self.allocator, self.caret, end - self.caret, "") catch return false;
         self.preferred_column = null;
         self.dirty = true;
+        self.revision +%= 1;
         return true;
     }
 
