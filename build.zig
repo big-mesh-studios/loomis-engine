@@ -74,7 +74,7 @@ pub fn build(b: *std.Build) void {
 
     const web_step = b.step("web", "Build the Phase 0 WebGL2 spike into zig-out/web");
     web_step.dependOn(&b.addInstallFileWithDir(web_exe.getEmittedBin(), .prefix, "web/loomis_phase0.wasm").step);
-    addWebHostFiles(b, web_step, "web", "spikes/platform/web/host.js", null, "spikes/platform/web/index.html");
+    addWebHostFiles(b, web_step, "web", "spikes/platform/web/host.js", null, "spikes/platform/web/index.html", null);
 
     // Build-time CLI tools run on the build host. Termux reports a *-linux-android host
     // target, for which Zig has no bundled Bionic libc; use a static musl host tool there
@@ -300,7 +300,7 @@ pub fn build(b: *std.Build) void {
 
     const sandbox_web_step = b.step("sandbox-web", "Build the Phase 3 sandbox for the browser");
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(sandbox_web_exe.getEmittedBin(), .prefix, "sandbox-web/loomis_sandbox.wasm").step);
-    addWebHostFiles(b, sandbox_web_step, "sandbox-web", "platform/web/host.js", "platform/web/luau_host.js", "apps/sandbox/web/index.html");
+    addWebHostFiles(b, sandbox_web_step, "sandbox-web", "platform/web/host.js", "platform/web/luau_host.js", "apps/sandbox/web/index.html", null);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(cooked_pack, .prefix, "sandbox-web/sandbox.pack").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/project/scripts/player.luau"), .prefix, "sandbox-web/scripts/player.luau").step);
     sandbox_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/sandbox/project/scripts/bobber.luau"), .prefix, "sandbox-web/scripts/bobber.luau").step);
@@ -321,7 +321,7 @@ pub fn build(b: *std.Build) void {
     animal_hospital_web_exe.rdynamic = true;
     const animal_hospital_web_step = b.step("animal-hospital-web", "Build the Animal Hospital proof slice for the browser");
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(animal_hospital_web_exe.getEmittedBin(), .prefix, "animal-hospital-web/loomis_animal_hospital.wasm").step);
-    addWebHostFiles(b, animal_hospital_web_step, "animal-hospital-web", "platform/web/host.js", "platform/web/luau_host.js", "apps/animal-hospital/web/index.html");
+    addWebHostFiles(b, animal_hospital_web_step, "animal-hospital-web", "platform/web/host.js", "platform/web/luau_host.js", "apps/animal-hospital/web/index.html", null);
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(cooked_animal_hospital_pack, .prefix, "animal-hospital-web/animal_hospital.pack").step);
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/animal-hospital/project/scenes/hospital.scene"), .prefix, "animal-hospital-web/scenes/hospital.scene").step);
     animal_hospital_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/animal-hospital/project/levels/hospital.llevel"), .prefix, "animal-hospital-web/levels/hospital.llevel").step);
@@ -350,7 +350,7 @@ pub fn build(b: *std.Build) void {
     slime_slasher_web_exe.rdynamic = true;
     const slime_slasher_web_step = b.step("slime-slasher-web", "Build the Slime Slasher 2D example for the browser");
     slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(slime_slasher_web_exe.getEmittedBin(), .prefix, "slime-slasher-web/loomis_slime_slasher.wasm").step);
-    addWebHostFiles(b, slime_slasher_web_step, "slime-slasher-web", "platform/web/host.js", "platform/web/luau_host.js", "apps/slime-slasher/web/index.html");
+    addWebHostFiles(b, slime_slasher_web_step, "slime-slasher-web", "platform/web/host.js", "platform/web/luau_host.js", "apps/slime-slasher/web/index.html", null);
     slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(cooked_slime_slasher_pack, .prefix, "slime-slasher-web/slime_slasher.pack").step);
     slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/slime-slasher/project/scenes/slime_glade.scene"), .prefix, "slime-slasher-web/scenes/slime_glade.scene").step);
     slime_slasher_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/slime-slasher/project/assets/glade.tileset"), .prefix, "slime-slasher-web/assets/glade.tileset").step);
@@ -381,7 +381,7 @@ pub fn build(b: *std.Build) void {
     wickhaven_web_exe.rdynamic = true;
     const wickhaven_web_step = b.step("wickhaven-web", "Build the Wickhaven standalone browser player");
     wickhaven_web_step.dependOn(&b.addInstallFileWithDir(wickhaven_web_exe.getEmittedBin(), .prefix, "wickhaven-web/loomis_editor.wasm").step);
-    addWebHostFiles(b, wickhaven_web_step, "wickhaven-web", "apps/editor/web/host.js", "platform/web/luau_host.js", "apps/wickhaven/web/index.html");
+    addWebHostFiles(b, wickhaven_web_step, "wickhaven-web", "apps/editor/web/host.js", "platform/web/luau_host.js", "apps/wickhaven/web/index.html", null);
     wickhaven_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/editor/assets/LatoLatin-Regular.ttf"), .prefix, "wickhaven-web/LatoLatin-Regular.ttf").step);
     addInstallProjectTree(b, wickhaven_web_step, "apps/wickhaven/project", "wickhaven-web/project");
 
@@ -484,7 +484,7 @@ pub fn build(b: *std.Build) void {
     editor_web_exe.export_memory = true;
     editor_web_exe.rdynamic = true;
     editor_web_step.dependOn(&b.addInstallFileWithDir(editor_web_exe.getEmittedBin(), .prefix, "editor-web/loomis_editor.wasm").step);
-    addWebHostFiles(b, editor_web_step, "editor-web", "apps/editor/web/host.js", "platform/web/luau_host.js", "apps/editor/web/index.html");
+    addWebHostFiles(b, editor_web_step, "editor-web", "apps/editor/web/host.js", "platform/web/luau_host.js", "apps/editor/web/index.html", "apps/editor/web/agent_bridge.js");
     editor_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/editor/assets/LatoLatin-Regular.ttf"), .prefix, "editor-web/LatoLatin-Regular.ttf").step);
     const editor_project_install = b.addInstallDirectory(.{
         .source_dir = b.path("apps/editor/project"),
@@ -995,6 +995,7 @@ fn addWebHostFiles(
     host_source: []const u8,
     luau_host_source: ?[]const u8,
     html_source: []const u8,
+    extra_script_source: ?[]const u8,
 ) void {
     const host_name = b.fmt("host-{s}.js", .{webContentHash(b, host_source)});
     step.dependOn(&b.addInstallFileWithDir(b.path(host_source), .prefix, b.fmt("{s}/{s}", .{ out_dir, host_name })).step);
@@ -1006,6 +1007,11 @@ fn addWebHostFiles(
         html = std.mem.replaceOwned(u8, b.allocator, html, "{{LUAU_HOST_JS}}", luau_name) catch @panic("OOM");
     }
     html = std.mem.replaceOwned(u8, b.allocator, html, "{{HOST_JS}}", host_name) catch @panic("OOM");
+    if (extra_script_source) |source| {
+        const extra_name = b.fmt("agent-bridge-{s}.js", .{webContentHash(b, source)});
+        step.dependOn(&b.addInstallFileWithDir(b.path(source), .prefix, b.fmt("{s}/{s}", .{ out_dir, extra_name })).step);
+        html = std.mem.replaceOwned(u8, b.allocator, html, "{{AGENT_BRIDGE_JS}}", extra_name) catch @panic("OOM");
+    }
     if (std.mem.indexOf(u8, html, "{{") != null) {
         std.debug.panic("unresolved web host placeholder in {s}", .{html_source});
     }

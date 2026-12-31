@@ -51,6 +51,17 @@ pub const Tool = enum {
     eyedropper,
 };
 
+/// Connection state of the optional outbound MCP relay, rendered by the editor's own status bar.
+/// This is presentation-only and never participates in document history or saving.
+pub const AgentRelayStatus = enum(c_int) {
+    hidden = 0,
+    connecting = 1,
+    connected = 2,
+    reconnecting = 3,
+    rejected = 4,
+    unavailable = 5,
+};
+
 pub const LayoutMode = enum {
     desktop,
     mobile,
@@ -81,6 +92,12 @@ pub const EditorState = struct {
     fullscreen: bool = false,
     /// Unsaved authored-document changes. UI-only state (panel, gizmo, drawer) never sets it.
     dirty: bool = false,
+    /// Optional agent relay connection indicator (owned by the web host integration).
+    agent_relay: AgentRelayStatus = .hidden,
+    /// Monotonic revision of authored-document state. Every document mutation, including
+    /// undo/redo and loading another document, advances it; presentation-only changes do not.
+    /// External controllers use it to detect that their view of the document is stale.
+    revision: u64 = 0,
     viewport_width: i32 = 0,
     viewport_height: i32 = 0,
 
@@ -119,10 +136,17 @@ pub const EditorState = struct {
         self.tool = .select;
         self.multi_select = false;
         self.pivot_center = false;
+        self.revision +%= 1;
     }
 
     pub fn isDirty(self: *const EditorState) bool {
         return self.dirty;
+    }
+
+    /// Mark the authored document dirty and invalidate revisions observed by other actors.
+    pub fn markDirty(self: *EditorState) void {
+        self.dirty = true;
+        self.revision +%= 1;
     }
 
     pub fn markSaved(self: *EditorState) void {
@@ -320,85 +344,85 @@ pub const EditorState = struct {
 
     pub fn setNodeName(self: *EditorState, id: Id, name: []const u8) HistoryError!bool {
         const changed = try self.history.setNodeName(&self.document, id, name);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     pub fn setNodeVisible(self: *EditorState, id: Id, visible: bool) HistoryError!bool {
         const changed = try self.history.setNodeVisible(&self.document, id, visible);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     pub fn setNodeLocked(self: *EditorState, id: Id, locked: bool) HistoryError!bool {
         const changed = try self.history.setNodeLocked(&self.document, id, locked);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     pub fn setNodeParent(self: *EditorState, id: Id, parent: ?Id) HistoryError!bool {
         const changed = try self.history.setNodeParent(&self.document, id, parent);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     pub fn setNodeTransform(self: *EditorState, id: Id, transform: model.Transform) HistoryError!bool {
         const changed = try self.history.setNodeTransform(&self.document, id, transform);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     pub fn setNodeScript(self: *EditorState, id: Id, script_name: ?[]const u8) HistoryError!bool {
         const changed = try self.history.setNodeScript(&self.document, id, script_name);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     pub fn setNodeField(self: *EditorState, id: Id, component_name: []const u8, field_name: []const u8, value: Value) HistoryError!bool {
         const changed = try self.history.setNodeField(&self.document, id, component_name, field_name, value);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     pub fn clearNodeField(self: *EditorState, id: Id, component_name: []const u8, field_name: []const u8) HistoryError!bool {
         const changed = try self.history.clearNodeField(&self.document, id, component_name, field_name);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     pub fn addNodeComponent(self: *EditorState, id: Id, component_value: model.GeneratedComponent) HistoryError!bool {
         const changed = try self.history.addNodeComponent(&self.document, id, component_value);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     pub fn removeNodeComponent(self: *EditorState, id: Id, component_name: []const u8) HistoryError!bool {
         const changed = try self.history.removeNodeComponent(&self.document, id, component_name);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     pub fn addNodeBehavior(self: *EditorState, id: Id, behavior_name: []const u8) HistoryError!bool {
         const changed = try self.history.addNodeBehavior(&self.document, id, behavior_name);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     pub fn removeNodeBehavior(self: *EditorState, id: Id, behavior_name: []const u8) HistoryError!bool {
         const changed = try self.history.removeNodeBehavior(&self.document, id, behavior_name);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     pub fn setNodeBehaviorParam(self: *EditorState, id: Id, behavior_name: []const u8, param_name: []const u8, value: Value) HistoryError!bool {
         const changed = try self.history.setNodeBehaviorParam(&self.document, id, behavior_name, param_name, value);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     pub fn clearNodeBehaviorParam(self: *EditorState, id: Id, behavior_name: []const u8, param_name: []const u8) HistoryError!bool {
         const changed = try self.history.clearNodeBehaviorParam(&self.document, id, behavior_name, param_name);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
@@ -408,14 +432,14 @@ pub const EditorState = struct {
             else => return err,
         };
         _ = self.selectNode(new_id);
-        self.dirty = true;
+        self.markDirty();
         return new_id;
     }
 
     pub fn removeNodes(self: *EditorState, ids: []const Id, label: []const u8) HistoryError!usize {
         const count = try self.history.removeNodes(&self.document, ids, label);
         if (count > 0) {
-            self.dirty = true;
+            self.markDirty();
             self.reconcileSelection();
         }
         return count;
@@ -430,19 +454,19 @@ pub const EditorState = struct {
         label: []const u8,
     ) HistoryError!void {
         try self.history.pasteClipboard(&self.document, clipboard, new_root_ids, root_parents, copy_suffix, label);
-        self.dirty = true;
+        self.markDirty();
         self.setSelection(new_root_ids);
     }
 
     pub fn moveNode(self: *EditorState, root_id: Id, new_parent: ?Id, before_id: ?Id) HistoryError!bool {
         const changed = try self.history.moveNode(&self.document, root_id, new_parent, before_id);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     pub fn setReference(self: *EditorState, reference: ?ReferenceImage) HistoryError!bool {
         const changed = try self.history.setReference(&self.document, reference);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
@@ -463,7 +487,7 @@ pub const EditorState = struct {
     pub fn addNode(self: *EditorState, index: usize, node: SceneNode) HistoryError!void {
         try self.history.addNode(&self.document, index, node);
         _ = self.selectNode(node.id);
-        self.dirty = true;
+        self.markDirty();
     }
 
     pub fn addModelNode(
@@ -477,13 +501,13 @@ pub const EditorState = struct {
     ) HistoryError!void {
         try self.history.addModelNode(&self.document, definitions, index, node, instance_id, definition, label);
         _ = self.selectNode(node.id);
-        self.dirty = true;
+        self.markDirty();
     }
 
     pub fn removeNode(self: *EditorState, id: Id) HistoryError!usize {
         const removed_count = try self.history.removeNode(&self.document, id);
         if (removed_count > 0) {
-            self.dirty = true;
+            self.markDirty();
             self.reconcileSelection();
         }
         return removed_count;
@@ -514,14 +538,14 @@ pub const EditorState = struct {
     /// Apply a set of play-inspection corrections as one undoable authored-document edit.
     pub fn applyFieldChanges(self: *EditorState, label: []const u8, changes: []const history_mod.FieldChangeRequest) HistoryError!bool {
         const changed = try self.history.setFieldsBatch(&self.document, label, changes);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     /// Apply a set of node transforms as one undoable authored-document edit.
     pub fn applyTransformChanges(self: *EditorState, label: []const u8, changes: []const history_mod.TransformChangeRequest) HistoryError!bool {
         const changed = try self.history.setTransformsBatch(&self.document, label, changes);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
@@ -540,7 +564,7 @@ pub const EditorState = struct {
         const after = try model_io.encode(self.allocator, &self.document.models, definitions);
         defer self.allocator.free(after);
         const changed = try self.history.recordModelEdit(&self.document, definitions, "Edit model parameters", before, after);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
@@ -559,7 +583,7 @@ pub const EditorState = struct {
         const after = try model_io.encode(self.allocator, &self.document.models, definitions);
         defer self.allocator.free(after);
         const changed = try self.history.recordModelEdit(&self.document, definitions, "Create model override", before, after);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
@@ -576,7 +600,7 @@ pub const EditorState = struct {
         const after = try model_io.encode(self.allocator, &self.document.models, definitions);
         defer self.allocator.free(after);
         const changed = try self.history.recordModelEdit(&self.document, definitions, "Edit model override", before, after);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
@@ -593,13 +617,13 @@ pub const EditorState = struct {
         const after = try model_io.encode(self.allocator, &self.document.models, definitions);
         defer self.allocator.free(after);
         const changed = try self.history.recordModelEdit(&self.document, definitions, "Clear model override", before, after);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     pub fn recordPrefabEdit(self: *EditorState, label: []const u8, before: []const u8, after: []const u8) HistoryError!bool {
         const changed = try self.history.recordPrefabEdit(&self.document, label, before, after);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
@@ -612,7 +636,7 @@ pub const EditorState = struct {
     ) HistoryError!bool {
         const changed = try self.history.recordDocumentEdit(&self.document, definitions, label, before, after);
         if (changed) {
-            self.dirty = true;
+            self.markDirty();
             self.reconcileSelection();
         }
         return changed;
@@ -639,14 +663,14 @@ pub const EditorState = struct {
         label: []const u8,
     ) HistoryError!bool {
         const changed = try self.history.recordTilemapPatch(asset, layer_index, kind, entries, label);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
     /// Record a structural level asset edit in the shared undo history.
     pub fn recordLevelAssetEdit(self: *EditorState, name: []const u8, label: []const u8, before: []const u8, after: []const u8) HistoryError!bool {
         const changed = try self.history.recordLevelAssetEdit(name, label, before, after);
-        if (changed) self.dirty = true;
+        if (changed) self.markDirty();
         return changed;
     }
 
@@ -657,7 +681,7 @@ pub const EditorState = struct {
     pub fn undoWithContext(self: *EditorState, context: history_mod.TilemapContext) HistoryError!void {
         try self.history.undoContext(&self.document, context);
         self.reconcileSelection();
-        self.dirty = true;
+        self.markDirty();
     }
 
     pub fn redo(self: *EditorState) HistoryError!void {
@@ -667,7 +691,7 @@ pub const EditorState = struct {
     pub fn redoWithContext(self: *EditorState, context: history_mod.TilemapContext) HistoryError!void {
         try self.history.redoContext(&self.document, context);
         self.reconcileSelection();
-        self.dirty = true;
+        self.markDirty();
     }
 
     pub fn canUndo(self: *const EditorState) bool {

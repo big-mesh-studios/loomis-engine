@@ -73,7 +73,9 @@ Browser editor:
 ```
 
 `./build.sh web` auto-detects `em++` from `PATH`; activate `emsdk` or set `EMXX`/`EMSDK` if it
-is not on `PATH`.
+is not on `PATH`. The built site remains fully static. To let an MCP agent control an open editor
+tab, start the optional separate relay with `./serve-editor-mcp.sh` and open the printed pairing
+link; see `docs/editor-mcp.md` (including static/HTTPS hosting).
 
 Android arm64 debug APK:
 

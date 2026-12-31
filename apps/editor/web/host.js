@@ -4020,6 +4020,58 @@
       }
       return logs;
     },
+    setAgentRelayState(state) {
+      if (!ready || !wasm || typeof wasm.loomis_editor_set_agent_relay !== "function") return false;
+      const codes = { connecting: 1, connected: 2, reconnecting: 3, rejected: 4, unavailable: 5 };
+      const code = codes[state];
+      if (code === undefined) return false;
+      wasm.loomis_editor_set_agent_relay(code);
+      requestFrame();
+      return true;
+    },
+    agentRequest(payload) {
+      if (!ready || !wasm || typeof wasm.loomis_editor_agent_request !== "function") {
+        return JSON.stringify({
+          api_version: 1,
+          ok: false,
+          error: { code: "unavailable", message: "Editor is still starting" },
+        });
+      }
+      const bytes = encoder.encode(String(payload));
+      const requestPointer = wasm.loomis_alloc(Math.max(bytes.length, 1));
+      if (!requestPointer) {
+        return JSON.stringify({
+          api_version: 1,
+          ok: false,
+          error: { code: "internal", message: "Editor could not allocate a request buffer" },
+        });
+      }
+      try {
+        if (bytes.length > 0) new Uint8Array(memory.buffer, requestPointer, bytes.length).set(bytes);
+        if (!wasm.loomis_editor_agent_request(requestPointer, bytes.length)) {
+          return JSON.stringify({
+            api_version: 1,
+            ok: false,
+            error: { code: "internal", message: "Editor could not handle the request" },
+          });
+        }
+        // External requests can arrive while the event-driven editor is idle. Schedule the
+        // same frame a user edit would, so committed changes and the relay indicator repaint.
+        requestFrame();
+        const responsePointer = wasm.loomis_editor_agent_response_pointer();
+        const responseLength = wasm.loomis_editor_agent_response_length();
+        if (!responsePointer || !responseLength) {
+          return JSON.stringify({
+            api_version: 1,
+            ok: false,
+            error: { code: "internal", message: "Editor returned an empty response" },
+          });
+        }
+        return decoder.decode(new Uint8Array(memory.buffer, responsePointer, responseLength));
+      } finally {
+        wasm.loomis_free(requestPointer, Math.max(bytes.length, 1));
+      }
+    },
   };
 
   start();

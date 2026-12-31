@@ -386,11 +386,32 @@ pub const PixelEditorView = struct {
     color_draft: [4]u8 = .{ 0, 0, 0, 255 },
 };
 
+fn agentRelayLabel(status: editor.state.AgentRelayStatus) ?[]const u8 {
+    return switch (status) {
+        .hidden => null,
+        .connecting => "MCP relay: connecting",
+        .connected => "MCP relay: connected",
+        .reconnecting => "MCP relay: reconnecting",
+        .rejected => "MCP relay: token rejected",
+        .unavailable => "MCP relay: unavailable",
+    };
+}
+
+fn agentRelayColor(status: editor.state.AgentRelayStatus, palette: *const ui.theme.Theme) types.Color {
+    return switch (status) {
+        .connected => .{ .r = 0.35, .g = 0.82, .b = 0.70, .a = 1.0 },
+        .connecting, .reconnecting => .{ .r = 0.94, .g = 0.72, .b = 0.38, .a = 1.0 },
+        .rejected, .unavailable => .{ .r = 0.92, .g = 0.48, .b = 0.48, .a = 1.0 },
+        .hidden => palette.muted_text,
+    };
+}
+
 pub const View = struct {
     project_name: []const u8 = "",
     scene_path: []const u8 = "",
     status: []const u8 = "",
     profiler: []const u8 = "",
+    agent_relay: editor.state.AgentRelayStatus = .hidden,
     selection_name: []const u8 = "",
     playing: bool = false,
     /// Game fullscreen mode: the editor chrome is hidden and only the
@@ -5126,6 +5147,13 @@ pub const Shell = struct {
             .width = .{ .percent = 48 },
             .height = .{ .px = 18 },
         }, null);
+        if (agentRelayLabel(view.agent_relay)) |relay_label| {
+            _ = try self.text("agent-relay-status", statusbar, relay_label, 11, agentRelayColor(view.agent_relay, palette), .{
+                .width = .auto,
+                .height = .{ .px = 18 },
+                .flex_shrink = 0,
+            }, null);
+        }
 
         if (view.command_palette_open) try self.buildPaletteOverlay(root, view);
         if (view.shortcuts_open) try self.buildShortcutsOverlay(root, view);

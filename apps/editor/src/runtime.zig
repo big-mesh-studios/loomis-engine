@@ -5601,6 +5601,7 @@ pub const Runtime = struct {
             .scene_path = scene_path,
             .status = self.statusSlice(),
             .profiler = self.profile_text[0..self.profile_len],
+            .agent_relay = self.state.agent_relay,
             .selection_name = selected_name,
             .playing = self.state.playing,
             .fullscreen = self.state.fullscreen,
@@ -20574,6 +20575,96 @@ pub const Runtime = struct {
                 self.redraw_requested = true;
             }
         }
+    }
+
+    /// Update the optional relay indicator shown at the right end of the editor status bar.
+    pub fn setAgentRelayStatus(self: *Runtime, status: editor.state.AgentRelayStatus) void {
+        if (self.state.agent_relay == status) return;
+        self.state.agent_relay = status;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    /// Apply one query/command request from an external controller on the main thread.
+    /// The caller owns the returned JSON bytes. Successful commands immediately invalidate
+    /// the same preview/UI caches as user edits, so a visible editor updates on the next frame.
+    fn agentSaveProject(userdata: ?*anyopaque) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        self.saveProject();
+        return !self.state.isDirty();
+    }
+
+    fn agentSetPlaying(userdata: ?*anyopaque, play: bool) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        if (self.state.playing == play) return true;
+        self.togglePlay();
+        return self.state.playing == play;
+    }
+
+    fn agentResetCamera(userdata: ?*anyopaque) void {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return));
+        if (self.camera_matches_2d) {
+            self.resetEditorCamera2DFromAuthored();
+        } else {
+            self.camera_manual_override = false;
+        }
+        self.redraw_requested = true;
+        self.setStatus("Reset camera view");
+    }
+
+    fn agentListScenes(userdata: ?*anyopaque, allocator: Allocator) ![]editor.commands.HostScene {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return error.InvalidHost));
+        const scenes = try allocator.alloc(editor.commands.HostScene, self.project.sceneCount());
+        errdefer allocator.free(scenes);
+        for (scenes, 0..) |*scene, index| {
+            const entry = self.project.sceneEntry(index) orelse return error.SceneMissing;
+            scene.* = .{
+                .path = entry.path,
+                .active = index == self.project.active_scene,
+                .dirty = entry.dirty,
+            };
+        }
+        return scenes;
+    }
+
+    fn agentOpenScene(userdata: ?*anyopaque, path: []const u8) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const index = self.project.findSceneIndex(path) orelse return false;
+        if (index == self.project.active_scene) return true;
+        self.switchScene(@intCast(index));
+        return self.project.active_scene == index;
+    }
+
+    fn agentCreateScene(userdata: ?*anyopaque) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const before = self.project.sceneCount();
+        self.createScene();
+        return self.project.sceneCount() > before;
+    }
+
+    pub fn handleAgentRequest(self: *Runtime, allocator: Allocator, request_bytes: []const u8) ![]u8 {
+        const result = try editor.commands.handle(allocator, &self.state, request_bytes, .{
+            .playing = self.state.playing,
+            .tilemap_context = self.historyTilemapContext(),
+            .host = .{
+                .userdata = self,
+                .save_project = agentSaveProject,
+                .set_playing = agentSetPlaying,
+                .reset_camera = agentResetCamera,
+                .list_scenes = agentListScenes,
+                .open_scene = agentOpenScene,
+                .create_scene = agentCreateScene,
+            },
+        });
+        if (result.command_applied) {
+            if (result.document_changed) {
+                self.preview_dirty = true;
+                self.setStatus("Agent updated the scene");
+            }
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+        }
+        return result.bytes;
     }
 
     pub fn debugAddNodes(self: *Runtime, count: i32) i32 {

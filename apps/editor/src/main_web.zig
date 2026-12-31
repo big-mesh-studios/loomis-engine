@@ -17,6 +17,7 @@ var initializing = false;
 var pending_dp_ratio: f32 = 1.0;
 var error_buffer: [128]u8 = @splat(0);
 var error_length: usize = 0;
+var agent_response: []u8 = &.{};
 
 const OwnedScene = struct {
     path: []u8,
@@ -890,9 +891,35 @@ export fn loomis_editor_scroll_ui_element_into_view(id_pointer: [*]const u8, id_
     return 1;
 }
 
+/// Handle one versioned query/command JSON request from the optional agent bridge script.
+/// The caller owns neither buffer: the request lives in wasm memory only for this call and
+/// the response remains valid until the next request or shutdown.
+export fn loomis_editor_agent_request(pointer: [*]const u8, length: usize) u32 {
+    if (!initialized) return 0;
+    if (agent_response.len != 0) allocator.free(agent_response);
+    agent_response = &.{};
+    agent_response = runtime.handleAgentRequest(allocator, pointer[0..length]) catch return 0;
+    return 1;
+}
+
+export fn loomis_editor_agent_response_pointer() u32 {
+    if (agent_response.len == 0) return 0;
+    return @intCast(@intFromPtr(agent_response.ptr));
+}
+
+export fn loomis_editor_agent_response_length() u32 {
+    return @intCast(agent_response.len);
+}
+
 export fn loomis_editor_debug_add_nodes(count: i32) i32 {
     if (!initialized) return 0;
     return runtime.debugAddNodes(count);
+}
+
+export fn loomis_editor_set_agent_relay(status: i32) void {
+    if (!initialized) return;
+    const value = std.enums.fromInt(loomis.editor.state.AgentRelayStatus, status) orelse return;
+    runtime.setAgentRelayStatus(value);
 }
 
 export fn loomis_editor_needs_redraw() i32 {
@@ -908,6 +935,8 @@ export fn loomis_editor_frame(delta_seconds: f32) i32 {
 export fn loomis_editor_shutdown() void {
     if (!initialized) return;
     runtime.deinit();
+    if (agent_response.len != 0) allocator.free(agent_response);
+    agent_response = &.{};
     initialized = false;
 }
 
