@@ -17,18 +17,29 @@ so edits appear on the next frame and are undoable with the normal editor histor
 
 ## Local use
 
-Build the static editor and serve it with any static server:
+Build the web editor, then use the convenience launcher to start the static editor and relay
+together:
 
 ```sh
 ./build.sh web
-./serve-editor-web.sh 8000
+./serve-editor-web-mcp.sh
 ```
 
-In another terminal, start the relay:
+The launcher serves the editor on port 8000 and the relay on port 8765 and stops both on Ctrl+C.
+For Termux/mobile browsers it listens on the LAN by default and prints a link using the device's
+LAN address. Use `LOOMIS_DEV_HOST=127.0.0.1 ./serve-editor-web-mcp.sh` to keep it on loopback.
+
+To run the pieces separately—for example while using the native editor so the static web server
+is not started—use:
 
 ```sh
-./serve-editor-mcp.sh http://127.0.0.1:8000/ 8765
+./serve-editor-web.sh 8000    # only when you want the web editor
+./serve-editor-mcp.sh         # relay only
 ```
+
+`serve-editor-mcp.sh` accepts an editor URL and relay port (`./serve-editor-mcp.sh
+http://127.0.0.1:8000/ 8765`). Set `LOOMIS_RELAY_HOST=0.0.0.0` when the relay needs to be
+reachable from a mobile browser on the LAN; the printed link then uses the LAN address.
 
 The relay prints three things:
 
@@ -124,6 +135,7 @@ Queries:
 - `schema_list_behaviors`: script-declared behaviors, owning scripts, parameters, kinds,
   defaults, ranges, choices, and data schemas
 - `project_list_scenes`: scene paths, active scene, and dirty flags
+- `asset_list`: asset catalog entries with kind, name, path, load status, and detail
 - `script_list`, `script_get`: project scripts with paths, selection, compile diagnostics,
   declared behavior names, and optional full source
 - `code_editor_get_state`: open Luau script, dirty state, buffer revision, caret, diagnostics,
@@ -143,6 +155,8 @@ Commands:
 - Selection and presentation: select nodes, set panel, tool, gizmo, reset the viewport camera
 - History and saving: undo, redo, `project_save`
 - Project scenes: create a scene, open another scene by path
+- Prefabs: place an existing healthy prefab asset, or promote a regular node subtree into a new
+  prefab asset and replace it with an instance
 - Play mode: enter/leave through the editor's normal validation and forked-world path
 
 Scene-document commands require `expected_revision` from the latest read. If the user edits in
@@ -158,6 +172,6 @@ change the document revision and does not add an undo entry. Code editor Luau di
 pending immediately after an edit; re-read `code_editor_get_state` after a frame to see updated
 analysis.
 
-Still not exposed: asset import/catalog operations, prefab source/override authoring, reference
-image and model param/override authoring, and tilemap/level/terrain/data asset authoring. A
-browser refresh discards unsaved changes just as it does for manual edits.
+Still not exposed: asset import/delete/replace, prefab source editing and instance overrides,
+reference image and model param/override authoring, and tilemap/level/terrain/data asset
+authoring. A browser refresh discards unsaved changes just as it does for manual edits.

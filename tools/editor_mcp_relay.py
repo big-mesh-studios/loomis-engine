@@ -473,6 +473,30 @@ TOOLS = [
         "_command": "editor.set_gizmo",
     },
     {
+        "name": "asset_list",
+        "description": "List assets in the editor asset catalog with kind, name, path, load status, and diagnostic detail. Optionally filter by kind such as prefab, texture, mesh, model, script, tileset, tilemap, or level.",
+        "inputSchema": _obj({"kind": {"type": "string"}}),
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "query",
+        "_command": "asset.list",
+    },
+    {
+        "name": "prefab_place",
+        "description": "Place an existing healthy prefab asset as a prefab-instance node under parent_id or the default scene root. The new instance is immediately visible and undoable.",
+        "inputSchema": _obj({"name": {"type": "string"}, "parent_id": {"type": ["string", "null"]}, "position": VEC3, "expected_revision": REVISION}, ["name", "expected_revision"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "prefab.place",
+    },
+    {
+        "name": "prefab_promote",
+        "description": "Promote an ordinary node subtree into a new prefab asset and replace the subtree with a prefab instance. The name must be lowercase letters, digits, underscores, or hyphens and must not already exist.",
+        "inputSchema": _obj({"id": NODE_ID, "name": {"type": "string", "maxLength": 63}, "expected_revision": REVISION}, ["id", "name", "expected_revision"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "prefab.promote",
+    },
+    {
         "name": "project_list_scenes",
         "description": "List project scenes with paths, active status, and dirty status.",
         "inputSchema": _obj({}),
@@ -839,7 +863,8 @@ class Handler(BaseHTTPRequestHandler):
                     "or another agent changed the document, so read again before retrying. Edits appear "
                     "immediately in the editor and share its undo history. Regular scene nodes, components, "
                     "script-declared behaviors, scripts, the Luau code editor, scene switching/creation, save, "
-                    "and viewport/play presentation are exposed; asset import, prefab-specific, and other asset authoring are not exposed yet."
+                    "asset catalog reads, placing/promoting prefabs, and viewport/play presentation are exposed; "
+                    "asset import/delete and prefab source/override editing are not exposed yet."
                 ),
             }
             self._send_json(200, {"jsonrpc": "2.0", "id": request_id, "result": result}, {"Mcp-Session-Id": secrets.token_hex(16)})

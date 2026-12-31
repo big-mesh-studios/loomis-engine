@@ -20660,6 +20660,47 @@ pub const Runtime = struct {
         return self.project.sceneCount() > before;
     }
 
+    fn agentListAssets(userdata: ?*anyopaque, allocator: Allocator) ![]editor.commands.HostAsset {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return error.InvalidHost));
+        self.ensureAssetCatalog();
+        const assets = try allocator.alloc(editor.commands.HostAsset, self.asset_catalog.items.len);
+        errdefer allocator.free(assets);
+        for (assets, self.asset_catalog.items) |*asset, entry| {
+            asset.* = .{
+                .kind = entry.kind.label(),
+                .name = entry.name,
+                .path = entry.path,
+                .status = @tagName(entry.status),
+                .detail = entry.detail,
+            };
+        }
+        return assets;
+    }
+
+    fn agentPlacePrefab(userdata: ?*anyopaque, name: []const u8, parent: ?Id, position: [3]f32) ?Id {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return null));
+        const before = self.state.document.nodes.items.len;
+        self.placePrefabAsset(name, parent, position);
+        if (self.state.document.nodes.items.len == before) return null;
+        const selected = self.state.selection orelse return null;
+        const node = self.state.document.findNodeConst(selected) orelse return null;
+        if (node.kind != .prefab_instance) return null;
+        const placed = node.prefab_asset orelse return null;
+        if (!std.mem.eql(u8, placed, name)) return null;
+        return selected;
+    }
+
+    fn agentPromotePrefab(userdata: ?*anyopaque, node_id: Id, name: []const u8) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        if (self.project.findPrefabConst(name) != null) return false;
+        if (self.state.document.findNodeConst(node_id) == null) return false;
+        self.prefab_selection = null;
+        _ = self.state.selectNode(node_id);
+        self.setPrefabPromoteName(name);
+        self.promoteSelectedToPrefab();
+        return self.project.findPrefabConst(name) != null;
+    }
+
     fn agentHostScript(
         self: *Runtime,
         arena: Allocator,
@@ -20900,6 +20941,9 @@ pub const Runtime = struct {
                 .code_editor_revert = agentCodeEditorRevert,
                 .code_editor_set_source = agentCodeEditorSetSource,
                 .code_editor_replace_range = agentCodeEditorReplaceRange,
+                .list_assets = agentListAssets,
+                .place_prefab = agentPlacePrefab,
+                .promote_prefab = agentPromotePrefab,
             },
         });
         if (result.command_applied) {

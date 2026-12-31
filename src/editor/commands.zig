@@ -26,6 +26,14 @@ pub const HostScene = struct {
     dirty: bool,
 };
 
+pub const HostAsset = struct {
+    kind: []const u8,
+    name: []const u8,
+    path: []const u8,
+    status: []const u8,
+    detail: []const u8,
+};
+
 /// One project script returned by the host. Strings are allocated from the request arena.
 pub const HostScript = struct {
     name: []const u8,
@@ -121,6 +129,10 @@ pub const Host = struct {
     code_editor_revert: ?*const fn (?*anyopaque) bool = null,
     code_editor_set_source: ?*const fn (?*anyopaque, []const u8) bool = null,
     code_editor_replace_range: ?*const fn (?*anyopaque, usize, usize, []const u8) bool = null,
+    /// Asset catalog and prefab authoring.
+    list_assets: ?*const fn (?*anyopaque, Allocator) anyerror![]HostAsset = null,
+    place_prefab: ?*const fn (?*anyopaque, []const u8, ?Id, [3]f32) ?Id = null,
+    promote_prefab: ?*const fn (?*anyopaque, Id, []const u8) bool = null,
 };
 
 pub const Options = struct {
@@ -269,6 +281,45 @@ fn handleQuery(
         for (state.document.nodes.items, 0..) |node, index| {
             if (index != 0) try out.append(allocator, ',');
             try appendNode(out, allocator, state, &node, false);
+        }
+        try out.appendSlice(allocator, "]}}");
+        return true;
+    }
+    if (std.mem.eql(u8, name, "asset.list")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the asset catalog");
+            return true;
+        };
+        const list_assets = host.list_assets orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the asset catalog");
+            return true;
+        };
+        const kind_filter = stringField(args, "kind");
+        const assets = list_assets(host.userdata, allocator) catch |err| {
+            try writeHostError(out, allocator, state, "asset_failed", "Could not list project assets", err);
+            return true;
+        };
+        defer allocator.free(assets);
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"assets\":[");
+        var emitted: usize = 0;
+        for (assets) |asset| {
+            if (kind_filter) |filter| {
+                if (!std.mem.eql(u8, asset.kind, filter)) continue;
+            }
+            if (emitted != 0) try out.append(allocator, ',');
+            emitted += 1;
+            try out.appendSlice(allocator, "{\"kind\":");
+            try appendJsonString(out, allocator, asset.kind);
+            try out.appendSlice(allocator, ",\"name\":");
+            try appendJsonString(out, allocator, asset.name);
+            try out.appendSlice(allocator, ",\"path\":");
+            try appendJsonString(out, allocator, asset.path);
+            try out.appendSlice(allocator, ",\"status\":");
+            try appendJsonString(out, allocator, asset.status);
+            try out.appendSlice(allocator, ",\"detail\":");
+            try appendJsonString(out, allocator, asset.detail);
+            try out.append(allocator, '}');
         }
         try out.appendSlice(allocator, "]}}");
         return true;
@@ -725,6 +776,107 @@ fn handleCommand(
         try appendFmt(out, allocator, "\"data\":{{\"changed\":true,\"deleted_count\":{d}}}}}", .{removed_count});
         applied.* = true;
         document_changed.* = removed_count > 0;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "prefab.place")) {
+        if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const asset_name = stringField(args, "name") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'name'");
+            return true;
+        };
+        var parent: ?Id = null;
+        if (args.get("parent_id")) |parent_value| switch (parent_value) {
+            .null => {},
+            .string => |text| {
+                const parent_id = parseId(text) orelse {
+                    _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'parent_id' must be a 32-character hexadecimal node id or null");
+                    return true;
+                };
+                const parent_node = state.document.findNodeConst(parent_id) orelse {
+                    _ = try writeError(out, allocator, state.revision, "not_found", "Parent node does not exist");
+                    return true;
+                };
+                if (parent_node.locked) {
+                    _ = try writeError(out, allocator, state.revision, "node_locked", "Parent node is locked");
+                    return true;
+                }
+                if (inPrefabTree(state, parent_node)) {
+                    _ = try writeError(out, allocator, state.revision, "unsupported_node", "Placing inside prefab instance trees is not supported yet");
+                    return true;
+                }
+                parent = parent_id;
+            },
+            else => {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'parent_id' must be a string or null");
+                return true;
+            },
+        };
+        var position = [3]f32{ 0, 0, 0 };
+        if (args.get("position")) |value| {
+            if (!try parseVec3(out, allocator, state.revision, "position", value, &position)) return true;
+        }
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not support placing prefabs");
+            return true;
+        };
+        const place_prefab = host.place_prefab orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not support placing prefabs");
+            return true;
+        };
+        const new_id = place_prefab(host.userdata, asset_name, parent, position) orelse {
+            _ = try writeError(out, allocator, state.revision, "prefab_place_failed", "The editor could not place that prefab; check the asset status and editor message");
+            return true;
+        };
+        try writeMutationOk(out, allocator, state, true, "node", state.document.findNodeConst(new_id).?);
+        applied.* = true;
+        document_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "prefab.promote")) {
+        if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const node = try editableNode(out, allocator, state, args) orelse return true;
+        if (node.kind == .prefab_instance) {
+            _ = try writeError(out, allocator, state.revision, "unsupported_node", "Select an ordinary node subtree to promote; prefab instances can be placed instead");
+            return true;
+        }
+        const prefab_name = stringField(args, "name") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'name'");
+            return true;
+        };
+        if (prefab_name.len == 0 or prefab_name.len > 63) {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Prefab name must contain 1-63 lowercase letters, digits, underscores, or hyphens");
+            return true;
+        }
+        for (prefab_name) |char| {
+            if (!(std.ascii.isLower(char) or std.ascii.isDigit(char) or char == '_' or char == '-')) {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Prefab name must contain 1-63 lowercase letters, digits, underscores, or hyphens");
+                return true;
+            }
+        }
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not support prefab authoring");
+            return true;
+        };
+        const promote_prefab = host.promote_prefab orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not support prefab authoring");
+            return true;
+        };
+        if (!promote_prefab(host.userdata, node.id, prefab_name)) {
+            _ = try writeError(out, allocator, state.revision, "prefab_promote_failed", "The editor could not promote that subtree; check the node and editor message");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true,\"prefab\":");
+        try appendJsonString(out, allocator, prefab_name);
+        if (state.selection) |selected| {
+            try out.appendSlice(allocator, ",\"node\":");
+            try appendNode(out, allocator, state, state.document.findNodeConst(selected).?, false);
+        }
+        try out.appendSlice(allocator, "}}");
+        applied.* = true;
+        document_changed.* = true;
         return true;
     }
     if (std.mem.eql(u8, name, "editor.set_playing")) {
