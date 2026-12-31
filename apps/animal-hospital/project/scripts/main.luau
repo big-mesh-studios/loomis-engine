@@ -100,6 +100,38 @@ local ANOMALY_PROFILES = {
       [1500] = "I can almost reach the ceiling.",
     },
   },
+  {
+    id = "mimic",
+    weight = 0.8,
+    min_shift = 3,
+    photo_chance = 0.8,
+    photo_text = "RECEPTION PHOTO: THE FACE DOES NOT MATCH THE PATIENT.",
+    drain = 2,
+    lines = {
+      [0] = "Do I look familiar to you?",
+      [300] = "I borrowed this face for the night.",
+      [600] = "",
+      [780] = "You blinked. I changed.",
+      [1140] = "Please do not look too closely.",
+      [1500] = "I can wear your face too.",
+    },
+  },
+  {
+    id = "extra_limb",
+    weight = 1,
+    min_shift = 2,
+    photo_chance = 0.75,
+    photo_text = "RECEPTION PHOTO: THE PATIENT HAS AN EXTRA LIMB.",
+    drain = 1,
+    lines = {
+      [0] = "I brought an extra hand.",
+      [300] = "It has a mind of its own.",
+      [600] = "",
+      [780] = "Do not stare at the arm.",
+      [1140] = "It keeps reaching for you.",
+      [1500] = "Hold still. It wants to say hello.",
+    },
+  },
 }
 
 local MESH_CACHE = {}
@@ -191,7 +223,7 @@ local ui = {
   game_over_restart_button = 0,
   debug_overlay = 0,
   debug_toggle_button = 0,
-  debug_buttons = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+  debug_buttons = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 }
 
 local function bind_hud()
@@ -226,7 +258,7 @@ local function bind_hud()
   ui.game_over_restart_button = loomis.find("Game Over Restart Button")
   ui.debug_overlay = loomis.find("Debug Overlay")
   ui.debug_toggle_button = loomis.find("Debug Menu Button")
-  for i = 1, 14 do
+  for i = 1, 16 do
     ui.debug_buttons[i] = loomis.find("Debug Action " .. i)
   end
   ui.hud_patience = loomis.find("HUD Patience")
@@ -306,6 +338,7 @@ local sh = {
 
 local dbg = {
   open = false,
+  force_profile = nil,
   hide = function() end,
   handle_click = function(_: any) return false end,
   action = function(_: number) end,
@@ -781,16 +814,40 @@ finish_patient = function(patient, outcome)
 end
 
 local function create_mouth_overlay(patient, kind)
-  local entity = spawn_mesh("anomaly-mouth", 0, 0, 0, 0.0001, 0)
+  local profile = patient.anomaly_profile
+  local mesh_name = "anomaly-mouth"
+  local position = kind.mouth_pos
+  local base_scale = kind.mouth_scale
+  local rotation = { 0, 0, 0, 1 }
+  if profile ~= nil and profile.id == "mimic" then
+    mesh_name = "anomaly-extra-eye"
+    if kind.name == "SOLID" then
+      position = { 0, 1.02, 0.54 }
+      base_scale = 1.15
+    else
+      position = { 0, 0.52, 0.60 }
+      base_scale = 0.9
+    end
+  elseif profile ~= nil and profile.id == "extra_limb" then
+    mesh_name = "anomaly-extra-limb"
+    if kind.name == "SOLID" then
+      position = { 0.55, 0.38, 0.05 }
+    else
+      position = { 0.55, 0.12, 0.05 }
+    end
+    base_scale = 1.3
+    rotation = yaw_quat(math.pi / 2)
+  end
+  local entity = spawn_mesh(mesh_name, 0, 0, 0, 0.0001, 0)
   if entity == 0 then return end
   loomis.set_field(entity, "render.MeshInstance3D", "layer_mask", 2)
   loomis.insert(entity, "render.LocalTransform3D")
-  loomis.set_vector(entity, "render.LocalTransform3D", "position", kind.mouth_pos)
-  loomis.set_vector(entity, "render.LocalTransform3D", "rotation", { 0, 0, 0, 1 })
+  loomis.set_vector(entity, "render.LocalTransform3D", "position", position)
+  loomis.set_vector(entity, "render.LocalTransform3D", "rotation", rotation)
   loomis.set_vector(entity, "render.LocalTransform3D", "scale", { 0.0001, 0.0001, 0.0001 })
   loomis.set_parent(entity, patient.entity)
   patient.mouth_entity = entity
-  patient.mouth_base_scale = kind.mouth_scale
+  patient.mouth_base_scale = base_scale
   patient.mouth_open = 0
 end
 
@@ -881,6 +938,12 @@ local function update_anomaly_clues()
     elseif profile.id == "stretcher" then
       patient.stretch_until = tick_count + 42
       patient.next_clue_tick = tick_count + math.random(180, 300)
+    elseif profile.id == "mimic" then
+      patient.mouth_until = tick_count + 18
+      patient.next_clue_tick = tick_count + math.random(170, 280)
+    elseif profile.id == "extra_limb" then
+      patient.mouth_until = tick_count + 24
+      patient.next_clue_tick = tick_count + math.random(160, 260)
     else
       patient.next_clue_tick = tick_count + math.random(150, 270)
     end
@@ -2210,19 +2273,35 @@ spawn_patient = function()
   if is_ambulance then sh.ambulance_arrived = true end
   local anomaly_chance = if sh.number <= 1 then 0.0 else 0.45
   local is_anomaly = math.random() < anomaly_chance
+  if dbg.force_profile ~= nil then is_anomaly = true end
   local profile = nil
   if is_anomaly then
-    local total_weight = 0
-    for _, candidate in ipairs(ANOMALY_PROFILES) do total_weight += candidate.weight or 1 end
-    local roll = math.random() * total_weight
-    for _, candidate in ipairs(ANOMALY_PROFILES) do
-      roll -= candidate.weight or 1
-      if roll <= 0 then
-        profile = candidate
-        break
+    if dbg.force_profile ~= nil then
+      for _, candidate in ipairs(ANOMALY_PROFILES) do
+        if candidate.id == dbg.force_profile then
+          profile = candidate
+          break
+        end
       end
+      dbg.force_profile = nil
     end
-    profile = profile or ANOMALY_PROFILES[1]
+    if profile == nil then
+      local total_weight = 0
+      for _, candidate in ipairs(ANOMALY_PROFILES) do
+        if (candidate.min_shift or 1) <= sh.number then total_weight += candidate.weight or 1 end
+      end
+      local roll = math.random() * total_weight
+      for _, candidate in ipairs(ANOMALY_PROFILES) do
+        if (candidate.min_shift or 1) <= sh.number then
+          roll -= candidate.weight or 1
+          if roll <= 0 then
+            profile = candidate
+            break
+          end
+        end
+      end
+      profile = profile or ANOMALY_PROFILES[1]
+    end
   end
   local patient = {
     id = id,
@@ -2271,7 +2350,9 @@ spawn_patient = function()
     next_clue_tick = nil,
     current_scale = pose.stand_scale,
   }
-  if is_anomaly and profile ~= nil and profile.id == "mouth" then create_mouth_overlay(patient, kind) end
+  if is_anomaly and profile ~= nil and (profile.id == "mouth" or profile.id == "mimic" or profile.id == "extra_limb") then
+    create_mouth_overlay(patient, kind)
+  end
   sh.spawned += 1
   counter_patient = patient
   patient.co = coroutine.create(function() patientJourney(patient) end)
@@ -3404,6 +3485,43 @@ dbg.action = function(index)
   elseif index == 14 then
     dbg.hide()
     restart_game()
+  elseif index == 15 or index == 16 then
+    dbg.hide()
+    if sh.phase ~= "active" then
+      if ui.game_over_overlay ~= 0 then loomis.set_field(ui.game_over_overlay, "ui.Layout", "visible", false) end
+      if ui.shift_report_overlay ~= 0 then loomis.set_field(ui.shift_report_overlay, "ui.Layout", "visible", false) end
+      sh.phase = "active"
+      em.collapse = false
+    end
+    close_perks_shop()
+    mg.close()
+    clear_emergency()
+    reset_reception_flow()
+    for _, p in ipairs(patients) do
+      if not p.dead and not p.departed then
+        p.dead = true
+        p.running = nil
+        despawn_patient_entity(p)
+      end
+    end
+    patients = {}
+    counter_patient = nil
+    for _, def in ipairs(WARD_DEFS) do
+      local ward = wards[def.number]
+      if ward ~= nil then
+        ward.patient = nil
+        refresh_ward_ui(def.number)
+      end
+    end
+    local profile_to_spawn = if index == 15 then "mimic" else "extra_limb"
+    dbg.force_profile = profile_to_spawn
+    local patient = spawn_patient()
+    patient.at = { -267.4, PATIENT_ENTRY[2], -15.4 }
+    move_patient(patient)
+    if player_entity ~= nil and loomis.is_alive(player_entity) then
+      loomis.set_position3d(player_entity, -1.90, 0.50, 1.80)
+    end
+    toast("DEBUG: " .. string.upper(profile_to_spawn))
   end
 end
 

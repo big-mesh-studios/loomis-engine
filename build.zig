@@ -222,6 +222,8 @@ pub fn build(b: *std.Build) void {
         "assets/models/perks/energy_drink.3mf",
         "assets/models/perks/fire.3mf",
         "assets/models/perks/fire_extinguisher.3mf",
+        "assets/models/anomalies/extra_eye.3mf",
+        "assets/models/anomalies/extra_limb.3mf",
         "assets/models/surgery/antibiotics.3mf",
         "assets/models/surgery/organ.3mf",
         "assets/models/surgery/scalpel.3mf",
