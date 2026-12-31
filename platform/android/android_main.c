@@ -259,6 +259,10 @@ void loomis_android_ime_hide(void) {
     call_activity_void_method("hideSoftKeyboard");
 }
 
+void loomis_android_set_fullscreen_mode(int fullscreen) {
+    call_activity_void_method(fullscreen ? "enterFullscreenLandscape" : "exitFullscreenLandscape");
+}
+
 JNIEXPORT void JNICALL Java_dev_loomis_android_EditorActivity_nativeCommitText(JNIEnv *env, jclass clazz, jstring text) {
     (void)clazz;
     if (!g_state || !text) return;

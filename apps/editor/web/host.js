@@ -52,6 +52,7 @@
   let imeJustEnded = false;
   let pasteInFlight = false;
   let dprMediaQuery = null;
+  let lastEditorSafeAreaKey = "";
   let namedAudioContext = null;
   let projectSoundPaths = new Map();
   const namedAudioBuffers = new Map();
@@ -1231,6 +1232,29 @@
     requestAnimationFrame(frame);
   }
 
+  function syncEditorSafeArea(scheduleFrame = true) {
+    if (!ready || !wasm || typeof wasm.loomis_editor_set_safe_area !== "function") return;
+    let bottom = 0;
+    const textInputActive =
+      typeof wasm.loomis_editor_debug_text_input_active === "function" &&
+      wasm.loomis_editor_debug_text_input_active() !== 0;
+    const viewport = window.visualViewport;
+    if (textInputActive && viewport && typeof viewport.height === "number") {
+      const cssHeight = canvas.clientHeight || window.innerHeight || 0;
+      const visibleBottom = (viewport.offsetTop || 0) + viewport.height;
+      const occludedCss = Math.max(0, cssHeight - visibleBottom);
+      if (occludedCss > 0 && cssHeight > 0) {
+        const scale = canvas.height / Math.max(canvas.clientHeight || cssHeight, 1);
+        bottom = Math.round(Math.min(occludedCss, cssHeight) * scale);
+      }
+    }
+    const key = `${bottom}`;
+    if (key === lastEditorSafeAreaKey) return;
+    lastEditorSafeAreaKey = key;
+    wasm.loomis_editor_set_safe_area(0, 0, 0, bottom);
+    if (scheduleFrame) requestFrame();
+  }
+
   function frame(now) {
     scheduled = false;
     if (!ready) return;
@@ -1240,6 +1264,7 @@
     if (!lastFrameTime) lastFrameTime = now;
     const deltaSeconds = Math.min(Math.max((now - lastFrameTime) / 1000, 0), 0.05);
     lastFrameTime = now;
+    syncEditorSafeArea(false);
     const playing = wasm.loomis_editor_frame(deltaSeconds) !== 0;
     if (document.pointerLockElement === canvas && typeof wasm.loomis_editor_pointer_lock_active === "function" &&
         wasm.loomis_editor_pointer_lock_active() === 0) {
@@ -1293,6 +1318,7 @@
     wasm.loomis_editor_resize(width, height);
     const coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
     wasm.loomis_editor_set_coarse_pointer(coarse ? 1 : 0);
+    syncEditorSafeArea(false);
     requestFrame();
   }
 
@@ -2057,6 +2083,10 @@
 
   window.addEventListener("resize", resize);
   if ("ResizeObserver" in window) new ResizeObserver(resize).observe(canvas);
+  if (typeof window !== "undefined" && window.visualViewport) {
+    window.visualViewport.addEventListener("resize", () => syncEditorSafeArea());
+    window.visualViewport.addEventListener("scroll", () => syncEditorSafeArea());
+  }
 
   function allocAndSet(source) {
     const size = Math.max(source.length, 1);

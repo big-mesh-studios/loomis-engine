@@ -5,6 +5,13 @@ const runtime_mod = @import("runtime.zig");
 const key_enter: c_int = 3;
 const key_escape: c_int = 4;
 
+const FullscreenHookProbe = struct {
+    fn call(context: ?*anyopaque, fullscreen: bool) void {
+        const probe: *bool = @ptrCast(@alignCast(context));
+        probe.* = fullscreen;
+    }
+};
+
 fn smokeExpect(ok: bool, message: []const u8) !void {
     if (!ok) {
         std.debug.print("FAIL  {s}\n", .{message});
@@ -435,13 +442,18 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         try smokeExpect(runtime.uiWidgetHit(fs_cx, fs_cy), "smoke: ui widget hit test finds the full screen toggle");
         try smokeExpect(!runtime.uiWidgetHit(5.0, 5.0), "smoke: ui widget hit test misses empty space");
     }
+    var fullscreen_hook_state = false;
+    runtime.setFullscreenHook(&fullscreen_hook_state, FullscreenHookProbe.call);
     try smokeClickId(runtime, "btn-fullscreen");
     _ = runtime.frame(0.1);
     try smokeExpect(runtime.debugUiRect("topbar") == null, "smoke: game mode hides the editor topbar");
     try smokeExpect(runtime.debugUiRect("btn-fullscreen") != null, "smoke: full screen toggle remains in game mode");
+    try smokeExpect(fullscreen_hook_state, "smoke: entering full screen notifies platform orientation hook");
     try smokeClickId(runtime, "btn-fullscreen");
     _ = runtime.frame(0.1);
     try smokeExpect(runtime.debugUiRect("topbar") != null, "smoke: exiting game mode restores the editor topbar");
+    try smokeExpect(!fullscreen_hook_state, "smoke: leaving full screen notifies platform orientation hook");
+    runtime.setFullscreenHook(null, null);
     const coin_y = runtime.debugPlayEntityY("Coin");
     const coin_copy_y = runtime.debugPlayEntityY("Coin Copy");
     try smokeExpect(@abs(coin_y - 3.5) < 0.2, "smoke: Coin Pickup amount drives play position");
@@ -692,13 +704,31 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     _ = runtime.frame(0);
     _ = runtime.frame(0);
     const code_area = runtime.debugUiRect("code-editor-area") orelse return error.SmokeMissingElement;
-    try smokeExpect(runtime.debugUiRect("code-line-27") == null, "smoke: code editor renders only visible rows initially");
+    const code_visible = runtime.debugCodeEditorVisibleLineCount();
+    try smokeExpect(code_visible > 0, "smoke: code editor reports visible line count");
+    var code_hidden_key_buffer: [32]u8 = undefined;
+    const code_hidden_key = std.fmt.bufPrint(&code_hidden_key_buffer, "code-line-{d}", .{code_visible}) catch return error.SmokeMissingElement;
+    try smokeExpect(runtime.debugUiRect(code_hidden_key) == null, "smoke: code editor renders only visible rows initially");
+    // A virtual-keyboard inset shrinks the code editor and keeps diagnostics/status visible.
+    runtime.setSafeAreaInsets(0, 0, 0, 300);
+    _ = runtime.frame(0);
+    _ = runtime.frame(0);
+    const code_keyboard_visible = runtime.debugCodeEditorVisibleLineCount();
+    try smokeExpect(code_keyboard_visible < code_visible, "smoke: keyboard inset shrinks code editor viewport");
+    const code_diagnostics = runtime.debugUiRect("code-editor-diagnostics") orelse return error.SmokeMissingElement;
+    try smokeExpect(code_diagnostics[1] + code_diagnostics[3] <= 500, "smoke: code editor diagnostics stay above keyboard inset");
+    var code_keyboard_hidden_buffer: [32]u8 = undefined;
+    const code_keyboard_hidden_key = std.fmt.bufPrint(&code_keyboard_hidden_buffer, "code-line-{d}", .{code_keyboard_visible}) catch return error.SmokeMissingElement;
+    try smokeExpect(runtime.debugUiRect(code_keyboard_hidden_key) == null, "smoke: keyboard shrink renders only visible rows");
+    runtime.setSafeAreaInsets(0, 0, 0, 0);
+    _ = runtime.frame(0);
+    _ = runtime.frame(0);
     runtime.wheel(0, 20);
     _ = runtime.frame(0);
     _ = runtime.frame(0);
     const code_wheel_scroll = runtime.debugCodeEditorScrollLine();
     try smokeExpect(code_wheel_scroll > 1.4 and code_wheel_scroll < 1.6, "smoke: code editor wheel scrolls fractionally");
-    try smokeExpect(runtime.debugUiRect("code-line-27") != null, "smoke: fractional code scroll renders the partially visible row");
+    try smokeExpect(runtime.debugUiRect(code_hidden_key) != null, "smoke: fractional code scroll renders the partially visible row");
     const code_cx: f32 = @as(f32, @floatFromInt(code_area[0] + @divTrunc(code_area[2], 2)));
     const code_start_y: f32 = @as(f32, @floatFromInt(code_area[1] + code_area[3])) - 24.0;
     const code_end_y = code_start_y - 80.0;

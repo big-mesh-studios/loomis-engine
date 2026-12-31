@@ -568,4 +568,8 @@ dependency.
   frame loop alive only while a fling is still moving; editor web/native/Android and game
   web/Android hosts forward event timestamps and pointer cancellations. The built-in code
   editor now uses the same fling physics with fractional line scrolling/rendering while
-  continuing to instantiate only the visible line rows.
+  continuing to instantiate only the visible line rows. Mobile virtual-keyboard insets
+  (Android IME window insets and browser visual-viewport occlusion) shrink the code editor
+  above the keyboard so diagnostics stay visible; entering play fullscreen on Android
+  requests sensor-landscape and restores free rotation when leaving fullscreen or stopping
+  play.

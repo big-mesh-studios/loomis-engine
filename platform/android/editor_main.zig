@@ -21,6 +21,11 @@ extern fn loomis_android_request_project_folder() void;
 extern fn loomis_android_poll_project_folder(path: [*]u8, path_cap: usize, error_text: [*]u8, error_cap: usize) c_int;
 extern fn loomis_android_ime_show() void;
 extern fn loomis_android_ime_hide() void;
+extern fn loomis_android_set_fullscreen_mode(fullscreen: c_int) void;
+
+fn androidFullscreenHook(_: ?*anyopaque, fullscreen: bool) void {
+    loomis_android_set_fullscreen_mode(@intFromBool(fullscreen));
+}
 
 var runtime: runtime_mod.Runtime = undefined;
 var initialized = false;
@@ -402,6 +407,7 @@ fn initAndroidHost(
     };
     runtime.setProcessIo(io);
     runtime.setCoarsePointer(true);
+    runtime.setFullscreenHook(null, androidFullscreenHook);
     if (player_mode and !runtime.startPlayerMode()) {
         std.debug.print("loomis-android: player start failed: {s}\n", .{runtime.debugStatus()});
         runtime.deinit();

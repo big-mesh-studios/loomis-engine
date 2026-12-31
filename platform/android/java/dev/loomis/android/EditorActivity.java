@@ -3,6 +3,7 @@ package dev.loomis.android;
 import android.app.NativeActivity;
 import android.content.ContentResolver;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Insets;
@@ -78,10 +79,11 @@ public class EditorActivity extends NativeActivity {
             if (Build.VERSION.SDK_INT >= 30) {
                 Insets bars = insets.getInsets(
                         WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                Insets ime = insets.getInsets(WindowInsets.Type.ime());
                 left = bars.left;
                 top = bars.top;
                 right = bars.right;
-                bottom = bars.bottom;
+                bottom = Math.max(bars.bottom, ime.bottom);
             } else {
                 left = insets.getSystemWindowInsetLeft();
                 top = insets.getSystemWindowInsetTop();
@@ -265,6 +267,14 @@ public class EditorActivity extends NativeActivity {
             }
             inputProxy.clearFocus();
         });
+    }
+
+    public void enterFullscreenLandscape() {
+        runOnUiThread(() -> setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE));
+    }
+
+    public void exitFullscreenLandscape() {
+        runOnUiThread(() -> setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER));
     }
 
     private final class EditorInputProxy extends EditText {

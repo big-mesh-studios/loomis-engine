@@ -1254,6 +1254,7 @@ pub const Shell = struct {
     fn buildCodeEditorOverlay(self: *Shell, root: Entity, view: View) !void {
         const palette = &ui.theme.default;
         const code = view.code_editor;
+        const safe = view.safe_area;
         const backdrop = try self.container("code-editor-backdrop", root, .{
             .position = .absolute,
             .left = .{ .px = 0 },
@@ -1263,10 +1264,10 @@ pub const Shell = struct {
             .flex_direction = .column,
             .align_items = .center,
             .padding = .{
-                .left = .{ .px = 8 },
-                .right = .{ .px = 8 },
-                .top = .{ .px = if (view.mobile) 10 else 28 },
-                .bottom = .{ .px = 8 },
+                .left = .{ .px = 8 + safe[0] },
+                .right = .{ .px = 8 + safe[2] },
+                .top = .{ .px = @as(f32, if (view.mobile) 10 else 28) + safe[1] },
+                .bottom = .{ .px = 4 + safe[3] },
             },
         }, .{
             .background = ui.theme.withAlpha(types.Color{ .r = 0.02, .g = 0.03, .b = 0.05, .a = 1 }, 0.72),
@@ -5514,6 +5515,41 @@ test "editor shell mobile safe-area padding keeps bottom controls above system n
     const viewport = shell.viewportRect();
     try testing.expect(viewport.x >= 3.5);
     try testing.expect(viewport.y >= 63.0);
+}
+
+test "editor shell code editor keeps diagnostics above safe-area keyboard inset" {
+    var shell = try Shell.init(testing.allocator);
+    defer shell.deinit();
+    const spans = [_]CodeSpan{.{ .text = "local x = 1", .kind = .plain }};
+    const lines = [_]CodeLineView{.{ .spans = spans[0..] }};
+    const diag_lines = [_][]const u8{"test.luau:1: Expected ')'"};
+    const view = View{
+        .project_name = "Mobile Code",
+        .scene_path = "scenes/main.scene",
+        .status = "Ready",
+        .mobile = true,
+        .mobile_panel = .scene,
+        .active_panel = .scene,
+        .safe_area = .{ 0, 20, 0, 300 },
+        .code_editor = .{
+            .open = true,
+            .script_name = "test.luau",
+            .script_path = "scripts/test.luau",
+            .lines = lines[0..],
+            .total_lines = 1,
+            .area_height = 168,
+            .visible_lines = 8,
+            .has_error = true,
+            .error_line = 1,
+            .diagnostic_lines = diag_lines[0..],
+        },
+    };
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 420, .height = 760 });
+    const header = shell.debugRect("code-editor-header").?;
+    try testing.expect(header.y >= 30.0);
+    const diagnostics = shell.debugRect("code-editor-diagnostics").?;
+    try testing.expect(diagnostics.y + diagnostics.height <= 760.0 - 300.0 + 0.1);
 }
 
 test "editor shell font scale control rescales chrome text and emits scale actions" {

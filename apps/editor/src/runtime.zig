@@ -1190,6 +1190,8 @@ pub const Runtime = struct {
     height: i32 = 700,
     dp_ratio: f32 = 1.0,
     safe_area_insets: [4]i32 = .{ 0, 0, 0, 0 },
+    fullscreen_hook_context: ?*anyopaque = null,
+    fullscreen_hook: ?*const fn (?*anyopaque, bool) void = null,
     profile_text: [768]u8 = undefined,
     profile_len: usize = 0,
     profile_frame_ms: f32 = 0,
@@ -3770,6 +3772,13 @@ pub const Runtime = struct {
         return self.safe_area_insets;
     }
 
+    /// Platform hook for fullscreen orientation changes (used by the Android host to enter
+    /// landscape while fullscreen and restore free rotation afterwards).
+    pub fn setFullscreenHook(self: *Runtime, context: ?*anyopaque, callback: ?*const fn (?*anyopaque, bool) void) void {
+        self.fullscreen_hook_context = context;
+        self.fullscreen_hook = callback;
+    }
+
     pub fn setCoarsePointer(self: *Runtime, coarse: bool) void {
         if (!self.initialized) return;
         self.state.setCoarsePointer(coarse);
@@ -5206,7 +5215,7 @@ pub const Runtime = struct {
                     .caret_x = caret_x,
                     .line_height = 20,
                     .gutter_width = 46,
-                    .area_height = @as(f32, @floatFromInt(@max(code_editor.visible_lines, 6))) * 20.0 + 8.0,
+                    .area_height = @as(f32, @floatFromInt(code_editor.visible_lines)) * code_editor_line_height + 8.0,
                     .error_line = error_line,
                     .diagnostic_lines = diag_lines,
                     .has_error = has_error,
@@ -10116,14 +10125,21 @@ pub const Runtime = struct {
         }
     }
 
+    fn notifyFullscreenHost(self: *const Runtime, fullscreen: bool) void {
+        if (self.fullscreen_hook) |hook| hook(self.fullscreen_hook_context, fullscreen);
+    }
+
     /// Toggle game fullscreen mode: hide the editor chrome and show only
     /// the game (the play-mode viewport). On the web target the browser
-    /// goes fullscreen in landscape, matching the standalone game hosts.
+    /// goes fullscreen in landscape, matching the standalone game hosts;
+    /// on Android the activity requests landscape while in fullscreen mode
+    /// and restores free rotation when leaving it.
     fn toggleFullscreen(self: *Runtime) void {
         self.state.fullscreen = !self.state.fullscreen;
         if (comptime builtin.target.os.tag == .freestanding) {
             loomis_host_request_fullscreen_landscape();
         }
+        self.notifyFullscreenHost(self.state.fullscreen);
         self.ui_model_dirty = true;
         self.redraw_requested = true;
         self.setStatus(if (self.state.fullscreen) "Game mode: editor UI hidden" else "Editor UI restored");
@@ -10402,8 +10418,10 @@ pub const Runtime = struct {
         self.clearPlayEdits();
         self.ui_input.clearEvents();
         self.stopUiScrollMomentum();
+        const was_fullscreen = self.state.fullscreen;
         self.state.setPlaying(false);
         self.state.fullscreen = false;
+        if (was_fullscreen) self.notifyFullscreenHost(false);
         self.preview_dirty = true;
         self.play_here_camera_id = null;
         self.play_player = .{};
@@ -14582,13 +14600,41 @@ pub const Runtime = struct {
         }
     }
 
+    fn codeEditorDiagnosticDisplayLineCount(self: *const Runtime, state: *const CodeEditorState) usize {
+        const definition = self.scripts.definitionAt(state.script_index) orelse return 0;
+        if (definition.diagnostic.len == 0) return 0;
+        var count: usize = 0;
+        var it = std.mem.splitScalar(u8, definition.diagnostic, '\n');
+        while (it.next()) |line| {
+            if (std.mem.trimEnd(u8, line, " \t\r").len == 0) continue;
+            count += 1;
+            if (count >= 4) break;
+        }
+        return @max(count, 1);
+    }
+
     fn codeEditorVisibleLineCount(self: *const Runtime) usize {
-        // Rough fit: overlay reserves header/meta/diagnostics and platform chrome.
+        // Fit the overlay's header/meta/diagnostics plus system chrome and any virtual-keyboard
+        // inset reported through the safe area, shrinking the code viewport instead of letting
+        // the keyboard cover the diagnostics/status line. Keep only a small bottom breathing
+        // margin so the editor consumes the available height.
+        const scale = @max(self.dp_ratio, 0.001);
         const logical_h: f32 = @floatFromInt(self.logicalViewportSize()[1]);
-        const reserved: f32 = if (self.state.layout == .mobile) 210 else 250;
-        const area_h = @max(160.0, logical_h - reserved);
-        const line_h: f32 = 20.0;
-        return @max(@as(usize, 6), @as(usize, @intFromFloat(@floor(area_h / line_h))));
+        const safe_top = @as(f32, @floatFromInt(self.safe_area_insets[1])) / scale;
+        const safe_bottom = @as(f32, @floatFromInt(self.safe_area_insets[3])) / scale;
+        const available_h = @max(logical_h - safe_top - safe_bottom, 0.0);
+        var reserved: f32 = if (self.state.layout == .mobile) 145 else 165;
+        if (self.code_editor) |*state| {
+            if (state.open) {
+                const diagnostic_lines = self.codeEditorDiagnosticDisplayLineCount(state);
+                if (diagnostic_lines > 0) {
+                    reserved += 30.0 + @as(f32, @floatFromInt(diagnostic_lines - 1)) * 16.0;
+                }
+            }
+        }
+        const area_h = @max(available_h - reserved, 0.0);
+        const lines: usize = @intFromFloat(@floor(area_h / code_editor_line_height));
+        return @max(lines, 1);
     }
 
     fn codeEditorSetBuffer(self: *Runtime, state: *CodeEditorState, source: []const u8) void {
@@ -18486,6 +18532,13 @@ pub const Runtime = struct {
     pub fn debugCodeEditorScrollLine(self: *const Runtime) f32 {
         if (self.code_editor) |state| {
             if (state.open) return state.buffer.scroll_line;
+        }
+        return 0;
+    }
+
+    pub fn debugCodeEditorVisibleLineCount(self: *const Runtime) usize {
+        if (self.code_editor) |state| {
+            if (state.open) return self.codeEditorVisibleLineCount();
         }
         return 0;
     }

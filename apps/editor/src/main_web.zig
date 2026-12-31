@@ -702,6 +702,10 @@ export fn loomis_editor_set_coarse_pointer(coarse: i32) void {
     if (initialized) runtime.setCoarsePointer(coarse != 0);
 }
 
+export fn loomis_editor_set_safe_area(left: i32, top: i32, right: i32, bottom: i32) void {
+    if (initialized) runtime.setSafeAreaInsets(left, top, right, bottom);
+}
+
 export fn loomis_editor_pointer_event_time(seconds: f64) void {
     if (initialized) runtime.setPointerEventTime(seconds);
 }
