@@ -20,6 +20,7 @@ const level_geometry = loomis.level_geometry;
 const first_person = loomis.first_person;
 const scene_runtime = loomis.scene_runtime;
 const editor = loomis.editor;
+const pixel_document = editor.pixel_document;
 const gizmo = editor.gizmo;
 const viewport_2d = editor.viewport_2d;
 const component_schema = editor.component_schema;
@@ -901,6 +902,77 @@ const AssetPickerState = struct {
     focus_pending: bool = true,
 };
 
+const PixelGrid = struct {
+    tile_width: u32,
+    tile_height: u32,
+    margin: u32,
+    spacing: u32,
+};
+
+const PixelEditTarget = struct {
+    texture: *const EditorTexture,
+    grid: ?PixelGrid = null,
+};
+
+const PixelEditResolution = union(enum) {
+    target: PixelEditTarget,
+    reason: []const u8,
+};
+
+const PixelEditorSession = struct {
+    allocator: Allocator,
+    document: pixel_document.Document,
+    asset_name: []u8,
+    source_path: []u8,
+    /// Exact source bytes seen on open. Null when the host cannot read the source
+    /// back (the browser's virtual project tree), in which case external-change
+    /// detection is skipped but the in-memory document still tracks dirty state.
+    baseline: ?[]u8 = null,
+    texture: types.TextureHandle = .{},
+    texture_dirty: bool = false,
+    grid: ?PixelGrid = null,
+    show_grid: bool = true,
+    tool: pixel_document.Tool = .pencil,
+    color: pixel_document.Rgba = .{ 0, 0, 0, 255 },
+    zoom: f32 = 1,
+    pan_x: f32 = 0,
+    pan_y: f32 = 0,
+    needs_fit: bool = true,
+    stroke_pointer: ?c_int = null,
+    last_pixel_x: i32 = 0,
+    last_pixel_y: i32 = 0,
+    pan_pointer: ?c_int = null,
+    pan_last_x: f32 = 0,
+    pan_last_y: f32 = 0,
+    confirm_close: bool = false,
+    status_buffer: [192]u8 = @splat(0),
+    status_len: usize = 0,
+
+    fn setStatus(self: *PixelEditorSession, message: []const u8) void {
+        const len = @min(message.len, self.status_buffer.len);
+        @memcpy(self.status_buffer[0..len], message[0..len]);
+        self.status_len = len;
+    }
+
+    fn setStatusFmt(self: *PixelEditorSession, comptime format: []const u8, args: anytype) void {
+        const text = std.fmt.bufPrint(&self.status_buffer, format, args) catch return;
+        self.status_len = text.len;
+    }
+
+    fn status(self: *const PixelEditorSession) []const u8 {
+        return self.status_buffer[0..self.status_len];
+    }
+
+    fn deinit(self: *PixelEditorSession, renderer_ready: bool, renderer: *rhi.Renderer) void {
+        if (renderer_ready and self.texture.id != 0) renderer.destroyTexture(self.texture);
+        self.document.deinit();
+        self.allocator.free(self.asset_name);
+        self.allocator.free(self.source_path);
+        if (self.baseline) |bytes| self.allocator.free(bytes);
+        self.* = undefined;
+    }
+};
+
 const PrefabSelection = struct {
     instance_root_id: Id,
     local_id: Id,
@@ -1264,6 +1336,7 @@ pub const Runtime = struct {
     selected_asset: ?usize = null,
     asset_drag: ?AssetDrag = null,
     asset_picker: ?AssetPickerState = null,
+    pixel_editor: ?PixelEditorSession = null,
     validation_report: ?validation_mod.Report = null,
     validation_ran: bool = false,
     prefab_selection: ?PrefabSelection = null,
@@ -1664,6 +1737,7 @@ pub const Runtime = struct {
     }
 
     fn clearProjectData(self: *Runtime) void {
+        self.closePixelEditor();
         self.stopUiScrollMomentum();
         self.codeEditorAnalysisDestroy();
         self.clearBehaviorEntries();
@@ -3782,6 +3856,7 @@ pub const Runtime = struct {
 
     pub fn deinit(self: *Runtime) void {
         if (self.initialized) {
+            self.closePixelEditor();
             self.clearProjectData();
             self.recoveries.deinit(self.allocator);
             self.asset_catalog.deinit(self.allocator);
@@ -3841,6 +3916,7 @@ pub const Runtime = struct {
         self.width = @max(width, 1);
         self.height = @max(height, 1);
         if (!self.initialized) return;
+        if (self.pixel_editor) |*session| session.needs_fit = true;
         const old_layout = self.state.layout;
         self.updateStateViewport();
         if (self.state.layout != old_layout) self.ui_model_dirty = true;
@@ -3851,6 +3927,7 @@ pub const Runtime = struct {
         const clamped = clampDpRatio(ratio);
         self.dp_ratio = clamped;
         if (!self.initialized) return;
+        if (self.pixel_editor) |*session| session.needs_fit = true;
         const old_layout = self.state.layout;
         self.updateStateViewport();
         if (self.state.layout != old_layout) self.ui_model_dirty = true;
@@ -3902,6 +3979,46 @@ pub const Runtime = struct {
 
     fn zigShellActive(self: *const Runtime) bool {
         return self.editor_shell != null and !self.player_mode;
+    }
+
+    fn codeEditorIsOpen(self: *const Runtime) bool {
+        if (self.code_editor) |state| return state.open;
+        return false;
+    }
+
+    fn logicalSafeArea(self: *const Runtime) [4]f32 {
+        const safe_scale = @max(self.dp_ratio, 0.001);
+        return .{
+            @max(@as(f32, @floatFromInt(self.safe_area_insets[0])) / safe_scale, 0),
+            @max(@as(f32, @floatFromInt(self.safe_area_insets[1])) / safe_scale, 0),
+            @max(@as(f32, @floatFromInt(self.safe_area_insets[2])) / safe_scale, 0),
+            @max(@as(f32, @floatFromInt(self.safe_area_insets[3])) / safe_scale, 0),
+        };
+    }
+
+    fn buildPixelEditorView(session: *const PixelEditorSession) editor_ui_mod.PixelEditorView {
+        const zoom_percent_f = @round(session.zoom * 100.0);
+        const zoom_percent: u32 = if (std.math.isFinite(zoom_percent_f) and zoom_percent_f > 0 and zoom_percent_f < 1.0e9)
+            @intFromFloat(zoom_percent_f)
+        else
+            100;
+        return .{
+            .open = true,
+            .asset_name = session.asset_name,
+            .source_name = session.source_path,
+            .width = session.document.width,
+            .height = session.document.height,
+            .tool = @backingInt(session.tool),
+            .color = session.color,
+            .dirty = session.document.isDirty(),
+            .can_undo = session.document.canUndo(),
+            .can_redo = session.document.canRedo(),
+            .zoom_percent = zoom_percent,
+            .tile_grid = session.grid != null,
+            .grid_visible = session.show_grid,
+            .status = session.status(),
+            .confirm_close = session.confirm_close,
+        };
     }
 
     fn writeClipboard(self: *Runtime, text: []const u8) void {
@@ -4608,7 +4725,203 @@ pub const Runtime = struct {
         self.prefab_selection = null;
     }
 
+    fn buildCodeEditorView(self: *Runtime, arena: Allocator) !editor_ui_mod.CodeEditorView {
+        var code_editor_view: editor_ui_mod.CodeEditorView = .{};
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open) {
+                code_editor.visible_lines = self.codeEditorVisibleLineCount();
+                if (code_editor.follow_caret) {
+                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                } else {
+                    code_editor.buffer.clampScroll(code_editor.visible_lines);
+                }
+                const total_lines = code_editor.buffer.lineCount();
+                const first_line = code_editor.buffer.firstVisibleLine();
+                const scroll_fraction = code_editor.buffer.scrollFraction();
+                const visible = code_editor.visible_lines;
+                const row_count = visible + @as(usize, if (scroll_fraction > 0) 1 else 0);
+                const line_rows = try arena.alloc(editor_ui_mod.CodeLineView, row_count);
+                var token_scratch: std.ArrayList(editor.code_editor.Token) = .empty;
+                for (0..row_count) |row| {
+                    const line_index = first_line + row;
+                    if (line_index >= total_lines) {
+                        const spans = try arena.alloc(editor_ui_mod.CodeSpan, 1);
+                        spans[0] = .{ .text = "~  (end of file)", .kind = .comment };
+                        line_rows[row] = .{ .spans = spans };
+                        continue;
+                    }
+                    const line_text = code_editor.buffer.lineSlice(line_index);
+                    token_scratch.clearRetainingCapacity();
+                    editor.code_editor.tokenizeLine(arena, line_text, &token_scratch) catch {};
+                    const spans = try arena.alloc(editor_ui_mod.CodeSpan, token_scratch.items.len);
+                    for (token_scratch.items, 0..) |token, token_index| {
+                        const end = @min(token.end, line_text.len);
+                        const start = @min(token.start, end);
+                        spans[token_index] = .{
+                            .text = line_text[start..end],
+                            .kind = switch (token.kind) {
+                                .plain => .plain,
+                                .keyword => .keyword,
+                                .builtin => .builtin,
+                                .comment => .comment,
+                                .string => .string,
+                                .number => .number,
+                                .operator => .operator,
+                            },
+                        };
+                    }
+                    var mark_count: usize = 0;
+                    for (code_editor.diagnostics[0..code_editor.diagnostic_count]) |diagnostic| {
+                        if (diagnostic.line == line_index) mark_count += 1;
+                    }
+                    const marks = try arena.alloc(editor_ui_mod.CodeLineMark, mark_count);
+                    var mark_index: usize = 0;
+                    for (code_editor.diagnostics[0..code_editor.diagnostic_count]) |diagnostic| {
+                        if (diagnostic.line != line_index) continue;
+                        const start_col = @min(diagnostic.column, line_text.len);
+                        const end_limit = if (diagnostic.end_line == line_index) @min(diagnostic.end_column, line_text.len) else line_text.len;
+                        const end_col = @max(end_limit, @min(start_col + 1, line_text.len));
+                        const start_x = self.ui_fonts.rangeWidth(0, 13.0 * self.font_scale, line_text[0..start_col]);
+                        const end_x = self.ui_fonts.rangeWidth(0, 13.0 * self.font_scale, line_text[0..end_col]);
+                        marks[mark_index] = .{ .start_x = start_x, .width = @max(end_x - start_x, 8.0) };
+                        mark_index += 1;
+                    }
+                    line_rows[row] = .{ .spans = spans, .marks = marks };
+                }
+
+                const caret = code_editor.buffer.caretPosition();
+                const caret_line = caret.line;
+                const line_text = code_editor.buffer.lineSlice(caret_line);
+                const caret_col = @min(caret.column, line_text.len);
+                // Align to UTF-8 boundary for measurement.
+                var safe_col = caret_col;
+                while (safe_col > 0 and safe_col < line_text.len and (line_text[safe_col] & 0xC0) == 0x80) safe_col -= 1;
+                // Code editor span text is created with pixel size 13 and is scaled by the
+                // global font scale, so measure the caret offset at the scaled size.
+                const caret_x = self.ui_fonts.rangeWidth(0, 13.0 * self.font_scale, line_text[0..safe_col]);
+
+                var diag_lines: []const []const u8 = &.{};
+                var has_error = false;
+                var error_line: usize = 0;
+                if (code_editor.analysis_checked) {
+                    if (code_editor.diagnostic_count > 0) {
+                        has_error = true;
+                        error_line = code_editor.diagnostics[0].line + 1;
+                        const display_count = @min(code_editor.diagnostic_count, 4);
+                        const list = try arena.alloc([]const u8, display_count);
+                        for (0..display_count) |diag_index| {
+                            const diagnostic = &code_editor.diagnostics[diag_index];
+                            list[diag_index] = std.fmt.allocPrint(arena, "Line {d}: {s}", .{ diagnostic.line + 1, diagnostic.messageSlice() }) catch "";
+                        }
+                        diag_lines = list;
+                    }
+                } else if (self.scripts.definitionAt(code_editor.script_index)) |definition| {
+                    if (definition.diagnostic.len > 0) {
+                        has_error = true;
+                        if (editor.code_editor.diagnosticLine(definition.diagnostic)) |line| error_line = line;
+                        var diag_list: std.ArrayList([]const u8) = .empty;
+                        var it = std.mem.splitScalar(u8, definition.diagnostic, '\n');
+                        while (it.next()) |line| {
+                            const trimmed = std.mem.trimEnd(u8, line, " \t\r");
+                            if (trimmed.len == 0) continue;
+                            diag_list.append(arena, trimmed) catch break;
+                            if (diag_list.items.len >= 4) break;
+                        }
+                        if (diag_list.items.len == 0) diag_list.append(arena, definition.diagnostic) catch {};
+                        diag_lines = diag_list.items;
+                    }
+                }
+
+                const area_height = @as(f32, @floatFromInt(code_editor.visible_lines)) * code_editor_line_height + 8.0;
+                var completion_items_view: []const editor_ui_mod.CodeCompletionItemView = &.{};
+                var completion_window_start: usize = 0;
+                var completion_x: f32 = 0;
+                var completion_y: f32 = 0;
+                if (code_editor.completion_visible and code_editor.completion_count > 0) {
+                    completion_window_start = @min(code_editor.completion_window_start, code_editor.completion_count - 1);
+                    const visible_completion_count = @min(code_editor.completion_count - completion_window_start, code_editor_visible_completions);
+                    const completion_views = try arena.alloc(editor_ui_mod.CodeCompletionItemView, visible_completion_count);
+                    for (0..visible_completion_count) |index| {
+                        const item = &code_editor.completion_items[completion_window_start + index];
+                        completion_views[index] = .{
+                            .label = item.labelSlice(),
+                            .kind = item.kindSlice(),
+                            .detail = item.detailSlice(),
+                        };
+                    }
+                    completion_items_view = completion_views;
+                    const popup_height = @as(f32, @floatFromInt(visible_completion_count)) * 19.0 + 8.0;
+                    const caret_relative = if (caret_line >= first_line)
+                        @as(f32, @floatFromInt(caret_line - first_line)) - scroll_fraction
+                    else
+                        0.0;
+                    var popup_y = 4.0 + caret_relative * code_editor_line_height + 22.0;
+                    if (popup_y + popup_height > area_height - 2.0) {
+                        popup_y = 4.0 + caret_relative * code_editor_line_height - popup_height - 2.0;
+                    }
+                    completion_y = std.math.clamp(popup_y, 4.0, @max(area_height - popup_height - 4.0, 4.0));
+                    const logical_width: f32 = @floatFromInt(self.logicalViewportSize()[0]);
+                    const safe_scale_local = @max(self.dp_ratio, 0.001);
+                    const horizontal_insets = (@as(f32, @floatFromInt(self.safe_area_insets[0])) + @as(f32, @floatFromInt(self.safe_area_insets[2]))) / safe_scale_local;
+                    const estimated_area_width = @max(logical_width - horizontal_insets - 48.0, 120.0);
+                    completion_x = std.math.clamp(
+                        46.0 + caret_x + 4.0,
+                        4.0,
+                        @max(estimated_area_width - 324.0, 4.0),
+                    );
+                }
+
+                code_editor_view = .{
+                    .open = true,
+                    .script_name = code_editor.name(),
+                    .script_path = code_editor.path(),
+                    .dirty = code_editor.isDirty(),
+                    .lines = line_rows,
+                    .first_line = first_line,
+                    .scroll_fraction = scroll_fraction,
+                    .total_lines = total_lines,
+                    .caret_line = caret_line,
+                    .caret_x = caret_x,
+                    .line_height = 20,
+                    .gutter_width = 46,
+                    .area_height = area_height,
+                    .error_line = error_line,
+                    .diagnostic_lines = diag_lines,
+                    .has_error = has_error,
+                    .status = code_editor.statusText(),
+                    .visible_lines = code_editor.visible_lines,
+                    .completion_open = code_editor.completion_visible and completion_items_view.len > 0,
+                    .completion_items = completion_items_view,
+                    .completion_selected = code_editor.completion_selected,
+                    .completion_window_start = completion_window_start,
+                    .completion_x = completion_x,
+                    .completion_y = completion_y,
+                };
+            }
+        }
+        return code_editor_view;
+    }
+
     fn buildEditorShellView(self: *Runtime, arena: Allocator) !editor_ui_mod.View {
+        // Exclusive editor screens only need their own view data. Skipping the normal
+        // scene/asset/inspector build keeps pixel strokes and code scrolling cheap.
+        if (self.pixel_editor != null or self.codeEditorIsOpen()) {
+            var view = editor_ui_mod.View{
+                .project_name = self.project.manifest.name,
+                .status = self.statusSlice(),
+                .font_scale = self.font_scale,
+                .mobile = self.state.layout == .mobile,
+                .active_panel = self.state.active_panel,
+                .mobile_panel = self.state.mobile_panel,
+                .safe_area = self.logicalSafeArea(),
+            };
+            if (self.pixel_editor) |*session| {
+                view.pixel_editor = buildPixelEditorView(session);
+            } else {
+                view.code_editor = try self.buildCodeEditorView(arena);
+            }
+            return view;
+        }
         const scene_path = if (self.project.activeEntry()) |entry| entry.path else "";
         const selected_name = if (self.state.selectedNode()) |node| node.name else "";
 
@@ -5194,6 +5507,8 @@ pub const Runtime = struct {
         var selected_asset_path: []const u8 = "";
         var selected_asset_detail: []const u8 = "";
         var selected_asset_status: validation_mod.AssetStatus = .ok;
+        var selected_asset_editable = false;
+        var selected_asset_edit_note: []const u8 = "";
         if (self.selected_asset) |index| {
             if (index < self.asset_catalog.items.len) {
                 const entry = &self.asset_catalog.items[index];
@@ -5203,6 +5518,10 @@ pub const Runtime = struct {
                 selected_asset_path = entry.path;
                 selected_asset_detail = entry.detail;
                 selected_asset_status = entry.status;
+                switch (self.pixelEditResolve(entry)) {
+                    .target => selected_asset_editable = true,
+                    .reason => |reason| selected_asset_edit_note = reason,
+                }
             }
         }
         var validation_rows: []const editor_ui_mod.ValidationRow = &.{};
@@ -5225,186 +5544,8 @@ pub const Runtime = struct {
             validation_rows = rows;
         }
 
-        var code_editor_view: editor_ui_mod.CodeEditorView = .{};
-        if (self.code_editor) |*code_editor| {
-            if (code_editor.open) {
-                code_editor.visible_lines = self.codeEditorVisibleLineCount();
-                if (code_editor.follow_caret) {
-                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
-                } else {
-                    code_editor.buffer.clampScroll(code_editor.visible_lines);
-                }
-                const total_lines = code_editor.buffer.lineCount();
-                const first_line = code_editor.buffer.firstVisibleLine();
-                const scroll_fraction = code_editor.buffer.scrollFraction();
-                const visible = code_editor.visible_lines;
-                const row_count = visible + @as(usize, if (scroll_fraction > 0) 1 else 0);
-                const line_rows = try arena.alloc(editor_ui_mod.CodeLineView, row_count);
-                var token_scratch: std.ArrayList(editor.code_editor.Token) = .empty;
-                for (0..row_count) |row| {
-                    const line_index = first_line + row;
-                    if (line_index >= total_lines) {
-                        const spans = try arena.alloc(editor_ui_mod.CodeSpan, 1);
-                        spans[0] = .{ .text = "~  (end of file)", .kind = .comment };
-                        line_rows[row] = .{ .spans = spans };
-                        continue;
-                    }
-                    const line_text = code_editor.buffer.lineSlice(line_index);
-                    token_scratch.clearRetainingCapacity();
-                    editor.code_editor.tokenizeLine(arena, line_text, &token_scratch) catch {};
-                    const spans = try arena.alloc(editor_ui_mod.CodeSpan, token_scratch.items.len);
-                    for (token_scratch.items, 0..) |token, token_index| {
-                        const end = @min(token.end, line_text.len);
-                        const start = @min(token.start, end);
-                        spans[token_index] = .{
-                            .text = line_text[start..end],
-                            .kind = switch (token.kind) {
-                                .plain => .plain,
-                                .keyword => .keyword,
-                                .builtin => .builtin,
-                                .comment => .comment,
-                                .string => .string,
-                                .number => .number,
-                                .operator => .operator,
-                            },
-                        };
-                    }
-                    var mark_count: usize = 0;
-                    for (code_editor.diagnostics[0..code_editor.diagnostic_count]) |diagnostic| {
-                        if (diagnostic.line == line_index) mark_count += 1;
-                    }
-                    const marks = try arena.alloc(editor_ui_mod.CodeLineMark, mark_count);
-                    var mark_index: usize = 0;
-                    for (code_editor.diagnostics[0..code_editor.diagnostic_count]) |diagnostic| {
-                        if (diagnostic.line != line_index) continue;
-                        const start_col = @min(diagnostic.column, line_text.len);
-                        const end_limit = if (diagnostic.end_line == line_index) @min(diagnostic.end_column, line_text.len) else line_text.len;
-                        const end_col = @max(end_limit, @min(start_col + 1, line_text.len));
-                        const start_x = self.ui_fonts.rangeWidth(0, 13.0 * self.font_scale, line_text[0..start_col]);
-                        const end_x = self.ui_fonts.rangeWidth(0, 13.0 * self.font_scale, line_text[0..end_col]);
-                        marks[mark_index] = .{ .start_x = start_x, .width = @max(end_x - start_x, 8.0) };
-                        mark_index += 1;
-                    }
-                    line_rows[row] = .{ .spans = spans, .marks = marks };
-                }
-
-                const caret = code_editor.buffer.caretPosition();
-                const caret_line = caret.line;
-                const line_text = code_editor.buffer.lineSlice(caret_line);
-                const caret_col = @min(caret.column, line_text.len);
-                // Align to UTF-8 boundary for measurement.
-                var safe_col = caret_col;
-                while (safe_col > 0 and safe_col < line_text.len and (line_text[safe_col] & 0xC0) == 0x80) safe_col -= 1;
-                // Code editor span text is created with pixel size 13 and is scaled by the
-                // global font scale, so measure the caret offset at the scaled size.
-                const caret_x = self.ui_fonts.rangeWidth(0, 13.0 * self.font_scale, line_text[0..safe_col]);
-
-                var diag_lines: []const []const u8 = &.{};
-                var has_error = false;
-                var error_line: usize = 0;
-                if (code_editor.analysis_checked) {
-                    if (code_editor.diagnostic_count > 0) {
-                        has_error = true;
-                        error_line = code_editor.diagnostics[0].line + 1;
-                        const display_count = @min(code_editor.diagnostic_count, 4);
-                        const list = try arena.alloc([]const u8, display_count);
-                        for (0..display_count) |diag_index| {
-                            const diagnostic = &code_editor.diagnostics[diag_index];
-                            list[diag_index] = std.fmt.allocPrint(arena, "Line {d}: {s}", .{ diagnostic.line + 1, diagnostic.messageSlice() }) catch "";
-                        }
-                        diag_lines = list;
-                    }
-                } else if (self.scripts.definitionAt(code_editor.script_index)) |definition| {
-                    if (definition.diagnostic.len > 0) {
-                        has_error = true;
-                        if (editor.code_editor.diagnosticLine(definition.diagnostic)) |line| error_line = line;
-                        var diag_list: std.ArrayList([]const u8) = .empty;
-                        var it = std.mem.splitScalar(u8, definition.diagnostic, '\n');
-                        while (it.next()) |line| {
-                            const trimmed = std.mem.trimEnd(u8, line, " \t\r");
-                            if (trimmed.len == 0) continue;
-                            diag_list.append(arena, trimmed) catch break;
-                            if (diag_list.items.len >= 4) break;
-                        }
-                        if (diag_list.items.len == 0) diag_list.append(arena, definition.diagnostic) catch {};
-                        diag_lines = diag_list.items;
-                    }
-                }
-
-                const area_height = @as(f32, @floatFromInt(code_editor.visible_lines)) * code_editor_line_height + 8.0;
-                var completion_items_view: []const editor_ui_mod.CodeCompletionItemView = &.{};
-                var completion_window_start: usize = 0;
-                var completion_x: f32 = 0;
-                var completion_y: f32 = 0;
-                if (code_editor.completion_visible and code_editor.completion_count > 0) {
-                    completion_window_start = @min(code_editor.completion_window_start, code_editor.completion_count - 1);
-                    const visible_completion_count = @min(code_editor.completion_count - completion_window_start, code_editor_visible_completions);
-                    const completion_views = try arena.alloc(editor_ui_mod.CodeCompletionItemView, visible_completion_count);
-                    for (0..visible_completion_count) |index| {
-                        const item = &code_editor.completion_items[completion_window_start + index];
-                        completion_views[index] = .{
-                            .label = item.labelSlice(),
-                            .kind = item.kindSlice(),
-                            .detail = item.detailSlice(),
-                        };
-                    }
-                    completion_items_view = completion_views;
-                    const popup_height = @as(f32, @floatFromInt(visible_completion_count)) * 19.0 + 8.0;
-                    const caret_relative = if (caret_line >= first_line)
-                        @as(f32, @floatFromInt(caret_line - first_line)) - scroll_fraction
-                    else
-                        0.0;
-                    var popup_y = 4.0 + caret_relative * code_editor_line_height + 22.0;
-                    if (popup_y + popup_height > area_height - 2.0) {
-                        popup_y = 4.0 + caret_relative * code_editor_line_height - popup_height - 2.0;
-                    }
-                    completion_y = std.math.clamp(popup_y, 4.0, @max(area_height - popup_height - 4.0, 4.0));
-                    const logical_width: f32 = @floatFromInt(self.logicalViewportSize()[0]);
-                    const estimated_area_width = @max(@min(logical_width - 16.0, 880.0) - 20.0, 120.0);
-                    completion_x = std.math.clamp(
-                        46.0 + caret_x + 4.0,
-                        4.0,
-                        @max(estimated_area_width - 324.0, 4.0),
-                    );
-                }
-
-                code_editor_view = .{
-                    .open = true,
-                    .script_name = code_editor.name(),
-                    .script_path = code_editor.path(),
-                    .dirty = code_editor.isDirty(),
-                    .lines = line_rows,
-                    .first_line = first_line,
-                    .scroll_fraction = scroll_fraction,
-                    .total_lines = total_lines,
-                    .caret_line = caret_line,
-                    .caret_x = caret_x,
-                    .line_height = 20,
-                    .gutter_width = 46,
-                    .area_height = area_height,
-                    .error_line = error_line,
-                    .diagnostic_lines = diag_lines,
-                    .has_error = has_error,
-                    .status = code_editor.statusText(),
-                    .visible_lines = code_editor.visible_lines,
-                    .completion_open = code_editor.completion_visible and completion_items_view.len > 0,
-                    .completion_items = completion_items_view,
-                    .completion_selected = code_editor.completion_selected,
-                    .completion_window_start = completion_window_start,
-                    .completion_x = completion_x,
-                    .completion_y = completion_y,
-                };
-            }
-        }
-
         const active_recovery = self.activeRecovery();
-        const safe_scale = @max(self.dp_ratio, 0.001);
-        const safe_area = [4]f32{
-            @max(@as(f32, @floatFromInt(self.safe_area_insets[0])) / safe_scale, 0),
-            @max(@as(f32, @floatFromInt(self.safe_area_insets[1])) / safe_scale, 0),
-            @max(@as(f32, @floatFromInt(self.safe_area_insets[2])) / safe_scale, 0),
-            @max(@as(f32, @floatFromInt(self.safe_area_insets[3])) / safe_scale, 0),
-        };
+        const safe_area = self.logicalSafeArea();
         return .{
             .project_name = self.project.manifest.name,
             .scene_path = scene_path,
@@ -5454,6 +5595,8 @@ pub const Runtime = struct {
             .selected_asset_path = selected_asset_path,
             .selected_asset_detail = selected_asset_detail,
             .selected_asset_status = selected_asset_status,
+            .selected_asset_editable = selected_asset_editable,
+            .selected_asset_edit_note = selected_asset_edit_note,
             .asset_picker_open = self.asset_picker != null,
             .asset_picker_kind = picker_kind,
             .asset_picker_query = picker_query,
@@ -5482,7 +5625,6 @@ pub const Runtime = struct {
             .scene_files = scene_rows,
             .selected_script_name = selected_script_name,
             .selected_script_path = selected_script_path,
-            .code_editor = code_editor_view,
             .selected_script_diagnostic = selected_diagnostic,
             .selected_script_source = selected_source,
             .typing_status = self.typing_status[0..self.typing_status_len],
@@ -5497,8 +5639,11 @@ pub const Runtime = struct {
 
     fn syncEditorShell(self: *Runtime) void {
         if (self.editor_shell) |*shell| {
-            self.syncTilemapUi();
-            self.ensureAssetCatalog();
+            const exclusive_screen = self.pixel_editor != null or self.codeEditorIsOpen();
+            if (!exclusive_screen) {
+                self.syncTilemapUi();
+                self.ensureAssetCatalog();
+            }
             var arena_state = std.heap.ArenaAllocator.init(self.allocator);
             defer arena_state.deinit();
             const view = self.buildEditorShellView(arena_state.allocator()) catch return;
@@ -7016,6 +7161,22 @@ pub const Runtime = struct {
             .restore_recovery => self.restoreRecovery(),
             .discard_recovery => self.discardRecovery(),
             .select_asset => |asset_index| self.selectAsset(@intCast(@min(asset_index, @as(u32, std.math.maxInt(i32))))),
+            .open_pixel_editor => {
+                if (self.selected_asset) |selected| self.openPixelEditor(selected);
+            },
+            .pixel_editor_close,
+            .pixel_editor_save,
+            .pixel_editor_save_close,
+            .pixel_editor_discard_close,
+            .pixel_editor_cancel_close,
+            .pixel_editor_undo,
+            .pixel_editor_redo,
+            .pixel_editor_set_tool,
+            .pixel_editor_set_color,
+            .pixel_editor_zoom,
+            .pixel_editor_toggle_grid,
+            .pixel_editor_set_alpha,
+            => self.pixelEditorAction(action),
             .refresh_assets => {
                 self.asset_catalog_dirty = true;
                 self.ensureAssetCatalog();
@@ -7183,6 +7344,159 @@ pub const Runtime = struct {
             for (shell.actions.items) |action| self.applyShellAction(action);
             shell.clearActions();
         }
+    }
+
+    fn appendPixelEditorQuad(
+        self: *Runtime,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        tex_u0: f32,
+        tex_v0: f32,
+        tex_u1: f32,
+        tex_v1: f32,
+        color: types.Color,
+    ) void {
+        const vertices = [_]types.Vertex{
+            .{ .position = .{ x0, y0, 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ tex_u0, tex_v0 }, .color = color },
+            .{ .position = .{ x1, y0, 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ tex_u1, tex_v0 }, .color = color },
+            .{ .position = .{ x1, y1, 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ tex_u1, tex_v1 }, .color = color },
+            .{ .position = .{ x0, y0, 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ tex_u0, tex_v0 }, .color = color },
+            .{ .position = .{ x1, y1, 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ tex_u1, tex_v1 }, .color = color },
+            .{ .position = .{ x0, y1, 0 }, .normal = .{ 0, 0, 1 }, .uv = .{ tex_u0, tex_v1 }, .color = color },
+        };
+        self.overlay_vertices.appendSlice(self.allocator, &vertices) catch {};
+    }
+
+    fn appendPixelEditorLine(self: *Runtime, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, color: types.Color) void {
+        if (x0 == x1) {
+            const half = thickness * 0.5;
+            self.appendPixelEditorQuad(x0 - half, y0, x0 + half, y1, 0, 0, 0, 0, color);
+        } else if (y0 == y1) {
+            const half = @max(thickness * 0.5, 0.5);
+            self.appendPixelEditorQuad(x0, y0 - half, x1, y0 + half, 0, 0, 0, 0, color);
+        }
+    }
+
+    fn drawPixelEditorCanvas(self: *Runtime) void {
+        if (!self.gpu) return;
+        const session = if (self.pixel_editor) |*active| active else return;
+        self.pixelEditorEnsureFit();
+        const rect = self.pixelCanvasRect() orelse return;
+        const dp = @max(self.dp_ratio, 0.001);
+        const canvas_x = rect.x * dp;
+        const canvas_y = rect.y * dp;
+        const canvas_w = rect.width * dp;
+        const canvas_h = rect.height * dp;
+        const scissor_x: i32 = @intFromFloat(@floor(canvas_x));
+        const scissor_y: i32 = @intFromFloat(@floor(canvas_y));
+        const scissor_w: i32 = @intFromFloat(@ceil(canvas_w));
+        const scissor_h: i32 = @intFromFloat(@ceil(canvas_h));
+        if (scissor_w <= 0 or scissor_h <= 0) return;
+        if (session.texture_dirty and session.texture.id != 0) {
+            self.renderer.updateTextureRgba(session.texture, session.document.width, session.document.height, session.document.pixels) catch {};
+            session.texture_dirty = false;
+        }
+
+        const projection = math.ortho(0, @floatFromInt(self.width), @floatFromInt(self.height), 0, -1, 1);
+        const white = types.Color{ .r = 1, .g = 1, .b = 1, .a = 1 };
+        self.renderer.beginOverlay(self.width, self.height);
+        self.renderer.setScissor(scissor_x, scissor_y, scissor_w, scissor_h);
+
+        // Checkerboard sized so a large desktop canvas still uses a bounded vertex count.
+        const checker_cell = @max(12.0 * dp, @max(canvas_w, canvas_h) / 48.0);
+        const light = types.Color{ .r = 0.22, .g = 0.23, .b = 0.27, .a = 1 };
+        const dark = types.Color{ .r = 0.15, .g = 0.16, .b = 0.19, .a = 1 };
+        self.overlay_vertices.clearRetainingCapacity();
+        var checker_y: usize = 0;
+        while (@as(f32, @floatFromInt(checker_y)) * checker_cell < canvas_h) : (checker_y += 1) {
+            const y0 = canvas_y + @as(f32, @floatFromInt(checker_y)) * checker_cell;
+            const y1 = @min(y0 + checker_cell, canvas_y + canvas_h);
+            var checker_x: usize = 0;
+            while (@as(f32, @floatFromInt(checker_x)) * checker_cell < canvas_w) : (checker_x += 1) {
+                const x0 = canvas_x + @as(f32, @floatFromInt(checker_x)) * checker_cell;
+                const x1 = @min(x0 + checker_cell, canvas_x + canvas_w);
+                self.appendPixelEditorQuad(x0, y0, x1, y1, 0, 0, 0, 0, if ((checker_x + checker_y) % 2 == 0) light else dark);
+            }
+        }
+        if (self.overlay_vertices.items.len > 0) {
+            self.renderer.drawBatch(self.overlay_vertices.items, self.renderer.solidTexture(), projection, false);
+        }
+
+        // Image quad. Scissor clipping keeps only the canvas region visible.
+        const image_w = @as(f32, @floatFromInt(session.document.width)) * session.zoom * dp;
+        const image_h = @as(f32, @floatFromInt(session.document.height)) * session.zoom * dp;
+        const image_x = canvas_x + canvas_w * 0.5 + session.pan_x * dp - image_w * 0.5;
+        const image_y = canvas_y + canvas_h * 0.5 + session.pan_y * dp - image_h * 0.5;
+        if (session.texture.id != 0) {
+            self.overlay_vertices.clearRetainingCapacity();
+            self.appendPixelEditorQuad(image_x, image_y, image_x + image_w, image_y + image_h, 0, 0, 1, 1, white);
+            self.renderer.drawBatch(self.overlay_vertices.items, session.texture, projection, false);
+        }
+
+        // Grid overlays, still clipped to the canvas.
+        self.overlay_vertices.clearRetainingCapacity();
+        const image_pixel = session.zoom * dp;
+        const pixel_grid_color = types.Color{ .r = 1, .g = 1, .b = 1, .a = 0.10 };
+        if (image_pixel >= 12.0) {
+            const first_x = @max(0, @as(i32, @intFromFloat(@floor((canvas_x - image_x) / image_pixel))));
+            const last_x = @min(@as(i32, @intCast(session.document.width)), @as(i32, @intFromFloat(@ceil((canvas_x + canvas_w - image_x) / image_pixel))));
+            var index = first_x;
+            while (index <= last_x) : (index += 1) {
+                const sx = image_x + @as(f32, @floatFromInt(index)) * image_pixel;
+                self.appendPixelEditorLine(sx, @max(canvas_y, image_y), sx, @min(canvas_y + canvas_h, image_y + image_h), 1.0, pixel_grid_color);
+            }
+            const first_y = @max(0, @as(i32, @intFromFloat(@floor((canvas_y - image_y) / image_pixel))));
+            const last_y = @min(@as(i32, @intCast(session.document.height)), @as(i32, @intFromFloat(@ceil((canvas_y + canvas_h - image_y) / image_pixel))));
+            index = first_y;
+            while (index <= last_y) : (index += 1) {
+                const sy = image_y + @as(f32, @floatFromInt(index)) * image_pixel;
+                self.appendPixelEditorLine(@max(canvas_x, image_x), sy, @min(canvas_x + canvas_w, image_x + image_w), sy, 1.0, pixel_grid_color);
+            }
+        }
+        if (session.show_grid) {
+            if (session.grid) |grid| {
+                const tile_grid_color = types.Color{ .r = 0.55, .g = 0.82, .b = 1.0, .a = 0.55 };
+                const stride_x = grid.tile_width + grid.spacing;
+                const stride_y = grid.tile_height + grid.spacing;
+                if (stride_x > 0) {
+                    var cell_x: u32 = grid.margin;
+                    var column: usize = 0;
+                    while (cell_x <= session.document.width and column < 512) : (column += 1) {
+                        const x_a = image_x + @as(f32, @floatFromInt(cell_x)) * image_pixel;
+                        self.appendPixelEditorLine(x_a, @max(canvas_y, image_y), x_a, @min(canvas_y + canvas_h, image_y + image_h), @max(1.0, dp), tile_grid_color);
+                        if (cell_x + grid.tile_width <= session.document.width) {
+                            const x_b = image_x + @as(f32, @floatFromInt(cell_x + grid.tile_width)) * image_pixel;
+                            self.appendPixelEditorLine(x_b, @max(canvas_y, image_y), x_b, @min(canvas_y + canvas_h, image_y + image_h), @max(1.0, dp), tile_grid_color);
+                        }
+                        cell_x += stride_x;
+                    }
+                }
+                if (stride_y > 0) {
+                    var cell_y: u32 = grid.margin;
+                    var row: usize = 0;
+                    while (cell_y <= session.document.height and row < 512) : (row += 1) {
+                        const y_a = image_y + @as(f32, @floatFromInt(cell_y)) * image_pixel;
+                        self.appendPixelEditorLine(@max(canvas_x, image_x), y_a, @min(canvas_x + canvas_w, image_x + image_w), y_a, @max(1.0, dp), tile_grid_color);
+                        if (cell_y + grid.tile_height <= session.document.height) {
+                            const y_b = image_y + @as(f32, @floatFromInt(cell_y + grid.tile_height)) * image_pixel;
+                            self.appendPixelEditorLine(@max(canvas_x, image_x), y_b, @min(canvas_x + canvas_w, image_x + image_w), y_b, @max(1.0, dp), tile_grid_color);
+                        }
+                        cell_y += stride_y;
+                    }
+                }
+            }
+        }
+        const border_color = types.Color{ .r = 0.55, .g = 0.6, .b = 0.7, .a = 0.7 };
+        self.appendPixelEditorLine(canvas_x, canvas_y, canvas_x + canvas_w, canvas_y, @max(1.0, dp), border_color);
+        self.appendPixelEditorLine(canvas_x, canvas_y + canvas_h, canvas_x + canvas_w, canvas_y + canvas_h, @max(1.0, dp), border_color);
+        self.appendPixelEditorLine(canvas_x, canvas_y, canvas_x, canvas_y + canvas_h, @max(1.0, dp), border_color);
+        self.appendPixelEditorLine(canvas_x + canvas_w, canvas_y, canvas_x + canvas_w, canvas_y + canvas_h, @max(1.0, dp), border_color);
+        if (self.overlay_vertices.items.len > 0) {
+            self.renderer.drawBatch(self.overlay_vertices.items, self.renderer.solidTexture(), projection, false);
+        }
+        self.renderer.clearScissor();
     }
 
     fn drawEditorShell(self: *Runtime) void {
@@ -8126,6 +8440,10 @@ pub const Runtime = struct {
                 return;
             }
         }
+        if (self.pixel_editor != null) {
+            self.pixelEditorPointerMove(x, y, pointer_id);
+            return;
+        }
         if (self.tree_drag) |*drag| {
             const threshold = @max(6.0 * self.dp_ratio, 4.0);
             if (!drag.active and (@abs(x - drag.start_x) > threshold or @abs(y - drag.start_y) > threshold)) {
@@ -8264,6 +8582,10 @@ pub const Runtime = struct {
                 _ = self.codeEditorHandlePointerDown(x, y, button, pointer_id, touch);
                 return;
             }
+        }
+        if (self.pixel_editor != null) {
+            self.pixelEditorPointerDown(x, y, button, touch, pointer_id);
+            return;
         }
         if (!self.state.playing and button == 0 and !self.command_palette_open and !self.shortcuts_open and self.asset_picker == null) {
             if (self.editor_shell) |*shell| {
@@ -8436,6 +8758,11 @@ pub const Runtime = struct {
     pub fn cancelPointerId(self: *Runtime, pointer_id: c_int) void {
         if (!self.initialized) return;
         self.markInput();
+        if (!self.player_mode and self.pixel_editor != null) {
+            self.pixelEditorCancelPointer(pointer_id);
+            self.ui_input.cancelPointerId(pointer_id);
+            return;
+        }
         if (!self.player_mode) {
             if (self.editor_shell) |*shell| shell.cancelPointerId(pointer_id);
             if (self.code_editor) |*state| {
@@ -8475,6 +8802,10 @@ pub const Runtime = struct {
                 _ = self.codeEditorHandlePointerUp(x, y, button, pointer_id);
                 return;
             }
+        }
+        if (self.pixel_editor != null) {
+            self.pixelEditorPointerUp(x, y, button, pointer_id);
+            return;
         }
         if (self.tree_drag) |drag| {
             self.tree_drag = null;
@@ -8547,6 +8878,10 @@ pub const Runtime = struct {
     pub fn pointerLeave(self: *Runtime) void {
         if (!self.initialized) return;
         self.markInput();
+        if (!self.player_mode and self.pixel_editor != null) {
+            if (self.editor_shell) |*shell| shell.pointerLeave();
+            return;
+        }
         if (!self.player_mode) {
             if (self.editor_shell) |*shell| shell.pointerLeave();
         }
@@ -8575,6 +8910,7 @@ pub const Runtime = struct {
             }
             return;
         }
+        if (self.pixel_editor != null) return;
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(self.last_pointer[0], self.last_pointer[1]);
             const scale = @max(self.dp_ratio, 0.001);
@@ -8629,6 +8965,10 @@ pub const Runtime = struct {
                 return;
             }
         }
+        if (self.pixel_editor != null) {
+            self.pixelEditorWheel(dy);
+            return;
+        }
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(self.last_pointer[0], self.last_pointer[1]);
             const scale = @max(self.dp_ratio, 0.001);
@@ -8669,6 +9009,12 @@ pub const Runtime = struct {
         if (self.code_editor) |state| {
             if (state.open) return false;
         }
+        if (self.pixel_editor) |session| {
+            if (!self.initialized or self.state.playing or session.confirm_close) return false;
+            const rect = self.pixelCanvasRect() orelse return false;
+            const point = self.shellPointerCoords(x, y);
+            return point[0] >= rect.x and point[0] <= rect.x + rect.width and point[1] >= rect.y and point[1] <= rect.y + rect.height;
+        }
         return self.initialized and !self.state.playing and
             !(self.state.layout == .mobile and self.state.drawer_open) and self.viewportInteractive() and
             self.pointInViewport(x, y) != null and
@@ -8679,6 +9025,7 @@ pub const Runtime = struct {
         if (self.code_editor) |state| {
             if (state.open) return false;
         }
+        if (self.pixel_editor != null) return false;
         if (!self.initialized or self.state.playing or self.camera_matches_2d or
             (self.state.layout == .mobile and self.state.drawer_open) or
             !self.viewportInteractive() or self.pointInViewport(x, y) == null or self.currentCamera3D() == null) return false;
@@ -8704,7 +9051,7 @@ pub const Runtime = struct {
     }
 
     pub fn updateTouchOrbit(self: *Runtime, x: f32, y: f32) void {
-        if (!self.initialized or !self.touch_camera_orbit_active) return;
+        if (!self.initialized or !self.touch_camera_orbit_active or self.pixel_editor != null) return;
         self.last_pointer = .{ x, y };
         self.applyCameraDrag(x, y);
     }
@@ -8718,6 +9065,7 @@ pub const Runtime = struct {
     /// Single finger pans the 2D editor camera while Select is active. Tile authoring tools
     /// keep their one finger drag for painting, erasing, or shape selection.
     pub fn canStartTouchPan(self: *Runtime, x: f32, y: f32) bool {
+        if (self.pixel_editor != null) return false;
         return self.canStartTouchGesture(x, y) and self.camera_matches_2d and self.state.tool == .select;
     }
 
@@ -8728,7 +9076,7 @@ pub const Runtime = struct {
     }
 
     pub fn updateTouchPan(self: *Runtime, x: f32, y: f32) void {
-        if (!self.initialized or self.state.playing) return;
+        if (!self.initialized or self.state.playing or self.pixel_editor != null) return;
         const pan = self.camera_2d_pan orelse return;
         if (pan.button != -1 or !self.camera_matches_2d or !self.viewportInteractive()) return;
         viewport_2d.panByPixels(&self.editor_camera_2d, self.viewport2D(), x - pan.last_x, y - pan.last_y);
@@ -8748,6 +9096,10 @@ pub const Runtime = struct {
     pub fn touchPinch(self: *Runtime, prev_mid_x: f32, prev_mid_y: f32, next_mid_x: f32, next_mid_y: f32, prev_distance: f32, next_distance: f32) void {
         if (self.code_editor) |state| {
             if (state.open) return;
+        }
+        if (self.pixel_editor != null) {
+            if (self.initialized) self.pixelEditorPinch(prev_mid_x, prev_mid_y, next_mid_x, next_mid_y, prev_distance, next_distance);
+            return;
         }
         if (!self.initialized or self.state.playing or !self.viewportInteractive()) return;
         if (self.camera_matches_2d) {
@@ -8952,6 +9304,10 @@ pub const Runtime = struct {
                 return;
             }
         }
+        if (self.pixel_editor != null) {
+            self.pixelEditorKeyDown(key, modifiers);
+            return;
+        }
         if (self.command_palette_open or self.shortcuts_open) {
             if (key == loomis.ui.input.key_escape) {
                 if (self.command_palette_open) {
@@ -9049,6 +9405,7 @@ pub const Runtime = struct {
             scriptKey(key, false, self);
             return;
         }
+        if (self.pixel_editor != null) return;
         if (self.editor_shell) |*shell| {
             if (shell.keyUp(key, modifiers)) {
                 self.processShellActions();
@@ -9093,6 +9450,7 @@ pub const Runtime = struct {
                 return;
             }
         }
+        if (self.pixel_editor != null) return;
         if (self.state.playing and self.play.isRunning() and self.activeTextInput() == null and codepoint == ' ') {
             self.scripts.requestJump();
             return;
@@ -9133,6 +9491,7 @@ pub const Runtime = struct {
                 return;
             }
         }
+        if (self.pixel_editor != null) return;
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 shell.imeBegin();
@@ -9163,6 +9522,7 @@ pub const Runtime = struct {
                 return;
             }
         }
+        if (self.pixel_editor != null) return;
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 shell.imeUpdate(text);
@@ -9199,6 +9559,7 @@ pub const Runtime = struct {
                 return;
             }
         }
+        if (self.pixel_editor != null) return;
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 shell.imeCommit(text);
@@ -9232,6 +9593,7 @@ pub const Runtime = struct {
                 return;
             }
         }
+        if (self.pixel_editor != null) return;
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 shell.imeCancel();
@@ -9263,6 +9625,7 @@ pub const Runtime = struct {
                 return;
             }
         }
+        if (self.pixel_editor != null) return;
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 if (text.len > 0) shell.imeUpdate(text) else shell.imeCancel();
@@ -9299,6 +9662,7 @@ pub const Runtime = struct {
                 return;
             }
         }
+        if (self.pixel_editor != null) return;
         if (self.editor_shell) |*shell| {
             if (shell.input.edit != null) {
                 if (shell.textInputUtf8(text)) {
@@ -9529,6 +9893,7 @@ pub const Runtime = struct {
             self.syncUi();
             self.ui_model_dirty = false;
         }
+        if (self.pixel_editor != null) self.pixelEditorEnsureFit();
         if (self.gpu) self.renderViewport() else self.syncHeadlessViewport();
         self.updateProfiler(frame_start_ns, clamped_dt);
         self.redraw_requested = false;
@@ -14817,21 +15182,21 @@ pub const Runtime = struct {
     }
 
     fn codeEditorVisibleLineCount(self: *const Runtime) usize {
-        // Fit the overlay's header/meta/diagnostics plus system chrome and any virtual-keyboard
-        // inset reported through the safe area, shrinking the code viewport instead of letting
-        // the keyboard cover the diagnostics/status line. Keep only a small bottom breathing
-        // margin so the editor consumes the available height.
+        // The exclusive code screen contains only the surrounding safe area, panel chrome,
+        // header/meta, diagnostics, and any virtual-keyboard inset reported through the safe
+        // area. Reserve that fixed chrome and shrink the code viewport instead of letting the
+        // keyboard cover the diagnostics/status line.
         const scale = @max(self.dp_ratio, 0.001);
         const logical_h: f32 = @floatFromInt(self.logicalViewportSize()[1]);
         const safe_top = @as(f32, @floatFromInt(self.safe_area_insets[1])) / scale;
         const safe_bottom = @as(f32, @floatFromInt(self.safe_area_insets[3])) / scale;
         const available_h = @max(logical_h - safe_top - safe_bottom, 0.0);
-        var reserved: f32 = if (self.state.layout == .mobile) 145 else 165;
+        var reserved: f32 = 140.0;
         if (self.code_editor) |*state| {
             if (state.open) {
                 const diagnostic_lines = self.codeEditorDiagnosticDisplayLineCount(state);
                 if (diagnostic_lines > 0) {
-                    reserved += 30.0 + @as(f32, @floatFromInt(diagnostic_lines - 1)) * 16.0;
+                    reserved += 20.0 + @as(f32, @floatFromInt(diagnostic_lines - 1)) * 16.0;
                 }
             }
         }
@@ -14910,6 +15275,17 @@ pub const Runtime = struct {
         self.closeShortcuts();
         self.closeAssetPicker();
         self.closeDataPicker();
+        self.tree_drag = null;
+        self.asset_drag = null;
+        self.panel_drag = null;
+        self.gizmo_drag = null;
+        self.camera_drag = null;
+        self.camera_2d_pan = null;
+        self.box_select = null;
+        self.level_point_drag = null;
+        self.stroke = null;
+        self.touch_camera_orbit_active = false;
+        self.clearExclusiveShellInput();
         self.ui_model_dirty = true;
         self.redraw_requested = true;
         self.setStatusFmt("Editing script {s}", .{definition.name});
@@ -14926,6 +15302,7 @@ pub const Runtime = struct {
             }
             state.deinit(self.allocator);
             self.code_editor = null;
+            self.clearExclusiveShellInput();
             self.ui_model_dirty = true;
             self.redraw_requested = true;
             self.setStatus("Code editor closed");
@@ -15101,7 +15478,10 @@ pub const Runtime = struct {
         const session = self.analysis_session;
         _ = loomis_analysis_set_specifier(session, name.ptr, @intCast(name.len), name.ptr, @intCast(name.len));
         var buffer: [192]u8 = undefined;
-        const forms = [_][]const u8{ "./", "", };
+        const forms = [_][]const u8{
+            "./",
+            "",
+        };
         for (forms) |prefix| {
             const dotted = std.fmt.bufPrint(&buffer, "{s}{s}", .{ prefix, name }) catch continue;
             _ = loomis_analysis_set_specifier(session, dotted.ptr, @intCast(dotted.len), name.ptr, @intCast(name.len));
@@ -15559,12 +15939,15 @@ pub const Runtime = struct {
     fn codeEditorHandlePointerMove(self: *Runtime, x: f32, y: f32, pointer_id: c_int) bool {
         const state = if (self.code_editor) |*value| value else return false;
         if (!state.open) return false;
-        if (self.editor_shell) |*shell| {
-            const point = self.shellPointerCoords(x, y);
-            _ = shell.pointerMoveId(point[0], point[1], pointer_id);
-            self.processShellActions();
+        const local_drag = state.pointer_down and pointer_id == state.pointer_id;
+        if (!local_drag) {
+            if (self.editor_shell) |*shell| {
+                const point = self.shellPointerCoords(x, y);
+                _ = shell.pointerMoveId(point[0], point[1], pointer_id);
+                self.processShellActions();
+            }
+            return true;
         }
-        if (!state.pointer_down or pointer_id != state.pointer_id) return true;
         const scale = @max(self.dp_ratio, 0.001);
         state.velocity.record(state.currentEventTime(), x / scale, y / scale);
         const dy = y - state.pointer_start_y;
@@ -15893,6 +16276,728 @@ pub const Runtime = struct {
             containsIgnoreCase(entry.path, query) or
             containsIgnoreCase(entry.kind.label(), query) or
             containsIgnoreCase(entry.detail, query);
+    }
+
+    fn hasPngExtension(path: []const u8) bool {
+        if (path.len < 4) return false;
+        return std.ascii.eqlIgnoreCase(path[path.len - 4 ..], ".png");
+    }
+
+    /// Resolve an asset row to the writable PNG source the pixel editor can open.
+    /// A reason is returned only for image-bearing assets so the Assets panel can
+    /// explain why Edit is disabled without cluttering unrelated rows.
+    fn pixelEditResolve(self: *Runtime, entry: *const AssetCatalogEntry) PixelEditResolution {
+        if (entry.kind != .texture and entry.kind != .tileset) return .{ .reason = "" };
+        if (entry.status != .ok) return .{ .reason = "The image source is missing or invalid." };
+
+        var texture: ?*const EditorTexture = null;
+        var grid: ?PixelGrid = null;
+        if (entry.kind == .texture) {
+            texture = self.findEditorTexture(entry.name) orelse self.findEditorTexture(entry.path);
+        } else {
+            const tileset = self.findTileset(entry.name) orelse return .{ .reason = "The tileset is not loaded." };
+            texture = self.findEditorTexture(tileset.asset.atlas_texture);
+            grid = .{
+                .tile_width = tileset.asset.tile_width,
+                .tile_height = tileset.asset.tile_height,
+                .margin = tileset.asset.margin,
+                .spacing = tileset.asset.spacing,
+            };
+        }
+        const resolved = texture orelse return .{ .reason = "No loaded texture matches this image." };
+        if (!hasPngExtension(resolved.path)) return .{ .reason = "Only project PNG images can be edited." };
+
+        var manifest_source = false;
+        for (self.project.manifest.textures.items) |asset| {
+            if (std.mem.eql(u8, asset.path, resolved.path) and std.mem.eql(u8, asset.name, resolved.name)) {
+                manifest_source = true;
+                break;
+            }
+        }
+        if (!manifest_source) return .{ .reason = "This image has no writable project source." };
+        if (comptime builtin.target.os.tag != .freestanding) {
+            const io = self.io orelse return .{ .reason = "Saving an image needs a project folder on disk." };
+            const directory = self.project.project_dir orelse return .{ .reason = "Saving an image needs a project folder on disk." };
+            const full_path = std.fs.path.join(self.allocator, &.{ directory, resolved.path }) catch return .{ .reason = "The image source path is invalid." };
+            defer self.allocator.free(full_path);
+            std.Io.Dir.cwd().access(io, full_path, .{}) catch return .{ .reason = "The image source file is missing." };
+        }
+        pixel_document.validateDimensions(resolved.width, resolved.height) catch {
+            return .{ .reason = "The image is too large for the pixel editor." };
+        };
+        return .{ .target = .{ .texture = resolved, .grid = grid } };
+    }
+
+    fn readPixelSource(self: *Runtime, path: []const u8) ?[]u8 {
+        if (comptime builtin.target.os.tag == .freestanding) return null;
+        const io = self.io orelse return null;
+        const directory = self.project.project_dir orelse return null;
+        const full_path = std.fs.path.join(self.allocator, &.{ directory, path }) catch return null;
+        defer self.allocator.free(full_path);
+        return std.Io.Dir.cwd().readFileAlloc(io, full_path, self.allocator, .limited(128 * 1024 * 1024)) catch null;
+    }
+
+    fn writePixelSource(self: *Runtime, path: []const u8, bytes: []const u8) bool {
+        if (comptime builtin.target.os.tag == .freestanding) {
+            return loomis_host_write_file(path.ptr, path.len, bytes.ptr, bytes.len) != 0;
+        }
+        const io = self.io orelse return false;
+        const directory = self.project.project_dir orelse return false;
+        const full_path = std.fs.path.join(self.allocator, &.{ directory, path }) catch return false;
+        defer self.allocator.free(full_path);
+        if (std.fs.path.dirname(full_path)) |parent| {
+            std.Io.Dir.cwd().createDirPath(io, parent) catch {};
+        }
+        const temp_path = std.fmt.allocPrint(self.allocator, "{s}.tmp", .{full_path}) catch return false;
+        defer self.allocator.free(temp_path);
+        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = temp_path, .data = bytes }) catch {
+            std.Io.Dir.cwd().deleteFile(io, temp_path) catch {};
+            return false;
+        };
+        std.Io.Dir.cwd().rename(temp_path, std.Io.Dir.cwd(), full_path, io) catch {
+            std.Io.Dir.cwd().deleteFile(io, temp_path) catch {};
+            return false;
+        };
+        return true;
+    }
+
+    fn clearExclusiveShellInput(self: *Runtime) void {
+        if (self.editor_shell) |*shell| {
+            shell.input.cancelPointer();
+            shell.input.focus = null;
+            shell.input.edit = null;
+            shell.input.clearEvents();
+        }
+        self.ui_input.cancelPointer();
+        self.ui_input.clearEvents();
+    }
+
+    fn closePixelEditor(self: *Runtime) void {
+        if (self.pixel_editor) |*session| {
+            session.deinit(self.renderer.initialized, &self.renderer);
+            self.pixel_editor = null;
+            self.clearExclusiveShellInput();
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+        }
+    }
+
+    fn openPixelEditor(self: *Runtime, index: usize) void {
+        self.ensureAssetCatalog();
+        if (index >= self.asset_catalog.items.len) return;
+        const target = switch (self.pixelEditResolve(&self.asset_catalog.items[index])) {
+            .target => |resolved| resolved,
+            .reason => |reason| {
+                if (reason.len > 0) self.setStatus(reason);
+                return;
+            },
+        };
+        if (self.pixel_editor != null) self.closePixelEditor();
+        if (self.state.playing) self.stopPlay();
+        if (self.code_editor) |*code_editor| {
+            if (code_editor.open and !code_editor.isDirty()) self.closeCodeEditor(false);
+        }
+        self.tree_drag = null;
+        self.asset_drag = null;
+        self.panel_drag = null;
+        self.gizmo_drag = null;
+        self.camera_drag = null;
+        self.camera_2d_pan = null;
+        self.box_select = null;
+        self.level_point_drag = null;
+        self.stroke = null;
+        self.touch_camera_orbit_active = false;
+        self.command_palette_open = false;
+        self.shortcuts_open = false;
+        self.asset_picker = null;
+        self.data_picker = null;
+
+        var decoded: ?ppm.Image = null;
+        var baseline: ?[]u8 = null;
+        var width: u32 = target.texture.width;
+        var height: u32 = target.texture.height;
+        var rgba: []const u8 = target.texture.rgba;
+        if (comptime builtin.target.os.tag == .freestanding) {
+            if (rgba.len == 0) {
+                self.setStatus("The image has no pixel data to edit.");
+                return;
+            }
+        } else {
+            const bytes = self.readPixelSource(target.texture.path) orelse {
+                self.setStatus("Could not read the image source file.");
+                return;
+            };
+            const image = decodeImage(self.allocator, bytes) catch {
+                self.allocator.free(bytes);
+                self.setStatus("The image source could not be decoded for editing.");
+                return;
+            };
+            baseline = bytes;
+            width = image.width;
+            height = image.height;
+            rgba = image.rgba;
+            decoded = image;
+        }
+        defer if (decoded) |*image| image.deinit(self.allocator);
+
+        var document = pixel_document.Document.init(self.allocator, width, height, rgba) catch {
+            if (baseline) |bytes| self.allocator.free(bytes);
+            self.setStatus("The image is too large or could not be prepared for editing.");
+            return;
+        };
+        var texture = types.TextureHandle{};
+        if (self.gpu) {
+            texture = self.renderer.createTextureRgba(width, height, document.pixels) catch {
+                document.deinit();
+                if (baseline) |bytes| self.allocator.free(bytes);
+                self.setStatus("The image texture could not be created for editing.");
+                return;
+            };
+        }
+        const asset_name = self.allocator.dupe(u8, self.asset_catalog.items[index].name) catch {
+            if (texture.id != 0) self.renderer.destroyTexture(texture);
+            document.deinit();
+            if (baseline) |bytes| self.allocator.free(bytes);
+            return;
+        };
+        const source_path = self.allocator.dupe(u8, target.texture.path) catch {
+            self.allocator.free(asset_name);
+            if (texture.id != 0) self.renderer.destroyTexture(texture);
+            document.deinit();
+            if (baseline) |bytes| self.allocator.free(bytes);
+            return;
+        };
+        self.pixel_editor = .{
+            .allocator = self.allocator,
+            .document = document,
+            .asset_name = asset_name,
+            .source_path = source_path,
+            .baseline = baseline,
+            .texture = texture,
+            .grid = target.grid,
+            .color = pixel_document.default_palette[0],
+        };
+        if (self.pixel_editor) |*session| {
+            session.setStatusFmt("Edits affect every asset using {s}; Save writes RGBA8 PNG", .{source_path});
+        }
+        self.clearExclusiveShellInput();
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn pixelEditorSave(self: *Runtime) bool {
+        const session = if (self.pixel_editor) |*active| active else return false;
+        if (!session.document.isDirty()) return true;
+        const encoded = png_asset.encodeRgba(self.allocator, session.document.width, session.document.height, session.document.pixels) catch {
+            session.setStatus("Save failed: the PNG could not be encoded.");
+            return false;
+        };
+        defer self.allocator.free(encoded);
+
+        // Decode the bytes before they are allowed to replace an authored source.
+        var check = decodeImage(self.allocator, encoded) catch {
+            session.setStatus("Save blocked: the encoded PNG failed verification.");
+            return false;
+        };
+        defer check.deinit(self.allocator);
+        if (check.width != session.document.width or check.height != session.document.height or
+            !std.mem.eql(u8, check.rgba, session.document.pixels))
+        {
+            session.setStatus("Save blocked: the encoded image did not match the canvas.");
+            return false;
+        }
+
+        if (session.baseline != null) {
+            const current = self.readPixelSource(session.source_path) orelse {
+                session.setStatus("Save blocked: the source file is missing or unreadable.");
+                return false;
+            };
+            defer self.allocator.free(current);
+            if (!std.mem.eql(u8, current, session.baseline.?)) {
+                session.setStatus("Save blocked: the source changed outside this editor. Discard or reload to continue.");
+                return false;
+            }
+        }
+        if (!self.writePixelSource(session.source_path, encoded)) {
+            session.setStatus("Save failed: the source file could not be written.");
+            return false;
+        }
+        if (session.baseline) |old| {
+            self.allocator.free(old);
+            session.baseline = self.allocator.dupe(u8, encoded) catch null;
+        }
+        session.document.markSaved();
+        session.texture_dirty = true;
+        const reloaded = self.reloadTextureSource(session.source_path, encoded);
+        if (reloaded) {
+            session.setStatusFmt("Saved {s}", .{session.source_path});
+        } else {
+            session.setStatus("Saved the image, but the editor preview could not be refreshed.");
+        }
+        self.asset_catalog_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        return true;
+    }
+
+    fn pixelEditorRequestClose(self: *Runtime) void {
+        const session = if (self.pixel_editor) |*active| active else return;
+        if (session.document.isDirty()) {
+            session.confirm_close = true;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+        } else {
+            self.closePixelEditor();
+        }
+    }
+
+    fn pixelEditorAction(self: *Runtime, action: editor_ui_mod.Action) void {
+        const session = if (self.pixel_editor) |*active| active else return;
+        switch (action) {
+            .pixel_editor_close => {
+                self.pixelEditorRequestClose();
+                return;
+            },
+            .pixel_editor_save => {
+                _ = self.pixelEditorSave();
+            },
+            .pixel_editor_save_close => {
+                if (self.pixelEditorSave()) self.closePixelEditor();
+                if (self.pixel_editor) |*active| {
+                    active.confirm_close = false;
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                }
+            },
+            .pixel_editor_discard_close => {
+                self.closePixelEditor();
+                return;
+            },
+            .pixel_editor_cancel_close => {
+                session.confirm_close = false;
+            },
+            .pixel_editor_undo => {
+                if (session.stroke_pointer == null) {
+                    if (session.document.undo()) session.texture_dirty = true;
+                }
+            },
+            .pixel_editor_redo => {
+                if (session.stroke_pointer == null) {
+                    if (session.document.redo()) session.texture_dirty = true;
+                }
+            },
+            .pixel_editor_set_tool => |tool_index| {
+                session.tool = switch (@min(tool_index, 4)) {
+                    0 => .pencil,
+                    1 => .eraser,
+                    2 => .fill,
+                    3 => .eyedropper,
+                    else => .pan,
+                };
+                session.stroke_pointer = null;
+                session.pan_pointer = null;
+                if (session.document.change_open) session.document.commitOpenChange();
+            },
+            .pixel_editor_set_color => |color_index| {
+                if (color_index < pixel_document.default_palette.len) {
+                    const alpha = session.color[3];
+                    session.color = pixel_document.default_palette[color_index];
+                    session.color[3] = alpha;
+                }
+            },
+            .pixel_editor_set_alpha => |alpha| {
+                session.color[3] = alpha;
+            },
+            .pixel_editor_zoom => |direction| self.pixelEditorZoom(direction),
+            .pixel_editor_toggle_grid => {
+                session.show_grid = !session.show_grid;
+                session.setStatusFmt("Tile grid {s}", .{if (session.show_grid) "shown" else "hidden"});
+            },
+            else => return,
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn pixelCanvasRect(self: *const Runtime) ?loomis.ui.layout.Rect {
+        const shell = if (self.editor_shell) |*active| active else return null;
+        const rect = shell.debugRect("pixel-canvas-region") orelse return null;
+        if (rect.width <= 1 or rect.height <= 1) return null;
+        return rect;
+    }
+
+    fn pixelFitZoom(rect: loomis.ui.layout.Rect, width: u32, height: u32) f32 {
+        const available_w = @max(rect.width - 12.0, 1.0);
+        const available_h = @max(rect.height - 12.0, 1.0);
+        const fit = @min(available_w / @as(f32, @floatFromInt(@max(width, 1))), available_h / @as(f32, @floatFromInt(@max(height, 1))));
+        return std.math.clamp(fit, 0.05, 64.0);
+    }
+
+    fn pixelEditorMinZoom(rect: loomis.ui.layout.Rect, width: u32, height: u32) f32 {
+        return @max(0.05, pixelFitZoom(rect, width, height) * 0.5);
+    }
+
+    fn pixelEditorZoomAt(
+        session: *PixelEditorSession,
+        rect: loomis.ui.layout.Rect,
+        old_lx: f32,
+        old_ly: f32,
+        new_lx: f32,
+        new_ly: f32,
+        target_zoom: f32,
+    ) void {
+        if (!(session.zoom > 0.0001) or !(target_zoom > 0.0001)) return;
+        const center_x = rect.x + rect.width * 0.5;
+        const center_y = rect.y + rect.height * 0.5;
+        const old_rel_x = old_lx - center_x;
+        const old_rel_y = old_ly - center_y;
+        // Image-pixel coordinate under the old screen point, relative to image center.
+        const world_rel_x = (old_rel_x - session.pan_x) / session.zoom;
+        const world_rel_y = (old_rel_y - session.pan_y) / session.zoom;
+        session.zoom = target_zoom;
+        session.pan_x = (new_lx - center_x) - world_rel_x * target_zoom;
+        session.pan_y = (new_ly - center_y) - world_rel_y * target_zoom;
+        session.needs_fit = false;
+    }
+
+    fn pixelEditorBeginPan(session: *PixelEditorSession, lx: f32, ly: f32, pointer_id: c_int) void {
+        session.pan_pointer = pointer_id;
+        session.pan_last_x = lx;
+        session.pan_last_y = ly;
+    }
+
+    fn pixelEditorEnsureFit(self: *Runtime) void {
+        const session = if (self.pixel_editor) |*active| active else return;
+        if (!session.needs_fit) return;
+        const rect = self.pixelCanvasRect() orelse return;
+        session.zoom = pixelFitZoom(rect, session.document.width, session.document.height);
+        session.pan_x = 0;
+        session.pan_y = 0;
+        session.needs_fit = false;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn pixelEditorZoom(self: *Runtime, direction: i8) void {
+        const session = if (self.pixel_editor) |*active| active else return;
+        const rect = self.pixelCanvasRect() orelse return;
+        if (direction == 0) {
+            session.pan_x = 0;
+            session.pan_y = 0;
+            session.zoom = pixelFitZoom(rect, session.document.width, session.document.height);
+            session.needs_fit = false;
+        } else {
+            const min_zoom = pixelEditorMinZoom(rect, session.document.width, session.document.height);
+            const factor: f32 = if (direction > 0) 1.25 else 0.8;
+            session.zoom = std.math.clamp(session.zoom * factor, min_zoom, 64.0);
+        }
+        session.setStatusFmt("Zoom {d}%", .{@as(u32, @intFromFloat(@round(session.zoom * 100.0)))});
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    /// Map a logical shell-space point to an image pixel. When `clamp` is set, a
+    /// dragging pencil stays on the nearest edge pixel after leaving the image.
+    fn pixelEditorPixelAt(session: *const PixelEditorSession, rect: loomis.ui.layout.Rect, lx: f32, ly: f32, clamp: bool) ?[2]i32 {
+        const center_x = rect.x + rect.width * 0.5 + session.pan_x;
+        const center_y = rect.y + rect.height * 0.5 + session.pan_y;
+        const fx = (lx - center_x) / session.zoom + @as(f32, @floatFromInt(session.document.width)) * 0.5;
+        const fy = (ly - center_y) / session.zoom + @as(f32, @floatFromInt(session.document.height)) * 0.5;
+        if (!clamp) {
+            if (fx < 0 or fy < 0 or fx >= @as(f32, @floatFromInt(session.document.width)) or fy >= @as(f32, @floatFromInt(session.document.height))) return null;
+        }
+        const max_x: f32 = @floatFromInt(session.document.width - 1);
+        const max_y: f32 = @floatFromInt(session.document.height - 1);
+        const clamped_x = std.math.clamp(@floor(fx), 0, max_x);
+        const clamped_y = std.math.clamp(@floor(fy), 0, max_y);
+        return .{ @intFromFloat(clamped_x), @intFromFloat(clamped_y) };
+    }
+
+    fn pixelEditorApplyPixel(session: *PixelEditorSession, x: i32, y: i32, color: pixel_document.Rgba) void {
+        if (session.document.setPixel(x, y, color) catch false) session.texture_dirty = true;
+    }
+
+    fn pixelEditorBeginStroke(self: *Runtime, rect: loomis.ui.layout.Rect, lx: f32, ly: f32, pointer_id: c_int) bool {
+        const session = if (self.pixel_editor) |*active| active else return false;
+        if (session.tool == .pan) {
+            pixelEditorBeginPan(session, lx, ly, pointer_id);
+            return true;
+        }
+        const pixel = pixelEditorPixelAt(session, rect, lx, ly, false) orelse return false;
+        switch (session.tool) {
+            .eyedropper => {
+                if (session.document.getPixel(pixel[0], pixel[1])) |color| session.color = color;
+                session.setStatus("Picked colour");
+                return true;
+            },
+            .fill => {
+                const fill_color = session.color;
+                if (session.document.fill(pixel[0], pixel[1], fill_color) catch false) session.texture_dirty = true;
+                return true;
+            },
+            .pan => unreachable,
+            .pencil, .eraser => {
+                session.document.beginChange();
+                session.stroke_pointer = pointer_id;
+                session.last_pixel_x = pixel[0];
+                session.last_pixel_y = pixel[1];
+                pixelEditorApplyPixel(session, pixel[0], pixel[1], if (session.tool == .eraser) pixel_document.transparent else session.color);
+                return true;
+            },
+        }
+    }
+
+    fn pixelEditorPointerMove(self: *Runtime, x: f32, y: f32, pointer_id: c_int) void {
+        const session = if (self.pixel_editor) |*active| active else return;
+        const point = self.shellPointerCoords(x, y);
+        if (session.confirm_close) {
+            if (self.editor_shell) |*shell| {
+                const consumed = shell.pointerMoveId(point[0], point[1], pointer_id);
+                self.processShellActions();
+                if (consumed) self.redraw_requested = true;
+            }
+            return;
+        }
+        if (session.stroke_pointer) |stroke_pointer| {
+            if (stroke_pointer == pointer_id) {
+                if (self.pixelCanvasRect()) |rect| {
+                    if (pixelEditorPixelAt(session, rect, point[0], point[1], true)) |pixel| {
+                        const color: pixel_document.Rgba = if (session.tool == .eraser) pixel_document.transparent else session.color;
+                        if (session.document.drawLine(session.last_pixel_x, session.last_pixel_y, pixel[0], pixel[1], color) catch false) session.texture_dirty = true;
+                        session.last_pixel_x = pixel[0];
+                        session.last_pixel_y = pixel[1];
+                        self.redraw_requested = true;
+                    }
+                }
+            }
+            return;
+        }
+        if (session.pan_pointer) |pan_pointer| {
+            if (pan_pointer == pointer_id) {
+                session.pan_x += point[0] - session.pan_last_x;
+                session.pan_y += point[1] - session.pan_last_y;
+                session.pan_last_x = point[0];
+                session.pan_last_y = point[1];
+                self.redraw_requested = true;
+            }
+            return;
+        }
+        if (self.editor_shell) |*shell| {
+            const consumed = shell.pointerMoveId(point[0], point[1], pointer_id);
+            self.processShellActions();
+            if (consumed) self.redraw_requested = true;
+        }
+    }
+
+    fn pixelEditorPointerDown(self: *Runtime, x: f32, y: f32, button: c_int, touch: bool, pointer_id: c_int) void {
+        const session = if (self.pixel_editor) |*active| active else return;
+        const point = self.shellPointerCoords(x, y);
+        self.pixelEditorEnsureFit();
+        if (session.confirm_close) {
+            if (self.editor_shell) |*shell| {
+                const consumed = if (touch)
+                    shell.pointerDownTouchId(point[0], point[1], button, pointer_id)
+                else
+                    shell.pointerDownId(point[0], point[1], button, pointer_id);
+                self.processShellActions();
+                if (consumed) self.redraw_requested = true;
+            }
+            return;
+        }
+        if (session.stroke_pointer == null and session.pan_pointer == null) {
+            if (self.pixelCanvasRect()) |rect| {
+                const inside = point[0] >= rect.x and point[0] <= rect.x + rect.width and point[1] >= rect.y and point[1] <= rect.y + rect.height;
+                if (inside) {
+                    const alt_pan = (self.pointer_modifiers & loomis.ui.input.modifier_alt) != 0;
+                    const explicit_pan = button == 1 or button == 2 or (button == 0 and !touch and alt_pan);
+                    if (explicit_pan) {
+                        pixelEditorBeginPan(session, point[0], point[1], pointer_id);
+                        self.ui_model_dirty = true;
+                        self.redraw_requested = true;
+                        return;
+                    }
+                    if (button == 0 and self.pixelEditorBeginStroke(rect, point[0], point[1], pointer_id)) {
+                        self.ui_model_dirty = true;
+                        self.redraw_requested = true;
+                        return;
+                    }
+                }
+            }
+        }
+        if (self.editor_shell) |*shell| {
+            const consumed = if (touch)
+                shell.pointerDownTouchId(point[0], point[1], button, pointer_id)
+            else
+                shell.pointerDownId(point[0], point[1], button, pointer_id);
+            self.processShellActions();
+            if (consumed) self.redraw_requested = true;
+        }
+    }
+
+    fn pixelEditorPointerUp(self: *Runtime, x: f32, y: f32, button: c_int, pointer_id: c_int) void {
+        const session = if (self.pixel_editor) |*active| active else return;
+        if (session.stroke_pointer) |stroke_pointer| {
+            if (stroke_pointer == pointer_id) {
+                session.document.endChange();
+                session.stroke_pointer = null;
+                session.setStatus("Stroke recorded");
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+            }
+            return;
+        }
+        if (session.pan_pointer) |pan_pointer| {
+            if (pan_pointer == pointer_id) {
+                session.pan_pointer = null;
+                self.redraw_requested = true;
+            }
+            return;
+        }
+        const point = self.shellPointerCoords(x, y);
+        if (self.editor_shell) |*shell| {
+            const consumed = shell.pointerUpId(point[0], point[1], button, pointer_id);
+            self.processShellActions();
+            if (consumed) self.redraw_requested = true;
+        }
+    }
+
+    fn pixelEditorCancelPointer(self: *Runtime, pointer_id: c_int) void {
+        const session = if (self.pixel_editor) |*active| active else return;
+        if (session.stroke_pointer != null and session.stroke_pointer.? == pointer_id) {
+            session.document.endChange();
+            session.stroke_pointer = null;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+        }
+        if (session.pan_pointer != null and session.pan_pointer.? == pointer_id) {
+            session.pan_pointer = null;
+            self.redraw_requested = true;
+        }
+        if (self.editor_shell) |*shell| shell.cancelPointerId(pointer_id);
+    }
+
+    fn pixelEditorWheel(self: *Runtime, dy: f32) void {
+        const session = if (self.pixel_editor) |*active| active else return;
+        if (session.confirm_close or !std.math.isFinite(dy) or dy == 0 or session.stroke_pointer != null) return;
+        const rect = self.pixelCanvasRect() orelse return;
+        const pointer = self.shellPointerCoords(self.last_pointer[0], self.last_pointer[1]);
+        const inside = pointer[0] >= rect.x and pointer[0] <= rect.x + rect.width and pointer[1] >= rect.y and pointer[1] <= rect.y + rect.height;
+        const anchor_x = if (inside) pointer[0] else rect.x + rect.width * 0.5;
+        const anchor_y = if (inside) pointer[1] else rect.y + rect.height * 0.5;
+        const factor = @exp(-std.math.clamp(dy * 0.00095, -1.5, 1.5));
+        const target_zoom = std.math.clamp(
+            session.zoom * factor,
+            pixelEditorMinZoom(rect, session.document.width, session.document.height),
+            64.0,
+        );
+        pixelEditorZoomAt(session, rect, anchor_x, anchor_y, anchor_x, anchor_y, target_zoom);
+        session.setStatusFmt("Zoom {d}%", .{@as(u32, @intFromFloat(@round(session.zoom * 100.0)))});
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn pixelEditorPinch(
+        self: *Runtime,
+        prev_mid_x: f32,
+        prev_mid_y: f32,
+        next_mid_x: f32,
+        next_mid_y: f32,
+        prev_distance: f32,
+        next_distance: f32,
+    ) void {
+        const session = if (self.pixel_editor) |*active| active else return;
+        if (session.confirm_close) return;
+        if (!std.math.isFinite(prev_mid_x) or !std.math.isFinite(prev_mid_y) or
+            !std.math.isFinite(next_mid_x) or !std.math.isFinite(next_mid_y) or
+            !std.math.isFinite(prev_distance) or !std.math.isFinite(next_distance)) return;
+        const rect = self.pixelCanvasRect() orelse return;
+        if (session.stroke_pointer != null) {
+            session.document.endChange();
+            session.stroke_pointer = null;
+        }
+        session.pan_pointer = null;
+        const scale = @max(self.dp_ratio, 0.001);
+        const prev_lx = prev_mid_x / scale;
+        const prev_ly = prev_mid_y / scale;
+        const next_lx = next_mid_x / scale;
+        const next_ly = next_mid_y / scale;
+        const ratio: f32 = if (prev_distance > 0.001 and next_distance > 0.001)
+            next_distance / prev_distance
+        else
+            1.0;
+        const target_zoom = std.math.clamp(
+            session.zoom * ratio,
+            pixelEditorMinZoom(rect, session.document.width, session.document.height),
+            64.0,
+        );
+        pixelEditorZoomAt(session, rect, prev_lx, prev_ly, next_lx, next_ly, target_zoom);
+        session.setStatusFmt("Zoom {d}%", .{@as(u32, @intFromFloat(@round(session.zoom * 100.0)))});
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn pixelEditorKeyDown(self: *Runtime, key: c_int, modifiers: c_int) void {
+        const session = if (self.pixel_editor) |*active| active else return;
+        const primary = (modifiers & (loomis.ui.input.modifier_ctrl | loomis.ui.input.modifier_gui)) != 0;
+        const shift = (modifiers & loomis.ui.input.modifier_shift) != 0;
+        if (session.confirm_close) {
+            if (key == loomis.ui.input.key_escape) {
+                session.confirm_close = false;
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+            }
+            return;
+        }
+        if (key == loomis.ui.input.key_escape) {
+            self.pixelEditorRequestClose();
+            return;
+        }
+        if (primary and key == loomis.ui.input.key_letter_base + 26) { // Ctrl/Cmd+Z
+            if (session.stroke_pointer == null) {
+                if (shift) {
+                    if (session.document.redo()) session.texture_dirty = true;
+                } else if (session.document.undo()) {
+                    session.texture_dirty = true;
+                }
+            }
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            return;
+        }
+        if (primary and key == loomis.ui.input.key_letter_base + 24) { // Ctrl/Cmd+Y
+            if (session.stroke_pointer == null) {
+                if (session.document.redo()) session.texture_dirty = true;
+            }
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            return;
+        }
+        if (primary and key == loomis.ui.input.key_letter_base + 18) { // Ctrl/Cmd+S
+            _ = self.pixelEditorSave();
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            return;
+        }
+        if (!primary and !shift) {
+            const tool: ?pixel_document.Tool = switch (key) {
+                loomis.ui.input.key_letter_base + 15 => .pencil, // P
+                loomis.ui.input.key_letter_base + 4 => .eraser, // E
+                loomis.ui.input.key_letter_base + 5 => .fill, // F
+                loomis.ui.input.key_letter_base + 8 => .eyedropper, // I
+                loomis.ui.input.key_letter_base + 7 => .pan, // H (hand)
+                else => null,
+            };
+            if (tool) |selected_tool| {
+                session.tool = selected_tool;
+                if (session.stroke_pointer != null) {
+                    session.document.endChange();
+                    session.stroke_pointer = null;
+                }
+                session.pan_pointer = null;
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+            }
+        }
     }
 
     fn selectAsset(self: *Runtime, index: i32) void {
@@ -17192,15 +18297,11 @@ pub const Runtime = struct {
 
     pub fn reloadTextureSource(self: *Runtime, path: []const u8, bytes: []const u8) bool {
         self.asset_catalog_dirty = true;
-        var image = decodeImage(self.allocator, bytes) catch {
+        const image = decodeImage(self.allocator, bytes) catch {
             self.setStatusFmt("Texture {s} reload failed (invalid PPM/PGM/PNG)", .{path});
             return false;
         };
-        const handle = self.renderer.createTextureRgba(image.width, image.height, image.rgba) catch |err| {
-            image.deinit(self.allocator);
-            self.setStatusFmt("Texture {s} upload failed: {s}", .{ path, @errorName(err) });
-            return false;
-        };
+        var image_owned = image;
         var target_index: ?usize = null;
         for (self.textures.items, 0..) |texture, index| {
             if (std.mem.eql(u8, texture.path, path) or std.mem.eql(u8, texture.name, path)) {
@@ -17217,40 +18318,57 @@ pub const Runtime = struct {
                 }
             }
         }
+        const handle: types.TextureHandle = if (self.gpu and self.renderer.initialized)
+            self.renderer.createTextureRgba(image_owned.width, image_owned.height, image_owned.rgba) catch |err| {
+                image_owned.deinit(self.allocator);
+                self.setStatusFmt("Texture {s} upload failed: {s}", .{ path, @errorName(err) });
+                return false;
+            }
+        else
+            .{};
+        const old_handle: types.TextureHandle = if (target_index) |index| self.textures.items[index].handle else .{};
         if (target_index) |index| {
             if (self.textures.items[index].rgba.len != 0) self.allocator.free(self.textures.items[index].rgba);
             self.textures.items[index].handle = handle;
-            self.textures.items[index].width = image.width;
-            self.textures.items[index].height = image.height;
-            self.textures.items[index].rgba = image.rgba;
+            self.textures.items[index].width = image_owned.width;
+            self.textures.items[index].height = image_owned.height;
+            self.textures.items[index].rgba = image_owned.rgba;
             self.ui_textures.registerOrUpdate(
                 loomis.ui.texture.idFromName(self.textures.items[index].name),
-                image.width,
-                image.height,
+                image_owned.width,
+                image_owned.height,
                 handle,
             ) catch {};
             self.ui_textures.registerOrUpdate(
                 loomis.ui.texture.idFromName(self.textures.items[index].path),
-                image.width,
-                image.height,
+                image_owned.width,
+                image_owned.height,
                 handle,
             ) catch {};
         } else {
+            const name_copy = self.allocator.dupe(u8, stem) catch {
+                image_owned.deinit(self.allocator);
+                if (handle.id != 0) self.renderer.destroyTexture(handle);
+                return false;
+            };
+            const path_copy = self.allocator.dupe(u8, path) catch {
+                self.allocator.free(name_copy);
+                image_owned.deinit(self.allocator);
+                if (handle.id != 0) self.renderer.destroyTexture(handle);
+                return false;
+            };
             self.textures.append(self.allocator, .{
-                .name = self.allocator.dupe(u8, stem) catch {
-                    image.deinit(self.allocator);
-                    return false;
-                },
-                .path = self.allocator.dupe(u8, path) catch {
-                    image.deinit(self.allocator);
-                    return false;
-                },
+                .name = name_copy,
+                .path = path_copy,
                 .handle = handle,
-                .width = image.width,
-                .height = image.height,
-                .rgba = image.rgba,
+                .width = image_owned.width,
+                .height = image_owned.height,
+                .rgba = image_owned.rgba,
             }) catch {
-                image.deinit(self.allocator);
+                self.allocator.free(name_copy);
+                self.allocator.free(path_copy);
+                image_owned.deinit(self.allocator);
+                if (handle.id != 0) self.renderer.destroyTexture(handle);
                 return false;
             };
             const added = &self.textures.items[self.textures.items.len - 1];
@@ -17267,10 +18385,22 @@ pub const Runtime = struct {
                 added.handle,
             ) catch {};
         }
+        // Scene entities cache raw GPU handles; repoint them before releasing the old texture.
+        if (self.preview.world()) |world| {
+            self.resolveSpriteTextures(world);
+            self.applyAuthoredTilemapsToSession(&self.preview);
+        }
+        if (self.play.world()) |world| {
+            self.resolveSpriteTextures(world);
+            self.applyAuthoredTilemapsToSession(&self.play);
+        }
+        if (self.gpu and self.renderer.initialized and old_handle.id != 0 and old_handle.id != handle.id) {
+            self.renderer.destroyTexture(old_handle);
+        }
         self.ui_atlas_version +%= 1;
         self.ui_model_dirty = true;
         self.redraw_requested = true;
-        self.setStatusFmt("Reloaded texture {s} ({d}x{d})", .{ path, image.width, image.height });
+        self.setStatusFmt("Reloaded texture {s} ({d}x{d})", .{ path, image_owned.width, image_owned.height });
         return true;
     }
 
@@ -17815,6 +18945,7 @@ pub const Runtime = struct {
     }
 
     fn syncHeadlessViewport(self: *Runtime) void {
+        if (self.pixel_editor != null or self.codeEditorIsOpen()) return;
         var world: *ecs.World = undefined;
         var is_play_world = false;
         if (self.play.world()) |play_world| {
@@ -17837,6 +18968,19 @@ pub const Runtime = struct {
     }
 
     fn renderViewport(self: *Runtime) void {
+        if (self.pixel_editor != null) {
+            self.updateEditorShellLayout();
+            self.renderer.beginFrame(self.width, self.height, .{ .r = 0.035, .g = 0.04, .b = 0.055, .a = 1 });
+            self.drawPixelEditorCanvas();
+            self.drawEditorShell();
+            return;
+        }
+        if (self.codeEditorIsOpen()) {
+            self.updateEditorShellLayout();
+            self.renderer.beginFrame(self.width, self.height, .{ .r = 0.02, .g = 0.03, .b = 0.05, .a = 1 });
+            self.drawEditorShell();
+            return;
+        }
         var world: *ecs.World = undefined;
         var is_play_world = false;
         if (self.play.world()) |play_world| {
@@ -18358,6 +19502,87 @@ pub const Runtime = struct {
         return self.asset_picker != null;
     }
 
+    pub fn debugPixelEditorOpen(self: *const Runtime) bool {
+        return self.pixel_editor != null;
+    }
+
+    pub fn debugPixelEditorDirty(self: *const Runtime) bool {
+        const session = if (self.pixel_editor) |*active| active else return false;
+        return session.document.isDirty();
+    }
+
+    pub fn debugPixelEditorCanUndo(self: *const Runtime) bool {
+        const session = if (self.pixel_editor) |*active| active else return false;
+        return session.document.canUndo();
+    }
+
+    pub fn debugPixelEditorCanRedo(self: *const Runtime) bool {
+        const session = if (self.pixel_editor) |*active| active else return false;
+        return session.document.canRedo();
+    }
+
+    pub fn debugPixelEditorWidth(self: *const Runtime) i32 {
+        const session = if (self.pixel_editor) |*active| active else return 0;
+        return @intCast(session.document.width);
+    }
+
+    pub fn debugPixelEditorHeight(self: *const Runtime) i32 {
+        const session = if (self.pixel_editor) |*active| active else return 0;
+        return @intCast(session.document.height);
+    }
+
+    pub fn debugPixelEditorTool(self: *const Runtime) i32 {
+        const session = if (self.pixel_editor) |*active| active else return -1;
+        return @backingInt(session.tool);
+    }
+
+    pub fn debugPixelEditorColor(self: *const Runtime) [4]u8 {
+        const session = if (self.pixel_editor) |*active| active else return .{ 0, 0, 0, 0 };
+        return session.color;
+    }
+
+    pub fn debugPixelEditorZoomPercent(self: *const Runtime) i32 {
+        const session = if (self.pixel_editor) |*active| active else return 0;
+        return @intFromFloat(@round(session.zoom * 100.0));
+    }
+
+    pub fn debugPixelEditorZoomValue(self: *const Runtime) f32 {
+        const session = if (self.pixel_editor) |*active| active else return 0;
+        return session.zoom;
+    }
+
+    pub fn debugPixelEditorPanValue(self: *const Runtime) [2]f32 {
+        const session = if (self.pixel_editor) |*active| active else return .{ 0, 0 };
+        return .{ session.pan_x, session.pan_y };
+    }
+
+    pub fn debugPixelEditorPixelAtScreen(self: *Runtime, x: f32, y: f32) [2]i32 {
+        const session = if (self.pixel_editor) |*active| active else return .{ -1, -1 };
+        const rect = self.pixelCanvasRect() orelse return .{ -1, -1 };
+        const point = self.shellPointerCoords(x, y);
+        return pixelEditorPixelAt(session, rect, point[0], point[1], true) orelse .{ -1, -1 };
+    }
+
+    pub fn debugPixelEditorConfirmClose(self: *const Runtime) bool {
+        const session = if (self.pixel_editor) |*active| active else return false;
+        return session.confirm_close;
+    }
+
+    pub fn debugPixelEditorGridVisible(self: *const Runtime) bool {
+        const session = if (self.pixel_editor) |*active| active else return false;
+        return session.show_grid;
+    }
+
+    pub fn debugPixelEditorStatus(self: *const Runtime) []const u8 {
+        const session = if (self.pixel_editor) |*active| active else return "";
+        return session.status();
+    }
+
+    pub fn debugPixelEditorPixel(self: *const Runtime, x: i32, y: i32) [4]u8 {
+        const session = if (self.pixel_editor) |*active| active else return .{ 0, 0, 0, 0 };
+        return session.document.getPixel(x, y) orelse .{ 0, 0, 0, 0 };
+    }
+
     pub fn debugSelectedKind(self: *const Runtime) []const u8 {
         const node = self.state.selectedNode() orelse return "";
         return @tagName(node.kind);
@@ -18505,6 +19730,14 @@ pub const Runtime = struct {
             if (std.mem.eql(u8, texture.name, name)) return @intCast(texture.width);
         }
         return -1;
+    }
+
+    pub fn debugTexturePixel(self: *const Runtime, name: []const u8, x: i32, y: i32) [4]u8 {
+        const texture = self.findEditorTexture(name) orelse return .{ 0, 0, 0, 0 };
+        if (x < 0 or y < 0 or x >= @as(i32, @intCast(texture.width)) or y >= @as(i32, @intCast(texture.height))) return .{ 0, 0, 0, 0 };
+        const offset = (@as(usize, @intCast(y)) * @as(usize, texture.width) + @as(usize, @intCast(x))) * 4;
+        if (offset + 4 > texture.rgba.len) return .{ 0, 0, 0, 0 };
+        return texture.rgba[offset..][0..4].*;
     }
 
     pub fn debugTextureSourceKind(self: *const Runtime, name: []const u8) []const u8 {

@@ -28,6 +28,74 @@ fn readBeU32(bytes: []const u8, offset: usize) !u32 {
     return std.mem.readInt(u32, &buffer, .big);
 }
 
+fn appendBeU32(out: *ArrayList(u8), allocator: Allocator, value: u32) !void {
+    var buffer: [4]u8 = undefined;
+    std.mem.writeInt(u32, &buffer, value, .big);
+    try out.appendSlice(allocator, &buffer);
+}
+
+fn appendChunk(out: *ArrayList(u8), allocator: Allocator, chunk_type: *const [4]u8, data: []const u8) !void {
+    try appendBeU32(out, allocator, @intCast(data.len));
+    const crc_start = out.items.len;
+    try out.appendSlice(allocator, chunk_type);
+    try out.appendSlice(allocator, data);
+    const crc = std.hash.Crc32.hash(out.items[crc_start..]);
+    try appendBeU32(out, allocator, crc);
+}
+
+/// Encode straight-alpha RGBA8 pixels as a deterministic, non-interlaced PNG
+/// (filter 0 on every scanline, one zlib IDAT stream). The decoder above accepts
+/// the result unchanged; callers may round-trip through `parse` before replacing
+/// an authored source file.
+pub fn encodeRgba(allocator: Allocator, width: u32, height: u32, rgba: []const u8) ![]u8 {
+    if (width == 0 or height == 0) return error.InvalidPngSize;
+    const row_bytes = std.math.mul(usize, width, 4) catch return error.InvalidPngSize;
+    const pixel_bytes = std.math.mul(usize, row_bytes, height) catch return error.InvalidPngSize;
+    if (rgba.len != pixel_bytes) return error.InvalidPngSize;
+    const raw_len = std.math.mul(usize, row_bytes + 1, height) catch return error.InvalidPngSize;
+    if (raw_len > 256 * 1024 * 1024) return error.PngTooLarge;
+
+    const raw = try allocator.alloc(u8, raw_len);
+    defer allocator.free(raw);
+    var row: u32 = 0;
+    while (row < height) : (row += 1) {
+        const src = @as(usize, row) * row_bytes;
+        const dst = @as(usize, row) * (row_bytes + 1);
+        raw[dst] = 0;
+        @memcpy(raw[dst + 1 .. dst + 1 + row_bytes], rgba[src .. src + row_bytes]);
+    }
+
+    // zlib container around a deflate stream. Compress uses the supplied buffer as
+    // its history window, so it must be the full flate window size. A fixed output
+    // writer keeps the compressed stream in one reserved allocation; the bound
+    // covers zlib framing plus deflate's worst-case block overhead.
+    const compressed_bound = try std.math.add(usize, raw_len + raw_len / 1024 + 1024, 64);
+    const compressed = try allocator.alloc(u8, compressed_bound);
+    defer allocator.free(compressed);
+    var output = std.Io.Writer.fixed(compressed);
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var compressor = try std.compress.flate.Compress.init(&output, &window, .zlib, .default);
+    try compressor.writer.writeAll(raw);
+    try compressor.finish();
+    const idat = output.buffered();
+
+    var out: ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.appendSlice(allocator, &signature);
+    var ihdr: [13]u8 = undefined;
+    std.mem.writeInt(u32, ihdr[0..4], width, .big);
+    std.mem.writeInt(u32, ihdr[4..8], height, .big);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 6; // RGBA
+    ihdr[10] = 0;
+    ihdr[11] = 0;
+    ihdr[12] = 0;
+    try appendChunk(&out, allocator, "IHDR", &ihdr);
+    try appendChunk(&out, allocator, "IDAT", idat);
+    try appendChunk(&out, allocator, "IEND", &.{});
+    return out.toOwnedSlice(allocator);
+}
+
 fn paeth(a: u8, b: u8, c: u8) u8 {
     const ia: i32 = a;
     const ib: i32 = b;
@@ -214,4 +282,23 @@ test "png decoder rejects bad signatures, CRCs, and truncated files" {
     var bad_crc = png_rgb;
     bad_crc[29] ^= 0xFF; // CRC byte of the IHDR chunk
     try testing.expectError(error.CorruptPngCrc, parse(testing.allocator, &bad_crc));
+}
+
+test "png encoder round-trips straight RGBA and is deterministic" {
+    const pixels = [_]u8{
+        255, 0, 0,   255, 0,  255, 0,  0,
+        0,   0, 255, 128, 12, 34,  56, 0,
+    };
+    const encoded = try encodeRgba(testing.allocator, 2, 2, &pixels);
+    defer testing.allocator.free(encoded);
+    const encoded_again = try encodeRgba(testing.allocator, 2, 2, &pixels);
+    defer testing.allocator.free(encoded_again);
+    try testing.expectEqualSlices(u8, encoded, encoded_again);
+
+    var decoded = try parse(testing.allocator, encoded);
+    defer decoded.deinit(testing.allocator);
+    try testing.expectEqual(@as(u32, 2), decoded.width);
+    try testing.expectEqual(@as(u32, 2), decoded.height);
+    try testing.expectEqualSlices(u8, &pixels, decoded.rgba);
+    try testing.expectError(error.InvalidPngSize, encodeRgba(testing.allocator, 0, 1, &.{}));
 }

@@ -364,6 +364,24 @@ pub const CodeEditorView = struct {
     visible_lines: usize = 20,
 };
 
+pub const PixelEditorView = struct {
+    open: bool = false,
+    asset_name: []const u8 = "",
+    source_name: []const u8 = "",
+    width: u32 = 0,
+    height: u32 = 0,
+    tool: u8 = 0,
+    color: [4]u8 = .{ 0, 0, 0, 255 },
+    dirty: bool = false,
+    can_undo: bool = false,
+    can_redo: bool = false,
+    zoom_percent: u32 = 100,
+    tile_grid: bool = false,
+    grid_visible: bool = false,
+    status: []const u8 = "",
+    confirm_close: bool = false,
+};
+
 pub const View = struct {
     project_name: []const u8 = "",
     scene_path: []const u8 = "",
@@ -403,6 +421,8 @@ pub const View = struct {
     selected_asset_path: []const u8 = "",
     selected_asset_detail: []const u8 = "",
     selected_asset_status: validation.AssetStatus = .ok,
+    selected_asset_editable: bool = false,
+    selected_asset_edit_note: []const u8 = "",
     asset_picker_open: bool = false,
     asset_picker_kind: validation.AssetKind = .mesh,
     asset_picker_query: []const u8 = "",
@@ -454,6 +474,7 @@ pub const View = struct {
     reference_opacity: f32 = 0.5,
     tile_authoring: TileAuthoringView = .{},
     level_authoring: LevelAuthoringView = .{},
+    pixel_editor: PixelEditorView = .{},
     code_editor: CodeEditorView = .{},
 };
 
@@ -643,6 +664,19 @@ pub const Action = union(enum) {
     restore_recovery,
     discard_recovery,
     select_asset: u32,
+    open_pixel_editor,
+    pixel_editor_close,
+    pixel_editor_save,
+    pixel_editor_save_close,
+    pixel_editor_discard_close,
+    pixel_editor_cancel_close,
+    pixel_editor_undo,
+    pixel_editor_redo,
+    pixel_editor_set_tool: u8,
+    pixel_editor_set_color: u8,
+    pixel_editor_zoom: i8,
+    pixel_editor_toggle_grid,
+    pixel_editor_set_alpha: u8,
     refresh_assets,
     set_asset_query: FixedText,
     clear_asset_query,
@@ -1036,7 +1070,7 @@ pub const Shell = struct {
         };
         try self.world.set(entity, style);
         var label_key: [96]u8 = undefined;
-        const label_key_slice = std.fmt.bufPrint(&label_key, "{s}-label", .{ "btn-fullscreen" }) catch return entity;
+        const label_key_slice = std.fmt.bufPrint(&label_key, "{s}-label", .{"btn-fullscreen"}) catch return entity;
         const label = if (view.fullscreen) "Exit Full Screen" else "Full Screen";
         _ = try self.text(
             label_key_slice,
@@ -1266,36 +1300,40 @@ pub const Shell = struct {
         };
     }
 
-    /// Built-in Luau code editor overlay. The runtime owns the text buffer, caret and Luau
-    /// diagnostics; this builder renders visible token spans, line numbers, error highlight,
-    /// and Save/Revert/Close controls using the shared ECS UI components.
-    fn buildCodeEditorOverlay(self: *Shell, root: Entity, view: View) !void {
+    /// Built-in exclusive full-screen Luau code editor. The runtime owns the text buffer,
+    /// caret, and Luau diagnostics; this builder renders visible token spans, line numbers,
+    /// error highlight, and Save/Revert/Close controls using the shared ECS UI components.
+    /// The normal editor shell and scene viewport are not built or rendered while this screen
+    /// is open, which keeps scrolling cheap.
+    fn buildCodeEditorScreen(self: *Shell, root: Entity, view: View) !void {
         const palette = &ui.theme.default;
         const code = view.code_editor;
-        const safe = view.safe_area;
         const backdrop = try self.container("code-editor-backdrop", root, .{
-            .position = .absolute,
-            .left = .{ .px = 0 },
-            .top = .{ .px = 0 },
             .width = .{ .percent = 100 },
-            .height = .{ .percent = 100 },
+            .height = .auto,
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+            .min_height = .{ .px = 80 },
             .flex_direction = .column,
             .align_items = .center,
             .padding = .{
-                .left = .{ .px = 8 + safe[0] },
-                .right = .{ .px = 8 + safe[2] },
-                .top = .{ .px = @as(f32, if (view.mobile) 10 else 28) + safe[1] },
-                .bottom = .{ .px = 4 + safe[3] },
+                .left = .{ .px = 8 },
+                .right = .{ .px = 8 },
+                .top = .{ .px = 8 },
+                .bottom = .{ .px = 8 },
             },
+            .overflow = .hidden,
         }, .{
-            .background = ui.theme.withAlpha(types.Color{ .r = 0.02, .g = 0.03, .b = 0.05, .a = 1 }, 0.72),
+            .background = types.Color{ .r = 0.02, .g = 0.03, .b = 0.05, .a = 1 },
             .border_width = 0,
             .corner_radius = 0,
         });
         const panel = try self.container("code-editor-panel", backdrop, .{
-            .width = .{ .px = 880 },
-            .max_width = .{ .percent = 100 },
+            .width = .{ .percent = 100 },
             .height = .auto,
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+            .min_height = .{ .px = 80 },
             .flex_direction = .column,
             .padding = .{
                 .left = .{ .px = 10 },
@@ -1304,7 +1342,7 @@ pub const Shell = struct {
                 .bottom = .{ .px = 8 },
             },
             .gap = 5,
-            .flex_shrink = 0,
+            .overflow = .hidden,
         }, stylePanel(palette));
         const header = try self.container("code-editor-header", panel, .{
             .width = .{ .percent = 100 },
@@ -1337,7 +1375,10 @@ pub const Shell = struct {
 
         const area = try self.container("code-editor-area", panel, .{
             .width = .{ .percent = 100 },
-            .height = .{ .px = code.area_height },
+            .height = .auto,
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+            .min_height = .{ .px = 80 },
             .flex_direction = .column,
             .padding = .{
                 .left = .{ .px = 0 },
@@ -1346,7 +1387,7 @@ pub const Shell = struct {
                 .bottom = .{ .px = 4 },
             },
             .overflow = .hidden,
-            .flex_shrink = 0,
+            .flex_shrink = 1,
         }, .{
             .background = palette.input_background,
             .border = palette.input_border,
@@ -1592,6 +1633,7 @@ pub const Shell = struct {
                 .height = .auto,
             }, null);
         }
+        reorderChildren(&self.world, root, &.{backdrop});
     }
 
     fn stylePanel(palette: *const ui.theme.Theme) components.Style {
@@ -3521,14 +3563,25 @@ pub const Shell = struct {
         }, null);
         const selected_is_script = std.mem.eql(u8, view.selected_asset_kind, "script");
         const selected_is_prefab = std.mem.eql(u8, view.selected_asset_kind, "prefab");
+        const selected_is_image = std.mem.eql(u8, view.selected_asset_kind, "texture") or std.mem.eql(u8, view.selected_asset_kind, "tileset");
         const selected_is_placeable = std.mem.eql(u8, view.selected_asset_kind, "mesh") or
             std.mem.eql(u8, view.selected_asset_kind, "model") or
             std.mem.eql(u8, view.selected_asset_kind, "tilemap") or selected_is_script or selected_is_prefab;
         _ = try self.button("btn-asset-place", asset_actions, if (selected_is_script) "Attach Behavior" else "Place", .place_selected_asset, false, view.selected_asset < 0 or view.selected_asset_status != .ok or !selected_is_placeable, .button, true);
+        if (selected_is_image) {
+            _ = try self.button("btn-asset-edit-image", asset_actions, "Edit", .open_pixel_editor, false, !view.selected_asset_editable, .button, true);
+        }
         if (selected_is_prefab) {
             _ = try self.button("btn-asset-edit-source", asset_actions, "Edit Source", .prefab_edit_source, false, view.selected_asset_status != .ok, .button, true);
         }
         _ = try self.button("btn-asset-validate", asset_actions, "Validate Project", .validate_project, false, false, .button, true);
+        if (selected_is_image and !view.selected_asset_editable and view.selected_asset_edit_note.len > 0) {
+            _ = try self.text("asset-edit-note", parent, view.selected_asset_edit_note, 10.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_shrink = 0,
+            }, null);
+        }
 
         _ = try self.text("validation-heading", parent, "PROJECT VALIDATION", 12, palette.text, .{
             .width = .{ .percent = 100 },
@@ -4500,6 +4553,292 @@ pub const Shell = struct {
         }, null);
     }
 
+    fn pixelColor(color: [4]u8) types.Color {
+        return .{
+            .r = @as(f32, @floatFromInt(color[0])) / 255.0,
+            .g = @as(f32, @floatFromInt(color[1])) / 255.0,
+            .b = @as(f32, @floatFromInt(color[2])) / 255.0,
+            .a = @as(f32, @floatFromInt(color[3])) / 255.0,
+        };
+    }
+
+    fn buildPixelEditor(self: *Shell, root: Entity, view: View) !void {
+        const pixel = view.pixel_editor;
+        const palette = &ui.theme.default;
+        const panel_style = stylePanel(palette);
+
+        const topbar = try self.container("pixel-topbar", root, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 42 },
+            .flex_direction = .row,
+            .align_items = .center,
+            .padding = .{ .left = .{ .px = 8 }, .right = .{ .px = 8 }, .top = .{ .px = 5 }, .bottom = .{ .px = 5 } },
+            .gap = 5,
+            .flex_shrink = 0,
+        }, panel_style);
+        _ = try self.button("btn-pixel-close", topbar, "Close", .pixel_editor_close, false, false, .button, true);
+        var title_buffer: [192]u8 = undefined;
+        const title = if (pixel.source_name.len > 0)
+            std.fmt.bufPrint(&title_buffer, "{s} [{d}x{d}] - {s}{s}", .{
+                pixel.asset_name,
+                pixel.width,
+                pixel.height,
+                pixel.source_name,
+                if (pixel.dirty) " *" else "",
+            }) catch pixel.asset_name
+        else
+            std.fmt.bufPrint(&title_buffer, "{s}{s}", .{ pixel.asset_name, if (pixel.dirty) " *" else "" }) catch pixel.asset_name;
+        _ = try self.text("pixel-title", topbar, title, 13.5, palette.text, .{
+            .width = .auto,
+            .height = .{ .px = 22 },
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+            .min_width = .{ .px = 20 },
+        }, null);
+        _ = try self.button("btn-pixel-undo", topbar, "Undo", .pixel_editor_undo, false, !pixel.can_undo, .button, true);
+        _ = try self.button("btn-pixel-redo", topbar, "Redo", .pixel_editor_redo, false, !pixel.can_redo, .button, true);
+        _ = try self.button("btn-pixel-save", topbar, "Save", .pixel_editor_save, false, !pixel.dirty, .button, true);
+
+        // The canvas region is intentionally transparent: the runtime draws the
+        // checkerboard, image, and pixel/tile grids directly beneath this UI layer.
+        const workspace = try self.container("pixel-workspace", root, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+            .min_height = .{ .px = 80 },
+            .padding = .{
+                .left = .{ .px = 6 },
+                .right = .{ .px = 6 },
+                .top = .{ .px = 6 },
+                .bottom = .{ .px = 6 },
+            },
+            .overflow = .hidden,
+        }, null);
+        _ = try self.container("pixel-canvas-region", workspace, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .percent = 100 },
+        }, null);
+
+        const info = try self.container("pixel-info", root, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 30 },
+            .flex_direction = .row,
+            .align_items = .center,
+            .padding = .{ .left = .{ .px = 8 }, .right = .{ .px = 8 } },
+            .gap = 5,
+            .flex_shrink = 0,
+        }, null);
+        const current_swatch = try self.container("pixel-current-color", info, .{
+            .width = .{ .px = 22 },
+            .height = .{ .px = 22 },
+            .flex_shrink = 0,
+        }, .{
+            .background = pixelColor(pixel.color),
+            .border = types.Color{ .r = 1, .g = 1, .b = 1, .a = 0.8 },
+            .border_width = 1,
+            .corner_radius = 3,
+        });
+        _ = current_swatch;
+        var info_buffer: [160]u8 = undefined;
+        const info_text = if (pixel.status.len > 0)
+            pixel.status
+        else
+            std.fmt.bufPrint(&info_buffer, "{d}x{d} | {s} | {d}%", .{ pixel.width, pixel.height, if (pixel.tile_grid and pixel.grid_visible) "tile grid" else "pixels", pixel.zoom_percent }) catch "";
+        _ = try self.text("pixel-status", info, info_text, 11, palette.muted_text, .{
+            .width = .auto,
+            .height = .{ .px = 18 },
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+        }, null);
+        _ = try self.button("btn-pixel-zoom-out", info, "-", .{ .pixel_editor_zoom = -1 }, false, false, .button, true);
+        var zoom_buffer: [32]u8 = undefined;
+        const zoom_text = std.fmt.bufPrint(&zoom_buffer, "{d}%", .{pixel.zoom_percent}) catch "100%";
+        _ = try self.text("pixel-zoom-label", info, zoom_text, 11, palette.text, .{
+            .width = .{ .px = 42 },
+            .height = .{ .px = 18 },
+        }, null);
+        _ = try self.button("btn-pixel-zoom-in", info, "+", .{ .pixel_editor_zoom = 1 }, false, false, .button, true);
+        _ = try self.button("btn-pixel-zoom-fit", info, "Fit", .{ .pixel_editor_zoom = 0 }, false, false, .button, true);
+
+        const tools = try self.container("pixel-tools", root, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 36 },
+            .flex_direction = .row,
+            .align_items = .center,
+            .padding = .{ .left = .{ .px = 8 }, .right = .{ .px = 8 }, .top = .{ .px = 3 }, .bottom = .{ .px = 3 } },
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        const tool_defs = [_]struct { key: []const u8, label: []const u8 }{
+            .{ .key = "btn-pixel-tool-pencil", .label = "Pencil" },
+            .{ .key = "btn-pixel-tool-eraser", .label = "Eraser" },
+            .{ .key = "btn-pixel-tool-fill", .label = "Fill" },
+            .{ .key = "btn-pixel-tool-pick", .label = "Pick" },
+            .{ .key = "btn-pixel-tool-pan", .label = "Pan" },
+        };
+        for (tool_defs, 0..) |tool, tool_index| {
+            _ = try self.button(tool.key, tools, tool.label, .{ .pixel_editor_set_tool = @intCast(tool_index) }, pixel.tool == @as(u8, @intCast(tool_index)), false, .button, true);
+        }
+
+        var row_index: usize = 0;
+        while (row_index < 2) : (row_index += 1) {
+            var row_key_buffer: [32]u8 = undefined;
+            const row_key = std.fmt.bufPrint(&row_key_buffer, "pixel-palette-row-{d}", .{row_index}) catch continue;
+            const row = try self.container(row_key, root, .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = 30 },
+                .flex_direction = .row,
+                .align_items = .center,
+                .padding = .{ .left = .{ .px = 8 }, .right = .{ .px = 8 }, .top = .{ .px = 2 }, .bottom = .{ .px = 2 } },
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            for (0..8) |column| {
+                const color_index = row_index * 8 + column;
+                var key_buffer: [40]u8 = undefined;
+                const key = std.fmt.bufPrint(&key_buffer, "pixel-color-{d}", .{color_index}) catch continue;
+                const palette_color = editor.pixel_document.default_palette[color_index];
+                const palette_selected = std.mem.eql(u8, pixel.color[0..3], palette_color[0..3]);
+                const swatch = try self.container(key, row, .{
+                    .height = .{ .px = 25 },
+                    .flex_grow = 1,
+                    .flex_basis = .{ .px = 0 },
+                    .flex_shrink = 1,
+                }, .{
+                    .background = pixelColor(palette_color),
+                    .border = if (palette_selected)
+                        types.Color{ .r = 1, .g = 1, .b = 1, .a = 1 }
+                    else
+                        types.Color{ .r = 0, .g = 0, .b = 0, .a = 0.65 },
+                    .border_width = if (palette_selected) 2 else 1,
+                    .corner_radius = 3,
+                });
+                try self.world.set(swatch, components.Button{
+                    .kind = .button,
+                    .disabled = false,
+                    .selected = palette_selected,
+                    .toggle = false,
+                });
+                try self.button_actions.put(self.allocator, swatch.toBits(), .{ .pixel_editor_set_color = @intCast(color_index) });
+            }
+        }
+
+        const alpha_row = try self.container("pixel-alpha-row", root, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = 30 },
+            .flex_direction = .row,
+            .align_items = .center,
+            .padding = .{ .left = .{ .px = 8 }, .right = .{ .px = 8 }, .top = .{ .px = 2 }, .bottom = .{ .px = 2 } },
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        var alpha_buffer: [32]u8 = undefined;
+        const alpha_percent = @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(pixel.color[3])) / 2.55)));
+        const alpha_label = std.fmt.bufPrint(&alpha_buffer, "Alpha {d}%", .{alpha_percent}) catch "Alpha";
+        _ = try self.text("pixel-alpha-label", alpha_row, alpha_label, 11, palette.muted_text, .{
+            .width = .{ .px = 72 },
+            .height = .{ .px = 18 },
+            .flex_shrink = 0,
+        }, null);
+        const alpha_defs = [_]struct { label: []const u8, value: u8 }{
+            .{ .label = "0%", .value = 0 },
+            .{ .label = "25%", .value = 64 },
+            .{ .label = "50%", .value = 128 },
+            .{ .label = "75%", .value = 191 },
+            .{ .label = "100%", .value = 255 },
+        };
+        for (alpha_defs) |alpha_def| {
+            var alpha_key_buffer: [48]u8 = undefined;
+            const alpha_key = std.fmt.bufPrint(&alpha_key_buffer, "btn-pixel-alpha-{d}", .{alpha_def.value}) catch continue;
+            _ = try self.button(alpha_key, alpha_row, alpha_def.label, .{ .pixel_editor_set_alpha = alpha_def.value }, pixel.color[3] == alpha_def.value, false, .button, true);
+        }
+
+        var grid_row_entity: ?Entity = null;
+        if (pixel.tile_grid) {
+            const grid_row = try self.container("pixel-grid-row", root, .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = 28 },
+                .flex_direction = .row,
+                .align_items = .center,
+                .padding = .{ .left = .{ .px = 8 }, .right = .{ .px = 8 } },
+                .flex_shrink = 0,
+            }, null);
+            grid_row_entity = grid_row;
+            _ = try self.button("btn-pixel-toggle-grid", grid_row, if (pixel.grid_visible) "Hide Tile Grid" else "Show Tile Grid", .pixel_editor_toggle_grid, pixel.grid_visible, false, .button, true);
+        }
+
+        if (pixel.confirm_close) {
+            const backdrop = try self.container("pixel-confirm-backdrop", root, .{
+                .position = .absolute,
+                .left = .{ .px = 0 },
+                .top = .{ .px = 0 },
+                .width = .{ .percent = 100 },
+                .height = .{ .percent = 100 },
+                .flex_direction = .column,
+                .align_items = .center,
+                .justify_content = .center,
+                .padding = .{ .left = .{ .px = 16 }, .right = .{ .px = 16 }, .top = .{ .px = 16 }, .bottom = .{ .px = 16 } },
+                .gap = 10,
+            }, .{ .background = types.Color{ .r = 0, .g = 0, .b = 0, .a = 0.62 } });
+            const panel = try self.container("pixel-confirm-panel", backdrop, .{
+                .width = .{ .percent = 100 },
+                .max_width = .{ .px = 340 },
+                .height = .auto,
+                .flex_direction = .column,
+                .padding = .{ .left = .{ .px = 14 }, .right = .{ .px = 14 }, .top = .{ .px = 14 }, .bottom = .{ .px = 14 } },
+                .gap = 10,
+                .flex_shrink = 1,
+            }, panel_style);
+            _ = try self.text("pixel-confirm-title", panel, "Unsaved pixel changes", 14, palette.text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            _ = try self.text("pixel-confirm-message", panel, "Save the image before returning to the editor, discard these pixels, or keep editing.", 11.5, palette.muted_text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            const actions = try self.container("pixel-confirm-actions", panel, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .align_items = .center,
+                .justify_content = .flex_end,
+                .gap = 6,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.button("btn-pixel-confirm-save", actions, "Save & Close", .pixel_editor_save_close, false, false, .button, true);
+            _ = try self.button("btn-pixel-confirm-discard", actions, "Discard", .pixel_editor_discard_close, false, false, .button, true);
+            _ = try self.button("btn-pixel-confirm-cancel", actions, "Cancel", .pixel_editor_cancel_close, false, false, .button, true);
+        }
+
+        var root_children: [10]Entity = undefined;
+        var child_count: usize = 0;
+        root_children[child_count] = topbar;
+        child_count += 1;
+        root_children[child_count] = workspace;
+        child_count += 1;
+        root_children[child_count] = info;
+        child_count += 1;
+        root_children[child_count] = tools;
+        child_count += 1;
+        root_children[child_count] = self.keys.get("pixel-palette-row-0").?;
+        child_count += 1;
+        root_children[child_count] = self.keys.get("pixel-palette-row-1").?;
+        child_count += 1;
+        root_children[child_count] = alpha_row;
+        child_count += 1;
+        if (grid_row_entity) |grid_row| {
+            root_children[child_count] = grid_row;
+            child_count += 1;
+        }
+        if (pixel.confirm_close) {
+            root_children[child_count] = self.keys.get("pixel-confirm-backdrop").?;
+            child_count += 1;
+        }
+        reorderChildren(&self.world, root, root_children[0..child_count]);
+    }
+
     pub fn sync(self: *Shell, view: View) !void {
         self.last_view = view;
         self.font_scale = view.font_scale;
@@ -4537,6 +4876,19 @@ pub const Shell = struct {
             .overflow = .hidden,
         }, null);
         try self.world.set(root, components.Root{ .enabled = true });
+
+        // The pixel editor is an exclusive screen: skip building every normal-shell
+        // control and panel while it is open, then prune the old keyed nodes.
+        if (view.pixel_editor.open) {
+            try self.buildPixelEditor(root, view);
+            self.pruneStaleEntities();
+            return;
+        }
+        if (view.code_editor.open) {
+            try self.buildCodeEditorScreen(root, view);
+            self.pruneStaleEntities();
+            return;
+        }
 
         try self.buildTopbar(root, view);
 
@@ -4635,7 +4987,6 @@ pub const Shell = struct {
         if (view.shortcuts_open) try self.buildShortcutsOverlay(root, view);
         if (view.asset_picker_open) try self.buildAssetPickerOverlay(root, view);
         if (view.data_picker_open) try self.buildDataPickerOverlay(root, view);
-        if (view.code_editor.open) try self.buildCodeEditorOverlay(root, view);
         var root_children: [10]Entity = undefined;
         root_children[0] = self.keys.get("topbar").?;
         root_children[1] = body;
@@ -4666,16 +5017,14 @@ pub const Shell = struct {
                 root_child_count += 1;
             }
         }
-        if (view.code_editor.open) {
-            if (self.keys.get("code-editor-backdrop")) |overlay| {
-                root_children[root_child_count] = overlay;
-                root_child_count += 1;
-            }
-        }
         reorderChildren(&self.world, root, root_children[0..root_child_count]);
+        self.pruneStaleEntities();
+    }
 
-        // Drop keyed nodes that were not part of this build (future slices may have conditional
-        // controls). They are removed after building so parent references stay valid.
+    /// Drop keyed nodes that were not part of the latest build. They are removed after
+    /// building so parent references stay valid, and an exclusive-screen build removes
+    /// the whole previous shell in one pass.
+    fn pruneStaleEntities(self: *Shell) void {
         var stale_keys: ArrayList([]const u8) = .empty;
         defer stale_keys.deinit(self.allocator);
         var stale_entities: ArrayList(Entity) = .empty;
@@ -5845,4 +6194,145 @@ test "editor shell full screen toggle is gated on play and hides chrome in game 
     try testing.expect(game_viewport.width > 800);
     try testing.expect(game_viewport.height > 600);
     try testing.expect(shell.debugRect("btn-fullscreen") != null);
+}
+
+test "editor shell pixel editor builds an exclusive screen and restores the normal shell" {
+    var shell = try Shell.init(testing.allocator);
+    defer shell.deinit();
+    var view = View{
+        .project_name = "Demo",
+        .scene_path = "scenes/main.scene",
+        .status = "Editor ready",
+        .profiler = "frame 1.0ms",
+        .active_panel = .assets,
+        .node_count = 0,
+        .script_count = 0,
+    };
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    try testing.expect(shell.debugRect("topbar") != null);
+    try testing.expect(shell.debugRect("viewport") != null);
+
+    view.pixel_editor = .{
+        .open = true,
+        .asset_name = "tiles_png",
+        .source_name = "assets/tiles.png",
+        .width = 768,
+        .height = 256,
+        .dirty = true,
+        .can_undo = true,
+        .zoom_percent = 200,
+        .tile_grid = true,
+        .grid_visible = true,
+        .status = "Changes affect every asset using assets/tiles.png",
+    };
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+
+    // Normal shell nodes are removed rather than hidden; only the pixel editor is built.
+    try testing.expect(shell.debugRect("topbar") == null);
+    try testing.expect(shell.debugRect("scene-panel") == null);
+    try testing.expect(shell.debugRect("viewport") == null);
+    try testing.expect(shell.debugRect("pixel-topbar") != null);
+    const canvas = shell.debugRect("pixel-canvas-region") orelse return error.MissingPixelCanvas;
+    try testing.expect(canvas.width > 900 and canvas.height > 400);
+    try testing.expect(shell.debugRect("pixel-color-15") != null);
+    try testing.expect(shell.debugRect("pixel-alpha-row") != null);
+    try testing.expect(shell.debugRect("btn-pixel-toggle-grid") != null);
+
+    // Palette swatch and alpha buttons emit dedicated pixel actions.
+    shell.clearActions();
+    const swatch = shell.debugRect("pixel-color-15").?;
+    try testing.expect(shell.pointerDown(swatch.x + swatch.width * 0.5, swatch.y + swatch.height * 0.5, 0));
+    try testing.expect(shell.pointerUp(swatch.x + swatch.width * 0.5, swatch.y + swatch.height * 0.5, 0));
+    try testing.expect(shell.actions.items.len > 0);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .pixel_editor_set_color => |index| try testing.expectEqual(@as(u8, 15), index),
+        else => return error.ExpectedPixelColorAction,
+    }
+    shell.clearActions();
+    const alpha = shell.debugRect("btn-pixel-alpha-128").?;
+    try testing.expect(shell.pointerDown(alpha.x + alpha.width * 0.5, alpha.y + alpha.height * 0.5, 0));
+    try testing.expect(shell.pointerUp(alpha.x + alpha.width * 0.5, alpha.y + alpha.height * 0.5, 0));
+    try testing.expect(shell.actions.items.len > 0);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .pixel_editor_set_alpha => |value| try testing.expectEqual(@as(u8, 128), value),
+        else => return error.ExpectedPixelAlphaAction,
+    }
+
+    // Hiding the tile grid keeps its toggle reachable and changes the label.
+    view.pixel_editor.grid_visible = false;
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    try testing.expect(shell.debugRect("btn-pixel-toggle-grid") != null);
+    shell.clearActions();
+    const grid_toggle = shell.debugRect("btn-pixel-toggle-grid").?;
+    try testing.expect(shell.pointerDown(grid_toggle.x + grid_toggle.width * 0.5, grid_toggle.y + grid_toggle.height * 0.5, 0));
+    try testing.expect(shell.pointerUp(grid_toggle.x + grid_toggle.width * 0.5, grid_toggle.y + grid_toggle.height * 0.5, 0));
+    try testing.expect(shell.actions.items.len > 0);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .pixel_editor_toggle_grid => {},
+        else => return error.ExpectedPixelGridAction,
+    }
+
+    // The unsaved-close overlay is part of the same exclusive tree.
+    view.pixel_editor.confirm_close = true;
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    try testing.expect(shell.debugRect("pixel-confirm-backdrop") != null);
+    try testing.expect(shell.debugRect("btn-pixel-confirm-save") != null);
+
+    // Closing rebuilds the normal editor shell with the Assets panel intact.
+    view.pixel_editor = .{};
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    try testing.expect(shell.debugRect("pixel-topbar") == null);
+    try testing.expect(shell.debugRect("pixel-canvas-region") == null);
+    try testing.expect(shell.debugRect("topbar") != null);
+    try testing.expect(shell.debugRect("viewport") != null);
+    try testing.expect(shell.debugRect("side-panel") != null);
+}
+
+test "editor shell code editor builds an exclusive full-screen screen and restores the normal shell" {
+    var shell = try Shell.init(testing.allocator);
+    defer shell.deinit();
+    const spans = [_]CodeSpan{.{ .text = "local x = 1", .kind = .plain }};
+    const lines = [_]CodeLineView{.{ .spans = spans[0..] }};
+    var view = View{
+        .project_name = "Demo",
+        .scene_path = "scenes/main.scene",
+        .status = "Ready",
+        .active_panel = .scripts,
+        .code_editor = .{
+            .open = true,
+            .script_name = "main",
+            .script_path = "scripts/main.luau",
+            .lines = lines[0..],
+            .total_lines = 1,
+            .area_height = 200,
+            .visible_lines = 10,
+        },
+    };
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+
+    // Normal shell nodes are not built behind the exclusive code screen.
+    try testing.expect(shell.debugRect("topbar") == null);
+    try testing.expect(shell.debugRect("scene-panel") == null);
+    try testing.expect(shell.debugRect("viewport") == null);
+    try testing.expect(shell.debugRect("statusbar") == null);
+    try testing.expect(shell.debugRect("code-editor-backdrop") != null);
+    const area = shell.debugRect("code-editor-area") orelse return error.MissingCodeArea;
+    try testing.expect(area.width > 1000);
+    try testing.expect(area.height > 400);
+    try testing.expect(shell.debugRect("code-editor-diagnostics") != null);
+
+    // Closing returns to the normal editor shell.
+    view.code_editor = .{};
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    try testing.expect(shell.debugRect("code-editor-area") == null);
+    try testing.expect(shell.debugRect("topbar") != null);
+    try testing.expect(shell.debugRect("scene-panel") != null);
+    try testing.expect(shell.debugRect("viewport") != null);
 }

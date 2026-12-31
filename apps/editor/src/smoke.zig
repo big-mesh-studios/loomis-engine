@@ -704,6 +704,8 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     _ = runtime.frame(0);
     _ = runtime.frame(0);
     const code_area = runtime.debugUiRect("code-editor-area") orelse return error.SmokeMissingElement;
+    try smokeExpect(runtime.debugUiRect("topbar") == null and runtime.debugUiRect("scene-panel") == null and runtime.debugUiRect("viewport") == null, "smoke: code editor replaces the normal editor shell");
+    try smokeExpect(code_area[2] > 1000, "smoke: exclusive code editor uses the full editor width");
     const code_visible = runtime.debugCodeEditorVisibleLineCount();
     try smokeExpect(code_visible > 0, "smoke: code editor reports visible line count");
     var code_hidden_key_buffer: [32]u8 = undefined;
@@ -787,6 +789,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     runtime.keyUp(key_escape, 0);
     _ = runtime.frame(0);
     try smokeExpect(runtime.debugUiRect("code-editor-area") == null, "smoke: code editor closes after scroll test");
+    try smokeExpect(runtime.debugUiRect("topbar") != null and runtime.debugUiRect("viewport") != null, "smoke: closing code editor restores the normal editor shell");
 
     // Project folder switching: the panel asks the host for a native folder dialog, and the
     // runtime can reopen a saved project folder from disk.
@@ -1896,6 +1899,281 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         try smokeClickId(runtime, "btn-save-all");
         _ = runtime.frame(0);
         try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: phase4 scenario restores original project");
+        _ = runtime.frame(0);
+    }
+
+    // Pixel editor: eligibility, exclusive screen, painting/history, save, conflict, close prompt.
+    {
+        const io = runtime.process_io orelse return error.SmokeMissingIo;
+        const allocator = std.heap.page_allocator;
+        const original_project_dir = try allocator.dupe(u8, runtime.project.project_dir orelse return error.SmokeMissingProjectDir);
+        defer allocator.free(original_project_dir);
+        const temp_project_dir = ".zig-cache/tmp/loomis-editor-smoke-pixel";
+        defer std.Io.Dir.cwd().deleteTree(io, temp_project_dir) catch {};
+        const saved_io = runtime.io;
+        defer runtime.setDiskIo(saved_io);
+        try smokeCopyTree(io, allocator, original_project_dir, temp_project_dir);
+        runtime.setDiskIo(io);
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: pixel editor temp project opens");
+        _ = runtime.frame(0);
+
+        // Non-PNG image assets expose Edit disabled with an explanation and cannot open.
+        try smokeClickId(runtime, "tab-assets");
+        try smokeClickId(runtime, "asset-search");
+        smokeSelectAllAndType(runtime, "reference");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugVisibleAssetCount() == 1, "smoke: asset search finds reference image");
+        try smokeClickId(runtime, "asset-row-0");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugSelectedAssetName(), "reference"), "smoke: reference texture selected");
+        try smokeExpect(runtime.debugUiRect("btn-asset-edit-image") != null, "smoke: image asset exposes Edit");
+        try smokeExpect(runtime.debugUiRect("asset-edit-note") != null, "smoke: non-PNG image explains disabled Edit");
+        try smokeClickId(runtime, "btn-asset-edit-image");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugPixelEditorOpen(), "smoke: disabled Edit does not open pixel editor for PPM");
+
+        // Editable PNG texture opens the exclusive full-screen editor.
+        try smokeClickId(runtime, "asset-search");
+        smokeSelectAllAndType(runtime, "tiles_png");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugVisibleAssetCount() >= 1, "smoke: asset search finds editable tiles PNG");
+        try smokeClickId(runtime, "asset-row-0");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugSelectedAssetName(), "tiles_png"), "smoke: editable PNG texture selected");
+        try smokeExpect(runtime.debugUiRect("asset-edit-note") == null, "smoke: editable PNG has no disabled note");
+        const scene_dirty_before = runtime.debugDirty();
+        const scene_undo_before = runtime.debugCanUndo();
+        try smokeClickId(runtime, "btn-asset-edit-image");
+        _ = runtime.frame(0);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPixelEditorOpen(), "smoke: Edit opens the full-screen pixel editor");
+        try smokeExpect(runtime.debugUiRect("pixel-topbar") != null and runtime.debugUiRect("pixel-canvas-region") != null, "smoke: pixel editor builds its dedicated screen");
+        try smokeExpect(runtime.debugUiRect("topbar") == null and runtime.debugUiRect("scene-panel") == null and runtime.debugUiRect("viewport") == null and runtime.debugUiRect("btn-asset-edit-image") == null, "smoke: normal editor shell is replaced while pixel editor is open");
+        const pixel_w = runtime.debugPixelEditorWidth();
+        const pixel_h = runtime.debugPixelEditorHeight();
+        try smokeExpect(pixel_w == 768 and pixel_h == 256, "smoke: pixel editor decodes authored PNG dimensions");
+
+        // Keyboard shortcuts belong to the pixel editor, not the scene or command palette.
+        runtime.keyDown(32 + 15, 1); // Ctrl/Cmd+P
+        runtime.keyUp(32 + 15, 1);
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugCommandPaletteOpen(), "smoke: command palette shortcut is swallowed in pixel editor");
+        runtime.keyDown(32 + 26, 1); // Ctrl/Cmd+Z
+        runtime.keyUp(32 + 26, 1);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugDirty() == scene_dirty_before and runtime.debugCanUndo() == scene_undo_before, "smoke: pixel keyboard shortcuts cannot undo or dirty the scene");
+        runtime.keyDown(32 + 4, 0); // E selects eraser
+        runtime.keyUp(32 + 4, 0);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPixelEditorTool() == 1, "smoke: pixel tool hotkey selects eraser");
+        runtime.keyDown(32 + 15, 0); // P selects pencil
+        runtime.keyUp(32 + 15, 0);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPixelEditorTool() == 0, "smoke: pixel tool hotkey selects pencil");
+
+        // Palette + alpha controls update the drawing colour, then paint and undo/redo group as one stroke.
+        try smokeClickId(runtime, "pixel-color-4");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-pixel-alpha-128");
+        _ = runtime.frame(0);
+        const chosen_color = runtime.debugPixelEditorColor();
+        try smokeExpect(std.mem.eql(u8, &chosen_color, &[_]u8{ 136, 57, 239, 128 }), "smoke: palette swatch and alpha preset update drawing colour");
+        const canvas_rect = runtime.debugUiRect("pixel-canvas-region") orelse return error.SmokeMissingElement;
+        const zoom_est = @as(f32, @floatFromInt(runtime.debugPixelEditorZoomPercent())) / 100.0;
+        const paint_x = @as(f32, @floatFromInt(canvas_rect[0])) + @as(f32, @floatFromInt(canvas_rect[2])) * 0.5 + zoom_est * 0.25;
+        const paint_y = @as(f32, @floatFromInt(canvas_rect[1])) + @as(f32, @floatFromInt(canvas_rect[3])) * 0.5 + zoom_est * 0.25;
+        const center_x = @divTrunc(pixel_w, 2);
+        const center_y = @divTrunc(pixel_h, 2);
+        const before_pixel = runtime.debugPixelEditorPixel(center_x, center_y);
+        smokeClickWithModifiers(runtime, paint_x, paint_y, 0);
+        _ = runtime.frame(0);
+        const after_pixel = runtime.debugPixelEditorPixel(center_x, center_y);
+        try smokeExpect(std.mem.eql(u8, &after_pixel, &[_]u8{ 136, 57, 239, 128 }), "smoke: painting writes the selected RGBA pixel");
+        try smokeExpect(runtime.debugPixelEditorDirty() and runtime.debugPixelEditorCanUndo(), "smoke: painting marks pixel document dirty and records undo");
+        try smokeExpect(runtime.debugDirty() == scene_dirty_before and runtime.debugCanUndo() == scene_undo_before, "smoke: painting never dirties or records scene history");
+
+        try smokeClickId(runtime, "btn-pixel-undo");
+        _ = runtime.frame(0);
+        const undone_pixel = runtime.debugPixelEditorPixel(center_x, center_y);
+        try smokeExpect(std.mem.eql(u8, &undone_pixel, &before_pixel) and !runtime.debugPixelEditorDirty(), "smoke: Undo restores the pixel and cleared dirty state");
+        try smokeClickId(runtime, "btn-pixel-redo");
+        _ = runtime.frame(0);
+        const redone_pixel = runtime.debugPixelEditorPixel(center_x, center_y);
+        try smokeExpect(std.mem.eql(u8, &redone_pixel, &after_pixel) and runtime.debugPixelEditorDirty(), "smoke: Redo reapplies the pixel stroke");
+
+        // Save writes verified PNG, refreshes runtime texture pixels, and keeps editor open/clean.
+        try smokeClickId(runtime, "btn-pixel-save");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.startsWith(u8, runtime.debugPixelEditorStatus(), "Saved"), "smoke: Save reports the saved source");
+        try smokeExpect(!runtime.debugPixelEditorDirty(), "smoke: successful Save clears pixel dirty state");
+        const refreshed_pixel = runtime.debugTexturePixel("tiles_png", center_x, center_y);
+        try smokeExpect(std.mem.eql(u8, &refreshed_pixel, &after_pixel), "smoke: Save refreshes runtime texture pixels");
+        const tiles_path = try std.fs.path.join(allocator, &.{ temp_project_dir, "assets/tiles.png" });
+        defer allocator.free(tiles_path);
+        const saved_disk = try std.Io.Dir.cwd().readFileAlloc(io, tiles_path, allocator, .limited(4 * 1024 * 1024));
+        defer allocator.free(saved_disk);
+        var saved_png = try loomis.assets.png.parse(allocator, saved_disk);
+        defer saved_png.deinit(allocator);
+        const saved_offset = (@as(usize, @intCast(center_y)) * @as(usize, @intCast(pixel_w)) + @as(usize, @intCast(center_x))) * 4;
+        try smokeExpect(std.mem.eql(u8, saved_png.rgba[saved_offset..][0..4], &after_pixel), "smoke: saved PNG on disk contains the edited pixel");
+
+        // Clean close returns to the normal shell with the same asset selected.
+        try smokeClickId(runtime, "btn-pixel-close");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugPixelEditorOpen(), "smoke: clean Close leaves pixel editor");
+        try smokeExpect(runtime.debugUiRect("pixel-topbar") == null and runtime.debugUiRect("topbar") != null and runtime.debugUiRect("viewport") != null, "smoke: closing restores the normal editor shell");
+        try smokeExpect(std.mem.eql(u8, runtime.debugSelectedAssetName(), "tiles_png") and runtime.debugUiRect("btn-asset-edit-image") != null, "smoke: closing keeps the image asset selected in Assets");
+
+        // Unsaved close prompt: Cancel keeps editing, Discard drops work; surface model is blocked while modal.
+        try smokeClickId(runtime, "btn-asset-edit-image");
+        _ = runtime.frame(0);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPixelEditorOpen(), "smoke: pixel editor reopens from selected asset");
+        const reopen_canvas = runtime.debugUiRect("pixel-canvas-region") orelse return error.SmokeMissingElement;
+        const reopen_zoom = @as(f32, @floatFromInt(runtime.debugPixelEditorZoomPercent())) / 100.0;
+        const reopen_x = @as(f32, @floatFromInt(reopen_canvas[0])) + @as(f32, @floatFromInt(reopen_canvas[2])) * 0.5 + reopen_zoom * 0.25;
+        const reopen_y = @as(f32, @floatFromInt(reopen_canvas[1])) + @as(f32, @floatFromInt(reopen_canvas[3])) * 0.5 + reopen_zoom * 0.25;
+        smokeClickWithModifiers(runtime, reopen_x, reopen_y, 0);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPixelEditorDirty(), "smoke: second session paints dirty pixels");
+        try smokeClickId(runtime, "btn-pixel-close");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPixelEditorOpen() and runtime.debugPixelEditorConfirmClose(), "smoke: closing dirty pixels shows Save/Discard/Cancel prompt");
+        try smokeExpect(runtime.debugUiRect("pixel-confirm-backdrop") != null and runtime.debugUiRect("btn-pixel-confirm-save") != null and runtime.debugUiRect("btn-pixel-confirm-cancel") != null, "smoke: unsaved prompt renders inside pixel screen");
+        // Clicking the canvas behind the prompt must not paint.
+        const masked_before = runtime.debugPixelEditorPixel(center_x, center_y);
+        smokeClickWithModifiers(runtime, reopen_x, reopen_y, 0);
+        _ = runtime.frame(0);
+        const masked_after = runtime.debugPixelEditorPixel(center_x, center_y);
+        try smokeExpect(std.mem.eql(u8, &masked_before, &masked_after), "smoke: unsaved prompt blocks canvas painting");
+        try smokeClickId(runtime, "btn-pixel-confirm-cancel");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPixelEditorOpen() and !runtime.debugPixelEditorConfirmClose() and runtime.debugPixelEditorDirty(), "smoke: Cancel closes prompt and keeps dirty pixels");
+        try smokeClickId(runtime, "btn-pixel-close");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-pixel-confirm-discard");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugPixelEditorOpen() and std.mem.eql(u8, runtime.debugSelectedAssetName(), "tiles_png"), "smoke: Discard closes back to the selected asset");
+        const after_discard_pixel = runtime.debugTexturePixel("tiles_png", center_x, center_y);
+        try smokeExpect(std.mem.eql(u8, &after_discard_pixel, &after_pixel), "smoke: Discard keeps the previously saved pixels");
+
+        // External source changes block save instead of being overwritten; failed Save & Close keeps editing.
+        try smokeClickId(runtime, "btn-asset-edit-image");
+        _ = runtime.frame(0);
+        _ = runtime.frame(0);
+        const conflict_canvas = runtime.debugUiRect("pixel-canvas-region") orelse return error.SmokeMissingElement;
+        const conflict_zoom = @as(f32, @floatFromInt(runtime.debugPixelEditorZoomPercent())) / 100.0;
+        const conflict_x = @as(f32, @floatFromInt(conflict_canvas[0])) + @as(f32, @floatFromInt(conflict_canvas[2])) * 0.5 + conflict_zoom * 0.25;
+        const conflict_y = @as(f32, @floatFromInt(conflict_canvas[1])) + @as(f32, @floatFromInt(conflict_canvas[3])) * 0.5 + conflict_zoom * 0.25;
+        smokeClickWithModifiers(runtime, conflict_x, conflict_y, 0);
+        _ = runtime.frame(0);
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = tiles_path, .data = "external-change" });
+        try smokeClickId(runtime, "btn-pixel-close");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-pixel-confirm-save");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPixelEditorOpen() and runtime.debugPixelEditorDirty() and !runtime.debugPixelEditorConfirmClose(), "smoke: failed Save & Close keeps the pixel editor open");
+        try smokeExpect(std.mem.indexOf(u8, runtime.debugPixelEditorStatus(), "Save blocked") != null, "smoke: external source conflict blocks save with explanation");
+        const tampered_disk = try std.Io.Dir.cwd().readFileAlloc(io, tiles_path, allocator, .limited(1024));
+        defer allocator.free(tampered_disk);
+        try smokeExpect(std.mem.eql(u8, tampered_disk, "external-change"), "smoke: conflicted save does not overwrite the external file");
+        try smokeClickId(runtime, "btn-pixel-close");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-pixel-confirm-discard");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugPixelEditorOpen(), "smoke: conflict work can be discarded");
+        // Restore the bytes the runtime already saved so the shared atlas can be reopened below.
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = tiles_path, .data = saved_disk });
+
+        // Tileset asset opens its atlas with the tile grid toggle reachable after hiding the grid.
+        try smokeClickId(runtime, "asset-search");
+        smokeSelectAllAndType(runtime, "island");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "asset-row-0");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.eql(u8, runtime.debugSelectedAssetName(), "island"), "smoke: tileset asset selected for atlas editing");
+        try smokeClickId(runtime, "btn-asset-edit-image");
+        _ = runtime.frame(0);
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPixelEditorOpen() and runtime.debugPixelEditorGridVisible(), "smoke: tileset opens atlas with tile grid enabled");
+        try smokeExpect(runtime.debugUiRect("btn-pixel-toggle-grid") != null, "smoke: tileset grid toggle visible");
+
+        // Navigation: cursor-anchored wheel zoom, pinch zoom/pan, and pointer panning.
+        _ = runtime.frame(0);
+        const nav_rect = runtime.debugUiRect("pixel-canvas-region") orelse return error.SmokeMissingElement;
+        const nav_cx: f32 = @as(f32, @floatFromInt(nav_rect[0])) + @as(f32, @floatFromInt(nav_rect[2])) * 0.5;
+        const nav_cy: f32 = @as(f32, @floatFromInt(nav_rect[1])) + @as(f32, @floatFromInt(nav_rect[3])) * 0.5;
+        const fit_zoom = runtime.debugPixelEditorZoomValue();
+        const fit_pan = runtime.debugPixelEditorPanValue();
+        try smokeExpect(fit_zoom > 0 and @abs(fit_pan[0]) < 0.01 and @abs(fit_pan[1]) < 0.01, "smoke: pixel editor starts fitted to the canvas");
+        const zoom_cursor_x = nav_cx + fit_zoom * 0.25;
+        const zoom_cursor_y = nav_cy + fit_zoom * 0.25;
+        runtime.pointerMove(zoom_cursor_x, zoom_cursor_y);
+        _ = runtime.frame(0);
+        const wheel_anchor_before = runtime.debugPixelEditorPixelAtScreen(zoom_cursor_x, zoom_cursor_y);
+        runtime.wheel(0, -100);
+        _ = runtime.frame(0);
+        const wheel_zoom = runtime.debugPixelEditorZoomValue();
+        try smokeExpect(wheel_zoom > fit_zoom * 1.05 and wheel_zoom < fit_zoom * 1.15, "smoke: mouse wheel zooms in smoothly");
+        const wheel_anchor_after = runtime.debugPixelEditorPixelAtScreen(zoom_cursor_x, zoom_cursor_y);
+        try smokeExpect(std.meta.eql(wheel_anchor_before, wheel_anchor_after), "smoke: mouse wheel zoom keeps the pixel under the cursor fixed");
+        runtime.wheel(0, 100);
+        _ = runtime.frame(0);
+        try smokeExpect(@abs(runtime.debugPixelEditorZoomValue() - fit_zoom) < 0.01, "smoke: mouse wheel zooms back out to the fitted scale");
+        try smokeExpect(runtime.canStartTouchGesture(nav_cx, nav_cy) and !runtime.canStartTouchGesture(@as(f32, @floatFromInt(nav_rect[0])) - 10.0, nav_cy), "smoke: pixel editor claims two-finger gestures only inside its canvas");
+
+        const pinch_old_x = nav_cx + fit_zoom * 0.25;
+        const pinch_old_y = nav_cy + fit_zoom * 0.25;
+        const pinch_new_x = pinch_old_x + 16.0;
+        const pinch_new_y = pinch_old_y + 8.0;
+        const pinch_anchor_before = runtime.debugPixelEditorPixelAtScreen(pinch_old_x, pinch_old_y);
+        runtime.touchPinch(pinch_old_x, pinch_old_y, pinch_new_x, pinch_new_y, 100.0, 200.0);
+        _ = runtime.frame(0);
+        const pinch_zoom = runtime.debugPixelEditorZoomValue();
+        try smokeExpect(@abs(pinch_zoom - fit_zoom * 2.0) < 0.02, "smoke: spreading two fingers zooms proportionally");
+        const pinch_anchor_after = runtime.debugPixelEditorPixelAtScreen(pinch_new_x, pinch_new_y);
+        try smokeExpect(std.meta.eql(pinch_anchor_before, pinch_anchor_after), "smoke: pinch zoom anchors and pans at the finger midpoint");
+
+        const pan_before_drag = runtime.debugPixelEditorPanValue();
+        runtime.pointerMove(nav_cx, nav_cy);
+        _ = runtime.frame(0);
+        runtime.pointerDown(nav_cx, nav_cy, 2); // middle mouse button
+        runtime.pointerMove(nav_cx + 40.0, nav_cy + 25.0);
+        _ = runtime.frame(0);
+        runtime.pointerUp(nav_cx + 40.0, nav_cy + 25.0, 2);
+        _ = runtime.frame(0);
+        const pan_after_drag = runtime.debugPixelEditorPanValue();
+        try smokeExpect(@abs((pan_after_drag[0] - pan_before_drag[0]) - 40.0) < 0.5 and @abs((pan_after_drag[1] - pan_before_drag[1]) - 25.0) < 0.5, "smoke: pointer drag with the middle button pans the canvas");
+        try smokeClickId(runtime, "btn-pixel-zoom-fit");
+        _ = runtime.frame(0);
+        try smokeExpect(@abs(runtime.debugPixelEditorZoomValue() - fit_zoom) < 0.01 and @abs(runtime.debugPixelEditorPanValue()[0]) < 0.01 and @abs(runtime.debugPixelEditorPanValue()[1]) < 0.01, "smoke: Fit restores the fitted view after navigation");
+
+        try smokeClickId(runtime, "btn-pixel-tool-pan");
+        _ = runtime.frame(0);
+        const pan_tool_before = runtime.debugPixelEditorPanValue();
+        const empty_x = @as(f32, @floatFromInt(nav_rect[0])) + 2.0;
+        const empty_y = @as(f32, @floatFromInt(nav_rect[1])) + 2.0;
+        runtime.pointerMove(empty_x, empty_y);
+        _ = runtime.frame(0);
+        runtime.pointerDown(empty_x, empty_y, 0);
+        runtime.pointerMove(empty_x + 20.0, empty_y + 10.0);
+        _ = runtime.frame(0);
+        runtime.pointerUp(empty_x + 20.0, empty_y + 10.0, 0);
+        _ = runtime.frame(0);
+        const pan_tool_after = runtime.debugPixelEditorPanValue();
+        try smokeExpect(@abs((pan_tool_after[0] - pan_tool_before[0]) - 20.0) < 0.5 and @abs((pan_tool_after[1] - pan_tool_before[1]) - 10.0) < 0.5, "smoke: Pan tool drags from outside the image to pan");
+        try smokeClickId(runtime, "btn-pixel-zoom-fit");
+        _ = runtime.frame(0);
+        try smokeExpect(@abs(runtime.debugPixelEditorZoomValue() - fit_zoom) < 0.01 and @abs(runtime.debugPixelEditorPanValue()[0]) < 0.01 and @abs(runtime.debugPixelEditorPanValue()[1]) < 0.01, "smoke: Fit restores the fitted view after Pan tool drag");
+
+        try smokeClickId(runtime, "btn-pixel-toggle-grid");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugPixelEditorGridVisible() and runtime.debugUiRect("btn-pixel-toggle-grid") != null, "smoke: hiding tile grid keeps toggle reachable");
+        try smokeClickId(runtime, "btn-pixel-close");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugPixelEditorOpen() and std.mem.eql(u8, runtime.debugSelectedAssetName(), "island") and runtime.debugUiRect("topbar") != null, "smoke: tileset close returns to the same selected asset");
+
+        try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: pixel editor scenario restores original project");
         _ = runtime.frame(0);
     }
 

@@ -484,6 +484,13 @@ pub const Renderer = struct {
         gl.textureNearestClamp();
     }
 
+    /// Release a texture created with `createTextureRgba`. The caller must not use or
+    /// destroy the handle again, and must not pass renderer-owned textures to it.
+    pub fn destroyTexture(self: *Renderer, handle: TextureHandle) void {
+        _ = self;
+        if (handle.id != 0) gl.deleteTexture(handle.id);
+    }
+
     /// Create an RGBA colour-only render target with linear, mipmapped sampling.
     pub fn createRenderTarget(self: *Renderer, width: u32, height: u32) !RenderTarget {
         return self.createRenderTargetWithSampling(width, height, .linear_mipmap);

@@ -91,7 +91,10 @@ UI shell on both native and browser targets.
   files while scenes, models, and data assets stay authored sources. Tools → Profiler reports
   CPU frame average/peak, draw calls, mesh culling, tiles, and
   terrain/SDF/voxel chunk/triangle/build counts each frame.
-- **Shared ECS UI shell** (`src/editor_ui.zig`): scene graph, definition list, inspector,
+- **Shared ECS UI shell** (`src/editor_ui.zig`): an exclusive full-screen Luau code editor
+  screen (the normal shell and scene viewport are not built or rendered while it is open, which
+  keeps code scrolling responsive; closing restores the previous editor shell), scene graph,
+  definition list, inspector,
   tools/gizmo/camera/font controls (the Tools tab FONT section changes the global font
   scale with Font -, Font +, Reset, 0.5x, and 2x; every editor chrome text is scaled and the
   UI font is re-baked at the resulting sizes), reference panel, multi-scene File panel (open scene, new scene,
@@ -131,6 +134,25 @@ UI shell on both native and browser targets.
   like other assets; project validation reports missing/malformed sources, cycles, and orphaned
   overrides. Scene format v5 stores prefab links plus embedded instance data while v1–v4 scenes
   still decode.
+- **Pixel editor**: selecting an editable image in **Assets** enables **Edit** for PNG textures
+  and tilesets whose atlas resolves to a manifest PNG source; PPM/PGM, built-in, missing, or
+  read-only images keep the button disabled with a short explanation. Opening builds an
+  exclusive full-screen screen instead of the normal editor shell and bypasses scene viewport
+  layout/rendering; closing returns to the same selected asset with refreshed thumbnails and
+  previews. The canvas draws through the RHI with nearest sampling, a transparency checkerboard,
+  pixel grid at high zoom, and tile boundaries for tilesets. Tools cover pencil, eraser,
+  exact-colour bucket fill, eyedropper, pan, palette + alpha presets, zoom/fit, tile-grid toggle,
+  and local undo/redo grouped per stroke; tool/undo/save/close shortcuts and pointer/touch input
+  are owned by the pixel editor while open. Canvas navigation supports cursor-anchored mouse wheel
+  zoom, two-finger pinch zoom/pan on touch, one-pointer panning with the Pan tool from anywhere in
+  the canvas, and middle/right-mouse or Alt-drag panning without leaving the active drawing tool.
+  Saving verifies the encoded RGBA8 PNG by decoding it
+  first, checks the on-open source baseline on native so external changes are not overwritten,
+  writes atomically through a temporary file, and reloads the runtime texture and tilemap/sprite
+  users. Dirty close asks **Save & Close / Discard / Cancel** in-screen; failed saves keep the
+  editor open. Images over the pixel/texture limits are rejected before opening. See
+  `docs/pixel-editor-plan.md`; layers, selections, resizing, animation metadata, and image
+  recovery copies remain out of scope.
 - **Scripts, diagnostics, typings, hot reload**:
   - project scripts are loaded from `loomis.project` listings (ordinary files on disk on
     native, fetched from the served project folder on web);
@@ -252,7 +274,9 @@ mesh hot reload, Luau play-mode updates and fork discard, the mobile drawer/insp
 project folder switching, divider resizing/side docking, virtualized scene-list scrolling,
 configurable external-editor launch, soft-keyboard editing, tilemap authoring, snapping/grid,
 command-palette and shortcut flows, recovery copy write/reload/restore/discard with idle
-redraw checks, asset palette search/filter/placement/drag-drop and picker assignment, project
+redraw checks, asset palette search/filter/placement/drag-drop and picker assignment, pixel
+editor eligibility/exclusive-screen gating/painting/undo-redo/save/texture refresh/external
+conflict prompt/unsaved close prompt/tileset grid return flow, project
 validation issue location with non-blocking play preflight, and prefab promote/placement/
 behavior overrides/play expansion/source editing/save-reload/revert-apply/added children/removals/
 unpack/break link/missing-source/cycle validation, data asset tables/form/search/edit/add/delete
