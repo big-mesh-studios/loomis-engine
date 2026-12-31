@@ -2166,6 +2166,45 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         _ = runtime.frame(0);
         try smokeExpect(@abs(runtime.debugPixelEditorZoomValue() - fit_zoom) < 0.01 and @abs(runtime.debugPixelEditorPanValue()[0]) < 0.01 and @abs(runtime.debugPixelEditorPanValue()[1]) < 0.01, "smoke: Fit restores the fitted view after Pan tool drag");
 
+        // RGBA colour picker popup edits the selected palette colour.
+        try smokeClickId(runtime, "pixel-color-4");
+        _ = runtime.frame(0);
+        const palette_before_edit = runtime.debugPixelEditorPaletteColor(4);
+        try smokeExpect(std.mem.eql(u8, &runtime.debugPixelEditorColor(), &palette_before_edit), "smoke: selecting a palette swatch sets the drawing colour");
+        try smokeClickId(runtime, "btn-pixel-edit-color");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugPixelEditorColorPickerOpen(), "smoke: Edit Colour opens the RGBA picker popup");
+        try smokeExpect(runtime.debugUiRect("pixel-color-picker-backdrop") != null and runtime.debugUiRect("btn-pixel-color-apply") != null and runtime.debugUiRect("btn-pixel-color-cancel") != null, "smoke: RGBA picker popup renders inside the pixel editor");
+        try smokeExpect(runtime.debugUiRect("pixel-color-slider-0") != null and runtime.debugUiRect("pixel-color-slider-3") != null and runtime.debugUiRect("pixel-color-value-3") != null, "smoke: RGBA picker exposes R/G/B/A sliders and values");
+        const red_slider = runtime.debugUiRect("pixel-color-slider-0") orelse return error.SmokeMissingElement;
+        smokeClickWithModifiers(
+            runtime,
+            @as(f32, @floatFromInt(red_slider[0] + red_slider[2] - 1)),
+            @as(f32, @floatFromInt(red_slider[1] + @divTrunc(red_slider[3], 2))),
+            0,
+        );
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-pixel-color-apply");
+        _ = runtime.frame(0);
+        const palette_after_edit = runtime.debugPixelEditorPaletteColor(4);
+        try smokeExpect(!runtime.debugPixelEditorColorPickerOpen() and palette_after_edit[0] >= 240, "smoke: applying RGBA picker updates the selected palette colour");
+        try smokeExpect(std.mem.eql(u8, &runtime.debugPixelEditorColor(), &palette_after_edit), "smoke: applying RGBA picker updates the drawing colour");
+        try smokeClickId(runtime, "btn-pixel-edit-color");
+        _ = runtime.frame(0);
+        const cancel_slider = runtime.debugUiRect("pixel-color-slider-0") orelse return error.SmokeMissingElement;
+        smokeClickWithModifiers(
+            runtime,
+            @as(f32, @floatFromInt(cancel_slider[0] + 1)),
+            @as(f32, @floatFromInt(cancel_slider[1] + @divTrunc(cancel_slider[3], 2))),
+            0,
+        );
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-pixel-color-cancel");
+        _ = runtime.frame(0);
+        const palette_after_cancel = runtime.debugPixelEditorPaletteColor(4);
+        try smokeExpect(!runtime.debugPixelEditorColorPickerOpen() and std.mem.eql(u8, &palette_after_cancel, &palette_after_edit), "smoke: cancelling RGBA picker keeps the palette unchanged");
+        try smokeExpect(std.mem.eql(u8, &runtime.debugPixelEditorColor(), &palette_after_edit), "smoke: cancelling RGBA picker keeps the drawing colour");
+
         try smokeClickId(runtime, "btn-pixel-toggle-grid");
         _ = runtime.frame(0);
         try smokeExpect(!runtime.debugPixelEditorGridVisible() and runtime.debugUiRect("btn-pixel-toggle-grid") != null, "smoke: hiding tile grid keeps toggle reachable");

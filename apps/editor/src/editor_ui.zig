@@ -380,6 +380,10 @@ pub const PixelEditorView = struct {
     grid_visible: bool = false,
     status: []const u8 = "",
     confirm_close: bool = false,
+    palette: [editor.pixel_document.default_palette.len][4]u8 = editor.pixel_document.default_palette,
+    palette_index: i32 = 0,
+    color_picker_open: bool = false,
+    color_draft: [4]u8 = .{ 0, 0, 0, 255 },
 };
 
 pub const View = struct {
@@ -677,6 +681,10 @@ pub const Action = union(enum) {
     pixel_editor_zoom: i8,
     pixel_editor_toggle_grid,
     pixel_editor_set_alpha: u8,
+    pixel_editor_open_color_picker,
+    pixel_editor_color_cancel,
+    pixel_editor_color_apply,
+    pixel_editor_color_channel: struct { channel: u8, value: u8 },
     refresh_assets,
     set_asset_query: FixedText,
     clear_asset_query,
@@ -4680,6 +4688,7 @@ pub const Shell = struct {
         for (tool_defs, 0..) |tool, tool_index| {
             _ = try self.button(tool.key, tools, tool.label, .{ .pixel_editor_set_tool = @intCast(tool_index) }, pixel.tool == @as(u8, @intCast(tool_index)), false, .button, true);
         }
+        _ = try self.button("btn-pixel-edit-color", tools, "Edit Colour", .pixel_editor_open_color_picker, pixel.color_picker_open, false, .button, true);
 
         var row_index: usize = 0;
         while (row_index < 2) : (row_index += 1) {
@@ -4698,8 +4707,8 @@ pub const Shell = struct {
                 const color_index = row_index * 8 + column;
                 var key_buffer: [40]u8 = undefined;
                 const key = std.fmt.bufPrint(&key_buffer, "pixel-color-{d}", .{color_index}) catch continue;
-                const palette_color = editor.pixel_document.default_palette[color_index];
-                const palette_selected = std.mem.eql(u8, pixel.color[0..3], palette_color[0..3]);
+                const palette_color = pixel.palette[color_index];
+                const palette_selected = pixel.palette_index >= 0 and @as(usize, @intCast(pixel.palette_index)) == color_index;
                 const swatch = try self.container(key, row, .{
                     .height = .{ .px = 25 },
                     .flex_grow = 1,
@@ -4768,6 +4777,135 @@ pub const Shell = struct {
             _ = try self.button("btn-pixel-toggle-grid", grid_row, if (pixel.grid_visible) "Hide Tile Grid" else "Show Tile Grid", .pixel_editor_toggle_grid, pixel.grid_visible, false, .button, true);
         }
 
+        var color_picker_entity: ?Entity = null;
+        if (pixel.color_picker_open) {
+            const backdrop = try self.container("pixel-color-picker-backdrop", root, .{
+                .position = .absolute,
+                .left = .{ .px = 0 },
+                .top = .{ .px = 0 },
+                .width = .{ .percent = 100 },
+                .height = .{ .percent = 100 },
+                .flex_direction = .column,
+                .align_items = .center,
+                .justify_content = .center,
+                .padding = .{ .left = .{ .px = 16 }, .right = .{ .px = 16 }, .top = .{ .px = 16 }, .bottom = .{ .px = 16 } },
+            }, .{ .background = types.Color{ .r = 0, .g = 0, .b = 0, .a = 0.62 } });
+            const panel = try self.container("pixel-color-picker-panel", backdrop, .{
+                .width = .{ .percent = 100 },
+                .max_width = .{ .px = 340 },
+                .height = .auto,
+                .flex_direction = .column,
+                .padding = .{ .left = .{ .px = 14 }, .right = .{ .px = 14 }, .top = .{ .px = 14 }, .bottom = .{ .px = 14 } },
+                .gap = 8,
+                .flex_shrink = 1,
+            }, panel_style);
+            var picker_title_buffer: [96]u8 = undefined;
+            const picker_title = if (pixel.palette_index >= 0)
+                std.fmt.bufPrint(&picker_title_buffer, "Edit Palette Colour {d}", .{pixel.palette_index + 1}) catch "Edit Palette Colour"
+            else
+                "Edit Current Colour";
+            _ = try self.text("pixel-color-picker-title", panel, picker_title, 14, palette.text, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+            const preview_row = try self.container("pixel-color-picker-preview-row", panel, .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = 42 },
+                .flex_direction = .row,
+                .align_items = .center,
+                .gap = 10,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.container("pixel-color-picker-preview", preview_row, .{
+                .width = .{ .px = 38 },
+                .height = .{ .px = 38 },
+                .flex_shrink = 0,
+            }, .{
+                .background = pixelColor(pixel.color_draft),
+                .border = types.Color{ .r = 1, .g = 1, .b = 1, .a = 0.8 },
+                .border_width = 1,
+                .corner_radius = 4,
+            });
+            var draft_buffer: [128]u8 = undefined;
+            const draft_text = std.fmt.bufPrint(&draft_buffer, "RGBA {d}, {d}, {d}, {d}\n#{x:0>2}{x:0>2}{x:0>2}{x:0>2}", .{
+                pixel.color_draft[0],
+                pixel.color_draft[1],
+                pixel.color_draft[2],
+                pixel.color_draft[3],
+                pixel.color_draft[0],
+                pixel.color_draft[1],
+                pixel.color_draft[2],
+                pixel.color_draft[3],
+            }) catch "RGBA";
+            _ = try self.text("pixel-color-picker-values", preview_row, draft_text, 11, palette.muted_text, .{
+                .width = .auto,
+                .height = .auto,
+                .flex_grow = 1,
+                .flex_basis = .{ .px = 0 },
+            }, null);
+            const channel_labels = [_][]const u8{ "R", "G", "B", "A" };
+            for (channel_labels, 0..) |channel_label, channel_index| {
+                var channel_row_buffer: [48]u8 = undefined;
+                const channel_row_key = std.fmt.bufPrint(&channel_row_buffer, "pixel-color-channel-row-{d}", .{channel_index}) catch continue;
+                const channel_row = try self.container(channel_row_key, panel, .{
+                    .width = .{ .percent = 100 },
+                    .height = .{ .px = 26 },
+                    .flex_direction = .row,
+                    .align_items = .center,
+                    .gap = 8,
+                    .flex_shrink = 0,
+                }, null);
+                var channel_label_key_buffer: [48]u8 = undefined;
+                const channel_label_key = std.fmt.bufPrint(&channel_label_key_buffer, "pixel-color-channel-label-{d}", .{channel_index}) catch continue;
+                _ = try self.text(channel_label_key, channel_row, channel_label, 11.5, palette.muted_text, .{
+                    .width = .{ .px = 18 },
+                    .height = .{ .px = 18 },
+                    .flex_shrink = 0,
+                }, null);
+                var slider_key_buffer: [48]u8 = undefined;
+                const slider_key = std.fmt.bufPrint(&slider_key_buffer, "pixel-color-slider-{d}", .{channel_index}) catch continue;
+                const slider = try self.container(slider_key, channel_row, .{
+                    .width = .auto,
+                    .height = .{ .px = 22 },
+                    .flex_grow = 1,
+                    .flex_basis = .{ .px = 0 },
+                    .min_width = .{ .px = 40 },
+                }, null);
+                try self.world.set(slider, components.Range{
+                    .value = @floatFromInt(pixel.color_draft[channel_index]),
+                    .min = 0,
+                    .max = 255,
+                    .step = 1,
+                });
+                try self.button_actions.put(self.allocator, slider.toBits(), .{ .pixel_editor_color_channel = .{
+                    .channel = @intCast(channel_index),
+                    .value = 0,
+                } });
+                var channel_value_key_buffer: [48]u8 = undefined;
+                const channel_value_key = std.fmt.bufPrint(&channel_value_key_buffer, "pixel-color-value-{d}", .{channel_index}) catch continue;
+                var channel_value_buffer: [8]u8 = undefined;
+                const channel_value = std.fmt.bufPrint(&channel_value_buffer, "{d}", .{pixel.color_draft[channel_index]}) catch "";
+                const value_entity = try self.text(channel_value_key, channel_row, channel_value, 11.5, palette.text, .{
+                    .width = .{ .px = 32 },
+                    .height = .{ .px = 18 },
+                    .flex_shrink = 0,
+                }, null);
+                if (self.world.getMut(value_entity, components.Text) catch null) |label| label.alignment = .right;
+            }
+            const picker_actions = try self.container("pixel-color-picker-actions", panel, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .align_items = .center,
+                .justify_content = .flex_end,
+                .gap = 6,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.button("btn-pixel-color-apply", picker_actions, "Apply", .pixel_editor_color_apply, false, false, .button, true);
+            _ = try self.button("btn-pixel-color-cancel", picker_actions, "Cancel", .pixel_editor_color_cancel, false, false, .button, true);
+            color_picker_entity = backdrop;
+        }
+
         if (pixel.confirm_close) {
             const backdrop = try self.container("pixel-confirm-backdrop", root, .{
                 .position = .absolute,
@@ -4830,6 +4968,10 @@ pub const Shell = struct {
         child_count += 1;
         if (grid_row_entity) |grid_row| {
             root_children[child_count] = grid_row;
+            child_count += 1;
+        }
+        if (color_picker_entity) |picker| {
+            root_children[child_count] = picker;
             child_count += 1;
         }
         if (pixel.confirm_close) {
@@ -5096,6 +5238,14 @@ pub const Shell = struct {
                     if (self.button_actions.get(event.entity.toBits())) |action| {
                         switch (action) {
                             .toggle_visible => self.actions.append(self.allocator, .toggle_visible) catch {},
+                            .pixel_editor_color_channel => |channel| {
+                                const clamped = std.math.clamp(event.value, 0.0, 255.0);
+                                const value: u8 = @intFromFloat(@round(clamped));
+                                self.actions.append(self.allocator, .{ .pixel_editor_color_channel = .{
+                                    .channel = channel.channel,
+                                    .value = value,
+                                } }) catch {};
+                            },
                             else => {},
                         }
                     }
@@ -6275,7 +6425,45 @@ test "editor shell pixel editor builds an exclusive screen and restores the norm
         else => return error.ExpectedPixelGridAction,
     }
 
+    // The RGBA colour picker popup exposes sliders and apply/cancel actions.
+    view.pixel_editor.grid_visible = true;
+    view.pixel_editor.color_picker_open = true;
+    view.pixel_editor.color_draft = .{ 12, 34, 56, 78 };
+    view.pixel_editor.palette_index = 4;
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    try testing.expect(shell.debugRect("pixel-color-picker-backdrop") != null);
+    try testing.expect(shell.debugRect("btn-pixel-color-apply") != null);
+    try testing.expect(shell.debugRect("btn-pixel-color-cancel") != null);
+    try testing.expect(shell.debugRect("pixel-color-slider-0") != null);
+    try testing.expect(shell.debugRect("pixel-color-slider-3") != null);
+    try testing.expect(shell.debugRect("pixel-color-value-3") != null);
+    shell.clearActions();
+    const color_slider = shell.debugRect("pixel-color-slider-0").?;
+    const slider_x = color_slider.x + color_slider.width - 1;
+    const slider_y = color_slider.y + color_slider.height * 0.5;
+    try testing.expect(shell.pointerDown(slider_x, slider_y, 0));
+    try testing.expect(shell.pointerUp(slider_x, slider_y, 0));
+    try testing.expect(shell.actions.items.len > 0);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .pixel_editor_color_channel => |channel| {
+            try testing.expectEqual(@as(u8, 0), channel.channel);
+            try testing.expect(channel.value >= 250);
+        },
+        else => return error.ExpectedPixelColorChannelAction,
+    }
+    shell.clearActions();
+    const apply_color = shell.debugRect("btn-pixel-color-apply").?;
+    try testing.expect(shell.pointerDown(apply_color.x + apply_color.width * 0.5, apply_color.y + apply_color.height * 0.5, 0));
+    try testing.expect(shell.pointerUp(apply_color.x + apply_color.width * 0.5, apply_color.y + apply_color.height * 0.5, 0));
+    try testing.expect(shell.actions.items.len > 0);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .pixel_editor_color_apply => {},
+        else => return error.ExpectedPixelColorApplyAction,
+    }
+
     // The unsaved-close overlay is part of the same exclusive tree.
+    view.pixel_editor.color_picker_open = false;
     view.pixel_editor.confirm_close = true;
     try shell.sync(view);
     expectLayout(&shell, .{ .width = 1100, .height = 700 });

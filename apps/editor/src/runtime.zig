@@ -934,6 +934,11 @@ const PixelEditorSession = struct {
     show_grid: bool = true,
     tool: pixel_document.Tool = .pencil,
     color: pixel_document.Rgba = .{ 0, 0, 0, 255 },
+    palette: [pixel_document.default_palette.len]pixel_document.Rgba = pixel_document.default_palette,
+    palette_index: ?usize = 0,
+    color_picker_open: bool = false,
+    color_picker_draft: pixel_document.Rgba = .{ 0, 0, 0, 255 },
+    color_picker_target: ?usize = null,
     zoom: f32 = 1,
     pan_x: f32 = 0,
     pan_y: f32 = 0,
@@ -3996,6 +4001,13 @@ pub const Runtime = struct {
         };
     }
 
+    fn pixelEditorPaletteIndexFor(session: *const PixelEditorSession, color: pixel_document.Rgba) ?usize {
+        for (session.palette, 0..) |entry, index| {
+            if (std.mem.eql(u8, &entry, &color)) return index;
+        }
+        return null;
+    }
+
     fn buildPixelEditorView(session: *const PixelEditorSession) editor_ui_mod.PixelEditorView {
         const zoom_percent_f = @round(session.zoom * 100.0);
         const zoom_percent: u32 = if (std.math.isFinite(zoom_percent_f) and zoom_percent_f > 0 and zoom_percent_f < 1.0e9)
@@ -4018,6 +4030,10 @@ pub const Runtime = struct {
             .grid_visible = session.show_grid,
             .status = session.status(),
             .confirm_close = session.confirm_close,
+            .palette = session.palette,
+            .palette_index = if (session.palette_index) |index| @intCast(index) else -1,
+            .color_picker_open = session.color_picker_open,
+            .color_draft = session.color_picker_draft,
         };
     }
 
@@ -7176,6 +7192,10 @@ pub const Runtime = struct {
             .pixel_editor_zoom,
             .pixel_editor_toggle_grid,
             .pixel_editor_set_alpha,
+            .pixel_editor_open_color_picker,
+            .pixel_editor_color_cancel,
+            .pixel_editor_color_apply,
+            .pixel_editor_color_channel,
             => self.pixelEditorAction(action),
             .refresh_assets => {
                 self.asset_catalog_dirty = true;
@@ -9010,7 +9030,7 @@ pub const Runtime = struct {
             if (state.open) return false;
         }
         if (self.pixel_editor) |session| {
-            if (!self.initialized or self.state.playing or session.confirm_close) return false;
+            if (!self.initialized or self.state.playing or session.confirm_close or session.color_picker_open) return false;
             const rect = self.pixelCanvasRect() orelse return false;
             const point = self.shellPointerCoords(x, y);
             return point[0] >= rect.x and point[0] <= rect.x + rect.width and point[1] >= rect.y and point[1] <= rect.y + rect.height;
@@ -16599,14 +16619,47 @@ pub const Runtime = struct {
                 if (session.document.change_open) session.document.commitOpenChange();
             },
             .pixel_editor_set_color => |color_index| {
-                if (color_index < pixel_document.default_palette.len) {
-                    const alpha = session.color[3];
-                    session.color = pixel_document.default_palette[color_index];
-                    session.color[3] = alpha;
+                if (color_index < session.palette.len) {
+                    session.palette_index = color_index;
+                    session.color = session.palette[color_index];
                 }
             },
             .pixel_editor_set_alpha => |alpha| {
                 session.color[3] = alpha;
+                if (session.palette_index) |index| {
+                    if (index < session.palette.len) session.palette[index][3] = alpha;
+                }
+            },
+            .pixel_editor_open_color_picker => {
+                if (session.confirm_close) return;
+                session.color_picker_open = true;
+                session.color_picker_draft = session.color;
+                session.color_picker_target = session.palette_index;
+                session.setStatus("Editing colour");
+            },
+            .pixel_editor_color_channel => |change| {
+                if (!session.color_picker_open or change.channel >= 4) return;
+                session.color_picker_draft[change.channel] = change.value;
+            },
+            .pixel_editor_color_cancel => {
+                session.color_picker_open = false;
+                session.color_picker_target = null;
+                session.setStatus("Colour unchanged");
+            },
+            .pixel_editor_color_apply => {
+                if (!session.color_picker_open) return;
+                session.color = session.color_picker_draft;
+                if (session.color_picker_target) |index| {
+                    if (index < session.palette.len) {
+                        session.palette[index] = session.color_picker_draft;
+                        session.palette_index = index;
+                    }
+                } else {
+                    session.palette_index = pixelEditorPaletteIndexFor(session, session.color_picker_draft);
+                }
+                session.color_picker_open = false;
+                session.color_picker_target = null;
+                session.setStatus("Colour updated");
             },
             .pixel_editor_zoom => |direction| self.pixelEditorZoom(direction),
             .pixel_editor_toggle_grid => {
@@ -16726,7 +16779,10 @@ pub const Runtime = struct {
         const pixel = pixelEditorPixelAt(session, rect, lx, ly, false) orelse return false;
         switch (session.tool) {
             .eyedropper => {
-                if (session.document.getPixel(pixel[0], pixel[1])) |color| session.color = color;
+                if (session.document.getPixel(pixel[0], pixel[1])) |color| {
+                    session.color = color;
+                    session.palette_index = pixelEditorPaletteIndexFor(session, color);
+                }
                 session.setStatus("Picked colour");
                 return true;
             },
@@ -16750,7 +16806,7 @@ pub const Runtime = struct {
     fn pixelEditorPointerMove(self: *Runtime, x: f32, y: f32, pointer_id: c_int) void {
         const session = if (self.pixel_editor) |*active| active else return;
         const point = self.shellPointerCoords(x, y);
-        if (session.confirm_close) {
+        if (session.confirm_close or session.color_picker_open) {
             if (self.editor_shell) |*shell| {
                 const consumed = shell.pointerMoveId(point[0], point[1], pointer_id);
                 self.processShellActions();
@@ -16793,7 +16849,7 @@ pub const Runtime = struct {
         const session = if (self.pixel_editor) |*active| active else return;
         const point = self.shellPointerCoords(x, y);
         self.pixelEditorEnsureFit();
-        if (session.confirm_close) {
+        if (session.confirm_close or session.color_picker_open) {
             if (self.editor_shell) |*shell| {
                 const consumed = if (touch)
                     shell.pointerDownTouchId(point[0], point[1], button, pointer_id)
@@ -16878,7 +16934,7 @@ pub const Runtime = struct {
 
     fn pixelEditorWheel(self: *Runtime, dy: f32) void {
         const session = if (self.pixel_editor) |*active| active else return;
-        if (session.confirm_close or !std.math.isFinite(dy) or dy == 0 or session.stroke_pointer != null) return;
+        if (session.confirm_close or session.color_picker_open or !std.math.isFinite(dy) or dy == 0 or session.stroke_pointer != null) return;
         const rect = self.pixelCanvasRect() orelse return;
         const pointer = self.shellPointerCoords(self.last_pointer[0], self.last_pointer[1]);
         const inside = pointer[0] >= rect.x and pointer[0] <= rect.x + rect.width and pointer[1] >= rect.y and pointer[1] <= rect.y + rect.height;
@@ -16906,7 +16962,7 @@ pub const Runtime = struct {
         next_distance: f32,
     ) void {
         const session = if (self.pixel_editor) |*active| active else return;
-        if (session.confirm_close) return;
+        if (session.confirm_close or session.color_picker_open) return;
         if (!std.math.isFinite(prev_mid_x) or !std.math.isFinite(prev_mid_y) or
             !std.math.isFinite(next_mid_x) or !std.math.isFinite(next_mid_y) or
             !std.math.isFinite(prev_distance) or !std.math.isFinite(next_distance)) return;
@@ -16940,6 +16996,14 @@ pub const Runtime = struct {
         const session = if (self.pixel_editor) |*active| active else return;
         const primary = (modifiers & (loomis.ui.input.modifier_ctrl | loomis.ui.input.modifier_gui)) != 0;
         const shift = (modifiers & loomis.ui.input.modifier_shift) != 0;
+        if (session.color_picker_open) {
+            if (key == loomis.ui.input.key_escape) {
+                self.pixelEditorAction(.pixel_editor_color_cancel);
+            } else if (key == loomis.ui.input.key_enter) {
+                self.pixelEditorAction(.pixel_editor_color_apply);
+            }
+            return;
+        }
         if (session.confirm_close) {
             if (key == loomis.ui.input.key_escape) {
                 session.confirm_close = false;
@@ -19539,6 +19603,17 @@ pub const Runtime = struct {
     pub fn debugPixelEditorColor(self: *const Runtime) [4]u8 {
         const session = if (self.pixel_editor) |*active| active else return .{ 0, 0, 0, 0 };
         return session.color;
+    }
+
+    pub fn debugPixelEditorPaletteColor(self: *const Runtime, index: i32) [4]u8 {
+        const session = if (self.pixel_editor) |*active| active else return .{ 0, 0, 0, 0 };
+        if (index < 0 or @as(usize, @intCast(index)) >= session.palette.len) return .{ 0, 0, 0, 0 };
+        return session.palette[@intCast(index)];
+    }
+
+    pub fn debugPixelEditorColorPickerOpen(self: *const Runtime) bool {
+        const session = if (self.pixel_editor) |*active| active else return false;
+        return session.color_picker_open;
     }
 
     pub fn debugPixelEditorZoomPercent(self: *const Runtime) i32 {
