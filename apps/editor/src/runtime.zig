@@ -8268,14 +8268,18 @@ pub const Runtime = struct {
         if (!self.state.playing and button == 0 and !self.command_palette_open and !self.shortcuts_open and self.asset_picker == null) {
             if (self.editor_shell) |*shell| {
                 const point = self.shellPointerCoords(x, y);
-                if (shell.assetRowHit(point[0], point[1])) |hit| {
-                    self.ensureAssetCatalog();
-                    if (hit.asset_index < self.asset_catalog.items.len) {
-                        self.asset_drag = .{
-                            .asset_index = hit.asset_index,
-                            .start_x = x,
-                            .start_y = y,
-                        };
+                // Touch drags on an asset row body must reach the shell so they can scroll
+                // the panel, matching the scene graph where only the handle starts a drag.
+                if (!touch) {
+                    if (shell.assetRowHit(point[0], point[1])) |hit| {
+                        self.ensureAssetCatalog();
+                        if (hit.asset_index < self.asset_catalog.items.len) {
+                            self.asset_drag = .{
+                                .asset_index = hit.asset_index,
+                                .start_x = x,
+                                .start_y = y,
+                            };
+                        }
                     }
                 }
                 if (shell.nodeRowHandleHit(point[0], point[1])) |hit| {

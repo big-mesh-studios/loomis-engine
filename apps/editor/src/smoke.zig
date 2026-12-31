@@ -1690,6 +1690,15 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
 
         try smokeClickId(runtime, "tab-assets");
         _ = runtime.frame(0);
+        // Touch dragging an asset row body scrolls the Assets panel instead of dragging the asset.
+        runtime.scrollUiElementIntoView("asset-row-0");
+        _ = runtime.frame(0);
+        const touch_asset_before = runtime.debugUiRect("asset-row-0") orelse return error.SmokeMissingElement;
+        const touch_asset_x: f32 = @as(f32, @floatFromInt(touch_asset_before[0] + @divTrunc(touch_asset_before[2], 2)));
+        const touch_asset_y: f32 = @as(f32, @floatFromInt(touch_asset_before[1] + @divTrunc(touch_asset_before[3], 2)));
+        smokeTouchDragScreen(runtime, touch_asset_x, touch_asset_y, touch_asset_x, touch_asset_y - 120.0);
+        const touch_asset_after = runtime.debugUiRect("asset-row-0") orelse return error.SmokeMissingElement;
+        try smokeExpect(touch_asset_after[1] < touch_asset_before[1] - 40, "smoke: touch drag on asset row body scrolls assets panel");
         try smokeClickId(runtime, "asset-search");
         smokeSelectAllAndType(runtime, "missing");
         try smokeExpect(runtime.debugVisibleAssetCount() == 5, "smoke: asset palette search finds missing assets");
