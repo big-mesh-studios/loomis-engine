@@ -300,6 +300,8 @@ local sh = {
   grade = "",
   cash_earned = 0,
   coins_earned = 0,
+  ambulance = false,
+  ambulance_arrived = false,
 }
 
 local dbg = {
@@ -1913,12 +1915,16 @@ local function update_interaction()
       local prop = prop_by_entity[entity]
       if prop ~= nil and loomis.is_alive(entity) then
         local label = prop.label
-        if prop.id == "emergency" and em.current ~= nil and em.current.kind == "fire" then
+        if prop.id == "emergency" and em.current ~= nil and (em.current.kind == "fire" or em.current.kind == "burning") then
           local has_extinguisher = false
           for _, item in ipairs(inventory) do
             if item.kind == "extinguisher" then has_extinguisher = true break end
           end
-          label = if has_extinguisher then "EXTINGUISH FIRE" else "FIRE - TAKE WALL EXTINGUISHER"
+          if em.current.kind == "burning" then
+            label = if has_extinguisher then "EXTINGUISH BURNING PATIENT" else "BURNING PATIENT - TAKE EXTINGUISHER"
+          else
+            label = if has_extinguisher then "EXTINGUISH FIRE" else "FIRE - TAKE WALL EXTINGUISHER"
+          end
         elseif prop.id == "bracket" and not em.extinguisher_mounted then
           local has_extinguisher = false
           for _, item in ipairs(inventory) do
@@ -2095,7 +2101,7 @@ local function beginAction(patient, step)
     return { type = name, x = step[2], z = step[3], facing = false }
   elseif name == "waitAtCounter" then
     patient.at_counter = true
-    patient.patience_ticks_left = PATIENCE_TICKS
+    patient.patience_ticks_left = if patient.is_ambulance then 45 * TICKS_PER_SECOND else PATIENCE_TICKS
     return { type = name, ticks = 0, beingPatient = false }
   elseif name == "waitInBed" then
     begin_patient_care(patient, step[2])
@@ -2200,6 +2206,8 @@ spawn_patient = function()
     half_depth = kind.half_depth,
   }
   local entity = spawn_mesh(kind.mesh, gx, pose.stand_y, gz, pose.stand_scale, math.pi)
+  local is_ambulance = sh.ambulance and not sh.ambulance_arrived and sh.spawned >= 1
+  if is_ambulance then sh.ambulance_arrived = true end
   local anomaly_chance = if sh.number <= 1 then 0.0 else 0.45
   local is_anomaly = math.random() < anomaly_chance
   local profile = nil
@@ -2245,7 +2253,8 @@ spawn_patient = function()
     shift = sh.number,
     outcome = nil,
     at_counter = false,
-    patience_ticks_left = PATIENCE_TICKS,
+    is_ambulance = is_ambulance,
+    patience_ticks_left = if is_ambulance then 45 * TICKS_PER_SECOND else PATIENCE_TICKS,
     is_anomaly = is_anomaly,
     anomaly_profile = profile,
     anomaly_drain = if profile ~= nil then (profile.drain or 1) else 1,
@@ -2268,6 +2277,10 @@ spawn_patient = function()
   patient.co = coroutine.create(function() patientJourney(patient) end)
   patient.step = stepOf(coroutine.resume(patient.co))
   table.insert(patients, patient)
+  if is_ambulance then
+    toast("AMBULANCE ARRIVAL: CRITICAL PATIENT")
+    loomis.play_sound(2, 0.5, false)
+  end
   return patient
 end
 
@@ -2394,7 +2407,12 @@ local function update_emergency_hud()
     return
   end
   local seconds = math.max(0, math.ceil(em.current.ticks_left / TICKS_PER_SECOND))
-  local kind_label = if em.current.kind == "fire" then "FIRE" else "FAINTED PATIENT"
+  local kind_label = "FAINTED PATIENT"
+  if em.current.kind == "fire" then
+    kind_label = "FIRE"
+  elseif em.current.kind == "burning" then
+    kind_label = "BURNING PATIENT"
+  end
   local text = string.format("EMERGENCY: %s - %s  %02d:%02d", kind_label, em.current.location, math.floor(seconds / 60), seconds % 60)
   loomis.set_field(ui.hud_emergency, "ui.Layout", "visible", true)
   set_text(ui.hud_emergency, "ui.Text", text)
@@ -2402,6 +2420,11 @@ end
 
 local function clear_emergency()
   if em.current == nil then return end
+  if em.current.fire_entities ~= nil then
+    for _, fire in ipairs(em.current.fire_entities) do
+      if loomis.is_alive(fire) then loomis.despawn(fire) end
+    end
+  end
   remove_prop("emergency")
   em.current = nil
   update_emergency_hud()
@@ -2414,7 +2437,59 @@ local function spawn_emergency(forced_kind)
   local waypoint = WAYPOINTS[location.waypoint]
   local gx, gz = wx(waypoint[1]), wz(waypoint[2])
   local emergency_kind = forced_kind or "fainted"
-  if forced_kind == nil and (sh.number == 2 or (sh.number > 2 and math.random() >= 0.5)) then emergency_kind = "fire" end
+  if forced_kind == nil then
+    if sh.number == 2 then
+      emergency_kind = "fire"
+    elseif sh.number >= 3 then
+      local roll = math.random(1, 3)
+      if roll == 2 then
+        emergency_kind = "fire"
+      elseif roll == 3 then
+        emergency_kind = "burning"
+      end
+    end
+  end
+  if emergency_kind == "burning" then
+    local kind = PATIENT_TYPES[math.random(1, #PATIENT_TYPES)]
+    local start_x, start_z = wx(PATIENT_ENTRY[1]), wz(PATIENT_ENTRY[3])
+    local target_x, target_z = wx(-276), wz(-15)
+    local entity = spawn_mesh(kind.mesh, start_x, kind.stand_y, start_z, kind.stand_scale, math.pi)
+    local fires = {}
+    local fire_scale = 8.0 / math.max(kind.stand_scale, 0.01)
+    for i = 0, 1 do
+      local fire = spawn_mesh("fire", 0, 0, 0, 0.0001, 0)
+      loomis.set_field(fire, "render.MeshInstance3D", "layer_mask", 2)
+      loomis.insert(fire, "render.LocalTransform3D")
+      loomis.set_vector(fire, "render.LocalTransform3D", "position", { 0, 0.7, 0 })
+      loomis.set_vector(fire, "render.LocalTransform3D", "rotation", yaw_quat(i * math.pi / 2))
+      loomis.set_vector(fire, "render.LocalTransform3D", "scale", { fire_scale, fire_scale, fire_scale })
+      loomis.set_parent(fire, entity)
+      table.insert(fires, fire)
+    end
+    local label = "EXTINGUISH PATIENT"
+    add_prop("emergency", label, entity)
+    em.current = {
+      entity = entity,
+      fire_entities = fires,
+      label = label,
+      location = "LOBBY",
+      ticks_left = 30 * TICKS_PER_SECOND,
+      kind = "burning",
+      base_y = kind.stand_y,
+      start_x = start_x,
+      start_z = start_z,
+      target_x = target_x,
+      target_z = target_z,
+      travel_ticks = 190,
+      travel_elapsed = 0,
+    }
+    em.spawned = true
+    toast("EMERGENCY: BURNING PATIENT RAN IN!")
+    narrate("", "Use the fire extinguisher on the burning patient!")
+    loomis.play_sound(2, 0.6, false)
+    update_emergency_hud()
+    return
+  end
   if emergency_kind == "fire" then
     local entity = spawn_mesh("fire", gx, -0.02, gz, 12.0, math.pi / 2)
     local label = "EXTINGUISH FIRE"
@@ -2463,7 +2538,7 @@ handle_emergency_use = function()
   if em.current == nil then return end
   local where = em.current.location
   local current_kind = em.current.kind or "fainted"
-  if current_kind == "fire" then
+  if current_kind == "fire" or current_kind == "burning" then
     local extinguisher_slot = nil
     for index, item in ipairs(inventory) do
       if item.kind == "extinguisher" then
@@ -2479,10 +2554,17 @@ handle_emergency_use = function()
     select_inventory_slot(extinguisher_slot)
     clear_emergency()
     em.helped += 1
-    wallet_cash += 25
-    change_sanity(player_sanity + 5)
-    toast("FIRE EXTINGUISHED IN " .. where .. "  +$25")
-    narrate("", "Fire out. Return the extinguisher to the wall bracket when done.")
+    if current_kind == "burning" then
+      wallet_cash += 30
+      change_sanity(player_sanity + 5)
+      toast("BURNING PATIENT EXTINGUISHED  +$30")
+      narrate("", "The burning patient is safe. Return the extinguisher when done.")
+    else
+      wallet_cash += 25
+      change_sanity(player_sanity + 5)
+      toast("FIRE EXTINGUISHED IN " .. where .. "  +$25")
+      narrate("", "Fire out. Return the extinguisher to the wall bracket when done.")
+    end
     loomis.play_sound(3, 0.5, false)
     return
   end
@@ -2504,6 +2586,17 @@ local function update_emergency()
     spawn_emergency()
   end
   if em.current ~= nil then
+    if em.current.kind == "burning" then
+      em.current.travel_elapsed = (em.current.travel_elapsed or 0) + 1
+      local t = math.min(1, em.current.travel_elapsed / math.max(1, em.current.travel_ticks or 1))
+      local x = em.current.start_x + (em.current.target_x - em.current.start_x) * t
+      local z = em.current.start_z + (em.current.target_z - em.current.start_z) * t
+      if em.current.entity ~= nil and loomis.is_alive(em.current.entity) then
+        loomis.set_position3d(em.current.entity, x, em.current.base_y, z)
+        local yaw = math.atan2(em.current.target_x - em.current.start_x, em.current.target_z - em.current.start_z)
+        loomis.set_vector(em.current.entity, "render.Transform3D", "rotation", yaw_quat(yaw))
+      end
+    end
     em.current.ticks_left -= 1
     if em.current.ticks_left <= 0 then
       local timed_out_kind = em.current.kind or "fainted"
@@ -2512,6 +2605,11 @@ local function update_emergency()
       if timed_out_kind == "fire" then
         toast("FIRE OUT OF CONTROL")
         narrate("", "You were too late. The fire spread through the room.")
+        loomis.play_sound(0, 0.25, false)
+        change_sanity(player_sanity - 30)
+      elseif timed_out_kind == "burning" then
+        toast("BURNING PATIENT COLLAPSED")
+        narrate("", "You were too late. The burning patient did not survive.")
         loomis.play_sound(0, 0.25, false)
         change_sanity(player_sanity - 30)
       else
@@ -2731,6 +2829,8 @@ local function begin_shift(number)
   sh.anomalies_admitted = 0
   sh.normal_rejected = 0
   sh.normal_walked_out = 0
+  sh.ambulance = number >= 3 and number % 3 == 0
+  sh.ambulance_arrived = false
   em.helped = 0
   em.failed = 0
   em.collapse = false
@@ -2774,6 +2874,10 @@ local function begin_shift(number)
   set_hud(1, "")
   set_hud(2, "")
   spawn_patient()
+  if sh.ambulance then
+    toast("AMBULANCE SHIFT - CRITICAL PATIENT INBOUND")
+    loomis.play_sound(2, 0.5, false)
+  end
   update_patience_hud()
 end
 
@@ -3003,6 +3107,8 @@ function M.on_save_state(entity)
       grade = sh.grade,
       cash_earned = sh.cash_earned,
       coins_earned = sh.coins_earned,
+      ambulance = sh.ambulance,
+      ambulance_arrived = sh.ambulance_arrived,
     },
     wallet_cash = wallet_cash,
     wallet_coins = wallet_coins,
@@ -3079,6 +3185,8 @@ function M.on_load_state(state, entity)
   sh.grade = saved_shift.grade or state.shift_grade or ""
   sh.cash_earned = saved_shift.cash_earned or state.shift_cash_earned or 0
   sh.coins_earned = saved_shift.coins_earned or state.shift_coins_earned or 0
+  sh.ambulance = saved_shift.ambulance or false
+  sh.ambulance_arrived = saved_shift.ambulance_arrived or false
   next_arrival_tick = state.next_arrival_tick or 0
   counter_patient = nil
   if state.counter_patient_id ~= nil then
@@ -3286,10 +3394,13 @@ dbg.action = function(index)
       toast("DEBUG: EXTINGUISHER")
     end
   elseif index == 13 then
-    add_inventory_item({ kind = "medicine", label = "IV Drops", short = "IV Drops" })
-    add_inventory_item({ kind = "medicine", label = "Scalpel", short = "Scalpel" })
-    add_inventory_item({ kind = "medicine", label = "Scissors", short = "Scissors" })
-    toast("DEBUG: SURGERY KIT")
+    dbg.hide()
+    if sh.phase == "active" then
+      clear_emergency()
+      spawn_emergency("burning")
+    else
+      toast("DEBUG: START A SHIFT FIRST")
+    end
   elseif index == 14 then
     dbg.hide()
     restart_game()
