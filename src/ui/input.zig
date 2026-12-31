@@ -1166,7 +1166,11 @@ pub const InputState = struct {
                     }
                 }
             }
-            descendantBounds(world, child, rect, any);
+            // A nested scroll viewport contributes its own rect, not its clipped
+            // overflow content, so scrolling the outer list isn't inflated by it.
+            if (!world.has(child, components.Scroll)) {
+                descendantBounds(world, child, rect, any);
+            }
         }
     }
 

@@ -1755,6 +1755,7 @@ pub const Shell = struct {
         const scroll = try self.container("side-panel-scroll", panel, .{
             .width = .{ .percent = 100 },
             .height = .auto,
+            .flex_direction = .column,
             .flex_grow = 1,
             .flex_basis = .{ .px = 0 },
             .min_height = .{ .px = 40 },
@@ -1765,6 +1766,7 @@ pub const Shell = struct {
             .width = .{ .percent = 100 },
             .height = .auto,
             .flex_direction = .column,
+            .flex_shrink = 0,
             .gap = 6,
         }, null);
         switch (effective_panel) {
@@ -3466,26 +3468,19 @@ pub const Shell = struct {
             .border_width = 1,
             .corner_radius = palette.radius_small,
         };
-        const list = try self.beginVirtualList(
-            "asset-list",
-            parent,
-            view.asset_rows.len,
-            44,
-            .{
-                .width = .{ .percent = 100 },
-                .height = .{ .px = 238 },
-                .overflow = .hidden,
-                .flex_shrink = 0,
-            },
-            list_style,
-            238,
-        );
-        var index = list.first;
-        while (index < list.last) : (index += 1) {
-            const row = view.asset_rows[index];
+        const asset_list_height: f32 = @as(f32, @floatFromInt(view.asset_rows.len)) * 44;
+        const list = try self.container("asset-list", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .{ .px = @max(asset_list_height, 1) },
+            .flex_direction = .column,
+            .overflow = .hidden,
+            .flex_shrink = 0,
+        }, list_style);
+        _ = self.world.remove(list, components.Scroll) catch false;
+        for (view.asset_rows, 0..) |row, index| {
             var key_buffer: [48]u8 = undefined;
             const key = std.fmt.bufPrint(&key_buffer, "asset-row-{d}", .{index}) catch continue;
-            try self.assetRow(key, list.content, index, row, .{ .select_asset = row.index });
+            try self.assetRow(key, list, index, row, .{ .select_asset = row.index });
         }
         if (view.asset_rows.len == 0) {
             _ = try self.text("asset-list-empty", parent, "No assets match this search/filter.", 11, palette.muted_text, .{
@@ -3549,23 +3544,16 @@ pub const Shell = struct {
             .height = .auto,
         }, null);
         if (view.validation_rows.len > 0) {
-            const issue_list = try self.beginVirtualList(
-                "validation-list",
-                parent,
-                view.validation_rows.len,
-                34,
-                .{
-                    .width = .{ .percent = 100 },
-                    .height = .{ .px = 180 },
-                    .overflow = .hidden,
-                    .flex_shrink = 0,
-                },
-                list_style,
-                180,
-            );
-            index = issue_list.first;
-            while (index < issue_list.last) : (index += 1) {
-                const row = view.validation_rows[index];
+            const issue_list_height: f32 = @as(f32, @floatFromInt(view.validation_rows.len)) * 34;
+            const issue_list = try self.container("validation-list", parent, .{
+                .width = .{ .percent = 100 },
+                .height = .{ .px = issue_list_height },
+                .flex_direction = .column,
+                .overflow = .hidden,
+                .flex_shrink = 0,
+            }, list_style);
+            _ = self.world.remove(issue_list, components.Scroll) catch false;
+            for (view.validation_rows, 0..) |row, index| {
                 var key_buffer: [48]u8 = undefined;
                 const key = std.fmt.bufPrint(&key_buffer, "validation-row-{d}", .{index}) catch continue;
                 var location_buffer: [320]u8 = undefined;
@@ -3584,7 +3572,7 @@ pub const Shell = struct {
                     types.Color{ .r = 0.98, .g = 0.48, .b = 0.48, .a = 1 }
                 else
                     types.Color{ .r = 0.95, .g = 0.78, .b = 0.38, .a = 1 };
-                try self.listRow(key, issue_list.content, index, issue_list.row_height, label, .{ .resolve_validation_issue = row.index }, false, 0, false, color);
+                try self.listRow(key, issue_list, index, 34, label, .{ .resolve_validation_issue = row.index }, false, 0, false, color);
             }
         } else if (view.validation_ran) {
             _ = try self.text("validation-clean", parent, "No validation issues found.", 11, types.Color{ .r = 0.5, .g = 0.9, .b = 0.62, .a = 1 }, .{
@@ -5434,6 +5422,9 @@ test "editor shell 6c tile authoring previews, layer controls, and reference act
     try testing.expectEqual(@as(u32, 302), shell.world.get(shell.keys.get("auto-set-preview-1").?, components.Image).?.texture);
 
     shell.clearActions();
+    _ = shell.scrollKeyIntoView("palette-tile-2");
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
     const palette_rect = shell.debugRect("palette-tile-2").?;
     try testing.expect(shell.pointerDown(palette_rect.x + palette_rect.width * 0.5, palette_rect.y + palette_rect.height * 0.5, 0));
     try testing.expect(shell.pointerUp(palette_rect.x + palette_rect.width * 0.5, palette_rect.y + palette_rect.height * 0.5, 0));
@@ -5443,6 +5434,9 @@ test "editor shell 6c tile authoring previews, layer controls, and reference act
     }
 
     shell.clearActions();
+    _ = shell.scrollKeyIntoView("tile-add-plain");
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
     const plain_rect = shell.debugRect("tile-add-plain").?;
     try testing.expect(shell.pointerDown(plain_rect.x + plain_rect.width * 0.5, plain_rect.y + plain_rect.height * 0.5, 0));
     try testing.expect(shell.pointerUp(plain_rect.x + plain_rect.width * 0.5, plain_rect.y + plain_rect.height * 0.5, 0));
@@ -5466,6 +5460,87 @@ test "editor shell 6c tile authoring previews, layer controls, and reference act
         .set_reference_visible => |visible| try testing.expect(!visible),
         else => return error.ExpectedReferenceAction,
     }
+}
+
+test "editor shell assets pane scrolls without overlapping action panels" {
+    var shell = try Shell.init(testing.allocator);
+    defer shell.deinit();
+    var rows: [18]AssetRow = undefined;
+    for (&rows, 0..) |*row, index| {
+        row.* = .{
+            .index = @intCast(index),
+            .kind = .mesh,
+            .name = "asset",
+            .path = "assets/a.obj",
+            .detail = "",
+            .status = .ok,
+            .selected = index == 0,
+        };
+    }
+    var issues: [10]ValidationRow = undefined;
+    for (&issues, 0..) |*row, index| {
+        row.* = .{
+            .index = @intCast(index),
+            .severity = .warning,
+            .message = "issue",
+            .scene_path = "scenes/main.scene",
+            .node_name = "",
+            .field_hint = "",
+        };
+    }
+    const view = View{
+        .project_name = "Demo",
+        .scene_path = "scenes/main.scene",
+        .status = "Ready",
+        .active_panel = .assets,
+        .asset_rows = &rows,
+        .selected_asset = 0,
+        .selected_asset_name = "asset",
+        .selected_asset_kind = "mesh",
+        .selected_asset_path = "assets/a.obj",
+        .validation_ran = true,
+        .validation_errors = 1,
+        .validation_warnings = 9,
+        .validation_rows = &issues,
+    };
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+
+    const scroll_rect = shell.debugRect("side-panel-scroll").?;
+    const content_rect = shell.debugRect("side-panel-content").?;
+    const list_rect = shell.debugRect("asset-list").?;
+    const selected_rect = shell.debugRect("asset-selected-info").?;
+    const actions_rect = shell.debugRect("asset-actions").?;
+    const validation_rect = shell.debugRect("validation-list").?;
+    // Content grows past the viewport instead of collapsing headings and overlapping panels.
+    try testing.expect(content_rect.height > scroll_rect.height);
+    try testing.expect(selected_rect.height > 0);
+    try testing.expect(list_rect.y + list_rect.height <= actions_rect.y);
+    try testing.expect(actions_rect.y + actions_rect.height <= validation_rect.y);
+
+    const scroll_entity = shell.keys.get("side-panel-scroll").?;
+    const extents = shell.input.scrollExtents(&shell.world, scroll_entity);
+    try testing.expectApproxEqAbs(content_rect.height - scroll_rect.height, extents[1], 0.01);
+
+    // The asset list and action panels share the panel scroll, so the last asset
+    // and the actions below it scroll into view together.
+    const panel_bottom = scroll_rect.y + scroll_rect.height;
+    try testing.expect(shell.scrollKeyIntoView("asset-row-17"));
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    const last_asset = shell.debugRect("asset-row-17").?;
+    const scrolled_actions = shell.debugRect("asset-actions").?;
+    try testing.expect(last_asset.y >= scroll_rect.y);
+    try testing.expect(last_asset.y + last_asset.height <= panel_bottom);
+    try testing.expect(scrolled_actions.y < actions_rect.y);
+
+    // Validation rows are in the same scroll flow and also become visible.
+    _ = shell.scrollKeyIntoView("validation-row-0");
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    const scrolled_issue = shell.debugRect("validation-row-0").?;
+    try testing.expect(scrolled_issue.y >= scroll_rect.y);
+    try testing.expect(scrolled_issue.y + scrolled_issue.height <= panel_bottom);
 }
 
 test "editor shell 7 exposes ported node, model, and legacy component controls" {
