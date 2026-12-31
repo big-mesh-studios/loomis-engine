@@ -12,6 +12,24 @@ const FullscreenHookProbe = struct {
     }
 };
 
+const FileWriteProbe = struct {
+    count: usize = 0,
+    last_path: [256]u8 = undefined,
+    last_len: usize = 0,
+
+    fn call(context: ?*anyopaque, path: []const u8) void {
+        const probe: *FileWriteProbe = @ptrCast(@alignCast(context orelse return));
+        probe.count += 1;
+        const length = @min(path.len, probe.last_path.len);
+        @memcpy(probe.last_path[0..length], path[0..length]);
+        probe.last_len = length;
+    }
+
+    fn matches(self: *const FileWriteProbe, path: []const u8) bool {
+        return self.last_len == path.len and std.mem.eql(u8, self.last_path[0..self.last_len], path);
+    }
+};
+
 fn smokeExpect(ok: bool, message: []const u8) !void {
     if (!ok) {
         std.debug.print("FAIL  {s}\n", .{message});
@@ -785,6 +803,11 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeExpect(std.mem.indexOf(u8, runtime.debugCodeEditorBufferSlice(), "loomis.find()") != null, "smoke: accepting completion inserts the selected member");
     try smokeClickId(runtime, "btn-code-revert");
     _ = runtime.frame(0);
+    const code_tap_show_before = runtime.debugTextInputShowRequest();
+    const code_tap_x: f32 = @as(f32, @floatFromInt(code_area[0] + @divTrunc(code_area[2], 2)));
+    const code_tap_y: f32 = @as(f32, @floatFromInt(code_area[1] + @divTrunc(code_area[3], 2)));
+    smokeClick(runtime, code_tap_x, code_tap_y);
+    try smokeExpect(runtime.debugTextInputShowRequest() == code_tap_show_before + 1, "smoke: tapping code editor re-requests the soft keyboard");
     runtime.keyDown(key_escape, 0);
     runtime.keyUp(key_escape, 0);
     _ = runtime.frame(0);
@@ -807,6 +830,38 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     try smokeExpect(runtime.debugSceneCount() == 3, "smoke: reopened project restores project scenes");
     try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Opened project from folder"), "smoke: reopened project reports status");
     try smokeExpect(runtime.scripts.collision_mesh_bounds != null and runtime.scripts.collision_mesh_ray != null, "smoke: reopened project keeps script mesh collision providers");
+
+    // Native file-write hooks receive script saves so hosts can mirror saves to a real folder.
+    {
+        const io = runtime.process_io orelse return error.SmokeMissingIo;
+        const allocator = std.heap.page_allocator;
+        const original_project_dir = try allocator.dupe(u8, runtime.project.project_dir orelse return error.SmokeMissingProjectDir);
+        defer allocator.free(original_project_dir);
+        const temp_project_dir = ".zig-cache/tmp/loomis-editor-smoke-script-write";
+        defer std.Io.Dir.cwd().deleteTree(io, temp_project_dir) catch {};
+        const saved_io = runtime.io;
+        defer runtime.setDiskIo(saved_io);
+        try smokeCopyTree(io, allocator, original_project_dir, temp_project_dir);
+        try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: script write temp project opens");
+        _ = runtime.frame(0);
+        runtime.setDiskIo(io);
+        var probe = FileWriteProbe{};
+        runtime.setFileWriteHook(&probe, FileWriteProbe.call);
+        defer runtime.setFileWriteHook(null, null);
+        try smokeClickId(runtime, "tab-scripts");
+        try smokeClickId(runtime, "script-row-0");
+        try smokeClickId(runtime, "btn-script-code");
+        _ = runtime.frame(0);
+        _ = runtime.frame(0);
+        runtime.debugCodeEditorSetSource("local value = 42\n");
+        try smokeClickId(runtime, "btn-code-save");
+        _ = runtime.frame(0);
+        try smokeExpect(probe.count > 0 and probe.matches("scripts/jelly.luau"), "smoke: script Save notifies file-write hook");
+        try smokeClickId(runtime, "btn-code-close");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: script write scenario restores original project");
+        _ = runtime.frame(0);
+    }
 
     // 2D authoring end-to-end: work on a temporary project copy so save/reopen exercises disk
     // persistence without modifying apps/editor/project.

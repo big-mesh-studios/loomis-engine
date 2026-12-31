@@ -199,6 +199,35 @@ static void call_activity_void_method(const char *method_name) {
     (*env)->DeleteLocalRef(env, cls);
 }
 
+static void call_activity_string_method(const char *method_name, const char *argument) {
+    if (!g_state || !g_state->jni_env || !g_state->app || !g_state->app->activity) return;
+    jobject activity = g_state->app->activity->clazz;
+    if (!activity) return;
+    JNIEnv *env = g_state->jni_env;
+    jclass cls = (*env)->GetObjectClass(env, activity);
+    if (!cls) {
+        (*env)->ExceptionClear(env);
+        return;
+    }
+    jstring value = (*env)->NewStringUTF(env, argument ? argument : "");
+    if (value) {
+        jmethodID method = (*env)->GetMethodID(env, cls, method_name, "(Ljava/lang/String;)V");
+        if (method) {
+            (*env)->CallVoidMethod(env, activity, method, value);
+        }
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            LOGE("EditorActivity.%s failed", method_name);
+        }
+        (*env)->DeleteLocalRef(env, value);
+    }
+    (*env)->DeleteLocalRef(env, cls);
+}
+
+void loomis_android_notify_project_file_written(const char *relative_path) {
+    call_activity_string_method("onProjectFileWritten", relative_path);
+}
+
 static pthread_mutex_t g_folder_pick_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int g_folder_pick_result = 0; /* 0 none, 1 picked, 2 canceled, 3 error */
 static char g_folder_pick_path[1024];

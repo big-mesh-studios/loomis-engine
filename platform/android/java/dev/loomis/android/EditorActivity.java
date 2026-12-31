@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.text.InputType;
+import android.util.Log;
 import android.view.DisplayCutout;
 import android.view.KeyEvent;
 import android.view.View;
@@ -25,10 +26,13 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * NativeActivity subclass that forwards soft-keyboard text commits and deletions to the
@@ -37,6 +41,9 @@ import java.io.OutputStream;
  */
 public class EditorActivity extends NativeActivity {
     private static final String NATIVE_LIBRARY = "loomis_android";
+    private static final String TAG = "LoomisEditor";
+    private static final String PREFS = "loomis_editor";
+    private static final String PREF_PROJECT_TREE_URI = "project_tree_uri";
     private static final int REQUEST_OPEN_PROJECT_FOLDER = 4201;
     private static final String[] CHILD_PROJECTION = {
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -51,6 +58,8 @@ public class EditorActivity extends NativeActivity {
     }
 
     private EditorInputProxy inputProxy;
+    private volatile Uri projectTreeUri;
+    private final ExecutorService projectSyncExecutor = Executors.newSingleThreadExecutor();
 
     private static native void nativeCommitText(String text);
     private static native void nativeDeleteBackward(int count);
@@ -62,6 +71,10 @@ public class EditorActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        String storedTreeUri = getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_PROJECT_TREE_URI, null);
+        if (storedTreeUri != null && new File(getFilesDir(), "opened_project/loomis.project").isFile()) {
+            projectTreeUri = Uri.parse(storedTreeUri);
+        }
         final View decor = getWindow().getDecorView();
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
@@ -137,7 +150,8 @@ public class EditorActivity extends NativeActivity {
         runOnUiThread(() -> {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             try {
                 startActivityForResult(intent, REQUEST_OPEN_PROJECT_FOLDER);
             } catch (Exception error) {
@@ -157,6 +171,8 @@ public class EditorActivity extends NativeActivity {
             return;
         }
         final Uri treeUri = data.getData();
+        final int takeFlags = data.getFlags()
+                & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         new Thread(() -> {
             File staging = new File(getFilesDir(), "opened_project.tmp");
             try {
@@ -169,6 +185,15 @@ public class EditorActivity extends NativeActivity {
                 if (!staging.renameTo(target)) {
                     throw new IOException("Cannot activate project folder");
                 }
+                projectTreeUri = treeUri;
+                try {
+                    getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
+                } catch (Exception ignored) {
+                    // Some providers grant write access for this activity lifetime only.
+                }
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(PREF_PROJECT_TREE_URI, treeUri.toString())
+                        .apply();
                 nativeProjectFolderReady(target.getAbsolutePath());
             } catch (Exception error) {
                 deleteRecursively(staging);
@@ -177,6 +202,127 @@ public class EditorActivity extends NativeActivity {
                         ? error.getClass().getSimpleName() : message);
             }
         }, "loomis-project-import").start();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        projectSyncExecutor.shutdown();
+    }
+
+    /**
+     * Called from the native runtime after a project file is written into app-private
+     * storage. Mirrors that one file back into the user's selected Storage Access Framework
+     * folder so saves actually update the folder instead of only the local import copy.
+     */
+    public void onProjectFileWritten(final String relativePath) {
+        final Uri treeUri = projectTreeUri;
+        if (treeUri == null || relativePath == null || relativePath.isEmpty()) return;
+        try {
+            projectSyncExecutor.execute(() -> {
+                try {
+                    syncProjectFileToTree(treeUri, relativePath);
+                } catch (Exception error) {
+                    Log.w(TAG, "Project folder sync failed for " + relativePath, error);
+                }
+            });
+        } catch (Exception error) {
+            Log.w(TAG, "Project folder sync queue failed for " + relativePath, error);
+        }
+    }
+
+    private void syncProjectFileToTree(Uri treeUri, String relativePath) throws IOException {
+        String normalized = relativePath.replace('\\', '/');
+        if (normalized.startsWith("/")) throw new IOException("Invalid project path");
+        String[] parts = normalized.split("/", -1);
+        if (parts.length == 0) return;
+        for (String part : parts) {
+            if (part.isEmpty() || part.equals(".") || part.equals("..")) {
+                throw new IOException("Invalid project path " + relativePath);
+            }
+        }
+        File projectRoot = new File(getFilesDir(), "opened_project");
+        File source = new File(projectRoot, normalized);
+        String rootPath = projectRoot.getCanonicalPath();
+        String sourcePath = source.getCanonicalPath();
+        if (!sourcePath.startsWith(rootPath + File.separator)) {
+            throw new IOException("Project path escapes storage root");
+        }
+        if (!source.isFile()) return;
+
+        ContentResolver resolver = getContentResolver();
+        String parentId = DocumentsContract.getTreeDocumentId(treeUri);
+        for (int i = 0; i < parts.length - 1; i++) {
+            parentId = resolveChildDocumentId(treeUri, parentId, parts[i],
+                    DocumentsContract.Document.MIME_TYPE_DIR, true);
+        }
+        String fileName = parts[parts.length - 1];
+        String documentId = resolveChildDocumentId(treeUri, parentId, fileName,
+                guessMimeType(fileName), false);
+        Uri documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId);
+        OutputStream output = openTruncatingOutputStream(resolver, documentUri);
+        try (InputStream input = new FileInputStream(source)) {
+            byte[] buffer = new byte[64 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                output.write(buffer, 0, count);
+            }
+        } finally {
+            output.close();
+        }
+    }
+
+    private String resolveChildDocumentId(Uri treeUri, String parentDocumentId, String displayName,
+            String mimeType, boolean directory) throws IOException {
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocumentId);
+        ContentResolver resolver = getContentResolver();
+        Cursor cursor = resolver.query(childrenUri, CHILD_PROJECTION, null, null, null);
+        if (cursor != null) {
+            try {
+                while (cursor.moveToNext()) {
+                    String documentId = cursor.getString(0);
+                    String name = cursor.getString(1);
+                    String childMime = cursor.getString(2);
+                    if (documentId == null || !displayName.equals(name)) continue;
+                    boolean childIsDirectory = DocumentsContract.Document.MIME_TYPE_DIR.equals(childMime);
+                    if (childIsDirectory == directory) return documentId;
+                }
+            } finally {
+                cursor.close();
+            }
+        }
+        Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocumentId);
+        String createMime = directory ? DocumentsContract.Document.MIME_TYPE_DIR : mimeType;
+        Uri created = DocumentsContract.createDocument(resolver, parentUri, createMime, displayName);
+        if (created == null) throw new IOException("Cannot create " + displayName);
+        return DocumentsContract.getDocumentId(created);
+    }
+
+    private static OutputStream openTruncatingOutputStream(ContentResolver resolver, Uri uri)
+            throws IOException {
+        try {
+            OutputStream output = resolver.openOutputStream(uri, "wt");
+            if (output != null) return output;
+        } catch (Exception ignored) {
+            // Fall back to "w" for providers that reject the truncate mode flag.
+        }
+        OutputStream output = resolver.openOutputStream(uri, "w");
+        if (output == null) throw new IOException("Cannot open project file for writing");
+        return output;
+    }
+
+    private static String guessMimeType(String fileName) {
+        String lower = fileName.toLowerCase();
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".luau") || lower.endsWith(".lua") || lower.endsWith(".scene")
+                || lower.endsWith(".project") || lower.endsWith(".ldschema")
+                || lower.endsWith(".ldata") || lower.endsWith(".lscenario")
+                || lower.endsWith(".lstiles") || lower.endsWith(".ltmap")
+                || lower.endsWith(".llevel") || lower.endsWith(".lprefab")
+                || lower.endsWith(".lmdef") || lower.endsWith(".txt")) {
+            return "text/plain";
+        }
+        return "application/octet-stream";
     }
 
     private void copyProjectTree(Uri treeUri, File targetRoot) throws IOException {

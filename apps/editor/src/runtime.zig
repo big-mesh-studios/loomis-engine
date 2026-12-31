@@ -775,6 +775,11 @@ fn runtimeClipboardRead(context: ?*anyopaque, out: []u8) usize {
     return self.readClipboard(out);
 }
 
+fn runtimeProjectFileWritten(context: ?*anyopaque, relative_path: []const u8) void {
+    const self: *Runtime = @ptrCast(@alignCast(context orelse return));
+    self.notifyFileWritten(relative_path);
+}
+
 fn hostPersistenceMode() c_int {
     if (comptime builtin.target.os.tag != .freestanding) return 0;
     return loomis_host_persistence_mode();
@@ -1307,6 +1312,12 @@ pub const Runtime = struct {
     clipboard_context: ?*anyopaque = null,
     clipboard_write_hook: ?*const fn (?*anyopaque, []const u8) void = null,
     clipboard_read_hook: ?*const fn (?*anyopaque, []u8) usize = null,
+    file_write_context: ?*anyopaque = null,
+    file_write_hook: ?*const fn (?*anyopaque, []const u8) void = null,
+    /// Monotonic counter bumped whenever an input interaction should ask the platform to
+    /// show the soft keyboard even if text-input focus was already active (for example after
+    /// the Android back button hid the IME while the code editor stayed open).
+    text_input_show_request: u64 = 0,
     assets: scene_renderer.RenderAssets,
     scene_renderer: scene_renderer.SceneRenderer = undefined,
     gpu: bool = true,
@@ -1501,6 +1512,7 @@ pub const Runtime = struct {
 
         var session = project.session.ProjectSession.init(allocator, manifest, self.definitions);
         errdefer session.deinit();
+        session.setWriteObserver(.{ .context = self, .callback = runtimeProjectFileWritten });
         if (project_dir) |dir| try session.setProjectDirectory(dir);
         if (scenes.len == 0) return error.NoScenesInProject;
         for (scenes) |scene_file| {
@@ -4083,6 +4095,21 @@ pub const Runtime = struct {
         self.clipboard_context = context;
         self.clipboard_write_hook = write_hook;
         self.clipboard_read_hook = read_hook;
+    }
+
+    /// Platform hook invoked after the runtime writes a project-relative file to disk on a
+    /// native host. Android mirrors saves back to the folder selected through the SAF picker.
+    pub fn setFileWriteHook(
+        self: *Runtime,
+        context: ?*anyopaque,
+        write_hook: ?*const fn (?*anyopaque, []const u8) void,
+    ) void {
+        self.file_write_context = context;
+        self.file_write_hook = write_hook;
+    }
+
+    fn notifyFileWritten(self: *Runtime, relative_path: []const u8) void {
+        if (self.file_write_hook) |hook| hook(self.file_write_context, relative_path);
     }
 
     const LegacyFieldDef = struct {
@@ -8601,6 +8628,7 @@ pub const Runtime = struct {
                     self.ui_input.pointerDownTouchId(world, point[0], point[1], button, pointer_id)
                 else
                     self.ui_input.pointerDownId(world, point[0], point[1], button, pointer_id);
+                if (self.ui_input.edit != null) self.requestTextInputShow();
                 if (consumed) self.redraw_requested = true;
             }
             return;
@@ -8653,6 +8681,7 @@ pub const Runtime = struct {
             else
                 shell.pointerDownId(point[0], point[1], button, pointer_id);
             self.processShellActions();
+            if (self.editor_shell != null and self.editor_shell.?.input.edit != null) self.requestTextInputShow();
             if (consumed) {
                 self.redraw_requested = true;
                 return;
@@ -8668,6 +8697,7 @@ pub const Runtime = struct {
                 self.ui_input.pointerDownTouchId(world, point[0], point[1], button, pointer_id)
             else
                 self.ui_input.pointerDownId(world, point[0], point[1], button, pointer_id);
+            if (self.ui_input.edit != null) self.requestTextInputShow();
             if (consumed) {
                 self.redraw_requested = true;
                 return;
@@ -15117,6 +15147,7 @@ pub const Runtime = struct {
                     self.setStatusFmt("Script file write failed: {s}", .{@errorName(err)});
                     return;
                 };
+                self.notifyFileWritten(path);
                 created_file = true;
             }
         }
@@ -15299,6 +15330,7 @@ pub const Runtime = struct {
         }
         state.setStatus(if (loaded_from_disk) "Loaded from disk" else "Loaded script");
         self.code_editor = state;
+        self.requestTextInputShow();
         self.closeCommandPalette();
         self.closeShortcuts();
         self.closeAssetPicker();
@@ -15411,6 +15443,7 @@ pub const Runtime = struct {
                     self.redraw_requested = true;
                     return;
                 };
+                self.notifyFileWritten(path);
                 wrote_file = true;
             }
         }
@@ -16010,7 +16043,9 @@ pub const Runtime = struct {
             const scale = @max(self.dp_ratio, 0.001);
             state.velocity.record(state.currentEventTime(), x / scale, y / scale);
             if (!state.pointer_dragging) {
-                // Tap: place caret.
+                // Tap: place caret and re-request the soft keyboard (it may have been hidden
+                // by the platform back button while this editor stayed open).
+                self.requestTextInputShow();
                 if (self.codeEditorPointToLineCol(state, x, y)) |pos| {
                     state.buffer.setCaretLineColumn(pos.line, pos.column);
                     state.ensureCaretVisible(state.visible_lines);
@@ -16139,6 +16174,7 @@ pub const Runtime = struct {
                         self.setStatusFmt("typings write failed: {s}", .{@errorName(err)});
                         return;
                     };
+                    self.notifyFileWritten(".loomis/generated/loomis.d.luau");
                     self.setTypingStatusFmt("Generated {d} bytes -> .loomis/generated/loomis.d.luau", .{bytes.len});
                     self.setStatusFmt("Generated typings ({d} bytes)", .{bytes.len});
                     return;
@@ -16386,6 +16422,7 @@ pub const Runtime = struct {
             std.Io.Dir.cwd().deleteFile(io, temp_path) catch {};
             return false;
         };
+        self.notifyFileWritten(path);
         return true;
     }
 
@@ -20143,6 +20180,16 @@ pub const Runtime = struct {
             if (self.activeUiWorld()) |world| return .{ .input = &self.ui_input, .world = world };
         }
         return null;
+    }
+
+    fn requestTextInputShow(self: *Runtime) void {
+        self.text_input_show_request +%= 1;
+    }
+
+    /// Changes whenever a tap/focus interaction wants the platform soft keyboard shown even
+    /// if text-input focus was already active. Native hosts compare it with their last request.
+    pub fn debugTextInputShowRequest(self: *const Runtime) u64 {
+        return self.text_input_show_request;
     }
 
     pub fn debugTextInputActive(self: *Runtime) bool {

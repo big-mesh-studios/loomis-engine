@@ -22,14 +22,24 @@ extern fn loomis_android_poll_project_folder(path: [*]u8, path_cap: usize, error
 extern fn loomis_android_ime_show() void;
 extern fn loomis_android_ime_hide() void;
 extern fn loomis_android_set_fullscreen_mode(fullscreen: c_int) void;
+extern fn loomis_android_notify_project_file_written(relative_path: [*:0]const u8) void;
 
 fn androidFullscreenHook(_: ?*anyopaque, fullscreen: bool) void {
     loomis_android_set_fullscreen_mode(@intFromBool(fullscreen));
 }
 
+fn androidProjectFileWritten(_: ?*anyopaque, relative_path: []const u8) void {
+    var buffer: [1024]u8 = undefined;
+    if (relative_path.len == 0 or relative_path.len >= buffer.len) return;
+    @memcpy(buffer[0..relative_path.len], relative_path);
+    buffer[relative_path.len] = 0;
+    loomis_android_notify_project_file_written(@ptrCast(&buffer));
+}
+
 var runtime: runtime_mod.Runtime = undefined;
 var initialized = false;
 var soft_keyboard_active = false;
+var last_text_input_show_request: u64 = 0;
 var threaded_io: std.Io.Threaded = .init_single_threaded;
 
 const OwnedScene = struct {
@@ -352,9 +362,20 @@ fn dataFileSlices(allocator: Allocator) ![]runtime_mod.DataFile {
 fn syncSoftKeyboard() void {
     if (!initialized) return;
     const active = runtime.debugTextInputActive();
-    if (active == soft_keyboard_active) return;
-    soft_keyboard_active = active;
-    if (active) loomis_android_ime_show() else loomis_android_ime_hide();
+    const show_request = runtime.debugTextInputShowRequest();
+    if (!active) {
+        last_text_input_show_request = show_request;
+        if (soft_keyboard_active) {
+            soft_keyboard_active = false;
+            loomis_android_ime_hide();
+        }
+        return;
+    }
+    if (!soft_keyboard_active or show_request != last_text_input_show_request) {
+        soft_keyboard_active = true;
+        last_text_input_show_request = show_request;
+        loomis_android_ime_show();
+    }
 }
 
 fn initAndroidHost(
@@ -408,6 +429,7 @@ fn initAndroidHost(
     runtime.setProcessIo(io);
     runtime.setCoarsePointer(true);
     runtime.setFullscreenHook(null, androidFullscreenHook);
+    runtime.setFileWriteHook(null, androidProjectFileWritten);
     if (player_mode and !runtime.startPlayerMode()) {
         std.debug.print("loomis-android: player start failed: {s}\n", .{runtime.debugStatus()});
         runtime.deinit();
@@ -442,6 +464,7 @@ export fn loomis_android_player_init(
 
 export fn loomis_android_editor_shutdown() callconv(.c) void {
     if (!initialized) return;
+    last_text_input_show_request = 0;
     if (soft_keyboard_active) {
         soft_keyboard_active = false;
         loomis_android_ime_hide();

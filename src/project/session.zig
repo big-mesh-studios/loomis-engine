@@ -50,6 +50,14 @@ pub const TileAssetEntry = struct {
     owns_bytes: bool = false,
 };
 
+/// Receives the project-relative path after a session save writes a file to disk. Hosts with
+/// a mirrored project folder (for example Android's Storage Access Framework copy) use this
+/// to write the same file back to the user's real folder.
+pub const WriteObserver = struct {
+    context: ?*anyopaque = null,
+    callback: *const fn (?*anyopaque, []const u8) void,
+};
+
 pub const ProjectSession = struct {
     allocator: Allocator,
     manifest: project.Project,
@@ -65,6 +73,12 @@ pub const ProjectSession = struct {
     active_scene: usize = 0,
     project_dir: ?[]u8 = null,
     manifest_dirty: bool = false,
+    write_observer: ?WriteObserver = null,
+
+    /// Register a host callback invoked after each successful project file write.
+    pub fn setWriteObserver(self: *ProjectSession, observer: ?WriteObserver) void {
+        self.write_observer = observer;
+    }
 
     /// Take ownership of a parsed manifest. Callers must not deinit `manifest` afterwards.
     pub fn init(allocator: Allocator, manifest: project.Project, definitions: []const model.Definition) ProjectSession {
@@ -797,6 +811,7 @@ pub const ProjectSession = struct {
             if (parent.len > 0) try std.Io.Dir.cwd().createDirPath(io, parent);
         }
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = full_path, .data = bytes });
+        if (self.write_observer) |observer| observer.callback(observer.context, relative_path);
     }
 
     pub fn saveScene(self: *ProjectSession, io: std.Io, index: usize) !void {
@@ -1026,6 +1041,29 @@ fn sessionGenerator(allocator: Allocator, params: model.Params) anyerror!model.G
 const session_definition = model.Definition{ .name = "session-box", .specs = &session_specs, .generate = sessionGenerator };
 const session_definitions = [_]model.Definition{session_definition};
 
+const WriteProbe = struct {
+    allocator: Allocator,
+    paths: ArrayList([]u8) = .empty,
+
+    fn callback(context: ?*anyopaque, path: []const u8) void {
+        const self: *WriteProbe = @ptrCast(@alignCast(context orelse return));
+        const copy = self.allocator.dupe(u8, path) catch return;
+        self.paths.append(self.allocator, copy) catch self.allocator.free(copy);
+    }
+
+    fn deinit(self: *WriteProbe) void {
+        for (self.paths.items) |path| self.allocator.free(path);
+        self.paths.deinit(self.allocator);
+    }
+
+    fn contains(self: *const WriteProbe, path: []const u8) bool {
+        for (self.paths.items) |entry| {
+            if (std.mem.eql(u8, entry, path)) return true;
+        }
+        return false;
+    }
+};
+
 fn makeSessionScene(allocator: Allocator, with_model: bool) ![]u8 {
     var document = scene_document.SceneDocument.init(allocator);
     defer document.deinit();
@@ -1080,6 +1118,9 @@ test "project session opens, dirties, saves, and reloads scenes and manifest on 
 
     var session = try ProjectSession.open(testing.allocator, testing.io, project_dir, &session_definitions);
     defer session.deinit();
+    var writes = WriteProbe{ .allocator = testing.allocator };
+    defer writes.deinit();
+    session.setWriteObserver(.{ .context = &writes, .callback = WriteProbe.callback });
     try testing.expectEqualStrings("Session Test", session.manifest.name);
     try testing.expectEqual(@as(usize, 1), session.sceneCount());
     try testing.expectEqualStrings("scenes/main.scene", session.activeEntry().?.path);
@@ -1093,6 +1134,7 @@ test "project session opens, dirties, saves, and reloads scenes and manifest on 
     try testing.expectEqual(@as(usize, 1), session.dirtySceneCount());
     try session.saveScene(testing.io, 0);
     try testing.expect(!session.hasUnsavedChanges());
+    try testing.expect(writes.contains("scenes/main.scene"));
 
     const saved_scene = try tmp.dir.readFileAlloc(testing.io, "scenes/main.scene", testing.allocator, .limited(max_file_bytes));
     defer testing.allocator.free(saved_scene);
@@ -1108,6 +1150,9 @@ test "project session opens, dirties, saves, and reloads scenes and manifest on 
     try session.markSceneDirty(1);
     try session.saveAll(testing.io);
     try testing.expect(!session.hasUnsavedChanges());
+    try testing.expect(writes.contains("scenes/main.scene"));
+    try testing.expect(writes.contains("scenes/second.scene"));
+    try testing.expect(writes.contains("loomis.project"));
 
     const saved_manifest = try tmp.dir.readFileAlloc(testing.io, "loomis.project", testing.allocator, .limited(max_file_bytes));
     defer testing.allocator.free(saved_manifest);

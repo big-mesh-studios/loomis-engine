@@ -508,8 +508,9 @@ target (`platform/android/`, GLES3 RHI + shared ECS UI shell + Luau) is built by
 and the Lato font as APK assets and supports touch/DPR input, shared text-input soft-keyboard
 entry/deletion, panel drag scrolling, and an in-memory clipboard. Open Folder uses the Android
 Storage Access Framework tree picker, copies the selected project into app-private storage as
-`opened_project`, and reopens that copy on the next launch; saves stay in the Android copy and
-are not written back to the original folder. It follows the device orientation and supports
+`opened_project`, and reopens that copy on the next launch; project file saves are mirrored back
+to the originally selected folder through the persisted tree permission. Tapping the code editor
+re-requests the soft keyboard after it was dismissed with the Android back button. It follows the device orientation and supports
 portrait and landscape. Android system-bar/display-cutout insets are forwarded from the
 activity to the shared editor layout, keeping the top bar and bottom tabs/status controls above
 3-button navigation bars and cutouts in both orientations. Richer IME composition and viewport
