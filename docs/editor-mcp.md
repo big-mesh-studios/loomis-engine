@@ -136,6 +136,8 @@ Queries:
   defaults, ranges, choices, and data schemas
 - `project_list_scenes`: scene paths, active scene, and dirty flags
 - `asset_list`: asset catalog entries with kind, name, path, load status, and detail
+- `prefab_get_edit_state`: whether a prefab source session is open, its name, and dirty state
+- `prefab_inspect_instance`: source and added child nodes with prefab-local ids and parents
 - `script_list`, `script_get`: project scripts with paths, selection, compile diagnostics,
   declared behavior names, and optional full source
 - `code_editor_get_state`: open Luau script, dirty state, buffer revision, caret, diagnostics,
@@ -155,8 +157,9 @@ Commands:
 - Selection and presentation: select nodes, set panel, tool, gizmo, reset the viewport camera
 - History and saving: undo, redo, `project_save`
 - Project scenes: create a scene, open another scene by path
-- Prefabs: place an existing healthy prefab asset, or promote a regular node subtree into a new
-  prefab asset and replace it with an instance
+- Prefabs: place an existing healthy prefab asset, promote a regular node subtree into a new
+  prefab asset, open/save/finish prefab source sessions, inspect instance children, and override
+  child transform/visibility or remove a child from an instance
 - Play mode: enter/leave through the editor's normal validation and forked-world path
 
 Scene-document commands require `expected_revision` from the latest read. If the user edits in
@@ -172,6 +175,7 @@ change the document revision and does not add an undo entry. Code editor Luau di
 pending immediately after an edit; re-read `code_editor_get_state` after a frame to see updated
 analysis.
 
-Still not exposed: asset import/delete/replace, prefab source editing and instance overrides,
-reference image and model param/override authoring, and tilemap/level/terrain/data asset
-authoring. A browser refresh discards unsaved changes just as it does for manual edits.
+Still not exposed: asset import/delete/replace, prefab component/behaviour overrides, adding
+prefab children, apply/revert/break-link/unpack operations, reference image and model
+param/override authoring, and tilemap/level/terrain/data asset authoring. A browser refresh
+discards unsaved changes just as it does for manual edits.

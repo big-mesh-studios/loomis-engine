@@ -20701,6 +20701,148 @@ pub const Runtime = struct {
         return self.project.findPrefabConst(name) != null;
     }
 
+    fn agentPrefabEditState(userdata: ?*anyopaque) editor.commands.HostPrefabEditState {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return .{}));
+        if (self.prefab_edit) |edit| {
+            return .{ .editing = edit.name, .dirty = self.state.isDirty() };
+        }
+        return .{};
+    }
+
+    fn agentOpenPrefabSource(userdata: ?*anyopaque, name: []const u8) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        if (self.prefab_edit != null) return false;
+        self.ensureAssetCatalog();
+        for (self.asset_catalog.items, 0..) |entry, index| {
+            if (entry.kind != .prefab or !std.mem.eql(u8, entry.name, name)) continue;
+            self.state.active_panel = .assets;
+            self.selected_asset = index;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+            self.editPrefabSource();
+            const editing = self.prefab_edit orelse return false;
+            return std.mem.eql(u8, editing.name, name);
+        }
+        return false;
+    }
+
+    fn agentFinishPrefabEdit(userdata: ?*anyopaque) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        if (self.prefab_edit == null) return false;
+        self.finishPrefabEdit();
+        return self.prefab_edit == null;
+    }
+
+    fn agentSavePrefabEdit(userdata: ?*anyopaque) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        if (self.prefab_edit == null) return false;
+        self.savePrefabEdit();
+        return self.prefab_edit != null and !self.state.isDirty();
+    }
+
+    fn agentInspectPrefab(userdata: ?*anyopaque, allocator: Allocator, instance_id: Id) !?[]editor.commands.HostPrefabChild {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return error.InvalidHost));
+        const instance_node = self.state.document.findNodeConst(instance_id) orelse return null;
+        if (instance_node.kind != .prefab_instance) return null;
+        const asset_name = instance_node.prefab_asset orelse return null;
+        const source = self.project.findPrefabConst(asset_name) orelse return error.PrefabMissing;
+        if (source.status != .ok) return error.PrefabUnavailable;
+        var children: std.ArrayListUnmanaged(editor.commands.HostPrefabChild) = .empty;
+        errdefer children.deinit(allocator);
+        for (source.document.nodes.items) |node| {
+            try children.append(allocator, .{
+                .local_id = node.id,
+                .parent_local_id = node.parent,
+                .added = false,
+                .name = node.name,
+                .kind = @tagName(node.kind),
+            });
+        }
+        if (self.state.document.prefabs.findInstanceConst(instance_id)) |instance| {
+            for (instance.additions) |addition| {
+                try children.append(allocator, .{
+                    .local_id = addition.node.id,
+                    .parent_local_id = addition.node.parent,
+                    .added = true,
+                    .name = addition.node.name,
+                    .kind = @tagName(addition.node.kind),
+                });
+            }
+        }
+        return try children.toOwnedSlice(allocator);
+    }
+
+    fn agentPrefabTarget(self: *Runtime, instance_id: Id, local_id: Id, added: bool) ?PrefabTarget {
+        const node = self.state.document.findNodeConst(instance_id) orelse return null;
+        if (node.kind != .prefab_instance) return null;
+        const asset_name = node.prefab_asset orelse return null;
+        if (added) {
+            const instance = self.state.document.prefabs.findInstanceConst(instance_id) orelse return null;
+            var found = false;
+            for (instance.additions) |addition| {
+                if (addition.node.id.eql(local_id)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return null;
+        } else {
+            const source = self.project.findPrefabConst(asset_name) orelse return null;
+            if (source.status != .ok or source.document.findNodeConst(local_id) == null) return null;
+        }
+        return .{
+            .instance_root_id = instance_id,
+            .local_id = local_id,
+            .added = added,
+            .is_root = false,
+            .asset_name = asset_name,
+        };
+    }
+
+    fn agentSetPrefabChildTransform(userdata: ?*anyopaque, instance_id: Id, local_id: Id, added: bool, transform: model.Transform) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const target = self.agentPrefabTarget(instance_id, local_id, added) orelse return false;
+        return self.setPrefabChildTransform(target, transform);
+    }
+
+    fn agentResetPrefabChildTransform(userdata: ?*anyopaque, instance_id: Id, local_id: Id, added: bool) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const target = self.agentPrefabTarget(instance_id, local_id, added) orelse return false;
+        return self.resetPrefabChildTransform(target);
+    }
+
+    fn agentSetPrefabChildVisible(userdata: ?*anyopaque, instance_id: Id, local_id: Id, added: bool, visible: bool) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const target = self.agentPrefabTarget(instance_id, local_id, added) orelse return false;
+        return self.setPrefabChildVisible(target, visible);
+    }
+
+    fn agentRemovePrefabChild(userdata: ?*anyopaque, instance_id: Id, local_id: Id, added: bool) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const target = self.agentPrefabTarget(instance_id, local_id, added) orelse return false;
+        const before = self.prefabBegin() orelse return false;
+        if (added) {
+            const removed = self.state.document.prefabs.removeAddedNode(instance_id, local_id) catch {
+                self.allocator.free(before);
+                return false;
+            };
+            if (!removed) {
+                self.allocator.free(before);
+                return false;
+            }
+        } else {
+            if (!self.ensurePrefabInstanceData(target)) {
+                self.allocator.free(before);
+                return false;
+            }
+            self.state.document.prefabs.setRemovedOverride(instance_id, local_id, true) catch {
+                self.allocator.free(before);
+                return false;
+            };
+        }
+        return self.prefabCommit(before, if (added) "Delete added prefab child" else "Remove prefab child from instance");
+    }
+
     fn agentHostScript(
         self: *Runtime,
         arena: Allocator,
@@ -20944,6 +21086,15 @@ pub const Runtime = struct {
                 .list_assets = agentListAssets,
                 .place_prefab = agentPlacePrefab,
                 .promote_prefab = agentPromotePrefab,
+                .prefab_edit_state = agentPrefabEditState,
+                .open_prefab_source = agentOpenPrefabSource,
+                .finish_prefab_edit = agentFinishPrefabEdit,
+                .save_prefab_edit = agentSavePrefabEdit,
+                .inspect_prefab = agentInspectPrefab,
+                .set_prefab_child_transform = agentSetPrefabChildTransform,
+                .reset_prefab_child_transform = agentResetPrefabChildTransform,
+                .set_prefab_child_visible = agentSetPrefabChildVisible,
+                .remove_prefab_child = agentRemovePrefabChild,
             },
         });
         if (result.command_applied) {

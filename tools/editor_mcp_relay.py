@@ -281,6 +281,7 @@ def _obj(properties: dict, required: list[str] | None = None) -> dict:
 
 VEC3 = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
 TRANSFORM = _obj({"position": VEC3, "rotation_degrees": VEC3, "scale": VEC3})
+FULL_TRANSFORM = _obj({"position": VEC3, "rotation_degrees": VEC3, "scale": VEC3}, ["position", "rotation_degrees", "scale"])
 REVISION = {"type": "integer", "minimum": 0}
 NODE_ID = {"type": "string", "description": "32-character hexadecimal node id from a scene read."}
 
@@ -431,6 +432,78 @@ TOOLS = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
         "_kind": "command",
         "_command": "scene.node.duplicate",
+    },
+    {
+        "name": "prefab_get_edit_state",
+        "description": "Read whether a prefab source is currently open as the editable document, its name, and whether its source buffer is dirty.",
+        "inputSchema": _obj({}),
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "query",
+        "_command": "prefab.get_edit_state",
+    },
+    {
+        "name": "prefab_inspect_instance",
+        "description": "List a prefab instance's source nodes and added nodes with their prefab-local ids, parent ids, names, kinds, and whether each is an addition. Use these local ids for prefab override commands.",
+        "inputSchema": _obj({"id": NODE_ID}, ["id"]),
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "query",
+        "_command": "prefab.inspect_instance",
+    },
+    {
+        "name": "prefab_set_child_transform",
+        "description": "Replace the transform of a source or added prefab child as an instance override. The transform is the child's effective transform in prefab-instance space; omitted components are rejected. Read prefab_inspect_instance first.",
+        "inputSchema": _obj({"instance_id": NODE_ID, "local_id": NODE_ID, "added": {"type": "boolean"}, "transform": FULL_TRANSFORM, "expected_revision": REVISION}, ["instance_id", "local_id", "transform", "expected_revision"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "prefab.set_child_transform",
+    },
+    {
+        "name": "prefab_reset_child_transform",
+        "description": "Remove a prefab child's transform override or reset an added child's transform to identity.",
+        "inputSchema": _obj({"instance_id": NODE_ID, "local_id": NODE_ID, "added": {"type": "boolean"}, "expected_revision": REVISION}, ["instance_id", "local_id", "expected_revision"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "prefab.reset_child_transform",
+    },
+    {
+        "name": "prefab_set_child_visible",
+        "description": "Set visibility for a prefab child as an instance override or added-child edit.",
+        "inputSchema": _obj({"instance_id": NODE_ID, "local_id": NODE_ID, "added": {"type": "boolean"}, "visible": {"type": "boolean"}, "expected_revision": REVISION}, ["instance_id", "local_id", "visible", "expected_revision"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "prefab.set_child_visible",
+    },
+    {
+        "name": "prefab_remove_child",
+        "description": "Remove a prefab source child from this instance via a removal override, or delete an added child from the instance. The source asset is not changed.",
+        "inputSchema": _obj({"instance_id": NODE_ID, "local_id": NODE_ID, "added": {"type": "boolean"}, "expected_revision": REVISION}, ["instance_id", "local_id", "expected_revision"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "prefab.remove_child",
+    },
+    {
+        "name": "prefab_open_source",
+        "description": "Open an existing healthy prefab source as the editable document. The open scene is flushed first and restored when the prefab edit finishes. Use the normal node/component commands to edit the source, then prefab_finish_edit or prefab_save_edit.",
+        "inputSchema": _obj({"name": {"type": "string"}, "expected_revision": REVISION}, ["name", "expected_revision"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "prefab.open_source",
+    },
+    {
+        "name": "prefab_finish_edit",
+        "description": "Commit source changes into the prefab document, leave prefab editing, restore the open scene, update instances in memory, and revalidate. Persisting the prefab file still requires prefab_save_edit or project_save.",
+        "inputSchema": _obj({"expected_revision": REVISION}, ["expected_revision"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "prefab.finish_edit",
+    },
+    {
+        "name": "prefab_save_edit",
+        "description": "Save the currently open prefab source through the editor's normal prefab save path and update its in-memory source. The prefab remains open for further editing.",
+        "inputSchema": _obj({"expected_revision": REVISION}, ["expected_revision"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "prefab.save_edit",
     },
     {
         "name": "editor_set_playing",
@@ -864,7 +937,7 @@ class Handler(BaseHTTPRequestHandler):
                     "immediately in the editor and share its undo history. Regular scene nodes, components, "
                     "script-declared behaviors, scripts, the Luau code editor, scene switching/creation, save, "
                     "asset catalog reads, placing/promoting prefabs, and viewport/play presentation are exposed; "
-                    "asset import/delete and prefab source/override editing are not exposed yet."
+                    "prefab source sessions and child transform/visibility/removal overrides are exposed; asset import/delete and advanced prefab operations are not exposed yet."
                 ),
             }
             self._send_json(200, {"jsonrpc": "2.0", "id": request_id, "result": result}, {"Mcp-Session-Id": secrets.token_hex(16)})

@@ -26,6 +26,19 @@ pub const HostScene = struct {
     dirty: bool,
 };
 
+pub const HostPrefabEditState = struct {
+    editing: ?[]const u8 = null,
+    dirty: bool = false,
+};
+
+pub const HostPrefabChild = struct {
+    local_id: Id,
+    parent_local_id: ?Id,
+    added: bool,
+    name: []const u8,
+    kind: []const u8,
+};
+
 pub const HostAsset = struct {
     kind: []const u8,
     name: []const u8,
@@ -133,6 +146,15 @@ pub const Host = struct {
     list_assets: ?*const fn (?*anyopaque, Allocator) anyerror![]HostAsset = null,
     place_prefab: ?*const fn (?*anyopaque, []const u8, ?Id, [3]f32) ?Id = null,
     promote_prefab: ?*const fn (?*anyopaque, Id, []const u8) bool = null,
+    prefab_edit_state: ?*const fn (?*anyopaque) HostPrefabEditState = null,
+    open_prefab_source: ?*const fn (?*anyopaque, []const u8) bool = null,
+    finish_prefab_edit: ?*const fn (?*anyopaque) bool = null,
+    save_prefab_edit: ?*const fn (?*anyopaque) bool = null,
+    inspect_prefab: ?*const fn (?*anyopaque, Allocator, Id) anyerror!?[]HostPrefabChild = null,
+    set_prefab_child_transform: ?*const fn (?*anyopaque, Id, Id, bool, model.Transform) bool = null,
+    reset_prefab_child_transform: ?*const fn (?*anyopaque, Id, Id, bool) bool = null,
+    set_prefab_child_visible: ?*const fn (?*anyopaque, Id, Id, bool, bool) bool = null,
+    remove_prefab_child: ?*const fn (?*anyopaque, Id, Id, bool) bool = null,
 };
 
 pub const Options = struct {
@@ -319,6 +341,84 @@ fn handleQuery(
             try appendJsonString(out, allocator, asset.status);
             try out.appendSlice(allocator, ",\"detail\":");
             try appendJsonString(out, allocator, asset.detail);
+            try out.append(allocator, '}');
+        }
+        try out.appendSlice(allocator, "]}}");
+        return true;
+    }
+    if (std.mem.eql(u8, name, "prefab.get_edit_state")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab sessions");
+            return true;
+        };
+        const get_state = host.prefab_edit_state orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab sessions");
+            return true;
+        };
+        const prefab_state = get_state(host.userdata);
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"editing\":");
+        if (prefab_state.editing) |prefab_name| {
+            try appendJsonString(out, allocator, prefab_name);
+        } else {
+            try out.appendSlice(allocator, "null");
+        }
+        try appendBoolField(out, allocator, "dirty", prefab_state.dirty);
+        try out.appendSlice(allocator, "}}");
+        return true;
+    }
+    if (std.mem.eql(u8, name, "prefab.inspect_instance")) {
+        const id_text = stringField(args, "id") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'id'");
+            return true;
+        };
+        const instance_id = parseId(id_text) orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'id' must be a 32-character hexadecimal node id");
+            return true;
+        };
+        const node = state.document.findNodeConst(instance_id) orelse {
+            _ = try writeError(out, allocator, state.revision, "not_found", "No node has that id");
+            return true;
+        };
+        if (node.kind != .prefab_instance) {
+            _ = try writeError(out, allocator, state.revision, "not_prefab_instance", "Node is not a prefab instance");
+            return true;
+        }
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab instances");
+            return true;
+        };
+        const inspect_prefab = host.inspect_prefab orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab instances");
+            return true;
+        };
+        const children = (inspect_prefab(host.userdata, allocator, instance_id) catch |err| {
+            try writeHostError(out, allocator, state, "prefab_inspect_failed", "Could not inspect prefab instance", err);
+            return true;
+        }) orelse {
+            _ = try writeError(out, allocator, state.revision, "not_prefab_instance", "Node is not a prefab instance");
+            return true;
+        };
+        defer allocator.free(children);
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"instance_id\":");
+        try appendId(out, allocator, instance_id);
+        try out.appendSlice(allocator, ",\"children\":[");
+        for (children, 0..) |child, index| {
+            if (index != 0) try out.append(allocator, ',');
+            try out.appendSlice(allocator, "{\"local_id\":");
+            try appendId(out, allocator, child.local_id);
+            try out.appendSlice(allocator, ",\"parent_local_id\":");
+            if (child.parent_local_id) |parent| {
+                try appendId(out, allocator, parent);
+            } else {
+                try out.appendSlice(allocator, "null");
+            }
+            try appendBoolField(out, allocator, "added", child.added);
+            try out.appendSlice(allocator, ",\"name\":");
+            try appendJsonString(out, allocator, child.name);
+            try out.appendSlice(allocator, ",\"kind\":");
+            try appendJsonString(out, allocator, child.kind);
             try out.append(allocator, '}');
         }
         try out.appendSlice(allocator, "]}}");
@@ -732,7 +832,7 @@ fn handleCommand(
     if (std.mem.eql(u8, name, "scene.node.delete")) {
         if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
         if (!try requireRevision(out, allocator, state, args)) return true;
-        const node = try targetNode(out, allocator, state, args) orelse return true;
+        const node = try editableNode(out, allocator, state, args) orelse return true;
         var ids: std.ArrayListUnmanaged(Id) = .empty;
         defer ids.deinit(allocator);
         try ids.append(allocator, node.id);
@@ -750,7 +850,7 @@ fn handleCommand(
                 _ = try writeError(out, allocator, state.revision, "node_locked", "The node or one of its descendants is locked");
                 return true;
             }
-            if (inPrefabTree(state, entry)) {
+            if (entry.kind != .prefab_instance and inPrefabTree(state, entry)) {
                 _ = try writeError(out, allocator, state.revision, "unsupported_node", "Agent edits inside prefab instance trees are not supported yet");
                 return true;
             }
@@ -776,6 +876,174 @@ fn handleCommand(
         try appendFmt(out, allocator, "\"data\":{{\"changed\":true,\"deleted_count\":{d}}}}}", .{removed_count});
         applied.* = true;
         document_changed.* = removed_count > 0;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "prefab.set_child_transform") or std.mem.eql(u8, name, "prefab.reset_child_transform")) {
+        if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const target = try prefabChildArguments(out, allocator, state, args) orelse return true;
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab instances");
+            return true;
+        };
+        const reset = std.mem.eql(u8, name, "prefab.reset_child_transform");
+        var changed = false;
+        if (reset) {
+            const reset_child = host.reset_prefab_child_transform orelse {
+                _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab instances");
+                return true;
+            };
+            changed = reset_child(host.userdata, target.instance_id, target.local_id, target.added);
+        } else {
+            const transform_value = args.get("transform") orelse {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing object argument 'transform'");
+                return true;
+            };
+            const transform_object = switch (transform_value) {
+                .object => |object| object,
+                else => {
+                    _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'transform' must be an object");
+                    return true;
+                },
+            };
+            if (transform_object.get("position") == null or transform_object.get("rotation_degrees") == null or transform_object.get("scale") == null) {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Prefab child transform replacement requires position, rotation_degrees, and scale");
+                return true;
+            }
+            var transform = model.Transform{};
+            if (!try parseTransform(out, allocator, state.revision, args, &transform, false)) return true;
+            const set_child = host.set_prefab_child_transform orelse {
+                _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab instances");
+                return true;
+            };
+            changed = set_child(host.userdata, target.instance_id, target.local_id, target.added, transform);
+        }
+        if (!changed) {
+            _ = try writeError(out, allocator, state.revision, "prefab_override_failed", "The editor could not change that prefab child; check the instance/child ids, lock state, and editor message");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true}}");
+        applied.* = true;
+        document_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "prefab.set_child_visible")) {
+        if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const target = try prefabChildArguments(out, allocator, state, args) orelse return true;
+        const visible = boolArgument(args, "visible") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing boolean argument 'visible'");
+            return true;
+        };
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab instances");
+            return true;
+        };
+        const set_child = host.set_prefab_child_visible orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab instances");
+            return true;
+        };
+        if (!set_child(host.userdata, target.instance_id, target.local_id, target.added, visible)) {
+            _ = try writeError(out, allocator, state.revision, "prefab_override_failed", "The editor could not change prefab child visibility; check the ids and editor message");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true}}");
+        applied.* = true;
+        document_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "prefab.remove_child")) {
+        if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const target = try prefabChildArguments(out, allocator, state, args) orelse return true;
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab instances");
+            return true;
+        };
+        const remove_child = host.remove_prefab_child orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab instances");
+            return true;
+        };
+        if (!remove_child(host.userdata, target.instance_id, target.local_id, target.added)) {
+            _ = try writeError(out, allocator, state.revision, "prefab_override_failed", "The editor could not remove that prefab child; check the ids and editor message");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true}}");
+        applied.* = true;
+        document_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "prefab.open_source")) {
+        if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Stop Play before editing a prefab source");
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const prefab_name = stringField(args, "name") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'name'");
+            return true;
+        };
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab sessions");
+            return true;
+        };
+        const open_source = host.open_prefab_source orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab sessions");
+            return true;
+        };
+        if (!open_source(host.userdata, prefab_name)) {
+            _ = try writeError(out, allocator, state.revision, "prefab_open_failed", "The editor could not open that prefab source; check that it exists, is healthy, and no other prefab is being edited");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true,\"editing\":");
+        try appendJsonString(out, allocator, prefab_name);
+        try out.appendSlice(allocator, "}}");
+        applied.* = true;
+        document_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "prefab.finish_edit")) {
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab sessions");
+            return true;
+        };
+        const finish = host.finish_prefab_edit orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab sessions");
+            return true;
+        };
+        if (!finish(host.userdata)) {
+            _ = try writeError(out, allocator, state.revision, "prefab_finish_failed", "The editor could not finish the prefab edit; check the editor status message");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true,\"scene_name\":");
+        try appendJsonString(out, allocator, state.document.name);
+        try out.appendSlice(allocator, "}}");
+        applied.* = true;
+        document_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "prefab.save_edit")) {
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab sessions");
+            return true;
+        };
+        const save = host.save_prefab_edit orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab sessions");
+            return true;
+        };
+        if (!save(host.userdata)) {
+            _ = try writeError(out, allocator, state.revision, "save_failed", "The editor could not save the prefab source; check the editor status message");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"saved\":true,\"dirty\":");
+        try out.appendSlice(allocator, if (state.dirty) "true" else "false");
+        try out.appendSlice(allocator, "}}");
+        applied.* = true;
         return true;
     }
     if (std.mem.eql(u8, name, "prefab.place")) {
@@ -1069,7 +1337,7 @@ fn handleCommand(
     if (std.mem.eql(u8, name, "scene.node.add_component")) {
         if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
         if (!try requireRevision(out, allocator, state, args)) return true;
-        const node = try editableNode(out, allocator, state, args) orelse return true;
+        const node = try targetNode(out, allocator, state, args) orelse return true;
         const component_name = stringField(args, "component") orelse {
             _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'component'");
             return true;
@@ -1095,7 +1363,7 @@ fn handleCommand(
     if (std.mem.eql(u8, name, "scene.node.remove_component")) {
         if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
         if (!try requireRevision(out, allocator, state, args)) return true;
-        const node = try editableNode(out, allocator, state, args) orelse return true;
+        const node = try targetNode(out, allocator, state, args) orelse return true;
         const component_name = stringField(args, "component") orelse {
             _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'component'");
             return true;
@@ -1116,7 +1384,7 @@ fn handleCommand(
     if (std.mem.eql(u8, name, "scene.node.set_field")) {
         if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
         if (!try requireRevision(out, allocator, state, args)) return true;
-        const node = try editableNode(out, allocator, state, args) orelse return true;
+        const node = try targetNode(out, allocator, state, args) orelse return true;
         const component_name = stringField(args, "component") orelse {
             _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'component'");
             return true;
@@ -1163,7 +1431,7 @@ fn handleCommand(
     if (std.mem.eql(u8, name, "scene.node.clear_field")) {
         if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
         if (!try requireRevision(out, allocator, state, args)) return true;
-        const node = try editableNode(out, allocator, state, args) orelse return true;
+        const node = try targetNode(out, allocator, state, args) orelse return true;
         const component_name = stringField(args, "component") orelse {
             _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'component'");
             return true;
@@ -1281,7 +1549,7 @@ fn handleCommand(
                 return true;
             }
         }
-        const node = try editableNode(out, allocator, state, args) orelse return true;
+        const node = try targetNode(out, allocator, state, args) orelse return true;
         const changed = state.setNodeScript(node.id, script_name) catch |err| {
             try writeHistoryError(out, allocator, state, err);
             return true;
@@ -1294,7 +1562,7 @@ fn handleCommand(
     if (std.mem.eql(u8, name, "scene.node.add_behavior")) {
         if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
         if (!try requireRevision(out, allocator, state, args)) return true;
-        const node = try editableNode(out, allocator, state, args) orelse return true;
+        const node = try targetNode(out, allocator, state, args) orelse return true;
         const behavior_name = stringField(args, "behavior") orelse {
             _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'behavior'");
             return true;
@@ -1312,7 +1580,7 @@ fn handleCommand(
     if (std.mem.eql(u8, name, "scene.node.remove_behavior")) {
         if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
         if (!try requireRevision(out, allocator, state, args)) return true;
-        const node = try editableNode(out, allocator, state, args) orelse return true;
+        const node = try targetNode(out, allocator, state, args) orelse return true;
         const behavior_name = stringField(args, "behavior") orelse {
             _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'behavior'");
             return true;
@@ -1329,7 +1597,7 @@ fn handleCommand(
     if (std.mem.eql(u8, name, "scene.node.set_behavior_param")) {
         if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
         if (!try requireRevision(out, allocator, state, args)) return true;
-        const node = try editableNode(out, allocator, state, args) orelse return true;
+        const node = try targetNode(out, allocator, state, args) orelse return true;
         const behavior_name = stringField(args, "behavior") orelse {
             _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'behavior'");
             return true;
@@ -1374,7 +1642,7 @@ fn handleCommand(
     if (std.mem.eql(u8, name, "scene.node.clear_behavior_param")) {
         if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
         if (!try requireRevision(out, allocator, state, args)) return true;
-        const node = try editableNode(out, allocator, state, args) orelse return true;
+        const node = try targetNode(out, allocator, state, args) orelse return true;
         const behavior_name = stringField(args, "behavior") orelse {
             _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'behavior'");
             return true;
@@ -1900,6 +2168,40 @@ fn writeHostError(out: *List, allocator: Allocator, state: *const EditorState, c
     _ = try writeError(out, allocator, state.revision, code, message);
 }
 
+const PrefabChildRef = struct {
+    instance_id: Id,
+    local_id: Id,
+    added: bool,
+};
+
+fn prefabChildArguments(out: *List, allocator: Allocator, state: *const EditorState, args: std.json.ObjectMap) !?PrefabChildRef {
+    const instance_text = stringField(args, "instance_id") orelse {
+        _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'instance_id'");
+        return null;
+    };
+    const local_text = stringField(args, "local_id") orelse {
+        _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'local_id'");
+        return null;
+    };
+    const instance_id = parseId(instance_text) orelse {
+        _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'instance_id' must be a 32-character hexadecimal node id");
+        return null;
+    };
+    const local_id = parseId(local_text) orelse {
+        _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'local_id' must be a 32-character hexadecimal node id");
+        return null;
+    };
+    const node = state.document.findNodeConst(instance_id) orelse {
+        _ = try writeError(out, allocator, state.revision, "not_found", "No prefab instance node has that id");
+        return null;
+    };
+    if (node.kind != .prefab_instance) {
+        _ = try writeError(out, allocator, state.revision, "not_prefab_instance", "Node is not a prefab instance");
+        return null;
+    }
+    return .{ .instance_id = instance_id, .local_id = local_id, .added = boolArgument(args, "added") orelse false };
+}
+
 fn findComponentSpec(name: []const u8) ?*const component_schema.ComponentSpec {
     for (&component_schema.components) |*spec| {
         if (std.mem.eql(u8, spec.name, name)) return spec;
@@ -1961,7 +2263,7 @@ fn editableNode(
         _ = try writeError(out, allocator, state.revision, "node_locked", "Node is locked");
         return null;
     }
-    if (inPrefabTree(state, node)) {
+    if (node.kind != .prefab_instance and inPrefabTree(state, node)) {
         _ = try writeError(out, allocator, state.revision, "unsupported_node", "Agent edits inside prefab instance trees are not supported yet");
         return null;
     }
@@ -2683,4 +2985,22 @@ test "commands create cubes, edit component fields, and duplicate nodes" {
         if (std.mem.eql(u8, node.name, "Box Copy")) found_copy = true;
     }
     try std.testing.expect(found_copy);
+}
+
+test "commands allow deleting a prefab instance root but not its children" {
+    const allocator = std.testing.allocator;
+    var state = EditorState.init(allocator);
+    defer state.deinit();
+    const root = Id.fromWords(5, 1);
+    const instance = Id.fromWords(5, 2);
+    try state.addNode(0, .{ .id = root, .name = "Root", .kind = .group });
+    try state.addNode(1, .{ .id = instance, .parent = root, .name = "Instance", .kind = .prefab_instance, .prefab_asset = "missing_prefab" });
+    const delete = try std.fmt.allocPrint(allocator, "{{\"kind\":\"command\",\"name\":\"scene.node.delete\",\"arguments\":{{\"id\":\"{s}\",\"expected_revision\":{d}}}}}", .{ instance.toHex(), state.revision });
+    defer allocator.free(delete);
+    const deleted = try handle(allocator, &state, delete, .{});
+    defer allocator.free(deleted.bytes);
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, deleted.bytes, .{});
+    defer parsed.deinit();
+    try std.testing.expect(state.document.findNodeConst(instance) == null);
+    try std.testing.expect(state.document.findNodeConst(root) != null);
 }
