@@ -123,10 +123,73 @@ pub const DragKind = enum {
     joystick,
 };
 
-const VelocitySample = struct {
+pub const VelocitySample = struct {
     time: f64 = 0,
     x: f32 = 0,
     y: f32 = 0,
+};
+
+/// Rolling pointer-sample tracker used to estimate release velocity for scroll fling. The
+/// estimate is negated so dragging the pointer up/left yields positive scroll velocity.
+pub const ScrollVelocityTracker = struct {
+    samples: [fling_velocity_samples]VelocitySample = @splat(.{}),
+    count: usize = 0,
+
+    pub fn clear(self: *ScrollVelocityTracker) void {
+        self.count = 0;
+    }
+
+    pub fn record(self: *ScrollVelocityTracker, time: f64, x: f32, y: f32) void {
+        if (self.count > 0) {
+            const last = &self.samples[self.count - 1];
+            if (time < last.time) return;
+            if (time == last.time) {
+                last.x = x;
+                last.y = y;
+                return;
+            }
+        }
+        if (self.count == self.samples.len) {
+            std.mem.copyForwards(
+                VelocitySample,
+                self.samples[0 .. self.samples.len - 1],
+                self.samples[1..self.samples.len],
+            );
+            self.count -= 1;
+        }
+        self.samples[self.count] = .{ .time = time, .x = x, .y = y };
+        self.count += 1;
+    }
+
+    pub fn estimateScrollVelocity(self: *ScrollVelocityTracker, time: f64, x: f32, y: f32) [2]f32 {
+        self.record(time, x, y);
+        var count: f64 = 0;
+        var sum_t: f64 = 0;
+        var sum_t2: f64 = 0;
+        var sum_x: f64 = 0;
+        var sum_y: f64 = 0;
+        var sum_tx: f64 = 0;
+        var sum_ty: f64 = 0;
+        for (self.samples[0..self.count]) |sample| {
+            const age = time - sample.time;
+            if (age < 0 or age > fling_velocity_window_seconds) continue;
+            const t = sample.time - time;
+            count += 1;
+            sum_t += t;
+            sum_t2 += t * t;
+            sum_x += @as(f64, sample.x);
+            sum_y += @as(f64, sample.y);
+            sum_tx += t * @as(f64, sample.x);
+            sum_ty += t * @as(f64, sample.y);
+        }
+        if (count < 2) return .{ 0, 0 };
+        const denominator = count * sum_t2 - sum_t * sum_t;
+        if (denominator <= 1e-12) return .{ 0, 0 };
+        const vx = (count * sum_tx - sum_t * sum_x) / denominator;
+        const vy = (count * sum_ty - sum_t * sum_y) / denominator;
+        if (!std.math.isFinite(vx) or !std.math.isFinite(vy)) return .{ 0, 0 };
+        return .{ @floatCast(-vx), @floatCast(-vy) };
+    }
 };
 
 const DragState = struct {
@@ -138,39 +201,20 @@ const DragState = struct {
     /// Joystick base centre captured on pointer down (layout centre or pointer position).
     start_center: [2]f32 = .{ 0, 0 },
     last_pointer: [2]f32 = .{ 0, 0 },
-    velocity_samples: [fling_velocity_samples]VelocitySample = @splat(.{}),
-    velocity_count: usize = 0,
+    velocity: ScrollVelocityTracker = .{},
 
     fn recordVelocitySample(self: *DragState, time: f64, x: f32, y: f32) void {
-        if (self.velocity_count > 0) {
-            const last = &self.velocity_samples[self.velocity_count - 1];
-            if (time < last.time) return;
-            if (time == last.time) {
-                last.x = x;
-                last.y = y;
-                return;
-            }
-        }
-        if (self.velocity_count == self.velocity_samples.len) {
-            std.mem.copyForwards(
-                VelocitySample,
-                self.velocity_samples[0 .. self.velocity_samples.len - 1],
-                self.velocity_samples[1..self.velocity_samples.len],
-            );
-            self.velocity_count -= 1;
-        }
-        self.velocity_samples[self.velocity_count] = .{ .time = time, .x = x, .y = y };
-        self.velocity_count += 1;
+        self.velocity.record(time, x, y);
     }
 };
 
-const AxisFling = struct {
+pub const AxisFling = struct {
     distance: f32 = 0,
     duration: f32 = 0,
     elapsed: f32 = 0,
     active: bool = false,
 
-    fn launch(velocity: f32) AxisFling {
+    pub fn launch(velocity: f32) AxisFling {
         if (!std.math.isFinite(velocity)) return .{};
         const speed = @min(@abs(velocity), scroll_max_velocity);
         if (speed < scroll_min_velocity) return .{};
@@ -193,7 +237,11 @@ const AxisFling = struct {
         return 1.0 - @exp(scroll_deceleration_rate * @log(1.0 - normalized));
     }
 
-    fn step(self: *AxisFling, dt: f32, position: *f32, extent: f32) void {
+    pub fn isActive(self: *const AxisFling) bool {
+        return self.active;
+    }
+
+    pub fn step(self: *AxisFling, dt: f32, position: *f32, extent: f32) void {
         if (!self.active) return;
         if (!(extent > 0)) {
             position.* = 0;
@@ -696,36 +744,8 @@ pub const InputState = struct {
         };
     }
 
-    /// Estimate pointer velocity from the recent sample window, then negate it because
-    /// dragging the pointer up/left increases the scroll offset.
     fn estimateScrollVelocity(drag: *DragState, time: f64, x: f32, y: f32) [2]f32 {
-        drag.recordVelocitySample(time, x, y);
-        var count: f64 = 0;
-        var sum_t: f64 = 0;
-        var sum_t2: f64 = 0;
-        var sum_x: f64 = 0;
-        var sum_y: f64 = 0;
-        var sum_tx: f64 = 0;
-        var sum_ty: f64 = 0;
-        for (drag.velocity_samples[0..drag.velocity_count]) |sample| {
-            const age = time - sample.time;
-            if (age < 0 or age > fling_velocity_window_seconds) continue;
-            const t = sample.time - time;
-            count += 1;
-            sum_t += t;
-            sum_t2 += t * t;
-            sum_x += @as(f64, sample.x);
-            sum_y += @as(f64, sample.y);
-            sum_tx += t * @as(f64, sample.x);
-            sum_ty += t * @as(f64, sample.y);
-        }
-        if (count < 2) return .{ 0, 0 };
-        const denominator = count * sum_t2 - sum_t * sum_t;
-        if (denominator <= 1e-12) return .{ 0, 0 };
-        const vx = (count * sum_tx - sum_t * sum_x) / denominator;
-        const vy = (count * sum_ty - sum_t * sum_y) / denominator;
-        if (!std.math.isFinite(vx) or !std.math.isFinite(vy)) return .{ 0, 0 };
-        return .{ @floatCast(-vx), @floatCast(-vy) };
+        return drag.velocity.estimateScrollVelocity(time, x, y);
     }
 
     fn launchScrollMomentum(self: *InputState, world: *const World, drag: *DragState, x: f32, y: f32, time: f64) void {

@@ -687,6 +687,48 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
     _ = runtime.frame(0);
     try smokeExpect(std.mem.startsWith(u8, runtime.debugStatus(), "Copied script path: scripts/jelly.luau"), "smoke: copy script path command reports status");
 
+    // Code editor fractional scrolling, visible-row virtualization, and touch fling momentum.
+    try smokeClickId(runtime, "btn-script-code");
+    _ = runtime.frame(0);
+    _ = runtime.frame(0);
+    const code_area = runtime.debugUiRect("code-editor-area") orelse return error.SmokeMissingElement;
+    try smokeExpect(runtime.debugUiRect("code-line-27") == null, "smoke: code editor renders only visible rows initially");
+    runtime.wheel(0, 20);
+    _ = runtime.frame(0);
+    _ = runtime.frame(0);
+    const code_wheel_scroll = runtime.debugCodeEditorScrollLine();
+    try smokeExpect(code_wheel_scroll > 1.4 and code_wheel_scroll < 1.6, "smoke: code editor wheel scrolls fractionally");
+    try smokeExpect(runtime.debugUiRect("code-line-27") != null, "smoke: fractional code scroll renders the partially visible row");
+    const code_cx: f32 = @as(f32, @floatFromInt(code_area[0] + @divTrunc(code_area[2], 2)));
+    const code_start_y: f32 = @as(f32, @floatFromInt(code_area[1] + code_area[3])) - 24.0;
+    const code_end_y = code_start_y - 80.0;
+    runtime.setPointerEventTime(10.0);
+    runtime.pointerMoveId(code_cx, code_start_y, 0);
+    _ = runtime.frame(0);
+    runtime.setPointerEventTime(10.02);
+    runtime.pointerDownTouchId(code_cx, code_start_y, 0);
+    runtime.setPointerEventTime(10.04);
+    runtime.pointerMoveId(code_cx, code_start_y - 40.0, 0);
+    _ = runtime.frame(0);
+    runtime.setPointerEventTime(10.06);
+    runtime.pointerMoveId(code_cx, code_end_y, 0);
+    _ = runtime.frame(0);
+    runtime.setPointerEventTime(10.08);
+    runtime.pointerUpId(code_cx, code_end_y, 0, 0);
+    try smokeExpect(runtime.uiScrollAnimating(), "smoke: code editor touch release starts fling momentum");
+    var code_fling_frames: usize = 0;
+    while (runtime.uiScrollAnimating() and code_fling_frames < 240) : (code_fling_frames += 1) {
+        _ = runtime.frame(1.0 / 60.0);
+    }
+    try smokeExpect(!runtime.uiScrollAnimating(), "smoke: code editor fling settles");
+    try smokeExpect(code_fling_frames > 1 and code_fling_frames < 240, "smoke: code editor fling animates over multiple frames");
+    try smokeExpect(runtime.debugCodeEditorScrollLine() > code_wheel_scroll + 1.0, "smoke: code editor fling carries release velocity");
+    try smokeExpect(!runtime.needsRedraw(), "smoke: settled code editor stops requesting redraws");
+    runtime.keyDown(key_escape, 0);
+    runtime.keyUp(key_escape, 0);
+    _ = runtime.frame(0);
+    try smokeExpect(runtime.debugUiRect("code-editor-area") == null, "smoke: code editor closes after scroll test");
+
     // Project folder switching: the panel asks the host for a native folder dialog, and the
     // runtime can reopen a saved project folder from disk.
     try smokeClickId(runtime, "tab-file");

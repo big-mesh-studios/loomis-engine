@@ -331,6 +331,8 @@ pub const CodeEditorView = struct {
     dirty: bool = false,
     lines: []const CodeLineView = &.{},
     first_line: usize = 0,
+    /// Fractional part of the first visible line already scrolled off the top.
+    scroll_fraction: f32 = 0,
     total_lines: usize = 0,
     caret_line: usize = 0,
     caret_x: f32 = 0,
@@ -1342,7 +1344,11 @@ pub const Shell = struct {
                 .border_width = 0,
                 .corner_radius = 0,
             } else null;
+            const row_top = 4.0 + (@as(f32, @floatFromInt(row_index)) - code.scroll_fraction) * code.line_height;
             const row = try self.container(row_key, area, .{
+                .position = .absolute,
+                .left = .{ .px = 0 },
+                .top = .{ .px = row_top },
                 .width = .{ .percent = 100 },
                 .height = .{ .px = code.line_height },
                 .flex_direction = .row,
@@ -1397,7 +1403,7 @@ pub const Shell = struct {
             }
         }
         if (code.caret_line >= code.first_line and code.caret_line < code.first_line + code.lines.len) {
-            const relative_row: f32 = @floatFromInt(code.caret_line - code.first_line);
+            const relative_row: f32 = @as(f32, @floatFromInt(code.caret_line - code.first_line)) - code.scroll_fraction;
             _ = try self.container("code-editor-caret", area, .{
                 .position = .absolute,
                 .left = .{ .px = code.gutter_width + code.caret_x },

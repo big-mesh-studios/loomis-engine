@@ -186,7 +186,9 @@ pub const CodeBuffer = struct {
     text: ArrayList(u8) = .empty,
     caret: usize = 0,
     preferred_column: ?usize = null,
-    scroll_line: usize = 0,
+    /// Fractional index of the line at the top edge of the viewport. Whole values align
+    /// lines to the top; fractional values allow smooth pixel scrolling and fling motion.
+    scroll_line: f32 = 0,
     dirty: bool = false,
 
     pub fn init(allocator: Allocator) CodeBuffer {
@@ -396,35 +398,58 @@ pub const CodeBuffer = struct {
         return @max(limit, page_limit);
     }
 
+    pub fn setScrollLine(self: *CodeBuffer, line: f32, visible_lines: usize) void {
+        if (!std.math.isFinite(line)) return;
+        const max_scroll: f32 = @floatFromInt(self.maxScroll(visible_lines));
+        self.scroll_line = std.math.clamp(line, 0, max_scroll);
+    }
+
+    pub fn clampScroll(self: *CodeBuffer, visible_lines: usize) void {
+        if (!std.math.isFinite(self.scroll_line)) {
+            self.scroll_line = 0;
+            return;
+        }
+        const max_scroll: f32 = @floatFromInt(self.maxScroll(visible_lines));
+        self.scroll_line = std.math.clamp(self.scroll_line, 0, max_scroll);
+    }
+
+    pub fn firstVisibleLine(self: *const CodeBuffer) usize {
+        if (!(self.scroll_line > 0)) return 0;
+        return @intFromFloat(@floor(self.scroll_line));
+    }
+
+    /// Fractional part of the top line offset in `[0, 1)`, used to position rendered rows.
+    pub fn scrollFraction(self: *const CodeBuffer) f32 {
+        const base = @floor(self.scroll_line);
+        const fraction = self.scroll_line - base;
+        if (!(fraction > 0.0001)) return 0;
+        return std.math.clamp(fraction, 0, 1);
+    }
+
     /// Keep the caret line inside a viewport of `visible_lines` rows by adjusting `scroll_line`.
     pub fn ensureCaretVisible(self: *CodeBuffer, visible_lines: usize) void {
         if (visible_lines == 0) return;
-        const max_scroll = self.maxScroll(visible_lines);
-        if (self.scroll_line > max_scroll) self.scroll_line = max_scroll;
-        const caret_line = self.caretPosition().line;
+        const max_scroll: f32 = @floatFromInt(self.maxScroll(visible_lines));
+        if (!std.math.isFinite(self.scroll_line)) self.scroll_line = 0;
+        self.scroll_line = std.math.clamp(self.scroll_line, 0, max_scroll);
+        const caret_line: f32 = @floatFromInt(self.caretPosition().line);
         // Keep a small bottom margin so the caret isn't hidden behind a mobile virtual keyboard.
         const bottom_margin: usize = @min(@max(visible_lines / 4, 2), if (visible_lines > 2) visible_lines - 2 else 0);
         if (caret_line < self.scroll_line) {
             self.scroll_line = caret_line;
         } else {
-            const visible_bottom = self.scroll_line + visible_lines;
+            const visible_bottom = self.scroll_line + @as(f32, @floatFromInt(visible_lines));
             const caret_row_from_top = caret_line - self.scroll_line;
-            const max_row = if (visible_lines > bottom_margin + 1) visible_lines - bottom_margin - 1 else 0;
+            const max_row: f32 = @floatFromInt(if (visible_lines > bottom_margin + 1) visible_lines - bottom_margin - 1 else 0);
             if (caret_line >= visible_bottom or caret_row_from_top > max_row) {
                 self.scroll_line = if (caret_line > max_row) caret_line - max_row else 0;
             }
         }
-        if (self.scroll_line > max_scroll) self.scroll_line = max_scroll;
+        self.scroll_line = std.math.clamp(self.scroll_line, 0, max_scroll);
     }
 
-    pub fn scrollBy(self: *CodeBuffer, delta_lines: isize, visible_lines: usize) void {
-        const max_scroll = self.maxScroll(visible_lines);
-        const current: isize = @intCast(self.scroll_line);
-        var next = current + delta_lines;
-        if (next < 0) next = 0;
-        const max_i: isize = @intCast(max_scroll);
-        if (next > max_i) next = max_i;
-        self.scroll_line = @intCast(next);
+    pub fn scrollBy(self: *CodeBuffer, delta_lines: f32, visible_lines: usize) void {
+        self.setScrollLine(self.scroll_line + delta_lines, visible_lines);
     }
 };
 
@@ -472,9 +497,28 @@ test "code buffer inserts, normalizes line endings, deletes, and moves by lines"
     try testing.expectEqual(@as(usize, 5), buffer.caretPosition().column);
     buffer.setCaret(8);
     buffer.ensureCaretVisible(1);
-    try testing.expectEqual(@as(usize, 2), buffer.scroll_line);
+    try testing.expectEqual(@as(f32, 2.0), buffer.scroll_line);
     buffer.scrollBy(5, 2);
-    try testing.expectEqual(@as(usize, 1), buffer.scroll_line);
+    try testing.expectEqual(@as(f32, 1.0), buffer.scroll_line);
+}
+
+test "code buffer supports fractional scrolling and visible-line queries" {
+    var buffer = CodeBuffer.init(testing.allocator);
+    defer buffer.deinit();
+    try buffer.setText("0\n1\n2\n3\n4\n5\n6\n7\n8\n9");
+    buffer.setScrollLine(3.35, 4);
+    try testing.expectApproxEqAbs(@as(f32, 3.35), buffer.scroll_line, 0.0001);
+    try testing.expectEqual(@as(usize, 3), buffer.firstVisibleLine());
+    try testing.expectApproxEqAbs(@as(f32, 0.35), buffer.scrollFraction(), 0.0001);
+    buffer.scrollBy(0.4, 4);
+    try testing.expectApproxEqAbs(@as(f32, 3.75), buffer.scroll_line, 0.0001);
+    buffer.scrollBy(-1.5, 4);
+    try testing.expectApproxEqAbs(@as(f32, 2.25), buffer.scroll_line, 0.0001);
+    buffer.setScrollLine(-4.0, 4);
+    try testing.expectEqual(@as(f32, 0.0), buffer.scroll_line);
+    try testing.expectEqual(@as(f32, 0.0), buffer.scrollFraction());
+    buffer.setScrollLine(999.0, 4);
+    try testing.expectEqual(@as(f32, @floatFromInt(buffer.maxScroll(4))), buffer.scroll_line);
 }
 
 test "code buffer handles multibyte characters and vertical movement on short lines" {
@@ -496,7 +540,7 @@ test "code buffer handles multibyte characters and vertical movement on short li
     try buffer.setText("\n\n");
     buffer.setCaret(2);
     buffer.ensureCaretVisible(1);
-    try testing.expectEqual(@as(usize, 2), buffer.scroll_line);
+    try testing.expectEqual(@as(f32, 2.0), buffer.scroll_line);
 }
 
 test "Luau line tokenizer emits contiguous spans with keywords, builtins, strings, numbers, comments" {

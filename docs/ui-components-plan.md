@@ -566,4 +566,6 @@ dependency.
   release velocity from host event timestamps, per-axis extent clamping, and cancellation on
   pointer down/wheel/cancel/reset/play transitions). Momentum keeps the editor's event-driven
   frame loop alive only while a fling is still moving; editor web/native/Android and game
-  web/Android hosts forward event timestamps and pointer cancellations.
+  web/Android hosts forward event timestamps and pointer cancellations. The built-in code
+  editor now uses the same fling physics with fractional line scrolling/rendering while
+  continuing to instantiate only the visible line rows.

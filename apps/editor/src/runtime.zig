@@ -950,6 +950,8 @@ const DataPickerTarget = struct {
     }
 };
 
+const code_editor_line_height: f32 = 20.0;
+
 const CodeEditorState = struct {
     open: bool = false,
     script_index: usize = 0,
@@ -965,15 +967,42 @@ const CodeEditorState = struct {
     follow_caret: bool = true,
     pointer_down: bool = false,
     pointer_dragging: bool = false,
+    pointer_touch: bool = false,
+    pointer_id: c_int = 0,
     pointer_start_x: f32 = 0,
     pointer_start_y: f32 = 0,
     pointer_last_y: f32 = 0,
-    scroll_start_line: usize = 0,
+    scroll_start_line: f32 = 0,
+    velocity: loomis.ui.input.ScrollVelocityTracker = .{},
+    scroll_fling: loomis.ui.input.AxisFling = .{},
+    clock: f64 = 0,
+    event_time: ?f64 = null,
 
     fn deinit(self: *CodeEditorState, allocator: Allocator) void {
         self.buffer.deinit();
         if (self.saved_snapshot.len != 0) allocator.free(self.saved_snapshot);
         self.* = undefined;
+    }
+
+    fn setEventTime(self: *CodeEditorState, seconds: f64) void {
+        if (!std.math.isFinite(seconds) or seconds < 0) return;
+        self.event_time = seconds;
+    }
+
+    fn currentEventTime(self: *const CodeEditorState) f64 {
+        return self.event_time orelse self.clock;
+    }
+
+    fn stopScroll(self: *CodeEditorState) void {
+        self.scroll_fling = .{};
+        self.velocity.clear();
+    }
+
+    fn ensureCaretVisible(self: *CodeEditorState, visible_lines: usize) void {
+        self.visible_lines = visible_lines;
+        self.follow_caret = true;
+        self.stopScroll();
+        self.buffer.ensureCaretVisible(visible_lines);
     }
 
     fn name(self: *const CodeEditorState) []const u8 {
@@ -5087,13 +5116,19 @@ pub const Runtime = struct {
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
                 code_editor.visible_lines = self.codeEditorVisibleLineCount();
-                code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                if (code_editor.follow_caret) {
+                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                } else {
+                    code_editor.buffer.clampScroll(code_editor.visible_lines);
+                }
                 const total_lines = code_editor.buffer.lineCount();
-                const first_line = code_editor.buffer.scroll_line;
+                const first_line = code_editor.buffer.firstVisibleLine();
+                const scroll_fraction = code_editor.buffer.scrollFraction();
                 const visible = code_editor.visible_lines;
-                const line_rows = try arena.alloc(editor_ui_mod.CodeLineView, visible);
+                const row_count = visible + @as(usize, if (scroll_fraction > 0) 1 else 0);
+                const line_rows = try arena.alloc(editor_ui_mod.CodeLineView, row_count);
                 var token_scratch: std.ArrayList(editor.code_editor.Token) = .empty;
-                for (0..visible) |row| {
+                for (0..row_count) |row| {
                     const line_index = first_line + row;
                     if (line_index >= total_lines) {
                         const spans = try arena.alloc(editor_ui_mod.CodeSpan, 1);
@@ -5165,6 +5200,7 @@ pub const Runtime = struct {
                     .dirty = code_editor.isDirty(),
                     .lines = line_rows,
                     .first_line = first_line,
+                    .scroll_fraction = scroll_fraction,
                     .total_lines = total_lines,
                     .caret_line = caret_line,
                     .caret_x = caret_x,
@@ -8044,7 +8080,7 @@ pub const Runtime = struct {
         }
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
-                _ = self.codeEditorHandlePointerDown(x, y, button, pointer_id);
+                _ = self.codeEditorHandlePointerDown(x, y, button, pointer_id, touch);
                 return;
             }
         }
@@ -8217,6 +8253,16 @@ pub const Runtime = struct {
         self.markInput();
         if (!self.player_mode) {
             if (self.editor_shell) |*shell| shell.cancelPointerId(pointer_id);
+            if (self.code_editor) |*state| {
+                if (state.open) {
+                    if (state.pointer_down and state.pointer_id == pointer_id) {
+                        state.pointer_down = false;
+                        state.pointer_dragging = false;
+                        state.pointer_touch = false;
+                    }
+                    state.stopScroll();
+                }
+            }
         }
         self.ui_input.cancelPointerId(pointer_id);
     }
@@ -8382,16 +8428,14 @@ pub const Runtime = struct {
         }
         if (self.code_editor) |*code_editor| {
             if (code_editor.open) {
-                // Scroll the code buffer; one wheel notch ~= 3 lines.
-                const lines: isize = if (dy < 0)
-                    @as(isize, @intFromFloat(@ceil(@abs(dy) / 40.0))) * 3
-                else if (dy > 0)
-                    -(@as(isize, @intFromFloat(@ceil(@abs(dy) / 40.0))) * 3)
-                else
-                    0;
-                if (lines != 0) {
+                code_editor.stopScroll();
+                if (dy != 0 and std.math.isFinite(dy)) {
+                    // Wheel delta is in pixels; keep the historical three-lines-per-40px
+                    // sensitivity while allowing continuous fractional line scrolling.
+                    const delta_lines = dy / 40.0 * 3.0;
                     code_editor.visible_lines = self.codeEditorVisibleLineCount();
-                    code_editor.buffer.scrollBy(lines, code_editor.visible_lines);
+                    code_editor.buffer.scrollBy(delta_lines, code_editor.visible_lines);
+                    code_editor.follow_caret = false;
                     self.ui_model_dirty = true;
                     self.redraw_requested = true;
                 }
@@ -8435,6 +8479,9 @@ pub const Runtime = struct {
     }
 
     pub fn canStartTouchGesture(self: *Runtime, x: f32, y: f32) bool {
+        if (self.code_editor) |state| {
+            if (state.open) return false;
+        }
         return self.initialized and !self.state.playing and
             !(self.state.layout == .mobile and self.state.drawer_open) and self.viewportInteractive() and
             self.pointInViewport(x, y) != null and
@@ -8442,6 +8489,9 @@ pub const Runtime = struct {
     }
 
     pub fn beginTouchOrbit(self: *Runtime, x: f32, y: f32) bool {
+        if (self.code_editor) |state| {
+            if (state.open) return false;
+        }
         if (!self.initialized or self.state.playing or self.camera_matches_2d or
             (self.state.layout == .mobile and self.state.drawer_open) or
             !self.viewportInteractive() or self.pointInViewport(x, y) == null or self.currentCamera3D() == null) return false;
@@ -8509,6 +8559,9 @@ pub const Runtime = struct {
     }
 
     pub fn touchPinch(self: *Runtime, prev_mid_x: f32, prev_mid_y: f32, next_mid_x: f32, next_mid_y: f32, prev_distance: f32, next_distance: f32) void {
+        if (self.code_editor) |state| {
+            if (state.open) return;
+        }
         if (!self.initialized or self.state.playing or !self.viewportInteractive()) return;
         if (self.camera_matches_2d) {
             viewport_2d.pinch(
@@ -8604,7 +8657,7 @@ pub const Runtime = struct {
                 if (key == loomis.ui.input.key_tab) {
                     code_editor.buffer.insertText("  ") catch {};
                     code_editor.visible_lines = self.codeEditorVisibleLineCount();
-                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    code_editor.ensureCaretVisible(code_editor.visible_lines);
                     code_editor.follow_caret = true;
                     self.ui_model_dirty = true;
                     self.redraw_requested = true;
@@ -8613,7 +8666,7 @@ pub const Runtime = struct {
                 if (key == loomis.ui.input.key_enter) {
                     code_editor.buffer.insertText("\n") catch {};
                     code_editor.visible_lines = self.codeEditorVisibleLineCount();
-                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    code_editor.ensureCaretVisible(code_editor.visible_lines);
                     self.ui_model_dirty = true;
                     self.redraw_requested = true;
                     return;
@@ -8621,7 +8674,7 @@ pub const Runtime = struct {
                 if (key == loomis.ui.input.key_backspace) {
                     _ = code_editor.buffer.backspace();
                     code_editor.visible_lines = self.codeEditorVisibleLineCount();
-                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    code_editor.ensureCaretVisible(code_editor.visible_lines);
                     self.ui_model_dirty = true;
                     self.redraw_requested = true;
                     return;
@@ -8629,35 +8682,35 @@ pub const Runtime = struct {
                 if (key == loomis.ui.input.key_delete) {
                     _ = code_editor.buffer.delete();
                     code_editor.visible_lines = self.codeEditorVisibleLineCount();
-                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    code_editor.ensureCaretVisible(code_editor.visible_lines);
                     self.ui_model_dirty = true;
                     self.redraw_requested = true;
                     return;
                 }
                 if (key == loomis.ui.input.key_left) {
                     code_editor.buffer.moveLeft();
-                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    code_editor.ensureCaretVisible(code_editor.visible_lines);
                     self.ui_model_dirty = true;
                     self.redraw_requested = true;
                     return;
                 }
                 if (key == loomis.ui.input.key_right) {
                     code_editor.buffer.moveRight();
-                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    code_editor.ensureCaretVisible(code_editor.visible_lines);
                     self.ui_model_dirty = true;
                     self.redraw_requested = true;
                     return;
                 }
                 if (key == loomis.ui.input.key_up) {
                     code_editor.buffer.moveUp();
-                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    code_editor.ensureCaretVisible(code_editor.visible_lines);
                     self.ui_model_dirty = true;
                     self.redraw_requested = true;
                     return;
                 }
                 if (key == loomis.ui.input.key_down) {
                     code_editor.buffer.moveDown();
-                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    code_editor.ensureCaretVisible(code_editor.visible_lines);
                     self.ui_model_dirty = true;
                     self.redraw_requested = true;
                     return;
@@ -8668,7 +8721,7 @@ pub const Runtime = struct {
                     } else {
                         code_editor.buffer.moveHome();
                     }
-                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    code_editor.ensureCaretVisible(code_editor.visible_lines);
                     self.ui_model_dirty = true;
                     self.redraw_requested = true;
                     return;
@@ -8679,7 +8732,7 @@ pub const Runtime = struct {
                     } else {
                         code_editor.buffer.moveEnd();
                     }
-                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    code_editor.ensureCaretVisible(code_editor.visible_lines);
                     self.ui_model_dirty = true;
                     self.redraw_requested = true;
                     return;
@@ -8823,7 +8876,7 @@ pub const Runtime = struct {
                 if (codepoint >= 0x20 and codepoint != 0x7f) {
                     code_editor.buffer.insertCodepoint(@intCast(codepoint & 0x10FFFF)) catch {};
                     code_editor.visible_lines = self.codeEditorVisibleLineCount();
-                    code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                    code_editor.ensureCaretVisible(code_editor.visible_lines);
                     self.ui_model_dirty = true;
                     self.redraw_requested = true;
                 }
@@ -8930,7 +8983,7 @@ pub const Runtime = struct {
             if (code_editor.open) {
                 code_editor.buffer.insertText(text) catch {};
                 code_editor.visible_lines = self.codeEditorVisibleLineCount();
-                code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                code_editor.ensureCaretVisible(code_editor.visible_lines);
                 self.ui_model_dirty = true;
                 self.redraw_requested = true;
                 return;
@@ -9029,7 +9082,7 @@ pub const Runtime = struct {
             if (code_editor.open) {
                 code_editor.buffer.insertText(text) catch {};
                 code_editor.visible_lines = self.codeEditorVisibleLineCount();
-                code_editor.buffer.ensureCaretVisible(code_editor.visible_lines);
+                code_editor.ensureCaretVisible(code_editor.visible_lines);
                 self.markInput();
                 self.ui_model_dirty = true;
                 self.redraw_requested = true;
@@ -9152,6 +9205,9 @@ pub const Runtime = struct {
             if (self.editor_shell) |shell| {
                 if (shell.scrollAnimating()) return true;
             }
+            if (self.code_editor) |*state| {
+                if (state.open and state.scroll_fling.isActive()) return true;
+            }
         }
         return false;
     }
@@ -9159,11 +9215,15 @@ pub const Runtime = struct {
     fn stopUiScrollMomentum(self: *Runtime) void {
         self.ui_input.stopScrollMomentum();
         if (self.editor_shell) |*shell| shell.input.stopScrollMomentum();
+        if (self.code_editor) |*state| state.stopScroll();
     }
 
     pub fn setPointerEventTime(self: *Runtime, seconds: f64) void {
         self.ui_input.setEventTime(seconds);
         if (self.editor_shell) |*shell| shell.setPointerEventTime(seconds);
+        if (self.code_editor) |*state| {
+            if (state.open) state.setEventTime(seconds);
+        }
     }
 
     /// True while the play is started and running (not paused).
@@ -9220,6 +9280,7 @@ pub const Runtime = struct {
             if (self.editor_shell) |*shell| {
                 _ = shell.update(clamped_dt);
             }
+            self.codeEditorUpdate(clamped_dt);
         }
         self.processUiCommands();
         if (self.activeUiWorld()) |ui_world| {
@@ -14537,9 +14598,7 @@ pub const Runtime = struct {
         };
         if (state.saved_snapshot.len != 0) self.allocator.free(state.saved_snapshot);
         state.saved_snapshot = self.allocator.dupe(u8, state.buffer.slice()) catch &.{};
-        state.visible_lines = self.codeEditorVisibleLineCount();
-        state.follow_caret = true;
-        state.buffer.ensureCaretVisible(state.visible_lines);
+        state.ensureCaretVisible(self.codeEditorVisibleLineCount());
     }
 
     fn openSelectedScriptInCodeEditor(self: *Runtime) void {
@@ -14632,8 +14691,7 @@ pub const Runtime = struct {
         const snapshot = self.allocator.dupe(u8, state.saved_snapshot) catch return;
         defer self.allocator.free(snapshot);
         state.buffer.setText(snapshot) catch return;
-        state.buffer.ensureCaretVisible(self.codeEditorVisibleLineCount());
-        state.follow_caret = true;
+        state.ensureCaretVisible(self.codeEditorVisibleLineCount());
         state.setStatus("Reverted changes");
         self.ui_model_dirty = true;
         self.redraw_requested = true;
@@ -14729,9 +14787,7 @@ pub const Runtime = struct {
         const line = editor.code_editor.diagnosticLine(def.diagnostic) orelse return;
         if (line == 0) return;
         state.buffer.setCaretLineColumn(line - 1, 0);
-        state.visible_lines = self.codeEditorVisibleLineCount();
-        state.buffer.ensureCaretVisible(state.visible_lines);
-        state.follow_caret = true;
+        state.ensureCaretVisible(self.codeEditorVisibleLineCount());
         self.ui_model_dirty = true;
         self.redraw_requested = true;
     }
@@ -14751,12 +14807,9 @@ pub const Runtime = struct {
         const top_pad = 4.0;
         const local_y = logical_y - rect.y - top_pad;
         const local_x = logical_x - rect.x - gutter_w;
-        var row: usize = 0;
-        if (local_y > 0 and line_h > 0) {
-            row = @intFromFloat(@floor(local_y / line_h));
-        }
+        const raw_line_f = @max(state.buffer.scroll_line, 0) + @max(local_y, 0) / line_h;
+        const raw_line: usize = if (raw_line_f > 0) @intFromFloat(@floor(raw_line_f)) else 0;
         const total = state.buffer.lineCount();
-        const raw_line = state.buffer.scroll_line + row;
         if (raw_line >= total) {
             return .{ .line = if (total == 0) 0 else total - 1, .column = state.buffer.lineSlice(if (total == 0) 0 else total - 1).len };
         }
@@ -14788,18 +14841,60 @@ pub const Runtime = struct {
         return .{ .line = line_index, .column = best_col };
     }
 
-    fn codeEditorHandlePointerDown(self: *Runtime, x: f32, y: f32, button: c_int, pointer_id: c_int) bool {
+    fn codeEditorUpdate(self: *Runtime, dt: f32) void {
+        if (!std.math.isFinite(dt) or dt <= 0) return;
+        const state = if (self.code_editor) |*value| value else return;
+        if (!state.open) return;
+        state.clock += dt;
+        if (!state.scroll_fling.isActive()) return;
+        state.visible_lines = self.codeEditorVisibleLineCount();
+        const max_scroll: f32 = @floatFromInt(state.buffer.maxScroll(state.visible_lines));
+        var position_px = state.buffer.scroll_line * code_editor_line_height;
+        const extent_px = max_scroll * code_editor_line_height;
+        state.scroll_fling.step(dt, &position_px, extent_px);
+        const next_line = std.math.clamp(position_px / code_editor_line_height, 0, max_scroll);
+        if (next_line != state.buffer.scroll_line) {
+            state.buffer.scroll_line = next_line;
+            state.follow_caret = false;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+        }
+        if (!state.scroll_fling.isActive()) state.scroll_fling = .{};
+    }
+
+    fn codeEditorLaunchFling(self: *Runtime, state: *CodeEditorState, x: f32, y: f32) void {
+        const scale = @max(self.dp_ratio, 0.001);
+        const velocity = state.velocity.estimateScrollVelocity(state.currentEventTime(), x / scale, y / scale);
+        state.visible_lines = self.codeEditorVisibleLineCount();
+        const max_scroll: f32 = @floatFromInt(state.buffer.maxScroll(state.visible_lines));
+        var vy = velocity[1];
+        if (vy > 0 and state.buffer.scroll_line >= max_scroll - 0.001) vy = 0;
+        if (vy < 0 and state.buffer.scroll_line <= 0.001) vy = 0;
+        state.scroll_fling = loomis.ui.input.AxisFling.launch(vy);
+        if (state.scroll_fling.isActive()) {
+            state.follow_caret = false;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+        }
+    }
+
+    fn codeEditorHandlePointerDown(self: *Runtime, x: f32, y: f32, button: c_int, pointer_id: c_int, touch: bool) bool {
         const state = if (self.code_editor) |*value| value else return false;
         if (!state.open) return false;
+        state.stopScroll();
         // Let shell handle buttons (Save/Revert/Close/Go to line).
         if (self.editor_shell) |*shell| {
             const point = self.shellPointerCoords(x, y);
-            const consumed = shell.pointerDownId(point[0], point[1], button, pointer_id);
+            const consumed = if (touch)
+                shell.pointerDownTouchId(point[0], point[1], button, pointer_id)
+            else
+                shell.pointerDownId(point[0], point[1], button, pointer_id);
             self.processShellActions();
             if (consumed) {
                 // A UI control was clicked.
                 state.pointer_down = false;
                 state.pointer_dragging = false;
+                state.pointer_touch = false;
                 self.redraw_requested = true;
                 return true;
             }
@@ -14811,12 +14906,18 @@ pub const Runtime = struct {
             const rw: f32 = @floatFromInt(rect[2]);
             const rh: f32 = @floatFromInt(rect[3]);
             if (x >= rx and x <= rx + rw and y >= ry and y <= ry + rh) {
+                const scale = @max(self.dp_ratio, 0.001);
+                state.visible_lines = self.codeEditorVisibleLineCount();
                 state.pointer_down = true;
                 state.pointer_dragging = false;
+                state.pointer_touch = touch;
+                state.pointer_id = pointer_id;
                 state.pointer_start_x = x;
                 state.pointer_start_y = y;
                 state.pointer_last_y = y;
                 state.scroll_start_line = state.buffer.scroll_line;
+                state.velocity.clear();
+                state.velocity.record(state.currentEventTime(), x / scale, y / scale);
                 self.redraw_requested = true;
                 return true;
             }
@@ -14824,6 +14925,7 @@ pub const Runtime = struct {
         // Click outside code area but inside overlay: consume to keep modal.
         state.pointer_down = false;
         state.pointer_dragging = false;
+        state.pointer_touch = false;
         self.redraw_requested = true;
         return true;
     }
@@ -14836,25 +14938,25 @@ pub const Runtime = struct {
             _ = shell.pointerMoveId(point[0], point[1], pointer_id);
             self.processShellActions();
         }
-        if (!state.pointer_down) return true;
+        if (!state.pointer_down or pointer_id != state.pointer_id) return true;
+        const scale = @max(self.dp_ratio, 0.001);
+        state.velocity.record(state.currentEventTime(), x / scale, y / scale);
         const dy = y - state.pointer_start_y;
         const threshold = @max(6.0 * self.dp_ratio, 4.0);
         if (!state.pointer_dragging and @abs(dy) > threshold) {
             state.pointer_dragging = true;
         }
         if (state.pointer_dragging) {
-            const scale = @max(self.dp_ratio, 0.001);
-            const line_h = 20.0 * scale;
-            const delta_lines: isize = @intFromFloat(@round(-dy / line_h));
-            const max_scroll = state.buffer.maxScroll(state.visible_lines);
-            var next_line: isize = @as(isize, @intCast(state.scroll_start_line)) + delta_lines;
-            if (next_line < 0) next_line = 0;
-            const max_i: isize = @intCast(max_scroll);
-            if (next_line > max_i) next_line = max_i;
-            state.buffer.scroll_line = @intCast(next_line);
+            const line_h = code_editor_line_height * scale;
+            const delta_lines = -dy / line_h;
+            const before = state.buffer.scroll_line;
+            state.buffer.setScrollLine(state.scroll_start_line + delta_lines, state.visible_lines);
+            state.follow_caret = false;
             state.pointer_last_y = y;
-            self.ui_model_dirty = true;
-            self.redraw_requested = true;
+            if (state.buffer.scroll_line != before) {
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+            }
         }
         return true;
     }
@@ -14867,16 +14969,24 @@ pub const Runtime = struct {
             _ = shell.pointerUpId(point[0], point[1], button, pointer_id);
             self.processShellActions();
         }
-        if (state.pointer_down and !state.pointer_dragging) {
-            // Tap: place caret.
-            if (self.codeEditorPointToLineCol(state, x, y)) |pos| {
-                state.buffer.setCaretLineColumn(pos.line, pos.column);
-                state.buffer.ensureCaretVisible(state.visible_lines);
-                self.ui_model_dirty = true;
+        if (state.pointer_down and pointer_id == state.pointer_id) {
+            const scale = @max(self.dp_ratio, 0.001);
+            state.velocity.record(state.currentEventTime(), x / scale, y / scale);
+            if (!state.pointer_dragging) {
+                // Tap: place caret.
+                if (self.codeEditorPointToLineCol(state, x, y)) |pos| {
+                    state.buffer.setCaretLineColumn(pos.line, pos.column);
+                    state.ensureCaretVisible(state.visible_lines);
+                    self.ui_model_dirty = true;
+                }
+            } else if (state.pointer_touch) {
+                self.codeEditorLaunchFling(state, x, y);
             }
+            state.pointer_down = false;
+            state.pointer_dragging = false;
+            state.pointer_touch = false;
+            state.velocity.clear();
         }
-        state.pointer_down = false;
-        state.pointer_dragging = false;
         self.redraw_requested = true;
         return true;
     }
@@ -18371,6 +18481,13 @@ pub const Runtime = struct {
         if (!self.initialized) return 0;
         const shell = if (self.editor_shell) |*value| value else return 0;
         return shell.debugChildCount(id);
+    }
+
+    pub fn debugCodeEditorScrollLine(self: *const Runtime) f32 {
+        if (self.code_editor) |state| {
+            if (state.open) return state.buffer.scroll_line;
+        }
+        return 0;
     }
 
     pub fn scrollUiElementIntoView(self: *Runtime, id: []const u8) void {
