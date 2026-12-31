@@ -44,6 +44,18 @@ pub const default_pointer_id: c_int = 0;
 pub const clipboard_capacity: usize = 1024;
 const preedit_capacity: usize = 64;
 
+// Touch fling physics follows the ballistic model used by Android's OverScroller and
+// Flutter's ClampingScrollSimulation: the same friction/deceleration constants produce the
+// same total travel distance, while the curve depends only on current velocity.
+const fling_velocity_window_seconds: f64 = 0.1;
+const fling_velocity_samples: usize = 8;
+const scroll_deceleration_rate: f32 = 2.3582018; // ln(0.78) / ln(0.9)
+const scroll_friction: f32 = 0.015;
+const scroll_physical_coefficient: f32 = 9.80665 * 39.37 * 160.0 * 0.84;
+const scroll_inflexion: f32 = 0.35;
+const scroll_min_velocity: f32 = 50.0;
+const scroll_max_velocity: f32 = 8000.0;
+
 pub const Action = enum {
     press,
     release,
@@ -111,6 +123,12 @@ pub const DragKind = enum {
     joystick,
 };
 
+const VelocitySample = struct {
+    time: f64 = 0,
+    x: f32 = 0,
+    y: f32 = 0,
+};
+
 const DragState = struct {
     kind: DragKind,
     entity: Entity,
@@ -120,6 +138,92 @@ const DragState = struct {
     /// Joystick base centre captured on pointer down (layout centre or pointer position).
     start_center: [2]f32 = .{ 0, 0 },
     last_pointer: [2]f32 = .{ 0, 0 },
+    velocity_samples: [fling_velocity_samples]VelocitySample = @splat(.{}),
+    velocity_count: usize = 0,
+
+    fn recordVelocitySample(self: *DragState, time: f64, x: f32, y: f32) void {
+        if (self.velocity_count > 0) {
+            const last = &self.velocity_samples[self.velocity_count - 1];
+            if (time < last.time) return;
+            if (time == last.time) {
+                last.x = x;
+                last.y = y;
+                return;
+            }
+        }
+        if (self.velocity_count == self.velocity_samples.len) {
+            std.mem.copyForwards(
+                VelocitySample,
+                self.velocity_samples[0 .. self.velocity_samples.len - 1],
+                self.velocity_samples[1..self.velocity_samples.len],
+            );
+            self.velocity_count -= 1;
+        }
+        self.velocity_samples[self.velocity_count] = .{ .time = time, .x = x, .y = y };
+        self.velocity_count += 1;
+    }
+};
+
+const AxisFling = struct {
+    distance: f32 = 0,
+    duration: f32 = 0,
+    elapsed: f32 = 0,
+    active: bool = false,
+
+    fn launch(velocity: f32) AxisFling {
+        if (!std.math.isFinite(velocity)) return .{};
+        const speed = @min(@abs(velocity), scroll_max_velocity);
+        if (speed < scroll_min_velocity) return .{};
+        const signed_speed = if (velocity < 0) -speed else speed;
+        const reference_velocity = scroll_friction * scroll_physical_coefficient / scroll_inflexion;
+        const android_duration = @exp(@log(speed / reference_velocity) / (scroll_deceleration_rate - 1.0));
+        const duration = scroll_deceleration_rate * scroll_inflexion * android_duration;
+        if (!(duration > 0) or !std.math.isFinite(duration)) return .{};
+        return .{
+            .distance = signed_speed * duration / scroll_deceleration_rate,
+            .duration = duration,
+            .active = true,
+        };
+    }
+
+    fn progress(self: *const AxisFling, time: f32) f32 {
+        if (!(self.duration > 0) or time <= 0) return 0;
+        if (time >= self.duration) return 1;
+        const normalized = time / self.duration;
+        return 1.0 - @exp(scroll_deceleration_rate * @log(1.0 - normalized));
+    }
+
+    fn step(self: *AxisFling, dt: f32, position: *f32, extent: f32) void {
+        if (!self.active) return;
+        if (!(extent > 0)) {
+            position.* = 0;
+            self.active = false;
+            return;
+        }
+        const next_elapsed = @min(self.elapsed + dt, self.duration);
+        const delta = self.distance * (self.progress(next_elapsed) - self.progress(self.elapsed));
+        const candidate = position.* + delta;
+        const clamped = std.math.clamp(candidate, 0, extent);
+        if (clamped != candidate) {
+            position.* = clamped;
+            self.active = false;
+            self.elapsed = self.duration;
+            return;
+        }
+        position.* = clamped;
+        self.elapsed = next_elapsed;
+        if (self.elapsed >= self.duration) self.active = false;
+    }
+};
+
+const ScrollMomentum = struct {
+    entity: Entity,
+    x: AxisFling = .{},
+    y: AxisFling = .{},
+
+    fn active(self: *const ScrollMomentum) bool {
+        return self.x.active or self.y.active;
+    }
 };
 
 const PointerDownState = struct {
@@ -128,6 +232,7 @@ const PointerDownState = struct {
     pointer_y: f32,
     start_x: f32,
     start_y: f32,
+    start_time: f64 = 0,
     touch: bool = false,
     scroll_ancestor: ?Entity = null,
     scroll_rejected: bool = false,
@@ -150,6 +255,9 @@ pub const InputState = struct {
     pointer_down: bool = false,
     pointers_down: ArrayList(PointerDownState) = .empty,
     scroll_offsets: std.AutoHashMapUnmanaged(u64, [2]f32) = .empty,
+    scroll_momentums: ArrayList(ScrollMomentum) = .empty,
+    clock: f64 = 0,
+    event_time: ?f64 = null,
     clipboard: [clipboard_capacity]u8 = @splat(0),
     clipboard_len: usize = 0,
     clipboard_context: ?*anyopaque = null,
@@ -164,8 +272,20 @@ pub const InputState = struct {
     pub fn deinit(self: *InputState) void {
         self.events.deinit(self.allocator);
         self.scroll_offsets.deinit(self.allocator);
+        self.scroll_momentums.deinit(self.allocator);
         self.pointers_down.deinit(self.allocator);
         self.* = undefined;
+    }
+
+    /// Supply a host event timestamp in seconds before dispatching pointer events. When unset,
+    /// pointer velocity tracking uses the frame clock advanced by `update`.
+    pub fn setEventTime(self: *InputState, seconds: f64) void {
+        if (!std.math.isFinite(seconds) or seconds < 0) return;
+        self.event_time = seconds;
+    }
+
+    fn currentEventTime(self: *const InputState) f64 {
+        return self.event_time orelse self.clock;
     }
 
     pub fn clearEvents(self: *InputState) void {
@@ -218,10 +338,45 @@ pub const InputState = struct {
     /// Cancel an active pointer press/drag without emitting a click or change event.
     pub fn cancelPointer(self: *InputState) void {
         self.pointers_down.clearRetainingCapacity();
+        self.scroll_momentums.clearRetainingCapacity();
         self.pointer_down = false;
         self.active = null;
         self.capture = null;
         self.drag = null;
+    }
+
+    /// Cancel one pointer without committing a click or launching fling momentum.
+    pub fn cancelPointerId(self: *InputState, pointer_id: c_int) void {
+        if (self.pointerIndex(pointer_id)) |index| {
+            const pointer = self.pointers_down.orderedRemove(index);
+            if (pointer.drag) |drag| {
+                if (drag.kind == .scroll) self.stopScrollMomentumFor(drag.entity);
+            }
+        }
+        self.syncPointerState();
+    }
+
+    /// Cancel any in-flight touch fling without changing scroll offsets.
+    pub fn stopScrollMomentum(self: *InputState) void {
+        self.scroll_momentums.clearRetainingCapacity();
+    }
+
+    pub fn scrollAnimating(self: *const InputState) bool {
+        for (self.scroll_momentums.items) |momentum| {
+            if (momentum.active()) return true;
+        }
+        return false;
+    }
+
+    fn stopScrollMomentumFor(self: *InputState, entity: Entity) void {
+        var index: usize = 0;
+        while (index < self.scroll_momentums.items.len) {
+            if (self.scroll_momentums.items[index].entity.eql(entity)) {
+                _ = self.scroll_momentums.swapRemove(index);
+            } else {
+                index += 1;
+            }
+        }
     }
 
     /// Drop the focused text edit without committing its buffer.
@@ -229,6 +384,7 @@ pub const InputState = struct {
         self.edit = null;
         self.focus = null;
         self.pointers_down.clearRetainingCapacity();
+        self.scroll_momentums.clearRetainingCapacity();
         self.active = null;
         self.capture = null;
         self.drag = null;
@@ -238,6 +394,7 @@ pub const InputState = struct {
     pub fn reset(self: *InputState) void {
         self.events.clearRetainingCapacity();
         self.scroll_offsets.clearRetainingCapacity();
+        self.scroll_momentums.clearRetainingCapacity();
         self.pointers_down.clearRetainingCapacity();
         self.hover = null;
         self.active = null;
@@ -246,6 +403,8 @@ pub const InputState = struct {
         self.edit = null;
         self.drag = null;
         self.pointer_down = false;
+        self.clock = 0;
+        self.event_time = null;
         self.clipboard_len = 0;
     }
 
@@ -528,7 +687,73 @@ pub const InputState = struct {
         return true;
     }
 
-    fn processDragMove(self: *InputState, world: *const World, drag: *DragState, x: f32, y: f32) void {
+    fn makeScrollDrag(entity: Entity, start_offset: [2]f32, last_pointer: [2]f32) DragState {
+        return .{
+            .kind = .scroll,
+            .entity = entity,
+            .start_offset = start_offset,
+            .last_pointer = last_pointer,
+        };
+    }
+
+    /// Estimate pointer velocity from the recent sample window, then negate it because
+    /// dragging the pointer up/left increases the scroll offset.
+    fn estimateScrollVelocity(drag: *DragState, time: f64, x: f32, y: f32) [2]f32 {
+        drag.recordVelocitySample(time, x, y);
+        var count: f64 = 0;
+        var sum_t: f64 = 0;
+        var sum_t2: f64 = 0;
+        var sum_x: f64 = 0;
+        var sum_y: f64 = 0;
+        var sum_tx: f64 = 0;
+        var sum_ty: f64 = 0;
+        for (drag.velocity_samples[0..drag.velocity_count]) |sample| {
+            const age = time - sample.time;
+            if (age < 0 or age > fling_velocity_window_seconds) continue;
+            const t = sample.time - time;
+            count += 1;
+            sum_t += t;
+            sum_t2 += t * t;
+            sum_x += @as(f64, sample.x);
+            sum_y += @as(f64, sample.y);
+            sum_tx += t * @as(f64, sample.x);
+            sum_ty += t * @as(f64, sample.y);
+        }
+        if (count < 2) return .{ 0, 0 };
+        const denominator = count * sum_t2 - sum_t * sum_t;
+        if (denominator <= 1e-12) return .{ 0, 0 };
+        const vx = (count * sum_tx - sum_t * sum_x) / denominator;
+        const vy = (count * sum_ty - sum_t * sum_y) / denominator;
+        if (!std.math.isFinite(vx) or !std.math.isFinite(vy)) return .{ 0, 0 };
+        return .{ @floatCast(-vx), @floatCast(-vy) };
+    }
+
+    fn launchScrollMomentum(self: *InputState, world: *const World, drag: *DragState, x: f32, y: f32, time: f64) void {
+        const scroll = world.get(drag.entity, components.Scroll) orelse return;
+        var velocity = estimateScrollVelocity(drag, time, x, y);
+        if (!scroll.horizontal) velocity[0] = 0;
+        if (!scroll.vertical) velocity[1] = 0;
+        const speed = @sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+        if (!std.math.isFinite(speed) or speed < scroll_min_velocity) return;
+        const extents = self.scrollExtents(world, drag.entity);
+        const offset = self.scrollOffset(drag.entity);
+        if (!(extents[0] > 0.001) or (velocity[0] > 0 and offset[0] >= extents[0] - 0.001) or (velocity[0] < 0 and offset[0] <= 0.001)) {
+            velocity[0] = 0;
+        }
+        if (!(extents[1] > 0.001) or (velocity[1] > 0 and offset[1] >= extents[1] - 0.001) or (velocity[1] < 0 and offset[1] <= 0.001)) {
+            velocity[1] = 0;
+        }
+        const momentum = ScrollMomentum{
+            .entity = drag.entity,
+            .x = AxisFling.launch(velocity[0]),
+            .y = AxisFling.launch(velocity[1]),
+        };
+        if (!momentum.active()) return;
+        self.stopScrollMomentumFor(drag.entity);
+        self.scroll_momentums.append(self.allocator, momentum) catch {};
+    }
+
+    fn processDragMove(self: *InputState, world: *const World, drag: *DragState, x: f32, y: f32, time: f64) void {
         switch (drag.kind) {
             .press, .text_select => {
                 if (self.edit) |*edit| {
@@ -549,6 +774,7 @@ pub const InputState = struct {
                 const dx = x - drag.last_pointer[0];
                 const dy = y - drag.last_pointer[1];
                 drag.last_pointer = .{ x, y };
+                drag.recordVelocitySample(time, x, y);
                 if (self.scrollBy(world, drag.entity, -dx, -dy)) |offset| {
                     self.pushValueEvent(drag.entity, .scroll, offset[0], offset[1]) catch {};
                 }
@@ -582,7 +808,7 @@ pub const InputState = struct {
         return self.pointerMoveId(world, x, y, default_pointer_id);
     }
 
-    fn tryStartTouchScroll(self: *InputState, world: *const World, pointer: *PointerDownState, x: f32, y: f32) bool {
+    fn tryStartTouchScroll(self: *InputState, world: *const World, pointer: *PointerDownState, x: f32, y: f32, time: f64) bool {
         if (!pointer.touch or pointer.scroll_rejected) return false;
         const scroll_entity = pointer.scroll_ancestor orelse return false;
         const scroll = world.get(scroll_entity, components.Scroll) orelse return false;
@@ -630,35 +856,35 @@ pub const InputState = struct {
                 self.pushEvent(.{ .entity = drag.entity, .action = .release }) catch {};
             }
         }
+        var drag = makeScrollDrag(scroll_entity, self.scrollOffset(scroll_entity), .{ pointer.start_x, pointer.start_y });
+        drag.recordVelocitySample(pointer.start_time, pointer.start_x, pointer.start_y);
+        drag.recordVelocitySample(time, x, y);
+        self.stopScrollMomentumFor(scroll_entity);
         pointer.active = scroll_entity;
         pointer.capture = scroll_entity;
-        pointer.drag = .{
-            .kind = .scroll,
-            .entity = scroll_entity,
-            .start_offset = self.scrollOffset(scroll_entity),
-            .last_pointer = .{ pointer.start_x, pointer.start_y },
-        };
+        pointer.drag = drag;
         return true;
     }
 
     pub fn pointerMoveId(self: *InputState, world: *const World, x: f32, y: f32, pointer_id: c_int) bool {
         self.pointer_x = x;
         self.pointer_y = y;
+        const time = self.currentEventTime();
         if (self.pointerById(pointer_id)) |pointer| {
             pointer.pointer_x = x;
             pointer.pointer_y = y;
-            if (self.tryStartTouchScroll(world, pointer, x, y)) {
+            if (self.tryStartTouchScroll(world, pointer, x, y, time)) {
                 self.syncPointerState();
                 // Re-read after the takeover so the first scroll move uses the new drag.
                 if (self.pointerById(pointer_id)) |converted| {
                     if (converted.drag) |*drag| {
-                        self.processDragMove(world, drag, x, y);
+                        self.processDragMove(world, drag, x, y, time);
                         return true;
                     }
                 }
             }
             if (pointer.drag) |*drag| {
-                self.processDragMove(world, drag, x, y);
+                self.processDragMove(world, drag, x, y, time);
                 return true;
             }
         }
@@ -750,6 +976,7 @@ pub const InputState = struct {
         self.pointer_x = x;
         self.pointer_y = y;
         if (button != 0) return false;
+        const time = self.currentEventTime();
         if (self.pointerIndex(pointer_id)) |index| {
             _ = self.pointers_down.orderedRemove(index);
         }
@@ -759,6 +986,7 @@ pub const InputState = struct {
             .pointer_y = y,
             .start_x = x,
             .start_y = y,
+            .start_time = time,
             .touch = touch,
         }) catch {
             self.syncPointerState();
@@ -771,7 +999,9 @@ pub const InputState = struct {
             self.setFocus(world, null);
             return false;
         };
-        if (touch) pointer.scroll_ancestor = self.resolveAncestor(world, target, isScrollable);
+        const scroll_entity = self.resolveAncestor(world, target, isScrollable);
+        if (scroll_entity) |entity| self.stopScrollMomentumFor(entity);
+        if (touch) pointer.scroll_ancestor = scroll_entity;
         self.hover = target;
         if (isDisabled(world, target)) return true;
 
@@ -827,12 +1057,9 @@ pub const InputState = struct {
         } else if (world.has(target, components.Scroll)) {
             pointer.active = target;
             pointer.capture = target;
-            pointer.drag = .{
-                .kind = .scroll,
-                .entity = target,
-                .start_offset = self.scrollOffset(target),
-                .last_pointer = .{ x, y },
-            };
+            var drag = makeScrollDrag(target, self.scrollOffset(target), .{ x, y });
+            drag.recordVelocitySample(time, x, y);
+            pointer.drag = drag;
         } else if (world.has(target, components.Splitter)) {
             pointer.active = target;
             pointer.capture = target;
@@ -850,6 +1077,7 @@ pub const InputState = struct {
         self.pointer_x = x;
         self.pointer_y = y;
         if (button != 0) return false;
+        const time = self.currentEventTime();
         const index = self.pointerIndex(pointer_id) orelse {
             self.hover = self.hitWidget(world, x, y);
             return self.hover != null or self.drag != null;
@@ -858,7 +1086,7 @@ pub const InputState = struct {
         defer self.syncPointerState();
         self.hover = self.hitWidget(world, x, y);
 
-        const drag = pointer.drag orelse return self.hover != null;
+        var drag = pointer.drag orelse return self.hover != null;
         switch (drag.kind) {
             .press => {
                 if (world.get(drag.entity, components.Bounds)) |bounds| {
@@ -885,6 +1113,9 @@ pub const InputState = struct {
                 self.pushEvent(.{ .entity = drag.entity, .action = .release }) catch {};
             },
             .text_select, .range, .scroll, .splitter => {
+                if (drag.kind == .scroll and pointer.touch) {
+                    self.launchScrollMomentum(world, &drag, x, y, time);
+                }
                 if (drag.kind == .splitter) {
                     self.pushValueEvent(drag.entity, .drag_end, 0, 0) catch {};
                 }
@@ -956,10 +1187,57 @@ pub const InputState = struct {
         return self.setScrollOffset(world, entity, .{ current[0] + dx, current[1] + dy });
     }
 
+    /// Advance the internal event clock and integrate any active touch fling momentum.
+    /// Returns true when scroll offsets changed. Hosts should call this every frame and
+    /// only request further frames while `scrollAnimating()` is true.
+    pub fn update(self: *InputState, world: *const World, dt: f32) bool {
+        if (!std.math.isFinite(dt) or dt <= 0) return false;
+        self.clock += dt;
+        var changed = false;
+        var index: usize = 0;
+        while (index < self.scroll_momentums.items.len) {
+            const momentum = &self.scroll_momentums.items[index];
+            const scroll = world.get(momentum.entity, components.Scroll) orelse {
+                _ = self.scroll_momentums.swapRemove(index);
+                continue;
+            };
+            const extents = self.scrollExtents(world, momentum.entity);
+            const offset = self.scrollOffset(momentum.entity);
+            var next = offset;
+            if (momentum.x.active) {
+                if (scroll.horizontal) {
+                    momentum.x.step(dt, &next[0], extents[0]);
+                } else {
+                    momentum.x.active = false;
+                }
+            }
+            if (momentum.y.active) {
+                if (scroll.vertical) {
+                    momentum.y.step(dt, &next[1], extents[1]);
+                } else {
+                    momentum.y.active = false;
+                }
+            }
+            if (next[0] != offset[0] or next[1] != offset[1]) {
+                if (self.setScrollOffset(world, momentum.entity, next)) |applied| {
+                    self.pushValueEvent(momentum.entity, .scroll, applied[0], applied[1]) catch {};
+                    changed = true;
+                }
+            }
+            if (!momentum.active()) {
+                _ = self.scroll_momentums.swapRemove(index);
+            } else {
+                index += 1;
+            }
+        }
+        return changed;
+    }
+
     pub fn wheel(self: *InputState, world: *const World, x: f32, y: f32, dx: f32, dy: f32) bool {
         self.pointer_x = x;
         self.pointer_y = y;
         const target = self.hitScrollable(world, x, y) orelse return false;
+        self.stopScrollMomentumFor(target);
         const offset = self.scrollBy(world, target, dx, dy) orelse return true;
         self.pushValueEvent(target, .scroll, offset[0], offset[1]) catch {};
         return true;
@@ -1930,6 +2208,193 @@ test "ui input: touch scroll preserves horizontal range drags" {
     try testing.expect(input.pointerMoveId(&world, 80, 75, 1));
     try testing.expectEqual(@as(f32, 0), input.scrollOffset(scroll)[1]);
     try testing.expect(input.pointerUpId(&world, 80, 75, 0, 1));
+}
+
+test "ui input: touch fling carries release velocity, decelerates, and stops at rest" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const scroll = try world.spawn();
+    const content = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(scroll, components.Layout{
+        .position = .absolute,
+        .left = .{ .px = 10 },
+        .top = .{ .px = 10 },
+        .width = .{ .px = 100 },
+        .height = .{ .px = 80 },
+        .overflow = .hidden,
+    });
+    try world.set(scroll, components.Scroll{ .vertical = true });
+    try world.set(content, components.Layout{ .width = .{ .px = 100 }, .height = .{ .px = 600 } });
+    try world.setParent(scroll, root);
+    try world.setParent(content, scroll);
+
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    try layoutWorld(&world, &input, 200, 100);
+    input.clearEvents();
+
+    input.setEventTime(0.00);
+    try testing.expect(input.pointerDownTouchId(&world, 40, 70, 0, 1));
+    input.setEventTime(0.02);
+    try testing.expect(input.pointerMoveId(&world, 40, 62, 1));
+    input.setEventTime(0.04);
+    try testing.expect(input.pointerMoveId(&world, 40, 54, 1));
+    input.setEventTime(0.06);
+    try testing.expect(input.pointerMoveId(&world, 40, 46, 1));
+    input.setEventTime(0.08);
+    try testing.expect(input.pointerMoveId(&world, 40, 38, 1));
+    const released_offset = input.scrollOffset(scroll)[1];
+    try testing.expect(released_offset > 0);
+    input.setEventTime(0.10);
+    try testing.expect(input.pointerUpId(&world, 40, 38, 0, 1));
+    try testing.expect(!input.isCaptured(scroll));
+    try testing.expect(input.scrollAnimating());
+
+    // Momentum keeps moving after release, decelerates, and eventually settles within extents.
+    var previous = released_offset;
+    var previous_delta: f32 = std.math.inf(f32);
+    var frames: usize = 0;
+    var scroll_events: usize = 0;
+    while (input.scrollAnimating() and frames < 240) : (frames += 1) {
+        const before = input.scrollOffset(scroll)[1];
+        input.clearEvents();
+        const changed = input.update(&world, 1.0 / 60.0);
+        const after = input.scrollOffset(scroll)[1];
+        if (changed) {
+            const delta = after - before;
+            try testing.expect(delta >= 0);
+            try testing.expect(delta <= previous_delta + 0.001);
+            previous_delta = delta;
+            previous = after;
+            for (input.events.items) |event| {
+                if (event.action == Action.scroll) scroll_events += 1;
+            }
+        }
+    }
+    try testing.expect(!input.scrollAnimating());
+    try testing.expect(frames > 2 and frames < 240);
+    try testing.expect(previous > released_offset + 10);
+    try testing.expect(previous <= input.scrollExtents(&world, scroll)[1]);
+    try testing.expect(scroll_events > 0);
+
+    // Further frames do no work and emit nothing once settled.
+    input.clearEvents();
+    try testing.expect(!input.update(&world, 1.0 / 60.0));
+    try testing.expectEqual(@as(usize, 0), input.events.items.len);
+    try testing.expectEqual(previous, input.scrollOffset(scroll)[1]);
+}
+
+test "ui input: paused touch release does not fling, mouse drags do not fling, and new input stops momentum" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    try registerUiComponents(&world);
+    const root = try world.spawn();
+    const scroll = try world.spawn();
+    const content = try world.spawn();
+    try world.set(root, components.Root{});
+    try world.set(root, components.Layout{ .width = .{ .percent = 100 }, .height = .{ .percent = 100 } });
+    try world.set(scroll, components.Layout{
+        .position = .absolute,
+        .left = .{ .px = 10 },
+        .top = .{ .px = 10 },
+        .width = .{ .px = 100 },
+        .height = .{ .px = 80 },
+        .overflow = .hidden,
+    });
+    try world.set(scroll, components.Scroll{ .vertical = true });
+    try world.set(content, components.Layout{ .width = .{ .px = 100 }, .height = .{ .px = 600 } });
+    try world.setParent(scroll, root);
+    try world.setParent(content, scroll);
+
+    var input = InputState.init(testing.allocator);
+    defer input.deinit();
+    try layoutWorld(&world, &input, 200, 100);
+
+    // Finger paused before release: only the release sample is inside the velocity window.
+    input.setEventTime(0.00);
+    try testing.expect(input.pointerDownTouchId(&world, 40, 60, 0, 1));
+    input.setEventTime(0.02);
+    try testing.expect(input.pointerMoveId(&world, 40, 40, 1));
+    input.setEventTime(0.30);
+    try testing.expect(input.pointerUpId(&world, 40, 40, 0, 1));
+    try testing.expect(!input.scrollAnimating());
+    const paused_offset = input.scrollOffset(scroll)[1];
+    try testing.expect(!input.update(&world, 0.1));
+    try testing.expectEqual(paused_offset, input.scrollOffset(scroll)[1]);
+
+    // Mouse drags may scroll but never launch touch fling momentum.
+    input.setEventTime(0.40);
+    try testing.expect(input.pointerDownId(&world, 40, 60, 0, 2));
+    input.setEventTime(0.42);
+    try testing.expect(input.pointerMoveId(&world, 40, 40, 2));
+    input.setEventTime(0.44);
+    try testing.expect(input.pointerMoveId(&world, 40, 20, 2));
+    input.setEventTime(0.46);
+    try testing.expect(input.pointerUpId(&world, 40, 20, 0, 2));
+    try testing.expect(!input.scrollAnimating());
+    const mouse_offset = input.scrollOffset(scroll)[1];
+    try testing.expect(!input.update(&world, 0.1));
+    try testing.expectEqual(mouse_offset, input.scrollOffset(scroll)[1]);
+
+    // A fresh touch fling is cancelled by pointer down in the scroll ancestor or wheel.
+    input.setEventTime(1.00);
+    try testing.expect(input.pointerDownTouchId(&world, 40, 70, 0, 3));
+    input.setEventTime(1.02);
+    try testing.expect(input.pointerMoveId(&world, 40, 60, 3));
+    input.setEventTime(1.04);
+    try testing.expect(input.pointerMoveId(&world, 40, 50, 3));
+    input.setEventTime(1.06);
+    try testing.expect(input.pointerUpId(&world, 40, 50, 0, 3));
+    try testing.expect(input.scrollAnimating());
+    input.setEventTime(1.10);
+    try testing.expect(input.pointerDownTouchId(&world, 40, 40, 0, 4));
+    try testing.expect(!input.scrollAnimating());
+    const stopped_offset = input.scrollOffset(scroll)[1];
+    try testing.expect(!input.update(&world, 0.1));
+    try testing.expectEqual(stopped_offset, input.scrollOffset(scroll)[1]);
+    try testing.expect(input.pointerUpId(&world, 40, 40, 0, 4));
+
+    input.setEventTime(2.00);
+    try testing.expect(input.pointerDownTouchId(&world, 40, 70, 0, 5));
+    input.setEventTime(2.02);
+    try testing.expect(input.pointerMoveId(&world, 40, 60, 5));
+    input.setEventTime(2.04);
+    try testing.expect(input.pointerMoveId(&world, 40, 50, 5));
+    input.setEventTime(2.06);
+    try testing.expect(input.pointerUpId(&world, 40, 50, 0, 5));
+    try testing.expect(input.scrollAnimating());
+    try testing.expect(input.wheel(&world, 40, 40, 0, 1));
+    try testing.expect(!input.scrollAnimating());
+
+    input.setEventTime(3.00);
+    try testing.expect(input.pointerDownTouchId(&world, 40, 70, 0, 6));
+    input.setEventTime(3.02);
+    try testing.expect(input.pointerMoveId(&world, 40, 60, 6));
+    input.setEventTime(3.04);
+    try testing.expect(input.pointerMoveId(&world, 40, 50, 6));
+    input.setEventTime(3.06);
+    try testing.expect(input.pointerUpId(&world, 40, 50, 0, 6));
+    try testing.expect(input.scrollAnimating());
+    input.cancelPointer();
+    try testing.expect(!input.scrollAnimating());
+
+    // Cancelling one pointer abandons its scroll drag without launching a fling.
+    input.setEventTime(4.00);
+    try testing.expect(input.pointerDownTouchId(&world, 40, 70, 0, 7));
+    input.setEventTime(4.02);
+    try testing.expect(input.pointerMoveId(&world, 40, 60, 7));
+    input.setEventTime(4.04);
+    try testing.expect(input.pointerMoveId(&world, 40, 50, 7));
+    const before_cancel = input.scrollOffset(scroll)[1];
+    input.cancelPointerId(7);
+    try testing.expect(!input.pointerCaptured(7));
+    try testing.expect(!input.scrollAnimating());
+    try testing.expect(!input.update(&world, 0.1));
+    try testing.expectEqual(before_cancel, input.scrollOffset(scroll)[1]);
 }
 
 test "ui input: splitter drag emits ordered drag_start/drag/drag_end deltas" {

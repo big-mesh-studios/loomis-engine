@@ -49,6 +49,10 @@ export fn loomis_resize(width: i32, height: i32) void {
     runtime.resize(width, height);
 }
 
+export fn loomis_pointer_event_time(seconds: f64) void {
+    runtime.setPointerEventTime(seconds);
+}
+
 export fn loomis_pointer_move(x: f32, y: f32) void {
     runtime.pointerMoveAt(x, y);
 }
@@ -72,6 +76,9 @@ export fn loomis_pointer_up(x: f32, y: f32) void {
 }
 export fn loomis_pointer_up_id(x: f32, y: f32, pointer_id: i32) void {
     runtime.pointerUpAtId(x, y, pointer_id);
+}
+export fn loomis_pointer_cancel_id(pointer_id: i32) void {
+    runtime.cancelPointerId(pointer_id);
 }
 
 export fn loomis_pointer_lock_allowed(x: f32, y: f32) u32 {

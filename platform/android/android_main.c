@@ -43,10 +43,12 @@ extern void loomis_android_editor_set_dp_ratio(float ratio);
 extern void loomis_android_editor_set_safe_area(int left, int top, int right, int bottom);
 extern void loomis_android_editor_render(float dt);
 extern int loomis_android_editor_needs_redraw(void);
+extern void loomis_android_editor_pointer_event_time(double seconds);
 extern void loomis_android_editor_pointer_move_id(float x, float y, int id);
 extern void loomis_android_editor_pointer_down_id(float x, float y, int button, int id);
 extern void loomis_android_editor_pointer_down_touch_id(float x, float y, int button, int id);
 extern void loomis_android_editor_pointer_up_id(float x, float y, int button, int id);
+extern void loomis_android_editor_pointer_cancel_id(int id);
 extern void loomis_android_editor_pointer_look(float dx, float dy);
 extern int loomis_android_editor_pointer_lock_active(void);
 extern int loomis_android_editor_pointer_lock_allowed(float x, float y);
@@ -662,7 +664,7 @@ static void remove_active_pointer(struct engine_state *state, int32_t id) {
 
 static void release_active_pointer(struct engine_state *state, struct active_pointer *pointer) {
     if (!pointer->down_sent) return;
-    loomis_android_editor_pointer_up_id(pointer->x, pointer->y, 0, pointer->id);
+    loomis_android_editor_pointer_cancel_id(pointer->id);
     pointer->down_sent = 0;
 }
 
@@ -701,6 +703,7 @@ static int32_t handle_input(struct android_app *app, AInputEvent *event) {
     if (!state->engine_initialized) return 0;
     const int32_t type = AInputEvent_getType(event);
     if (type == AINPUT_EVENT_TYPE_MOTION) {
+        loomis_android_editor_pointer_event_time((double)AMotionEvent_getEventTime(event) * 1e-9);
         const int32_t raw_action = AMotionEvent_getAction(event);
         const int32_t action = raw_action & AMOTION_EVENT_ACTION_MASK;
         const size_t pointer_count = AMotionEvent_getPointerCount(event);

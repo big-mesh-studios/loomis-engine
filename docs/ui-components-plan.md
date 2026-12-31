@@ -561,3 +561,9 @@ dependency.
   the shared ECS shell; added runtime-owned clipboard hooks and text-input active/rect/value
   queries used by SDL, browser hidden-input/IME, and Android soft-keyboard bridges. Added
   `tools/check_ui_clean.sh` to guard against reintroducing removed UI-toolkit dependencies.
+- 2026-12-31: Added physics-based touch fling momentum to the shared UI input controller
+  (Android `OverScroller` / Flutter `ClampingScrollSimulation` ballistic curve, least-squares
+  release velocity from host event timestamps, per-axis extent clamping, and cancellation on
+  pointer down/wheel/cancel/reset/play transitions). Momentum keeps the editor's event-driven
+  frame loop alive only while a fling is still moving; editor web/native/Android and game
+  web/Android hosts forward event timestamps and pointer cancellations.

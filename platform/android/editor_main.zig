@@ -504,6 +504,11 @@ export fn loomis_android_editor_needs_redraw() callconv(.c) i32 {
     return if (runtime.needsRedraw()) 1 else 0;
 }
 
+export fn loomis_android_editor_pointer_event_time(seconds: f64) callconv(.c) void {
+    if (!initialized) return;
+    runtime.setPointerEventTime(seconds);
+}
+
 export fn loomis_android_editor_pointer_move_id(x: f32, y: f32, id: i32) callconv(.c) void {
     if (!initialized) return;
     runtime.pointerMoveId(x, y, id);
@@ -522,6 +527,11 @@ export fn loomis_android_editor_pointer_down_touch_id(x: f32, y: f32, button: i3
 export fn loomis_android_editor_pointer_up_id(x: f32, y: f32, button: i32, id: i32) callconv(.c) void {
     if (!initialized) return;
     runtime.pointerUpId(x, y, button, id);
+}
+
+export fn loomis_android_editor_pointer_cancel_id(id: i32) callconv(.c) void {
+    if (!initialized) return;
+    runtime.cancelPointerId(id);
 }
 
 export fn loomis_android_editor_pointer_look(dx: f32, dy: f32) callconv(.c) void {

@@ -152,6 +152,7 @@ fn dispatchEvent(
     running: *bool,
     pointer_captured: *bool,
 ) void {
+    runtime.setPointerEventTime(@as(f64, @floatFromInt(sdl.SDL_GetTicks())) / 1000.0);
     switch (event.type) {
         sdl.SDL_EVENT_QUIT => running.* = false,
         sdl.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED, sdl.SDL_EVENT_WINDOW_RESIZED, sdl.SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED => {

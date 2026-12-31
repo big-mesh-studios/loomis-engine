@@ -1556,6 +1556,21 @@
   let touchScrollMoved = false;
   let pendingUiTouchScrollDelta = 0;
 
+  function setPointerEventTime(event) {
+    if (typeof wasm.loomis_editor_pointer_event_time !== "function") return;
+    let seconds = typeof event.timeStamp === "number" && Number.isFinite(event.timeStamp)
+      ? event.timeStamp / 1000
+      : 0;
+    if (!(seconds > 0)) {
+      const fallbackNow =
+        typeof performance !== "undefined" && typeof performance.now === "function"
+          ? performance.now()
+          : Date.now();
+      seconds = fallbackNow / 1000;
+    }
+    wasm.loomis_editor_pointer_event_time(seconds);
+  }
+
   function editorPointerMove(p, pointerId) {
     if (typeof wasm.loomis_editor_pointer_move_id === "function") {
       wasm.loomis_editor_pointer_move_id(p.x, p.y, pointerId);
@@ -1606,6 +1621,12 @@
     }
   }
 
+  function editorPointerCancel(pointerId) {
+    if (typeof wasm.loomis_editor_pointer_cancel_id === "function") {
+      wasm.loomis_editor_pointer_cancel_id(pointerId);
+    }
+  }
+
   function flushUiTouchScroll() {
     if (pendingUiTouchScrollDelta === 0) return;
     wasm.loomis_editor_touch_scroll_by(pendingUiTouchScrollDelta);
@@ -1630,6 +1651,7 @@
 
   window.addEventListener("pointermove", (event) => {
     if (!ready) return;
+    setPointerEventTime(event);
     if (document.pointerLockElement === canvas && typeof wasm.loomis_editor_pointer_look === "function") {
       const movementX = event.movementX || 0;
       const movementY = event.movementY || 0;
@@ -1695,6 +1717,7 @@
 
   canvas.addEventListener("pointerdown", (event) => {
     if (!ready) return;
+    setPointerEventTime(event);
     event.preventDefault();
     try {
       canvas.setPointerCapture(event.pointerId);
@@ -1824,6 +1847,7 @@
 
   window.addEventListener("pointerup", (event) => {
     if (!ready) return;
+    setPointerEventTime(event);
     const p = canvasPoint(event);
     if (event.pointerType === "touch") {
       if (touchLookPointers.delete(event.pointerId)) {
@@ -1893,10 +1917,11 @@
 
   window.addEventListener("pointercancel", (event) => {
     if (!ready) return;
+    setPointerEventTime(event);
     const p = canvasPoint(event);
     if (event.pointerType === "touch") {
       if (touchLookPointers.delete(event.pointerId)) {
-        editorPointerUp(p, 0, event.pointerId);
+        editorPointerCancel(event.pointerId);
         activeTouchPoints.delete(event.pointerId);
         requestFrame();
         return;
@@ -1941,8 +1966,9 @@
         return;
       }
     }
-    const button = activePointerButtons.get(event.pointerId) ?? (event.pointerType === "touch" ? -1 : mapButton(event.button));
-    if (button >= 0) editorPointerUp(p, button, event.pointerId);
+    if (activePointerButtons.has(event.pointerId) || event.pointerType !== "touch") {
+      editorPointerCancel(event.pointerId);
+    }
     activePointerButtons.delete(event.pointerId);
     requestFrame();
   });

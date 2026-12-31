@@ -4408,6 +4408,7 @@ pub const Shell = struct {
         if (self.last_side_panel) |previous_panel| {
             if (previous_panel != effective_panel) {
                 if (self.keys.get("side-panel-scroll")) |scroll| {
+                    self.input.stopScrollMomentum();
                     self.input.scroll_offsets.put(self.allocator, scroll.toBits(), .{ 0, 0 }) catch {};
                 }
             }
@@ -4603,6 +4604,22 @@ pub const Shell = struct {
         }) catch {};
     }
 
+    /// Advance scroll fling momentum for the shell and fold any emitted scroll events into
+    /// the pending action/resync state. Returns true when offsets changed.
+    pub fn update(self: *Shell, dt: f32) bool {
+        const changed = self.input.update(&self.world, dt);
+        self.collectActionEvents();
+        return changed;
+    }
+
+    pub fn scrollAnimating(self: *const Shell) bool {
+        return self.input.scrollAnimating();
+    }
+
+    pub fn setPointerEventTime(self: *Shell, seconds: f64) void {
+        self.input.setEventTime(seconds);
+    }
+
     pub fn debugRect(self: *const Shell, key: []const u8) ?layout.Rect {
         const entity = self.keys.get(key) orelse return null;
         const bounds = self.world.get(entity, components.Bounds) orelse return null;
@@ -4614,7 +4631,7 @@ pub const Shell = struct {
         return self.debugRect("viewport") orelse .{};
     }
 
-    fn collectActionEvents(self: *Shell) void {
+    pub fn collectActionEvents(self: *Shell) void {
         for (self.input.events.items) |event| {
             switch (event.action) {
                 .click => {
@@ -4813,6 +4830,10 @@ pub const Shell = struct {
         self.input.cancelPointer();
     }
 
+    pub fn cancelPointerId(self: *Shell, pointer_id: c_int) void {
+        self.input.cancelPointerId(pointer_id);
+    }
+
     pub fn focusKey(self: *Shell, key: []const u8) bool {
         const entity = self.keys.get(key) orelse return false;
         self.input.setFocus(&self.world, entity);
@@ -4990,6 +5011,7 @@ pub const Shell = struct {
             else
                 120;
             const target = @max(@as(f32, @floatFromInt(index)) * entry.row_height - @max(height - entry.row_height, 0) * 0.5, 0);
+            self.input.stopScrollMomentum();
             self.input.scroll_offsets.put(self.allocator, list_entity.toBits(), .{ 0, target }) catch return false;
             self.needs_resync = true;
             return true;

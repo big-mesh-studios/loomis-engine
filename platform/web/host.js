@@ -789,6 +789,21 @@
   const activePointerButtons = new Map();
   const touchLookPointers = new Map();
 
+  function setPointerEventTime(event) {
+    if (!wasm || typeof wasm.loomis_pointer_event_time !== "function") return;
+    let seconds = typeof event.timeStamp === "number" && Number.isFinite(event.timeStamp)
+      ? event.timeStamp / 1000
+      : 0;
+    if (!(seconds > 0)) {
+      const fallbackNow =
+        typeof performance !== "undefined" && typeof performance.now === "function"
+          ? performance.now()
+          : Date.now();
+      seconds = fallbackNow / 1000;
+    }
+    wasm.loomis_pointer_event_time(seconds);
+  }
+
   function movePointer(x, y, pointerId) {
     if (typeof wasm.loomis_pointer_move_id === "function") {
       wasm.loomis_pointer_move_id(x, y, pointerId);
@@ -824,6 +839,7 @@
 
   canvas.addEventListener("pointermove", (event) => {
     if (!wasm) return;
+    setPointerEventTime(event);
     if (document.pointerLockElement === canvas && typeof wasm.loomis_pointer_look === "function") {
       wasm.loomis_pointer_look(event.movementX || 0, event.movementY || 0);
       return;
@@ -845,6 +861,7 @@
 
   canvas.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || !wasm) return;
+    setPointerEventTime(event);
     event.preventDefault();
     try {
       canvas.setPointerCapture(event.pointerId);
@@ -877,6 +894,7 @@
 
   canvas.addEventListener("pointerup", (event) => {
     if (!wasm) return;
+    setPointerEventTime(event);
     const p = position(event);
     touchLookPointers.delete(event.pointerId);
     releasePointer(p.x, p.y, event.pointerId);
@@ -885,9 +903,14 @@
 
   canvas.addEventListener("pointercancel", (event) => {
     if (!wasm) return;
-    const p = position(event);
+    setPointerEventTime(event);
     touchLookPointers.delete(event.pointerId);
-    releasePointer(p.x, p.y, event.pointerId);
+    if (typeof wasm.loomis_pointer_cancel_id === "function") {
+      wasm.loomis_pointer_cancel_id(event.pointerId);
+    } else {
+      const p = position(event);
+      releasePointer(p.x, p.y, event.pointerId);
+    }
     activePointerButtons.delete(event.pointerId);
   });
 

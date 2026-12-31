@@ -1530,6 +1530,7 @@ pub const Runtime = struct {
     }
 
     fn clearProjectData(self: *Runtime) void {
+        self.stopUiScrollMomentum();
         self.clearBehaviorEntries();
         self.clearPlayEdits();
         if (self.node_clipboard) |*clipboard| clipboard.clear();
@@ -1843,6 +1844,7 @@ pub const Runtime = struct {
 
     fn restoreRecovery(self: *Runtime) void {
         if (self.project.active_scene >= self.project.scenes.items.len) return;
+        self.stopUiScrollMomentum();
         const scene_path = self.allocator.dupe(u8, self.project.scenes.items[self.project.active_scene].path) catch return;
         defer self.allocator.free(scene_path);
         const recovery = self.findRecovery(scene_path) orelse {
@@ -8210,6 +8212,15 @@ pub const Runtime = struct {
         }
     }
 
+    pub fn cancelPointerId(self: *Runtime, pointer_id: c_int) void {
+        if (!self.initialized) return;
+        self.markInput();
+        if (!self.player_mode) {
+            if (self.editor_shell) |*shell| shell.cancelPointerId(pointer_id);
+        }
+        self.ui_input.cancelPointerId(pointer_id);
+    }
+
     pub fn pointerUp(self: *Runtime, x: f32, y: f32, button: c_int) void {
         self.pointerUpId(x, y, button, loomis.ui.input.default_pointer_id);
     }
@@ -9127,10 +9138,32 @@ pub const Runtime = struct {
         if (!self.initialized) return false;
         const geometry_busy = self.gpu and (self.scene_renderer.terrainBusy() or self.scene_renderer.sdfBusy() or self.scene_renderer.voxelBusy());
         // Continuous redraw follows the run only while the play is running; a paused
-        // play still redraws when UI/input work requests it.
+        // play still redraws when UI/input work requests it. Scroll fling momentum
+        // requests frames only while at least one axis is still moving.
         return self.redraw_requested or
             (self.state.playing and self.play.isRunning()) or
-            self.ui_model_dirty or self.preview_dirty or geometry_busy;
+            self.ui_model_dirty or self.preview_dirty or geometry_busy or
+            self.uiScrollAnimating();
+    }
+
+    pub fn uiScrollAnimating(self: *const Runtime) bool {
+        if (self.ui_input.scrollAnimating()) return true;
+        if (!self.player_mode) {
+            if (self.editor_shell) |shell| {
+                if (shell.scrollAnimating()) return true;
+            }
+        }
+        return false;
+    }
+
+    fn stopUiScrollMomentum(self: *Runtime) void {
+        self.ui_input.stopScrollMomentum();
+        if (self.editor_shell) |*shell| shell.input.stopScrollMomentum();
+    }
+
+    pub fn setPointerEventTime(self: *Runtime, seconds: f64) void {
+        self.ui_input.setEventTime(seconds);
+        if (self.editor_shell) |*shell| shell.setPointerEventTime(seconds);
     }
 
     /// True while the play is started and running (not paused).
@@ -9144,6 +9177,7 @@ pub const Runtime = struct {
     pub fn startPlayerMode(self: *Runtime) bool {
         if (!self.initialized) return false;
         if (self.state.playing) self.stopPlay();
+        self.stopUiScrollMomentum();
         self.player_mode = true;
         if (self.project.active_scene != 0) self.switchScene(0);
         if (self.project.active_scene != 0) {
@@ -9172,6 +9206,7 @@ pub const Runtime = struct {
         if (!self.initialized) return;
         self.scripts.clearInput();
         self.ui_input.clearEvents();
+        self.stopUiScrollMomentum();
         self.redraw_requested = true;
     }
 
@@ -9181,7 +9216,15 @@ pub const Runtime = struct {
         const raw_dt: f32 = if (dt > 0.0 and std.math.isFinite(dt)) dt else 0.0;
         const clamped_dt = std.math.clamp(dt, 0.0, 0.05);
         self.audio_mixer.update(clamped_dt);
+        if (!self.player_mode) {
+            if (self.editor_shell) |*shell| {
+                _ = shell.update(clamped_dt);
+            }
+        }
         self.processUiCommands();
+        if (self.activeUiWorld()) |ui_world| {
+            _ = self.ui_input.update(ui_world, clamped_dt);
+        }
         if (self.state.isDirty() and !self.state.playing and self.prefab_edit == null and (builtin.target.os.tag == .freestanding or self.io != null)) {
             self.autosave_elapsed += raw_dt;
             if (self.activeRecovery() == null or self.autosave_elapsed >= autosave_interval_seconds) {
@@ -10297,6 +10340,7 @@ pub const Runtime = struct {
         self.play_selection = null;
         self.clearPlayEdits();
         self.ui_input.clearEvents();
+        self.stopUiScrollMomentum();
         self.state.setPlaying(false);
         self.state.fullscreen = false;
         self.preview_dirty = true;
@@ -10306,6 +10350,7 @@ pub const Runtime = struct {
 
     /// Start the play fork (shared by Play and Play Here).
     fn startPlayFork(self: *Runtime) bool {
+        self.stopUiScrollMomentum();
         if (self.prefab_edit) |edit| {
             self.setStatusFmt("Finish editing prefab {s} before Play", .{edit.name});
             return false;
@@ -10996,6 +11041,7 @@ pub const Runtime = struct {
     }
 
     fn switchScene(self: *Runtime, index: i32) void {
+        self.stopUiScrollMomentum();
         if (self.prefab_edit) |edit| {
             self.setStatusFmt("Finish editing prefab {s} before switching scenes", .{edit.name});
             return;
@@ -11047,6 +11093,7 @@ pub const Runtime = struct {
     }
 
     fn createScene(self: *Runtime) void {
+        self.stopUiScrollMomentum();
         if (self.prefab_edit) |edit| {
             self.setStatusFmt("Finish editing prefab {s} before creating a scene", .{edit.name});
             return;

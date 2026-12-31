@@ -270,7 +270,7 @@ pub const Runtime = struct {
     }
 
     pub fn pointerDownAtId(self: *Runtime, x: f32, y: f32, pointer_id: c_int) bool {
-        return self.pointerDownInternal(x, y, true, pointer_id);
+        return self.pointerDownInternal(x, y, false, pointer_id);
     }
 
     /// Touch presses over the playfield do not synthesize a slash; the HUD Attack button does.
@@ -279,17 +279,30 @@ pub const Runtime = struct {
     }
 
     pub fn pointerDownTouchAtId(self: *Runtime, x: f32, y: f32, pointer_id: c_int) bool {
-        return self.pointerDownInternal(x, y, false, pointer_id);
+        return self.pointerDownInternal(x, y, true, pointer_id);
     }
 
-    fn pointerDownInternal(self: *Runtime, x: f32, y: f32, pulse_use: bool, pointer_id: c_int) bool {
+    pub fn setPointerEventTime(self: *Runtime, seconds: f64) void {
+        self.ui_input.setEventTime(seconds);
+    }
+
+    pub fn cancelPointerId(self: *Runtime, pointer_id: c_int) void {
+        if (!self.initialized) return;
+        self.ui_input.cancelPointerId(pointer_id);
+    }
+
+    fn pointerDownInternal(self: *Runtime, x: f32, y: f32, touch: bool, pointer_id: c_int) bool {
         if (!self.initialized) return false;
         const logical_x = x / @max(self.dp_ratio, 0.001);
         const logical_y = y / @max(self.dp_ratio, 0.001);
         if (self.play.world()) |world| {
-            if (self.ui_input.pointerDownId(world, logical_x, logical_y, 0, pointer_id)) return true;
+            const consumed = if (touch)
+                self.ui_input.pointerDownTouchId(world, logical_x, logical_y, 0, pointer_id)
+            else
+                self.ui_input.pointerDownId(world, logical_x, logical_y, 0, pointer_id);
+            if (consumed) return true;
         }
-        if (pulse_use) self.scripts.pulseUse();
+        if (!touch) self.scripts.pulseUse();
         return false;
     }
 
@@ -350,6 +363,7 @@ pub const Runtime = struct {
         self.frame_count +%= 1;
         const dt = std.math.clamp(delta_seconds, 0.0, 0.05);
         const world = self.play.world() orelse return;
+        _ = self.ui_input.update(world, dt);
         self.dispatchUiEvents(world);
         if (self.play.isPlaying() and !self.play.isPaused() and dt > 0) {
             self.play.advance(dt);

@@ -702,6 +702,10 @@ export fn loomis_editor_set_coarse_pointer(coarse: i32) void {
     if (initialized) runtime.setCoarsePointer(coarse != 0);
 }
 
+export fn loomis_editor_pointer_event_time(seconds: f64) void {
+    if (initialized) runtime.setPointerEventTime(seconds);
+}
+
 export fn loomis_editor_pointer_move(x: f32, y: f32) void {
     if (initialized) runtime.pointerMove(x, y);
 }
@@ -748,6 +752,10 @@ export fn loomis_editor_pointer_up(x: f32, y: f32, button: i32) void {
 
 export fn loomis_editor_pointer_up_id(x: f32, y: f32, button: i32, pointer_id: i32) void {
     if (initialized) runtime.pointerUpId(x, y, button, pointer_id);
+}
+
+export fn loomis_editor_pointer_cancel_id(pointer_id: i32) void {
+    if (initialized) runtime.cancelPointerId(pointer_id);
 }
 
 export fn loomis_editor_touch_begin(x: f32, y: f32) i32 {
