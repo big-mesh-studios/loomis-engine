@@ -54,7 +54,7 @@ test "version registry matches parser constants and policy spans" {
     try testing.expectEqualStrings("loomis_data_schema = 1", data_assets.schema_header);
     try testing.expectEqualStrings("loomis_data = 1", data_assets.data_header);
     try testing.expectEqualStrings("loomis_scenario = 1", scenario.header);
-    try testing.expectEqual(versioning.animation_clip.current, 1);
+    try testing.expectEqual(versioning.animation_clip.current, 2);
     try testing.expectEqualStrings("loomis_animation = 1", animation.header);
     try testing.expectEqual(versioning.ecs_snapshot.current, snapshot.format_version);
 }
@@ -307,7 +307,7 @@ test "released animation clip fixture parses, round-trips, and rejects unknown v
     defer reparsed.deinit();
     try testing.expectEqualStrings("legacy_bob", reparsed.name);
     try testing.expectError(error.UnsupportedAnimationVersion, animation.parse(testing.allocator,
-        \\loomis_animation = 2
+        \\loomis_animation = 3
         \\name = future_clip
         \\duration = 1
         \\track = position | @self | linear

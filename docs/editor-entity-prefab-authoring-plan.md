@@ -1,6 +1,6 @@
 # Editor Entity / Prefab Authoring Plan
 
-Status: in progress (started 2027-01-01; M1–M3 complete, M4 next; M5 export design
+Status: in progress (started 2027-01-01; M1–M4 complete, M5 next; M5 export design
 settled as prebuilt player containers)
 
 ## Goal
@@ -115,10 +115,25 @@ Engine plumbing:
 
 ## Workstream 4 — Sprite animation + input authoring
 
-- Sprite sheet/frame slicing and 2D flipbook clip assets with an editor timeline.
-- Named input actions (move/jump/shoot/dash/use) replacing hardcoded axis indices.
-- Runtime API `loomis.play_animation(entity, clip)`, input action queries, and inspector
-  wiring.
+- [x] Sprite-sheet 2D flipbook clip assets (`.lanim` v2, `kind = sprite`, `sheet = cols, rows`,
+      `loop`, optional `target`/`texture`, and `frame = cell | hold_seconds` lines) alongside
+      readable v1 transform clips. Explicit `fps = N` supplies default holds for omitted frame
+      durations.
+- [x] Editor Data panel animation section: clip list/new/delete, sheet/FPS/target/preview-
+      texture fields, loop toggle, frame rows (cell/hold/add/delete), and a live timeline
+      summary; edits are undoable, dirty-tracked, and saved through the manifest/session.
+- [x] Named input actions in `loomis.project` (`input_action = name = key1, key2`) with Data
+      panel add/delete/key editing and manifest persistence.
+- [x] Runtime API `loomis.play_animation(entity, clip, loop?)`, `loomis.action_held`,
+      `loomis.action_pressed`, `loomis.action_released`, and `loomis.action_axis` across
+      native/browser bridges, typings, and analysis definitions (Luau bridge ABI 12).
+- [x] Sprite clip playback through the existing `animation.Animator` system updates
+      `render.Sprite.uv` (including y-sorted sprites); Wickhaven's hero base animation and
+      controls now use authored `.lanim` clips and named actions (`move_*`, `jump`, `shoot`,
+      `dash`, `use`, `item`, `pause`) instead of hardcoded axis indices.
+- [x] Unit tests (`animation.zig`, `input_actions.zig`), editor headless smoke coverage for
+      flipbook/timeline editing, named action editing, Luau playback/action edges, and
+      save/reload; all Wickhaven scenarios pass through named actions.
 
 ## Workstream 5 — Validation, tests, export
 
@@ -177,7 +192,10 @@ pack/script ABI changes). The editor's Export button only cooks and packages:
       `gameplay.Character2D`, `Health`, `Hitbox2D`, `Hurtbox2D`, `Hazard`, `Pickup`,
       `Trigger`, `Door`, and `CameraFollow2D` with editor schemas, host stepping, events,
       one-way tile/box platforms, and unit + editor smoke coverage.
-- [ ] M4: visual 2D animation + named input action authoring.
+- [x] M4: visual 2D flipbook animation authoring + named input actions. Added sprite clip
+      v2 assets with Data-panel timeline/frame/sheet/FPS editing, `loomis.play_animation`
+      applying sprite UVs via `animation.Animator`, named `input_action` manifest bindings
+      with held/pressed/released/axis queries, and Wickhaven hero/control migration to them.
 - [ ] M5: prebuilt player containers + pack/config export pipeline, plus an end-to-end
       Mega Man-style vertical slice authored through the editor as the acceptance test.
       Staged export order: (1) cooked-pack web-player zip, (2) self-contained single-folder
@@ -185,6 +203,8 @@ pack/script ABI changes). The editor's Export button only cooks and packages:
 
 ## Immediate next steps (resume here)
 
-1. Start M4: visual 2D sprite-sheet/frame animation clip authoring with timeline/playback
-   API (`loomis.play_animation`) and named input actions replacing hardcoded axis indices.
-2. Then M5 prebuilt player container export + Mega Man-style vertical slice.
+1. Start M5: prebuilt player container export (`loomis-assetc` cook step + matching player
+   container copy + small config patch + zip) and the Mega Man-style action-platformer
+   vertical slice authored through the editor as the acceptance test.
+2. Keep the new sprite clip and named-action authoring flows in acceptance coverage while
+   building the platformer slice (sprite sheets, clips, input actions, gameplay2d prefabs).

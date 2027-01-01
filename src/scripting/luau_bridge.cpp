@@ -22,7 +22,7 @@ extern "C" {
 
 // Increment when the host<->Luau C ABI structs or semantics change. The browser host checks
 // this before parsing behavior declarations so a stale cached luau_web.mjs fails clearly.
-int loomis_luau_bridge_abi_version(void) { return 11; }
+int loomis_luau_bridge_abi_version(void) { return 12; }
 
 typedef struct LoomisScriptHost {
     void* userdata;
@@ -76,6 +76,8 @@ typedef struct LoomisScriptHost {
     int (*tilemap_collision)(void* userdata, const char* map, unsigned char* out, int capacity);
     double (*spawn_prefab)(void* userdata, const char* prefab, double x, double y, double z);
     unsigned int (*texture_id)(void* userdata, const char* name);
+    double (*action)(void* userdata, const char* action, int mode);
+    int (*play_animation)(void* userdata, double entity, const char* clip, int loop);
 } LoomisScriptHost;
 
 typedef struct LoomisBehaviorParamMeta {
@@ -629,6 +631,55 @@ static int resolve_tilemap_layer(lua_State* state, LoomisLuauContext* context, c
         if (std::string(name.begin(), name.end()) == wanted) return static_cast<int>(index);
     }
     return -1;
+}
+
+static bool query_action(lua_State* state, int name_index, int mode) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* name = lua_tostring(state, name_index);
+    if (!context || !context->host.action || !name) return false;
+    return context->host.action(context->host.userdata, name, mode) != 0.0;
+}
+
+static int script_action_held(lua_State* state) {
+    lua_pushboolean(state, query_action(state, 1, 0));
+    return 1;
+}
+
+static int script_action_pressed(lua_State* state) {
+    lua_pushboolean(state, query_action(state, 1, 1));
+    return 1;
+}
+
+static int script_action_released(lua_State* state) {
+    lua_pushboolean(state, query_action(state, 1, 2));
+    return 1;
+}
+
+static int script_action_axis(lua_State* state) {
+    const double negative = query_action(state, 1, 0) ? 1.0 : 0.0;
+    const double positive = query_action(state, 2, 0) ? 1.0 : 0.0;
+    lua_pushnumber(state, static_cast<double>(positive - negative));
+    return 1;
+}
+
+static int script_play_animation(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* clip = lua_tostring(state, 2);
+    if (!context || !context->host.play_animation || !clip) {
+        lua_pushboolean(state, 0);
+        return 1;
+    }
+    int loop = -1;
+    if (lua_isnoneornil(state, 3)) {
+        loop = -1;
+    } else if (lua_isboolean(state, 3)) {
+        loop = lua_toboolean(state, 3) ? 1 : 0;
+    } else {
+        loop = lua_tonumber(state, 3) != 0.0 ? 1 : 0;
+    }
+    const int ok = context->host.play_animation(context->host.userdata, lua_tonumber(state, 1), clip, loop);
+    lua_pushboolean(state, ok != 0);
+    return 1;
 }
 
 static int script_texture(lua_State* state) {
@@ -1704,6 +1755,11 @@ void* loomis_luau_context_create(
     register_function(state, context, "tilemap_collision", script_tilemap_collision);
     register_function(state, context, "spawn_prefab", script_spawn_prefab);
     register_function(state, context, "texture", script_texture);
+    register_function(state, context, "action_held", script_action_held);
+    register_function(state, context, "action_pressed", script_action_pressed);
+    register_function(state, context, "action_released", script_action_released);
+    register_function(state, context, "action_axis", script_action_axis);
+    register_function(state, context, "play_animation", script_play_animation);
     register_function(state, context, "move_player", script_move_player);
     register_function(state, context, "orbit_camera", script_orbit_camera);
     register_function(state, context, "find", script_find);

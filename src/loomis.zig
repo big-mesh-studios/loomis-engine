@@ -64,6 +64,7 @@ pub const scene_runtime = @import("scene_runtime.zig");
 pub const collision = @import("collision.zig");
 pub const first_person = @import("first_person.zig");
 pub const animation = @import("animation.zig");
+pub const input_actions = @import("input_actions.zig");
 pub const editor = struct {
     pub const state = @import("editor/state.zig");
     pub const history = @import("editor/history.zig");

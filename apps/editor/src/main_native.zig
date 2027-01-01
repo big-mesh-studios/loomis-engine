@@ -27,6 +27,7 @@ const key_down: c_int = 8;
 const key_home: c_int = 9;
 const key_end: c_int = 10;
 const key_delete: c_int = 11;
+const key_space: c_int = 12;
 const key_letter_base: c_int = 32;
 
 fn printSdlError(context: []const u8) void {
@@ -59,6 +60,7 @@ fn mapKey(key: sdl.SDL_Keycode) c_int {
     if (key == sdl.SDLK_HOME) return key_home;
     if (key == sdl.SDLK_END) return key_end;
     if (key == sdl.SDLK_DELETE) return key_delete;
+    if (key == sdl.SDLK_SPACE) return key_space;
     if (key >= 'a' and key <= 'z') return key_letter_base + @as(c_int, @intCast(key - 'a'));
     if (key >= 'A' and key <= 'Z') return key_letter_base + @as(c_int, @intCast(key - 'A'));
     return 0;
@@ -221,6 +223,7 @@ fn dispatchEvent(
             if (event.key.key == sdl.SDLK_SPACE and !event.key.repeat and !runtime.debugTextInputActive()) {
                 // Space is gameplay jump when no text field is active; SDL text input handles
                 // space insertion while editing a field.
+                runtime.keyDown(key_space, mapModifiers(event.key.mod));
                 runtime.textInputCodepoint(' ');
                 return;
             }
@@ -1061,7 +1064,7 @@ fn pollAgentBridge(
 ) void {
     const active = bridge orelse return;
     const state = active.currentState();
-    runtime.setAgentRelayStatus(std.enums.fromInt(loomis.editor.state.AgentRelayStatus, @intFromEnum(state)) orelse .unavailable);
+    runtime.setAgentRelayStatus(std.enums.fromInt(loomis.editor.state.AgentRelayStatus, @backingInt(state)) orelse .unavailable);
     while (active.popRequest()) |request| {
         const request_id = request.id;
         const payload = request.payload;

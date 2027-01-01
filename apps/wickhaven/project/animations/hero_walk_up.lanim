@@ -1,0 +1,10 @@
+loomis_animation = 2
+name = hero_walk_up
+kind = sprite
+sheet = 4, 4
+loop = true
+texture = hero_base
+frame = 4 | 0.111111
+frame = 5 | 0.111111
+frame = 6 | 0.111111
+frame = 7 | 0.111111

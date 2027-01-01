@@ -289,7 +289,7 @@ pass/fail reports, missing data/scenario validation, and a mobile Data-tab touch
 project cooking with baked fonts, incremental cache reuse, pack v4 section/font decoding,
 pack-overrides-source loading, and legacy pack reads, plus authored `.lanim` clip loading,
 play-mode animation stepping, completion holds, component schema inspection, and scene-save
-round trips.
+round trips, plus sprite-flipbook clip/timeline authoring and named input action editing.
 
 ## Data assets and project scenarios
 
@@ -377,27 +377,74 @@ specular shading, emissive surfaces, and an unlit override. Existing scenes with
   The profiler line reports the active GL renderer/version plus max texture size, light
   capacity, and vertex/fragment uniform vectors.
 
-## Basic keyframe animation
+## Animation clips (transform + 2D flipbook)
 
-Project manifests can declare deterministic transform clips with
-`animation = name = path` pointing at `.lanim` files (see
-`docs/adr/0009-basic-keyframe-animation.md`). Clips contain `position`, `rotation` (Euler
-degrees), and `scale` tracks with `linear`, `step`, or `smooth` interpolation; `@self` targets
-the animator entity, otherwise tracks address a runtime node by name.
+Project manifests can declare deterministic clips with `animation = name = path` pointing at
+`.lanim` files (see `docs/adr/0009-basic-keyframe-animation.md`). Version 1 clips contain
+`position`, `rotation` (Euler degrees), and `scale` tracks with `linear`, `step`, or `smooth`
+interpolation; `@self` targets the animator entity, otherwise tracks address a runtime node by
+name.
 
-Attach `animation.Animator` from the component inspector and choose a clip name. In play mode
-the animation system advances `time`/`speed`, honors `loop` and `playing`, and applies tracks
-before scripts each fixed step. Scripts can control the same fields through generic ECS APIs:
+Version 2 adds sprite flipbooks:
 
-```lua
-loomis.set_text(entity, "animation.Animator", "clip", "bob")
-loomis.set_field(entity, "animation.Animator", "time", 0)
-loomis.set_field(entity, "animation.Animator", "playing", 1)
+```text
+loomis_animation = 2
+name = hero_walk
+kind = sprite
+sheet = 4, 4
+loop = true
+texture = hero_base
+frame = 12 | 0.111111
+frame = 13 | 0.111111
 ```
 
-Pausing play freezes animation, and `Step` advances one animation/script step together. This
-slice covers transform keyframes only; skeletal rigs, blend trees, and event markers are future
-work.
+`sheet` gives the sprite-sheet columns and rows; each `frame = cell | hold_seconds` line selects
+a zero-based sheet cell and its display time (or use `fps = N` with `frame = cell` for uniform
+holds). Optional `target` names another scene entity (`@self` by default). The **Data** tab's
+**2D Animation Clips** section creates/deletes clips and edits sheet, FPS, loop, target,
+preview texture, and frame rows, with a timeline summary and undoable history.
+
+Attach `animation.Animator` from the component inspector and choose a clip name, or play it from
+Luau:
+
+```lua
+loomis.play_animation(entity, "hero_walk")        -- authored loop default
+loomis.play_animation(entity, "attack_right", false) -- explicit one-shot override
+```
+
+The runtime adds/updates `animation.Animator` and restarts the clip at time 0. In play mode the
+animation system advances `time`/`speed`, honors `loop` and `playing`, and applies transform
+tracks or samples sprite UVs into `render.Sprite.uv` before scripts each fixed step. Scripts can
+also control animator fields directly with `set_text`/`set_field`. Pausing play freezes
+animation, and `Step` advances one animation/script step together.
+
+## Named input actions
+
+Projects bind semantic action names to physical keys in `loomis.project`:
+
+```text
+input_action = move_left = A, left
+input_action = move_right = D, right
+input_action = jump = space
+input_action = shoot = F, J
+input_action = dash = K
+input_action = use = E
+```
+
+The **Data** tab's **INPUT ACTIONS** section edits keys, adds actions, and deletes them; changes
+persist in the manifest and mark the project dirty. Scripts query actions instead of hardcoded
+axis indices:
+
+```lua
+local mx = loomis.action_axis("move_left", "move_right")
+if loomis.action_pressed("jump") then end
+if loomis.action_held("shoot") then end
+if loomis.action_released("use") then end
+```
+
+`action_pressed`/`action_released` are edge queries true only on the transition frame;
+`action_axis(negative, positive)` returns -1, 0, or 1. The legacy numeric `loomis.input_axis`
+remains available for existing projects.
 
 ## Collision queries and character controller
 

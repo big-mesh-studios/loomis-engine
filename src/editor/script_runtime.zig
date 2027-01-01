@@ -25,6 +25,8 @@ const scene_document = @import("../scene_document.zig");
 const data_assets = @import("../data_assets.zig");
 const collision_mod = @import("../collision.zig");
 const gameplay2d = @import("../gameplay2d.zig");
+const animation_mod = @import("../animation.zig");
+const input_actions_mod = @import("../input_actions.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -86,6 +88,24 @@ pub const SoundHost = struct {
 pub const PrefabHost = struct {
     userdata: ?*anyopaque = null,
     spawn: ?*const fn (?*anyopaque, name: []const u8, x: f32, y: f32, z: f32) f64 = null,
+};
+
+/// Project-defined named input action passed to the script runtime.
+pub const ActionDefinition = struct {
+    name: []const u8,
+    keys: []const []const u8 = &.{},
+};
+
+const ActionBinding = struct {
+    name: []u8,
+    mask: u64,
+};
+
+/// Host hook for clip metadata used by `loomis.play_animation`.
+pub const AnimationHost = struct {
+    userdata: ?*anyopaque = null,
+    /// Return 1 (loop), 0 (once), or -1 when the clip is unknown.
+    default_loop: ?*const fn (?*anyopaque, clip: [*:0]const u8) callconv(.c) c_int = null,
 };
 
 /// Host hook for texture asset-ID lookup (`loomis.texture`). Returns the stable texture
@@ -347,6 +367,7 @@ const ScriptCommand = union(enum) {
     set_position2d: struct { entity: u64, x: f32, y: f32 },
     set_position3d: struct { entity: u64, x: f32, y: f32, z: f32 },
     set_parent: struct { child: u64, parent: u64 },
+    play_animation: struct { entity: u64, clip: [animation_mod.clip_capacity]u8, clip_len: u16, loop: u8 },
 };
 
 pub const ScriptEventLogEntry = struct {
@@ -386,6 +407,11 @@ pub const ScriptRuntime = struct {
     gameplay_tilemap_mask: ArrayList(u8) = .empty,
     prefab_host: PrefabHost = .{},
     texture_host: TextureHost = .{},
+    animation_host: AnimationHost = .{},
+    input_actions: ArrayList(ActionBinding) = .empty,
+    action_keys_down: u64 = 0,
+    action_keys_pressed: u64 = 0,
+    action_keys_released: u64 = 0,
     pending_room: ?PendingRoomRequest = null,
     world: ?*World = null,
     world_ready: bool = false,
@@ -425,6 +451,8 @@ pub const ScriptRuntime = struct {
         self.instances.deinit(self.allocator);
         self.commands.deinit(self.allocator);
         self.gameplay_tilemap_mask.deinit(self.allocator);
+        for (self.input_actions.items) |*binding| self.allocator.free(binding.name);
+        self.input_actions.deinit(self.allocator);
         for (self.mesh_names.items) |entry| self.allocator.free(entry.name);
         self.mesh_names.deinit(self.allocator);
         self.* = undefined;
@@ -457,6 +485,83 @@ pub const ScriptRuntime = struct {
 
     pub fn setTextureHost(self: *ScriptRuntime, host: TextureHost) void {
         self.texture_host = host;
+    }
+
+    pub fn setAnimationHost(self: *ScriptRuntime, host: AnimationHost) void {
+        self.animation_host = host;
+    }
+
+    pub fn setInputActions(self: *ScriptRuntime, definitions: []const ActionDefinition) void {
+        for (self.input_actions.items) |*binding| self.allocator.free(binding.name);
+        self.input_actions.clearRetainingCapacity();
+        for (definitions) |definition| {
+            if (definition.name.len == 0) continue;
+            const name_copy = self.allocator.dupe(u8, definition.name) catch continue;
+            self.input_actions.append(self.allocator, .{
+                .name = name_copy,
+                .mask = input_actions_mod.maskFromKeys(definition.keys),
+            }) catch {
+                self.allocator.free(name_copy);
+            };
+        }
+        self.action_keys_down = 0;
+        self.action_keys_pressed = 0;
+        self.action_keys_released = 0;
+    }
+
+    pub fn actionKeyEventCode(self: *ScriptRuntime, code: c_int, down: bool) void {
+        const bit = input_actions_mod.keyBitFromCode(code) orelse return;
+        const mask = @as(u64, 1) << bit;
+        if (down) {
+            if ((self.action_keys_down & mask) == 0) self.action_keys_pressed |= mask;
+            self.action_keys_down |= mask;
+        } else {
+            if ((self.action_keys_down & mask) != 0) self.action_keys_released |= mask;
+            self.action_keys_down &= ~mask;
+        }
+    }
+
+    fn actionMask(self: *const ScriptRuntime, name: []const u8) ?u64 {
+        for (self.input_actions.items) |binding| {
+            if (std.mem.eql(u8, binding.name, name)) return binding.mask;
+        }
+        return null;
+    }
+
+    pub fn actionState(self: *ScriptRuntime, name: []const u8, mode: c_int) f64 {
+        const mask = self.actionMask(name) orelse return 0;
+        const active = switch (mode) {
+            0 => (self.action_keys_down & mask) != 0,
+            1 => (self.action_keys_pressed & mask) != 0,
+            2 => (self.action_keys_released & mask) != 0,
+            else => false,
+        };
+        return if (active) 1 else 0;
+    }
+
+    pub fn playAnimation(self: *ScriptRuntime, bits: f64, clip: []const u8, loop_override: i32) bool {
+        const world = self.world orelse return false;
+        const entity = self.entityForCommand(bits) orelse return false;
+        if (clip.len == 0 or clip.len >= animation_mod.clip_capacity) return false;
+        if (world.componentIdByName("animation.Animator") == null) return false;
+        var enabled_loop = true;
+        if (self.animation_host.default_loop) |callback| {
+            var buffer: [animation_mod.clip_capacity]u8 = @splat(0);
+            @memcpy(buffer[0..clip.len], clip);
+            buffer[clip.len] = 0;
+            const result = callback(self.animation_host.userdata, @ptrCast(&buffer));
+            if (result < 0) return false;
+            enabled_loop = result != 0;
+        }
+        if (loop_override >= 0) enabled_loop = loop_override != 0;
+        var command: ScriptCommand = .{ .play_animation = .{
+            .entity = entity.toBits(),
+            .clip = @splat(0),
+            .clip_len = @intCast(clip.len),
+            .loop = if (enabled_loop) 1 else 0,
+        } };
+        @memcpy(command.play_animation.clip[0..clip.len], clip);
+        return self.queueCommand(command);
     }
 
     pub fn spawnPrefab(self: *ScriptRuntime, name: []const u8, x: f64, y: f64, z: f64) f64 {
@@ -987,6 +1092,9 @@ pub const ScriptRuntime = struct {
         for (self.behavior_bindings.items) |*binding| binding.deinit(self.allocator);
         self.behavior_bindings.clearRetainingCapacity();
         self.commands.clearRetainingCapacity();
+        self.action_keys_down = 0;
+        self.action_keys_pressed = 0;
+        self.action_keys_released = 0;
         self.world = null;
         self.world_ready = false;
         self.log_context_script = null;
@@ -1472,6 +1580,8 @@ pub const ScriptRuntime = struct {
             input.use_pulse = false;
             input.interact_pulse = false;
         }
+        self.action_keys_pressed = 0;
+        self.action_keys_released = 0;
     }
 
     pub fn keyEvent(self: *ScriptRuntime, code: u32, down: bool) void {
@@ -1532,6 +1642,9 @@ pub const ScriptRuntime = struct {
     }
 
     pub fn clearInput(self: *ScriptRuntime) void {
+        self.action_keys_down = 0;
+        self.action_keys_pressed = 0;
+        self.action_keys_released = 0;
         const world = self.world orelse return;
         if (world.resourceMut(ScriptInput) catch null) |input| input.* = .{};
     }
@@ -1826,6 +1939,24 @@ pub const ScriptRuntime = struct {
                     const field_meta = (world.findFieldMeta(op.component, op.field) catch continue) orelse continue;
                     if (field_meta.kind != .bytes or field_meta.size > op.bytes.len) continue;
                     world.setField(entity, op.component, op.field, .{ .bytes = op.bytes[0..field_meta.size] }) catch {};
+                },
+                .play_animation => |op| {
+                    const entity = Entity.fromBits(op.entity);
+                    if (!world.isAlive(entity)) continue;
+                    const component_id = world.componentIdByName("animation.Animator") orelse continue;
+                    if ((world.getMutWithId(entity, component_id, animation_mod.Animator) catch null) == null) {
+                        var fresh = animation_mod.Animator{};
+                        world.setWithId(entity, component_id, &fresh) catch continue;
+                    }
+                    if (world.getMutWithId(entity, component_id, animation_mod.Animator) catch null) |animator| {
+                        animator.* = .{};
+                        const length = @min(@as(usize, op.clip_len), animation_mod.clip_capacity);
+                        animator.setClip(op.clip[0..length]);
+                        animator.time = 0;
+                        animator.speed = 1;
+                        animator.playing = 1;
+                        animator.loop = if (op.loop != 0) 1 else 0;
+                    }
                 },
                 .set_parent => |op| {
                     const child = Entity.fromBits(op.child);
@@ -2397,6 +2528,8 @@ fn scriptHost(self: *ScriptRuntime) luau.Host {
         .tilemap_collision = cbTilemapCollision,
         .spawn_prefab = cbSpawnPrefab,
         .texture_id = cbTextureId,
+        .action = cbAction,
+        .play_animation = cbPlayAnimation,
     };
 }
 
@@ -2408,6 +2541,16 @@ fn cbSpawnPrefab(userdata: ?*anyopaque, name: [*:0]const u8, x: f64, y: f64, z: 
 fn cbTextureId(userdata: ?*anyopaque, name: [*:0]const u8) callconv(.c) c_uint {
     const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
     return @intCast(self.textureId(std.mem.sliceTo(name, 0)));
+}
+
+fn cbAction(userdata: ?*anyopaque, name: [*:0]const u8, mode: c_int) callconv(.c) f64 {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
+    return self.actionState(std.mem.sliceTo(name, 0), mode);
+}
+
+fn cbPlayAnimation(userdata: ?*anyopaque, entity: f64, clip: [*:0]const u8, loop: c_int) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
+    return @intFromBool(self.playAnimation(entity, std.mem.sliceTo(clip, 0), loop));
 }
 
 fn cbGameplayTilemapGrid(userdata: ?*anyopaque, map: []const u8, out: *gameplay2d.TilemapGrid) bool {

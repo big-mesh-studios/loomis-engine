@@ -217,6 +217,18 @@ pub const DataFieldRow = struct {
     invalid: bool = false,
 };
 
+pub const AnimationFrameRow = struct {
+    index: u32,
+    cell: []const u8,
+    hold: []const u8,
+};
+
+pub const InputActionRow = struct {
+    index: u32,
+    name: []const u8,
+    keys: []const u8,
+};
+
 pub const DataTableView = struct {
     table_names: []const []const u8 = &.{},
     active_table: []const u8 = "",
@@ -232,6 +244,24 @@ pub const DataTableView = struct {
     selected_record_id: []const u8 = "",
     fields: []const DataFieldRow = &.{},
     new_record_id: []const u8 = "new_record",
+    animation_names: []const []const u8 = &.{},
+    active_animation: []const u8 = "",
+    animation_path: []const u8 = "",
+    animation_status: []const u8 = "",
+    animation_diagnostic: []const u8 = "",
+    animation_kind: []const u8 = "",
+    animation_duration: []const u8 = "",
+    animation_sheet: []const u8 = "",
+    animation_fps: []const u8 = "",
+    animation_timeline: []const u8 = "",
+    animation_loop: bool = true,
+    animation_target: []const u8 = "",
+    animation_texture: []const u8 = "",
+    animation_frames: []const AnimationFrameRow = &.{},
+    animation_new_name: []const u8 = "new_anim",
+    input_actions: []const InputActionRow = &.{},
+    input_new_name: []const u8 = "new_action",
+    input_new_keys: []const u8 = "a",
 };
 
 pub const DataPickerRow = struct {
@@ -748,6 +778,24 @@ pub const Action = union(enum) {
     set_data_picker_query: FixedText,
     pick_data_record: u32,
     clear_data_picker_field,
+    select_animation: u32,
+    set_animation_sheet: FixedText,
+    set_animation_fps: FixedText,
+    set_animation_target: FixedText,
+    set_animation_texture: FixedText,
+    toggle_animation_loop,
+    set_animation_new_name: FixedText,
+    add_animation_clip,
+    delete_animation_clip,
+    add_animation_frame,
+    delete_animation_frame: u32,
+    set_animation_frame_cell: struct { index: u32, text: FixedText },
+    set_animation_frame_hold: struct { index: u32, text: FixedText },
+    set_input_action_keys: struct { index: u32, text: FixedText },
+    set_input_new_name: FixedText,
+    set_input_new_keys: FixedText,
+    add_input_action,
+    delete_input_action: u32,
     select_scenario: u32,
     run_scenario: u32,
     run_all_scenarios,
@@ -850,6 +898,16 @@ const TextAction = union(enum) {
     asset_picker_query,
     prefab_name,
     data_field: u32,
+    animation_sheet,
+    animation_fps,
+    animation_target,
+    animation_texture,
+    animation_new_name,
+    animation_frame_cell: u32,
+    animation_frame_hold: u32,
+    input_action_keys: u32,
+    input_new_name,
+    input_new_keys,
     data_new_record_id,
     data_search,
     data_picker_query,
@@ -3967,6 +4025,182 @@ pub const Shell = struct {
             }
         }
 
+        _ = try self.text("animations-heading", parent, "2D ANIMATION CLIPS", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        {
+            var anim_index: usize = 0;
+            while (anim_index < data.animation_names.len) : (anim_index += 2) {
+                var row_key_buffer: [48]u8 = undefined;
+                const row_key = std.fmt.bufPrint(&row_key_buffer, "animation-row-{d}", .{anim_index / 2}) catch continue;
+                const anim_row = try self.container(row_key, parent, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                    .flex_direction = .row,
+                    .gap = 4,
+                    .flex_shrink = 0,
+                }, null);
+                const end = @min(anim_index + 2, data.animation_names.len);
+                var button_index = anim_index;
+                while (button_index < end) : (button_index += 1) {
+                    var key_buffer: [48]u8 = undefined;
+                    const key = std.fmt.bufPrint(&key_buffer, "animation-{d}", .{button_index}) catch continue;
+                    const anim_name = data.animation_names[button_index];
+                    const selected = std.mem.eql(u8, anim_name, data.active_animation);
+                    _ = try self.button(key, anim_row, anim_name, .{ .select_animation = @intCast(button_index) }, selected, false, .button, true);
+                }
+            }
+            const anim_actions = try self.container("animation-actions", parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .align_items = .center,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.textInputField("animation-new-name", anim_actions, data.animation_new_name, .animation_new_name, .{
+                .width = .auto,
+                .height = .{ .px = 22 },
+                .flex_grow = 1,
+                .flex_basis = .{ .px = 0 },
+                .min_width = .{ .px = 50 },
+            });
+            _ = try self.button("btn-animation-add", anim_actions, "New", .add_animation_clip, false, false, .button, true);
+            _ = try self.button("btn-animation-delete", anim_actions, "Delete", .delete_animation_clip, false, data.active_animation.len == 0, .button, true);
+            if (data.active_animation.len > 0) {
+                var info_buffer: [360]u8 = undefined;
+                const info = std.fmt.bufPrint(&info_buffer, "Clip: {s} [{s}] {s} {s}s{s}{s}", .{
+                    data.active_animation,
+                    data.animation_status,
+                    data.animation_kind,
+                    data.animation_duration,
+                    if (data.animation_diagnostic.len > 0) " - " else "",
+                    data.animation_diagnostic,
+                }) catch data.active_animation;
+                _ = try self.text("animation-info", parent, info, 11, palette.muted_text, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                }, null);
+                if (std.mem.eql(u8, data.animation_kind, "sprite")) {
+                    try self.fieldRow("animation-sheet", parent, "Sheet (cols, rows)", data.animation_sheet, .animation_sheet, 112);
+                    try self.fieldRow("animation-fps", parent, "FPS", data.animation_fps, .animation_fps, 112);
+                    try self.fieldRow("animation-target", parent, "Target", data.animation_target, .animation_target, 112);
+                    try self.fieldRow("animation-texture", parent, "Preview texture", data.animation_texture, .animation_texture, 112);
+                    const loop_row = try self.container("animation-loop-row", parent, .{
+                        .width = .{ .percent = 100 },
+                        .height = .auto,
+                        .flex_direction = .row,
+                        .align_items = .center,
+                        .gap = 4,
+                        .flex_shrink = 0,
+                    }, null);
+                    _ = try self.button("btn-animation-loop", loop_row, if (data.animation_loop) "Loop: On" else "Loop: Once", .toggle_animation_loop, data.animation_loop, false, .button, true);
+                    _ = try self.button("btn-animation-add-frame", loop_row, "+ Frame", .add_animation_frame, false, false, .button, true);
+                    if (data.animation_timeline.len > 0) {
+                        _ = try self.text("animation-timeline", parent, data.animation_timeline, 11, palette.muted_text, .{
+                            .width = .{ .percent = 100 },
+                            .height = .auto,
+                        }, null);
+                    }
+                    for (data.animation_frames) |frame| {
+                        var frame_key_buffer: [64]u8 = undefined;
+                        const frame_key = std.fmt.bufPrint(&frame_key_buffer, "animation-frame-{d}", .{frame.index}) catch continue;
+                        const frame_row = try self.container(frame_key, parent, .{
+                            .width = .{ .percent = 100 },
+                            .height = .{ .px = 26 },
+                            .flex_direction = .row,
+                            .align_items = .center,
+                            .gap = 4,
+                            .flex_shrink = 0,
+                        }, null);
+                        var frame_label_buffer: [32]u8 = undefined;
+                        const frame_label = std.fmt.bufPrint(&frame_label_buffer, "F{d} cell", .{frame.index + 1}) catch "cell";
+                        _ = try self.text(std.fmt.bufPrint(&frame_key_buffer, "animation-frame-{d}-label", .{frame.index}) catch "animation-frame-label", frame_row, frame_label, 11, palette.muted_text, .{
+                            .width = .{ .px = 62 },
+                            .height = .{ .px = 18 },
+                        }, null);
+                        _ = try self.textInputField(std.fmt.bufPrint(&frame_key_buffer, "animation-frame-{d}-cell", .{frame.index}) catch "animation-frame-cell", frame_row, frame.cell, .{ .animation_frame_cell = frame.index }, .{
+                            .width = .auto,
+                            .height = .{ .px = 22 },
+                            .flex_grow = 1,
+                            .flex_basis = .{ .px = 0 },
+                            .min_width = .{ .px = 30 },
+                        });
+                        var hold_key_buffer: [64]u8 = undefined;
+                        const hold_key = std.fmt.bufPrint(&hold_key_buffer, "animation-frame-{d}-hold", .{frame.index}) catch continue;
+                        _ = try self.textInputField(hold_key, frame_row, frame.hold, .{ .animation_frame_hold = frame.index }, .{
+                            .width = .{ .px = 64 },
+                            .height = .{ .px = 22 },
+                        });
+                        _ = try self.button(std.fmt.bufPrint(&frame_key_buffer, "animation-frame-{d}-delete", .{frame.index}) catch "animation-frame-delete", frame_row, "X", .{ .delete_animation_frame = frame.index }, false, false, .button, true);
+                    }
+                }
+            }
+        }
+
+        _ = try self.text("input-actions-heading", parent, "INPUT ACTIONS", 12.5, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        {
+            if (data.input_actions.len == 0) {
+                _ = try self.text("input-actions-empty", parent, "No input actions. Add input_action = name = key1, key2 entries.", 11, palette.muted_text, .{
+                    .width = .{ .percent = 100 },
+                    .height = .auto,
+                }, null);
+            }
+            for (data.input_actions) |action| {
+                var row_key_buffer: [64]u8 = undefined;
+                const row_key = std.fmt.bufPrint(&row_key_buffer, "input-action-row-{d}", .{action.index}) catch continue;
+                const action_row = try self.container(row_key, parent, .{
+                    .width = .{ .percent = 100 },
+                    .height = .{ .px = 26 },
+                    .flex_direction = .row,
+                    .align_items = .center,
+                    .gap = 4,
+                    .flex_shrink = 0,
+                }, null);
+                _ = try self.text(std.fmt.bufPrint(&row_key_buffer, "input-action-name-{d}", .{action.index}) catch "input-action-name", action_row, action.name, 11, palette.text, .{
+                    .width = .{ .px = 86 },
+                    .height = .{ .px = 18 },
+                }, null);
+                var keys_key_buffer: [64]u8 = undefined;
+                const keys_key = std.fmt.bufPrint(&keys_key_buffer, "input-action-keys-{d}", .{action.index}) catch continue;
+                _ = try self.textInputField(keys_key, action_row, action.keys, .{ .input_action_keys = action.index }, .{
+                    .width = .auto,
+                    .height = .{ .px = 22 },
+                    .flex_grow = 1,
+                    .flex_basis = .{ .px = 0 },
+                    .min_width = .{ .px = 50 },
+                });
+                _ = try self.button(std.fmt.bufPrint(&keys_key_buffer, "btn-input-action-delete-{d}", .{action.index}) catch "btn-input-action-delete", action_row, "X", .{ .delete_input_action = action.index }, false, false, .button, true);
+            }
+            const input_add_row = try self.container("input-action-add-row", parent, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .row,
+                .align_items = .center,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            _ = try self.textInputField("input-new-name", input_add_row, data.input_new_name, .input_new_name, .{
+                .width = .auto,
+                .height = .{ .px = 22 },
+                .flex_grow = 1,
+                .flex_basis = .{ .px = 0 },
+                .min_width = .{ .px = 40 },
+            });
+            _ = try self.textInputField("input-new-keys", input_add_row, data.input_new_keys, .input_new_keys, .{
+                .width = .auto,
+                .height = .{ .px = 22 },
+                .flex_grow = 1,
+                .flex_basis = .{ .px = 0 },
+                .min_width = .{ .px = 40 },
+            });
+            _ = try self.button("btn-input-action-add", input_add_row, "Add", .add_input_action, false, false, .button, true);
+        }
+
         _ = try self.text("scenarios-heading", parent, "PROJECT SCENARIOS", 12.5, palette.text, .{
             .width = .{ .percent = 100 },
             .height = .auto,
@@ -5418,6 +5652,36 @@ pub const Shell = struct {
                         },
                         .data_field => |field_index| {
                             self.actions.append(self.allocator, .{ .set_data_field = .{ .field_index = field_index, .text = makeFixedTextFromCopy(copy, length) } }) catch {};
+                        },
+                        .animation_sheet => {
+                            self.actions.append(self.allocator, .{ .set_animation_sheet = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
+                        .animation_fps => {
+                            self.actions.append(self.allocator, .{ .set_animation_fps = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
+                        .animation_target => {
+                            self.actions.append(self.allocator, .{ .set_animation_target = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
+                        .animation_texture => {
+                            self.actions.append(self.allocator, .{ .set_animation_texture = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
+                        .animation_new_name => {
+                            self.actions.append(self.allocator, .{ .set_animation_new_name = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
+                        .animation_frame_cell => |index| {
+                            self.actions.append(self.allocator, .{ .set_animation_frame_cell = .{ .index = index, .text = makeFixedTextFromCopy(copy, length) } }) catch {};
+                        },
+                        .animation_frame_hold => |index| {
+                            self.actions.append(self.allocator, .{ .set_animation_frame_hold = .{ .index = index, .text = makeFixedTextFromCopy(copy, length) } }) catch {};
+                        },
+                        .input_action_keys => |index| {
+                            self.actions.append(self.allocator, .{ .set_input_action_keys = .{ .index = index, .text = makeFixedTextFromCopy(copy, length) } }) catch {};
+                        },
+                        .input_new_name => {
+                            self.actions.append(self.allocator, .{ .set_input_new_name = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
+                        .input_new_keys => {
+                            self.actions.append(self.allocator, .{ .set_input_new_keys = makeFixedTextFromCopy(copy, length) }) catch {};
                         },
                         .data_new_record_id => {
                             self.actions.append(self.allocator, .{ .set_data_new_record_id = makeFixedTextFromCopy(copy, length) }) catch {};

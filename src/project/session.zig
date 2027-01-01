@@ -668,6 +668,9 @@ pub const ProjectSession = struct {
         for (self.scenarios.items) |scenario| if (scenario.dirty) {
             count += 1;
         };
+        for (self.animations.items) |asset| if (asset.dirty) {
+            count += 1;
+        };
         return count;
     }
 
@@ -692,6 +695,13 @@ pub const ProjectSession = struct {
             defer self.allocator.free(bytes);
             try self.writeProjectFile(io, scenario.path, bytes);
             scenario.dirty = false;
+        }
+        for (self.animations.items) |*asset| {
+            if (!asset.dirty) continue;
+            const bytes = try asset.encode();
+            defer self.allocator.free(bytes);
+            try self.writeProjectFile(io, asset.path, bytes);
+            asset.dirty = false;
         }
     }
 

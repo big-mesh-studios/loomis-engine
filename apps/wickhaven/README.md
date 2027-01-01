@@ -30,7 +30,7 @@ and press **Play Here**. Headless check:
   apps/editor/assets/LatoLatin-Regular.ttf --scenarios
 ```
 
-Controls (keyboard / touch):
+Controls (keyboard / touch, driven by named `input_action` bindings in `loomis.project`):
 
 - **Move:** WASD/arrows or touch joystick.
 - **Attack / combo:** tap F/J (or ATK). Three timed taps chain a combo; the third hit is a
@@ -194,6 +194,7 @@ apps/wickhaven/
     assets/                 -- curated ArMM1998 PNGs + derived sprites, tilesets, font, pipeline
                                test assets, audio/*.ogg (29, Ninja CC0), maps/*.tilemap,
                                CREDITS.md, curation_manifest.json
+    animations/             -- authored hero flipbook clips (hero_idle/walk/attack_* .lanim)
     scripts/
       rules.luau            -- tuning/constants, map-size-aware door spawn/trigger, camera clamp
       game.luau             -- persistent controller (state machine, camera, composed hero,
@@ -202,7 +203,7 @@ apps/wickhaven/
       content/room_markers.luau -- queries gameplay.Marker scene prefabs into room content
       content/rooms.luau    -- room metadata only (name, music, flags, brazier reward)
       content/atlas.luau    -- GENERATED object UV table for objects.png
-      content/animations.luau -- composed hero/sword/shield clip and offset tables
+      content/animations.luau -- sword/shield clip tables and composed-layer offsets
       content/dialogue.luau -- original dialogue, signs, banners, ending
       content/validate.luau -- room/door/dimension/cell/content/atlas/animation validation
       lib/collision.luau    -- data-driven AABB vs tile-grid movement

@@ -488,6 +488,36 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\---@return number
         \\function loomis.texture(name) end
         \\
+        \\---Play a named animation clip on an entity. Adds or updates `animation.Animator`
+        \\---and restarts the clip at time 0. `loop` defaults to the clip's authored loop mode
+        \\---when omitted.
+        \\---@param entity LoomisEntity
+        \\---@param clip string Animation clip asset name
+        \\---@param loop boolean|nil Override loop mode
+        \\---@return boolean
+        \\function loomis.play_animation(entity, clip, loop) end
+        \\
+        \\---True while any key bound to the project input action is held.
+        \\---@param action string Named input action from `loomis.project`
+        \\---@return boolean
+        \\function loomis.action_held(action) end
+        \\
+        \\---True on the frame an input action transitions from released to pressed.
+        \\---@param action string
+        \\---@return boolean
+        \\function loomis.action_pressed(action) end
+        \\
+        \\---True on the frame an input action transitions from pressed to released.
+        \\---@param action string
+        \\---@return boolean
+        \\function loomis.action_released(action) end
+        \\
+        \\---Return -1, 0, or 1 from two held input actions (`positive - negative`).
+        \\---@param negative string
+        \\---@param positive string
+        \\---@return number
+        \\function loomis.action_axis(negative, positive) end
+        \\
         \\---Read authored tilemap metadata. Returns a table with `width`, `height`,
         \\---`tileset` (asset name), and `layers` (ordered layer names), or nil when the tilemap
         \\---asset is missing.
@@ -814,6 +844,11 @@ pub const analysis_definitions =
     \\    spawn: () -> number,
     \\    spawn_prefab: (prefab: string, x: number?, y: number?, z: number?) -> number,
     \\    texture: (name: string) -> number,
+    \\    play_animation: (entity: number, clip: string, loop: boolean?) -> boolean,
+    \\    action_held: (action: string) -> boolean,
+    \\    action_pressed: (action: string) -> boolean,
+    \\    action_released: (action: string) -> boolean,
+    \\    action_axis: (negative: string, positive: string) -> number,
     \\    set_parent: (child: number, parent: number) -> boolean,
     \\    enter_room: (room: string, entry: string?) -> boolean,
     \\    storage_write: (key: string, value: string) -> boolean,

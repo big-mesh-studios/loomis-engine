@@ -620,6 +620,7 @@ static int map_keycode(int32_t keycode) {
         case AKEYCODE_MOVE_HOME: return 9;
         case AKEYCODE_MOVE_END: return 10;
         case AKEYCODE_FORWARD_DEL: return 11;
+        case AKEYCODE_SPACE: return 12;
         default: break;
     }
     if (keycode >= AKEYCODE_A && keycode <= AKEYCODE_Z) {

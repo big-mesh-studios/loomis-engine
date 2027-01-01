@@ -31,5 +31,7 @@ assert_field = HUD Stats | ui.Text | text | HP 3/3  KEYS 0  FLARES 0/8
 assert_position_x = Player | 12.5
 assert_position_y = Player | 8.5
 assert_field = Player | render.Sprite | layer_mask | 1
+assert_component = Player | animation.Animator | clip | hero_idle_down
+assert_component = Player | animation.Animator | playing | 1
 assert_field = Player Sword | render.Sprite | layer_mask | 0
 assert_field = Player Shield | render.Sprite | layer_mask | 0

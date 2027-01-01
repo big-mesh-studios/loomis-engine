@@ -38,9 +38,39 @@ key = 1 | 0, 90, 0
 - Rotation values are authored Euler degrees, converted to quaternions when applied.
 - `key` lines belong to the most recent track and each value is an `x, y, z` triple.
 - Tracks apply in file order. Scale writes/creates the optional `render.Scale3D` component.
-- The format is v1 (`exact_current` under ADR 0008) and rejects unknown versions explicitly.
-  It is a source/authoring asset like `.lmdef`, `.ldata`, and `.lscenario`; it is not packed
-  into the cooked asset pack in this slice.
+- The format is versioned under ADR 0008 (`migrate_forward`: v1 clips remain readable, new
+  writes emit the current version, unknown newer versions are rejected). It is a source/authoring
+  asset like `.lmdef`, `.ldata`, and `.lscenario`; it is not packed into the cooked asset pack in
+  this slice.
+
+### Sprite flipbook clips (v2)
+
+Version 2 keeps transform clips readable and adds `kind = sprite` clips for 2D sprite-sheet
+animation:
+
+```text
+loomis_animation = 2
+name = hero_walk
+kind = sprite
+sheet = 4, 4
+loop = true
+target = @self
+texture = hero_base
+frame = 12 | 0.111111
+frame = 13 | 0.111111
+```
+
+- `sheet` is `columns, rows`; each `frame` line is `cell | hold_seconds` (or omit hold and set
+  `fps = N` to fill uniform holds). Duration is the sum of frame holds.
+- `loop` (default true) is the clip's default playback mode; `play_animation` may override it.
+- `target` names a runtime `SceneName` (`@self` by default); `texture` is optional metadata for
+  editor timeline previews.
+- Sampling maps the active cell into a top-left-origin UV rectangle `[u0, v_top, u1, v_bottom]`
+  and writes `render.Sprite.uv` on the target, so y-sorted sprites play flipbooks through the
+  existing sprite batch.
+- The editor Data panel offers clip creation/deletion, sheet/FPS/loop/target/texture fields,
+  frame rows, and a timeline summary; `loomis.play_animation(entity, clip, loop?)` adds or
+  updates `animation.Animator` and restarts playback from time 0.
 
 Project manifests declare clips with `animation = name = path`. Missing or malformed clips
 produce data/validation diagnostics rather than failing the whole project open.
@@ -57,18 +87,16 @@ produce data/validation diagnostics rather than failing the whole project open.
   3. Apply sampled values to the animator entity (`@self`) or the named runtime entity.
 - `stepOnce`, fixed-step play frames, scenario `advance` steps, and the initial play fork all
   use the same animation system. Pausing play stops animation time (no step is invoked).
-- Scripts control animators through the existing reflected ECS APIs:
-  `loomis.set_text(entity, "animation.Animator", "clip", "bob")`,
-  `loomis.set_field(entity, "animation.Animator", "time", 0)`,
-  `loomis.set_field(entity, "animation.Animator", "playing", 1)`, and `get_field`/`get_text`.
-  No new Luau bridge ABI is required.
+- Scripts control animators through the reflected ECS APIs (`set_text`/`set_field` on
+  `animation.Animator`) or the typed `loomis.play_animation(entity, clip, loop?)` helper
+  (Luau bridge ABI 12).
 
 ### Scope and future extensions
 
-This slice intentionally covers transform keyframes only. It does not add skeletal rigs,
-skinning, animation state machines, blend trees, event markers, or root motion. Future slices
-can extend the format with new track properties or a newer clip version while keeping v1
-readable per ADR 0008.
+This slice covers transform keyframes plus 2D sprite flipbooks. It does not add skeletal
+rigs, skinning, animation state machines, blend trees, event markers, or root motion. Future
+slices can extend the format with new track properties or a newer clip version while keeping
+v1/v2 readable per ADR 0008.
 
 ## Consequences
 

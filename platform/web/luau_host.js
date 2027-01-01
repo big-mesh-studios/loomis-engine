@@ -9,7 +9,7 @@
 (() => {
   "use strict";
 
-  const EXPECTED_ABI_VERSION = 11;
+  const EXPECTED_ABI_VERSION = 12;
 
   function installLuauHostBridge(options) {
     const luau = options && options.luau;
@@ -688,6 +688,28 @@
       if (encoded.length > 0) new Uint8Array(getMemory().buffer, nameInEngine, encoded.length).set(encoded);
       const result = getWasm().loomis_script_texture_id(nameInEngine, encoded.length);
       getWasm().loomis_free(nameInEngine, nameBuffer);
+      return result;
+    }],
+    ["action", "diii", (_userdata, namePointer, mode) => {
+      if (!getWasm() || !getWasm().loomis_script_action) return 0;
+      const encoded = encoder.encode(readLuauCString(namePointer));
+      const buffer = Math.max(encoded.length, 1);
+      const pointer = getWasm().loomis_alloc(buffer);
+      if (!pointer) return 0;
+      if (encoded.length > 0) new Uint8Array(getMemory().buffer, pointer, encoded.length).set(encoded);
+      const result = getWasm().loomis_script_action(pointer, encoded.length, mode);
+      getWasm().loomis_free(pointer, buffer);
+      return result;
+    }],
+    ["play_animation", "iidii", (_userdata, entity, namePointer, loop) => {
+      if (!getWasm() || !getWasm().loomis_script_play_animation) return 0;
+      const encoded = encoder.encode(readLuauCString(namePointer));
+      const buffer = Math.max(encoded.length, 1);
+      const pointer = getWasm().loomis_alloc(buffer);
+      if (!pointer) return 0;
+      if (encoded.length > 0) new Uint8Array(getMemory().buffer, pointer, encoded.length).set(encoded);
+      const result = getWasm().loomis_script_play_animation(entity, pointer, encoded.length, loop);
+      getWasm().loomis_free(pointer, buffer);
       return result;
     }],
     ];

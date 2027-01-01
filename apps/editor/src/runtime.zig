@@ -13,6 +13,7 @@ const scene_document = loomis.scene_document;
 const prefab_mod = loomis.prefab;
 const collision_mod = loomis.collision;
 const animation_mod = loomis.animation;
+const input_actions_mod = loomis.input_actions;
 const data_assets_mod = loomis.data_assets;
 const scenario_mod = project.scenario;
 const tile_assets = loomis.tile_assets;
@@ -1374,6 +1375,13 @@ pub const Runtime = struct {
     data_new_record_id: [64]u8 = @splat(0),
     data_new_record_id_len: usize = 0,
     data_debug_scratch: [1024]u8 = @splat(0),
+    animation_active_clip: ?[]u8 = null,
+    animation_new_name: [64]u8 = @splat(0),
+    animation_new_name_len: usize = 0,
+    input_new_name: [64]u8 = @splat(0),
+    input_new_name_len: usize = 0,
+    input_new_keys: [128]u8 = @splat(0),
+    input_new_keys_len: usize = 0,
     data_picker: ?DataPickerState = null,
     data_picker_targets: std.ArrayListUnmanaged(DataPickerTarget) = .empty,
     scenario_selected: usize = 0,
@@ -1537,6 +1545,7 @@ pub const Runtime = struct {
         self.scanRecoveryFiles();
         try self.loadPrefabFiles(prefab_files);
         try self.loadDataFiles(data_files);
+        self.syncInputActions();
         self.scripts.setDataStore(&self.project.data);
         self.scripts.setCollisionMeshProvider(self, scriptMeshBounds);
         self.scripts.setCollisionMeshRayProvider(self, scriptMeshRay);
@@ -1817,6 +1826,7 @@ pub const Runtime = struct {
         });
         self.scripts.setPrefabHost(.{ .userdata = self, .spawn = cbEditorSpawnPrefab });
         self.scripts.setTextureHost(.{ .userdata = self, .resolve = cbEditorTextureId });
+        self.scripts.setAnimationHost(.{ .userdata = self, .default_loop = cbEditorAnimationDefaultLoop });
         self.clearSaveStorage();
         self.clearSounds();
         self.play.stop();
@@ -2183,6 +2193,14 @@ pub const Runtime = struct {
         @memset(&self.data_record_query, 0);
         self.data_new_record_id_len = 0;
         @memset(&self.data_new_record_id, 0);
+        self.setOptionalOwnedName(&self.animation_active_clip, null);
+        self.animation_new_name_len = 8;
+        @memset(&self.animation_new_name, 0);
+        @memcpy(self.animation_new_name[0..8], "new_anim");
+        self.input_new_name_len = 0;
+        @memset(&self.input_new_name, 0);
+        self.input_new_keys_len = 0;
+        @memset(&self.input_new_keys, 0);
         if (self.data_picker) |*picker| picker.deinit(self.allocator);
         self.data_picker = null;
         self.clearDataPickerTargets();
@@ -2849,6 +2867,8 @@ pub const Runtime = struct {
             self.project.data.markDirty(1, name, true);
         } else if (kind == 2) {
             if (self.project.findScenario(name)) |scenario| scenario.dirty = true;
+        } else if (kind == 3) {
+            if (self.project.findAnimation(name)) |asset| asset.dirty = true;
         }
         self.asset_catalog_dirty = true;
         self.ui_model_dirty = true;
@@ -3173,7 +3193,431 @@ pub const Runtime = struct {
             }
         }
         view.new_record_id = if (self.data_new_record_id_len > 0) self.data_new_record_id[0..self.data_new_record_id_len] else "new_record";
+
+        const anim_names = try arena.alloc([]const u8, self.project.animations.items.len);
+        for (self.project.animations.items, 0..) |asset, index| anim_names[index] = asset.name;
+        view.animation_names = anim_names;
+        const active_anim = self.activeAnimationName();
+        view.active_animation = active_anim;
+        view.animation_new_name = if (self.animation_new_name_len > 0) self.animation_new_name[0..self.animation_new_name_len] else "new_anim";
+        if (active_anim.len != 0) {
+            if (self.project.findAnimationConst(active_anim)) |asset| {
+                view.animation_path = asset.path;
+                view.animation_status = @tagName(asset.status);
+                view.animation_diagnostic = asset.diagnostic;
+                if (asset.clip) |*clip| {
+                    view.animation_kind = clip.kind.label();
+                    view.animation_duration = try std.fmt.allocPrint(arena, "{d:.2}", .{clip.duration});
+                    view.animation_sheet = try std.fmt.allocPrint(arena, "{d}, {d}", .{ clip.sheet_columns, clip.sheet_rows });
+                    view.animation_loop = clip.loop;
+                    view.animation_target = clip.target;
+                    view.animation_texture = clip.texture;
+                    if (clip.frames.len > 0) {
+                        const fps = 1.0 / clip.frames[0].hold;
+                        view.animation_fps = try std.fmt.allocPrint(arena, "{d:.2}", .{fps});
+                    } else {
+                        view.animation_fps = "";
+                    }
+                    var frame_rows: std.ArrayList(editor_ui_mod.AnimationFrameRow) = .empty;
+                    var timeline: std.ArrayList(u8) = .empty;
+                    for (clip.frames, 0..) |clip_frame, frame_index| {
+                        try frame_rows.append(arena, .{
+                            .index = @intCast(frame_index),
+                            .cell = try std.fmt.allocPrint(arena, "{d}", .{clip_frame.cell}),
+                            .hold = try std.fmt.allocPrint(arena, "{d:.3}", .{clip_frame.hold}),
+                        });
+                        if (frame_index != 0) try timeline.appendSlice(arena, " ");
+                        try timeline.print(arena, "[c{d} {d:.2}s]", .{ clip_frame.cell, clip_frame.hold });
+                    }
+                    view.animation_frames = frame_rows.items;
+                    view.animation_timeline = timeline.items;
+                }
+            }
+        }
+        const action_rows = try arena.alloc(editor_ui_mod.InputActionRow, self.project.manifest.input_actions.items.len);
+        for (self.project.manifest.input_actions.items, 0..) |action, action_index| {
+            var keys_text: std.ArrayList(u8) = .empty;
+            for (action.keys, 0..) |key_name, key_index| {
+                if (key_index != 0) try keys_text.appendSlice(arena, ", ");
+                try keys_text.appendSlice(arena, key_name);
+            }
+            action_rows[action_index] = .{
+                .index = @intCast(action_index),
+                .name = action.name,
+                .keys = keys_text.items,
+            };
+        }
+        view.input_actions = action_rows;
+        view.input_new_name = if (self.input_new_name_len > 0) self.input_new_name[0..self.input_new_name_len] else "new_action";
+        view.input_new_keys = if (self.input_new_keys_len > 0) self.input_new_keys[0..self.input_new_keys_len] else "a";
         return view;
+    }
+
+    fn activeAnimationName(self: *const Runtime) []const u8 {
+        if (self.animation_active_clip) |name| {
+            if (self.project.findAnimationConst(name) != null) return name;
+        }
+        if (self.project.animations.items.len == 0) return "";
+        return self.project.animations.items[0].name;
+    }
+
+    fn selectAnimation(self: *Runtime, index: u32) void {
+        if (index >= self.project.animations.items.len) return;
+        const asset = &self.project.animations.items[index];
+        self.setOptionalOwnedName(&self.animation_active_clip, asset.name);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Selected animation clip {s}", .{asset.name});
+    }
+
+    fn setAnimationNewName(self: *Runtime, text: []const u8) void {
+        const length = @min(text.len, self.animation_new_name.len - 1);
+        @memset(&self.animation_new_name, 0);
+        @memcpy(self.animation_new_name[0..length], text[0..length]);
+        self.animation_new_name_len = length;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn setInputNewName(self: *Runtime, text: []const u8) void {
+        const length = @min(text.len, self.input_new_name.len - 1);
+        @memset(&self.input_new_name, 0);
+        @memcpy(self.input_new_name[0..length], text[0..length]);
+        self.input_new_name_len = length;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn setInputNewKeys(self: *Runtime, text: []const u8) void {
+        const length = @min(text.len, self.input_new_keys.len - 1);
+        @memset(&self.input_new_keys, 0);
+        @memcpy(self.input_new_keys[0..length], text[0..length]);
+        self.input_new_keys_len = length;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    fn replaceAnimationBytes(self: *Runtime, name: []const u8, bytes: []const u8, label: []const u8) void {
+        const asset = self.project.findAnimation(name) orelse return;
+        const before = asset.encode() catch return;
+        defer self.allocator.free(before);
+        asset.replaceBytes(bytes, true) catch |err| {
+            self.setStatusFmt("Animation update failed: {s}", .{@errorName(err)});
+            return;
+        };
+        const after = asset.encode() catch return;
+        defer self.allocator.free(after);
+        self.commitDataAssetMutation(3, name, before, after, label);
+        self.asset_catalog_dirty = true;
+        self.preview_dirty = false;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        if (asset.status == .ok) {
+            self.setStatusFmt("Updated animation clip {s}", .{name});
+        } else {
+            self.setStatusFmt("Animation clip {s}: {s}", .{ name, asset.diagnostic });
+        }
+    }
+
+    fn rebuildActiveSpriteClip(
+        self: *Runtime,
+        columns: u32,
+        rows: u32,
+        loop: bool,
+        target: []const u8,
+        texture: []const u8,
+        frames: []const animation_mod.Frame,
+        label: []const u8,
+    ) void {
+        const name = self.activeAnimationName();
+        if (name.len == 0) return;
+        if (frames.len == 0) {
+            self.setStatus("Animation clip needs at least one frame");
+            return;
+        }
+        const bytes = animation_mod.encodeSpriteClip(self.allocator, name, columns, rows, loop, target, texture, frames) catch |err| {
+            self.setStatusFmt("Animation encode failed: {s}", .{@errorName(err)});
+            return;
+        };
+        defer self.allocator.free(bytes);
+        self.replaceAnimationBytes(name, bytes, label);
+        _ = self.validateProjectInternal(false);
+    }
+
+    fn activeSpriteFrames(self: *Runtime, asset: *const animation_mod.ClipAsset) ?[]animation_mod.Frame {
+        const clip = if (asset.clip) |*value| value else return null;
+        const copy = self.allocator.alloc(animation_mod.Frame, clip.frames.len) catch return null;
+        @memcpy(copy, clip.frames);
+        return copy;
+    }
+
+    fn activeClipSpriteFields(self: *Runtime) ?struct { name: []const u8, columns: u32, rows: u32, loop: bool, target: []const u8, texture: []const u8, frames: []animation_mod.Frame } {
+        const name = self.activeAnimationName();
+        const asset = self.project.findAnimationConst(name) orelse return null;
+        if (asset.status != .ok) return null;
+        const clip = if (asset.clip) |*value| value else return null;
+        if (clip.kind != .sprite) return null;
+        const frames = self.activeSpriteFrames(asset) orelse return null;
+        return .{
+            .name = name,
+            .columns = clip.sheet_columns,
+            .rows = clip.sheet_rows,
+            .loop = clip.loop,
+            .target = clip.target,
+            .texture = clip.texture,
+            .frames = frames,
+        };
+    }
+
+    fn setAnimationSheet(self: *Runtime, text: []const u8) void {
+        const fields = self.activeClipSpriteFields() orelse return;
+        defer self.allocator.free(fields.frames);
+        var tokens = std.mem.tokenizeAny(u8, text, ", xX " ++ "\t");
+        const first = tokens.next() orelse return;
+        const second = tokens.next() orelse return;
+        const columns = std.fmt.parseInt(u32, first, 10) catch return;
+        const rows = std.fmt.parseInt(u32, second, 10) catch return;
+        if (columns == 0 or rows == 0 or columns > 64 or rows > 64) {
+            self.setStatus("Sheet must be cols, rows between 1 and 64");
+            return;
+        }
+        self.rebuildActiveSpriteClip(columns, rows, fields.loop, fields.target, fields.texture, fields.frames, "Edit animation sheet");
+    }
+
+    fn setAnimationFps(self: *Runtime, text: []const u8) void {
+        const fields = self.activeClipSpriteFields() orelse return;
+        defer self.allocator.free(fields.frames);
+        const fps = std.fmt.parseFloat(f32, text) catch return;
+        if (!std.math.isFinite(fps) or fps <= 0 or fps > 120) {
+            self.setStatus("FPS must be between 0 and 120");
+            return;
+        }
+        const hold = 1.0 / fps;
+        for (fields.frames) |*sprite_frame| sprite_frame.hold = hold;
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.loop, fields.target, fields.texture, fields.frames, "Edit animation fps");
+    }
+
+    fn setAnimationTarget(self: *Runtime, text: []const u8) void {
+        const fields = self.activeClipSpriteFields() orelse return;
+        defer self.allocator.free(fields.frames);
+        const trimmed = std.mem.trim(u8, text, " \t\r\n");
+        const target = if (trimmed.len == 0) "@self" else trimmed;
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.loop, target, fields.texture, fields.frames, "Edit animation target");
+    }
+
+    fn setAnimationTexture(self: *Runtime, text: []const u8) void {
+        const fields = self.activeClipSpriteFields() orelse return;
+        defer self.allocator.free(fields.frames);
+        const trimmed = std.mem.trim(u8, text, " \t\r\n");
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.loop, fields.target, trimmed, fields.frames, "Edit animation texture");
+    }
+
+    fn toggleAnimationLoop(self: *Runtime) void {
+        const fields = self.activeClipSpriteFields() orelse return;
+        defer self.allocator.free(fields.frames);
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, !fields.loop, fields.target, fields.texture, fields.frames, "Toggle animation loop");
+    }
+
+    fn addAnimationFrame(self: *Runtime) void {
+        const fields = self.activeClipSpriteFields() orelse return;
+        defer self.allocator.free(fields.frames);
+        const total_cells = @max(fields.columns * fields.rows, 1);
+        const cell = @as(u32, @intCast(fields.frames.len)) % total_cells;
+        const hold = if (fields.frames.len > 0) fields.frames[0].hold else 0.1;
+        const next = self.allocator.alloc(animation_mod.Frame, fields.frames.len + 1) catch return;
+        defer self.allocator.free(next);
+        @memcpy(next[0..fields.frames.len], fields.frames);
+        next[fields.frames.len] = .{ .cell = cell, .hold = hold };
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.loop, fields.target, fields.texture, next, "Add animation frame");
+    }
+
+    fn deleteAnimationFrame(self: *Runtime, index: u32) void {
+        const fields = self.activeClipSpriteFields() orelse return;
+        defer self.allocator.free(fields.frames);
+        if (index >= fields.frames.len) return;
+        if (fields.frames.len <= 1) {
+            self.setStatus("Animation clip needs at least one frame");
+            return;
+        }
+        const next = self.allocator.alloc(animation_mod.Frame, fields.frames.len - 1) catch return;
+        defer self.allocator.free(next);
+        var write_index: usize = 0;
+        for (fields.frames, 0..) |sprite_frame, frame_index| {
+            if (frame_index == index) continue;
+            next[write_index] = sprite_frame;
+            write_index += 1;
+        }
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.loop, fields.target, fields.texture, next, "Delete animation frame");
+    }
+
+    fn setAnimationFrameCell(self: *Runtime, index: u32, text: []const u8) void {
+        const fields = self.activeClipSpriteFields() orelse return;
+        defer self.allocator.free(fields.frames);
+        if (index >= fields.frames.len) return;
+        const cell = std.fmt.parseInt(u32, std.mem.trim(u8, text, " \t\r\n"), 10) catch return;
+        if (cell >= fields.columns * fields.rows) {
+            self.setStatus("Frame cell is outside the sheet grid");
+            return;
+        }
+        fields.frames[index].cell = cell;
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.loop, fields.target, fields.texture, fields.frames, "Edit animation frame cell");
+    }
+
+    fn setAnimationFrameHold(self: *Runtime, index: u32, text: []const u8) void {
+        const fields = self.activeClipSpriteFields() orelse return;
+        defer self.allocator.free(fields.frames);
+        if (index >= fields.frames.len) return;
+        const hold = std.fmt.parseFloat(f32, std.mem.trim(u8, text, " \t\r\n")) catch return;
+        if (!std.math.isFinite(hold) or hold <= 0 or hold > 60) {
+            self.setStatus("Frame hold must be a positive duration in seconds");
+            return;
+        }
+        fields.frames[index].hold = hold;
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.loop, fields.target, fields.texture, fields.frames, "Edit animation frame hold");
+    }
+
+    fn addAnimationClip(self: *Runtime) void {
+        const requested = std.mem.trim(u8, if (self.animation_new_name_len > 0) self.animation_new_name[0..self.animation_new_name_len] else "new_anim", " \t\r\n");
+        const name = if (requested.len == 0) "new_anim" else requested;
+        if (name.len > 64) {
+            self.setStatus("Animation clip name is too long");
+            return;
+        }
+        for (name) |char| {
+            if (!(std.ascii.isAlphanumeric(char) or char == '_' or char == '-')) {
+                self.setStatus("Animation clip name may use letters, numbers, _ and -");
+                return;
+            }
+        }
+        if (self.project.findAnimationIndex(name) != null) {
+            self.setStatusFmt("Animation clip already exists: {s}", .{name});
+            return;
+        }
+        const path = std.fmt.allocPrint(self.allocator, "animations/{s}.lanim", .{name}) catch return;
+        defer self.allocator.free(path);
+        const frames = [_]animation_mod.Frame{.{ .cell = 0, .hold = 0.125 }};
+        const bytes = animation_mod.encodeSpriteClip(self.allocator, name, 4, 1, true, "@self", "", &frames) catch return;
+        defer self.allocator.free(bytes);
+        _ = self.project.addAnimationSource(name, path, bytes) catch |err| {
+            self.setStatusFmt("Animation creation failed: {s}", .{@errorName(err)});
+            return;
+        };
+        const asset = self.project.findAnimation(name) orelse return;
+        asset.dirty = true;
+        const manifest_alloc = self.project.manifest.arena.allocator();
+        const owned_name = manifest_alloc.dupe(u8, name) catch return;
+        const owned_path = manifest_alloc.dupe(u8, path) catch return;
+        self.project.manifest.animations.append(manifest_alloc, .{ .name = owned_name, .path = owned_path }) catch return;
+        self.project.manifest_dirty = true;
+        self.setOptionalOwnedName(&self.animation_active_clip, name);
+        self.asset_catalog_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Created sprite animation clip {s}", .{name});
+    }
+
+    fn deleteAnimationClip(self: *Runtime) void {
+        const name = self.activeAnimationName();
+        if (name.len == 0) return;
+        const index = self.project.findAnimationIndex(name) orelse return;
+        const name_copy = self.allocator.dupe(u8, name) catch return;
+        defer self.allocator.free(name_copy);
+        var asset = self.project.animations.orderedRemove(index);
+        asset.deinit();
+        var manifest_index: ?usize = null;
+        for (self.project.manifest.animations.items, 0..) |entry, entry_index| {
+            if (std.mem.eql(u8, entry.name, name_copy)) {
+                manifest_index = entry_index;
+                break;
+            }
+        }
+        if (manifest_index) |entry_index| _ = self.project.manifest.animations.orderedRemove(entry_index);
+        self.project.manifest_dirty = true;
+        self.setOptionalOwnedName(&self.animation_active_clip, null);
+        self.asset_catalog_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Removed animation clip {s}", .{name_copy});
+    }
+
+    fn parseActionKeys(self: *Runtime, text: []const u8) ?[]const []const u8 {
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var keys: std.ArrayList([]const u8) = .empty;
+        var tokens = std.mem.tokenizeScalar(u8, text, ',');
+        while (tokens.next()) |raw| {
+            const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+            if (trimmed.len == 0) continue;
+            if (input_actions_mod.keyFromName(trimmed) == null) return null;
+            keys.append(arena, trimmed) catch return null;
+        }
+        if (keys.items.len == 0) return null;
+        const manifest_alloc = self.project.manifest.arena.allocator();
+        const result = manifest_alloc.alloc([]const u8, keys.items.len) catch return null;
+        for (keys.items, 0..) |key_name, key_index| {
+            result[key_index] = manifest_alloc.dupe(u8, key_name) catch return null;
+        }
+        return result;
+    }
+
+    fn setInputActionKeys(self: *Runtime, index: u32, text: []const u8) void {
+        if (index >= self.project.manifest.input_actions.items.len) return;
+        const keys = self.parseActionKeys(text) orelse {
+            self.setStatus("Input action keys must be comma-separated key names (A, space, left, ...)");
+            return;
+        };
+        self.project.manifest.input_actions.items[index].keys = keys;
+        self.project.manifest_dirty = true;
+        self.syncInputActions();
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Updated input action {s}", .{self.project.manifest.input_actions.items[index].name});
+    }
+
+    fn addInputAction(self: *Runtime) void {
+        const requested = std.mem.trim(u8, if (self.input_new_name_len > 0) self.input_new_name[0..self.input_new_name_len] else "new_action", " \t\r\n");
+        const name = if (requested.len == 0) "new_action" else requested;
+        if (name.len > 64) {
+            self.setStatus("Input action name is too long");
+            return;
+        }
+        for (name) |char| {
+            if (!(std.ascii.isAlphanumeric(char) or char == '_' or char == '-')) {
+                self.setStatus("Input action name may use letters, numbers, _ and -");
+                return;
+            }
+        }
+        for (self.project.manifest.input_actions.items) |existing| {
+            if (std.mem.eql(u8, existing.name, name)) {
+                self.setStatusFmt("Input action already exists: {s}", .{name});
+                return;
+            }
+        }
+        const keys_text = if (self.input_new_keys_len > 0) self.input_new_keys[0..self.input_new_keys_len] else "a";
+        const keys = self.parseActionKeys(keys_text) orelse {
+            self.setStatus("Input action keys must be comma-separated key names (A, space, left, ...)");
+            return;
+        };
+        const manifest_alloc = self.project.manifest.arena.allocator();
+        const owned_name = manifest_alloc.dupe(u8, name) catch return;
+        self.project.manifest.input_actions.append(manifest_alloc, .{ .name = owned_name, .keys = keys }) catch return;
+        self.project.manifest_dirty = true;
+        self.syncInputActions();
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Added input action {s}", .{name});
+    }
+
+    fn deleteInputAction(self: *Runtime, index: u32) void {
+        if (index >= self.project.manifest.input_actions.items.len) return;
+        const name = self.project.manifest.input_actions.items[index].name;
+        _ = self.project.manifest.input_actions.orderedRemove(index);
+        self.project.manifest_dirty = true;
+        self.syncInputActions();
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Removed input action {s}", .{name});
     }
 
     const DataShellState = struct {
@@ -3332,6 +3776,28 @@ pub const Runtime = struct {
                     if (std.ascii.eqlIgnoreCase(action.key, "enter")) break :blk '\n';
                     break :blk std.ascii.toUpper(action.key[0]);
                 };
+                if (action.key.len == 1) {
+                    const upper = std.ascii.toUpper(action.key[0]);
+                    if (upper >= 'A' and upper <= 'Z') {
+                        self.scripts.actionKeyEventCode(loomis.ui.input.key_letter_base + @as(c_int, @intCast(upper - 'A')), action.down);
+                    }
+                } else if (std.ascii.eqlIgnoreCase(action.key, "space")) {
+                    self.scripts.actionKeyEventCode(loomis.ui.input.key_space, action.down);
+                } else if (std.ascii.eqlIgnoreCase(action.key, "left")) {
+                    self.scripts.actionKeyEventCode(loomis.ui.input.key_left, action.down);
+                } else if (std.ascii.eqlIgnoreCase(action.key, "right")) {
+                    self.scripts.actionKeyEventCode(loomis.ui.input.key_right, action.down);
+                } else if (std.ascii.eqlIgnoreCase(action.key, "up")) {
+                    self.scripts.actionKeyEventCode(loomis.ui.input.key_up, action.down);
+                } else if (std.ascii.eqlIgnoreCase(action.key, "down")) {
+                    self.scripts.actionKeyEventCode(loomis.ui.input.key_down, action.down);
+                } else if (std.ascii.eqlIgnoreCase(action.key, "enter")) {
+                    self.scripts.actionKeyEventCode(loomis.ui.input.key_enter, action.down);
+                } else if (std.ascii.eqlIgnoreCase(action.key, "escape")) {
+                    self.scripts.actionKeyEventCode(loomis.ui.input.key_escape, action.down);
+                } else if (std.ascii.eqlIgnoreCase(action.key, "tab")) {
+                    self.scripts.actionKeyEventCode(loomis.ui.input.key_tab, action.down);
+                }
                 self.scripts.keyEvent(code, action.down);
                 return null;
             },
@@ -3734,6 +4200,7 @@ pub const Runtime = struct {
         });
         self.scripts.setPrefabHost(.{ .userdata = self, .spawn = cbEditorSpawnPrefab });
         self.scripts.setTextureHost(.{ .userdata = self, .resolve = cbEditorTextureId });
+        self.scripts.setAnimationHost(.{ .userdata = self, .default_loop = cbEditorAnimationDefaultLoop });
         self.node_clipboard = editor.history.Clipboard.init(allocator);
         self.recoveries = .empty;
         self.asset_catalog = .empty;
@@ -7320,6 +7787,24 @@ pub const Runtime = struct {
             .set_data_picker_query => |value| self.setDataPickerQuery(value.slice()),
             .pick_data_record => |target_index| self.pickDataRecord(target_index),
             .clear_data_picker_field => self.clearDataPickerField(),
+            .select_animation => |anim_index| self.selectAnimation(anim_index),
+            .set_animation_sheet => |value| self.setAnimationSheet(value.slice()),
+            .set_animation_fps => |value| self.setAnimationFps(value.slice()),
+            .set_animation_target => |value| self.setAnimationTarget(value.slice()),
+            .set_animation_texture => |value| self.setAnimationTexture(value.slice()),
+            .toggle_animation_loop => self.toggleAnimationLoop(),
+            .set_animation_new_name => |value| self.setAnimationNewName(value.slice()),
+            .add_animation_clip => self.addAnimationClip(),
+            .delete_animation_clip => self.deleteAnimationClip(),
+            .add_animation_frame => self.addAnimationFrame(),
+            .delete_animation_frame => |frame_index| self.deleteAnimationFrame(frame_index),
+            .set_animation_frame_cell => |edit| self.setAnimationFrameCell(edit.index, edit.text.slice()),
+            .set_animation_frame_hold => |edit| self.setAnimationFrameHold(edit.index, edit.text.slice()),
+            .set_input_action_keys => |edit| self.setInputActionKeys(edit.index, edit.text.slice()),
+            .set_input_new_name => |value| self.setInputNewName(value.slice()),
+            .set_input_new_keys => |value| self.setInputNewKeys(value.slice()),
+            .add_input_action => self.addInputAction(),
+            .delete_input_action => |action_index| self.deleteInputAction(action_index),
             .select_scenario => |scenario_index| self.selectScenario(scenario_index),
             .run_scenario => |scenario_index| self.runScenario(scenario_index),
             .run_all_scenarios => self.runAllScenarios(),
@@ -9218,6 +9703,7 @@ pub const Runtime = struct {
         // stopped, script keyboard input is disabled. Mirrors spacescape: WASD/arrows
         // move and strafe, E/F use, Space jumps, and mouse/touch drag looks.
         if (!runtime.state.playing or !runtime.play.isRunning()) return;
+        runtime.scripts.actionKeyEventCode(code, down);
         if (code >= 32 and code < 58) {
             const letter: u8 = @intCast('A' + (code - 32));
             // Q (item), E (interact), P (pause), F/J (attack), and K (alternate item) all
@@ -11116,6 +11602,24 @@ pub const Runtime = struct {
         if (out.len < mask.len) return -1;
         @memcpy(out[0..mask.len], mask);
         return @intCast(mask.len);
+    }
+
+    fn syncInputActions(self: *Runtime) void {
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const actions = self.project.manifest.input_actions.items;
+        const definitions = arena.alloc(script_runtime_mod.ActionDefinition, actions.len) catch return;
+        for (actions, 0..) |action, index| {
+            definitions[index] = .{ .name = action.name, .keys = action.keys };
+        }
+        self.scripts.setInputActions(definitions);
+    }
+
+    fn scriptAnimationDefaultLoop(self: *Runtime, clip_name: []const u8) i32 {
+        const asset = self.project.findAnimationConst(clip_name) orelse return -1;
+        if (asset.clip) |*clip| return if (clip.loop) 1 else 0;
+        return -1;
     }
 
     pub fn scriptSpawnPrefab(self: *Runtime, name: []const u8, x: f32, y: f32, z: f32) f64 {
@@ -13282,6 +13786,10 @@ pub const Runtime = struct {
             if (runtime.project.findScenario(name)) |scenario| {
                 scenario.replaceBytes(bytes, true) catch {};
             }
+        } else if (kind == 3) {
+            if (runtime.project.findAnimation(name)) |asset| {
+                asset.replaceBytes(bytes, true) catch {};
+            }
         }
         runtime.asset_catalog_dirty = true;
         runtime.preview_dirty = false;
@@ -13661,7 +14169,7 @@ pub const Runtime = struct {
     }
 
     fn parseRgbText(text: []const u8) ?level_geometry.Color {
-        var tokens = std.mem.tokenizeAny(u8, text, ", \t\r\n");
+        var tokens = std.mem.tokenizeAny(u8, text, ", xX " ++ "\t");
         const r_text = tokens.next() orelse return null;
         const g_text = tokens.next() orelse return null;
         const b_text = tokens.next() orelse return null;
@@ -22191,6 +22699,11 @@ fn cbEditorTilemapLayerTiles(userdata: ?*anyopaque, map: []const u8, layer_index
 fn cbEditorTilemapCollision(userdata: ?*anyopaque, map: []const u8, out: []u8) i64 {
     const self: *Runtime = @ptrCast(@alignCast(userdata orelse return -1));
     return self.scriptTilemapCollision(map, out);
+}
+
+fn cbEditorAnimationDefaultLoop(userdata: ?*anyopaque, clip_name: [*:0]const u8) callconv(.c) c_int {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return -1));
+    return self.scriptAnimationDefaultLoop(std.mem.sliceTo(clip_name, 0));
 }
 
 fn cbEditorSpawnPrefab(userdata: ?*anyopaque, name: []const u8, x: f32, y: f32, z: f32) f64 {

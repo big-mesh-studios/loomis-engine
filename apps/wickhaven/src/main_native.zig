@@ -25,6 +25,7 @@ const key_down: c_int = 8;
 const key_home: c_int = 9;
 const key_end: c_int = 10;
 const key_delete: c_int = 11;
+const key_space: c_int = 12;
 const key_letter_base: c_int = 32;
 
 fn printSdlError(context: []const u8) void {
@@ -57,6 +58,7 @@ fn mapKey(key: sdl.SDL_Keycode) c_int {
     if (key == sdl.SDLK_HOME) return key_home;
     if (key == sdl.SDLK_END) return key_end;
     if (key == sdl.SDLK_DELETE) return key_delete;
+    if (key == sdl.SDLK_SPACE) return key_space;
     if (key >= 'a' and key <= 'z') return key_letter_base + @as(c_int, @intCast(key - 'a'));
     if (key >= 'A' and key <= 'Z') return key_letter_base + @as(c_int, @intCast(key - 'A'));
     return 0;

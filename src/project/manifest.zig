@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const versioning = @import("../versioning.zig");
+const input_actions = @import("../input_actions.zig");
 
 pub const format_version = "2";
 pub const legacy_format_version = "1";
@@ -23,6 +24,11 @@ pub const SourceAsset = struct {
     name: []const u8,
     path: []const u8,
     import: MeshImportOptions = .{},
+};
+
+pub const InputAction = struct {
+    name: []const u8,
+    keys: []const []const u8 = &.{},
 };
 
 pub const Project = struct {
@@ -43,6 +49,7 @@ pub const Project = struct {
     data_schemas: ArrayList(SourceAsset) = .empty,
     data_tables: ArrayList(SourceAsset) = .empty,
     scenarios: ArrayList(SourceAsset) = .empty,
+    input_actions: ArrayList(InputAction) = .empty,
 
     pub fn init(backing: Allocator) Project {
         return .{ .arena = std.heap.ArenaAllocator.init(backing) };
@@ -152,6 +159,27 @@ pub const Project = struct {
                     .name = try project.arena.allocator().dupe(u8, name),
                     .path = try project.arena.allocator().dupe(u8, path),
                 });
+            } else if (std.mem.eql(u8, key, "input_action")) {
+                const inner_equals = std.mem.indexOfScalar(u8, value, '=') orelse return error.InvalidAssetEntry;
+                const name = std.mem.trim(u8, value[0..inner_equals], " \t");
+                const keys_text = std.mem.trim(u8, value[inner_equals + 1 ..], " \t");
+                if (name.len == 0 or keys_text.len == 0) return error.InvalidAssetEntry;
+                for (project.input_actions.items) |existing| {
+                    if (std.mem.eql(u8, existing.name, name)) return error.DuplicateAssetName;
+                }
+                var keys: ArrayList([]const u8) = .empty;
+                var tokens = std.mem.tokenizeScalar(u8, keys_text, ',');
+                while (tokens.next()) |raw_key| {
+                    const trimmed_key = std.mem.trim(u8, raw_key, " \t");
+                    if (trimmed_key.len == 0) continue;
+                    if (input_actions.keyFromName(trimmed_key) == null) return error.InvalidAssetEntry;
+                    try keys.append(project.arena.allocator(), try project.arena.allocator().dupe(u8, trimmed_key));
+                }
+                if (keys.items.len == 0) return error.InvalidAssetEntry;
+                try project.input_actions.append(project.arena.allocator(), .{
+                    .name = try project.arena.allocator().dupe(u8, name),
+                    .keys = try keys.toOwnedSlice(project.arena.allocator()),
+                });
             } else if (std.mem.eql(u8, key, "prefab")) {
                 const inner_equals = std.mem.indexOfScalar(u8, value, '=') orelse return error.InvalidAssetEntry;
                 const name = std.mem.trim(u8, value[0..inner_equals], " \t");
@@ -238,6 +266,14 @@ pub const Project = struct {
         for (self.data_schemas.items) |asset| try output.print(allocator, "dataschema = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.data_tables.items) |asset| try output.print(allocator, "data = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.scenarios.items) |asset| try output.print(allocator, "scenario = {s} = {s}\n", .{ asset.name, asset.path });
+        for (self.input_actions.items) |action| {
+            try output.print(allocator, "input_action = {s} = ", .{action.name});
+            for (action.keys, 0..) |key_name, index| {
+                if (index != 0) try output.appendSlice(allocator, ", ");
+                try output.appendSlice(allocator, key_name);
+            }
+            try output.append(allocator, '\n');
+        }
         for (self.textures.items) |asset| try output.print(allocator, "texture = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.tilesets.items) |asset| try output.print(allocator, "tileset = {s} = {s}\n", .{ asset.name, asset.path });
         for (self.tilemaps.items) |asset| try output.print(allocator, "tilemap = {s} = {s}\n", .{ asset.name, asset.path });

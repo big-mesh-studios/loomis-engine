@@ -57,6 +57,17 @@ fn smokePlayEntityHasComponent(runtime: *runtime_mod.Runtime, entity_name: []con
     return false;
 }
 
+fn smokePlaySpriteUv(runtime: *runtime_mod.Runtime, entity_name: []const u8) ?[4]f32 {
+    const world = runtime.play.world() orelse return null;
+    var query = world.query(.{loomis.scene_runtime.SceneName}, .{}) catch return null;
+    while (query.next()) |item| {
+        if (!std.mem.eql(u8, item.values[0].asSlice(), entity_name)) continue;
+        const sprite = world.get(item.entity, loomis.render.components.Sprite) orelse return null;
+        return sprite.uv;
+    }
+    return null;
+}
+
 const SmokeFieldOverride = struct {
     field: []const u8,
     value: []const u8,
@@ -3390,7 +3401,7 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         defer allocator.free(manifest_path);
         const base_manifest = try cwd.readFileAlloc(io, manifest_path, allocator, .limited(1024 * 1024));
         defer allocator.free(base_manifest);
-        const extended_manifest = try std.fmt.allocPrint(allocator, "{s}\nanimation = bob = animations/bob.lanim\n", .{base_manifest});
+        const extended_manifest = try std.fmt.allocPrint(allocator, "{s}\nanimation = bob = animations/bob.lanim\nanimation = hero_walk = animations/hero_walk.lanim\ninput_action = move_left = A, left\ninput_action = jump = space\n", .{base_manifest});
         defer allocator.free(extended_manifest);
         try cwd.writeFile(io, .{ .sub_path = manifest_path, .data = extended_manifest });
         try cwd.createDirPath(io, try std.fs.path.join(allocator, &.{ temp_project_dir, "animations" }));
@@ -3405,9 +3416,80 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
             \\key = 1 | 0, 2, 0
         ;
         try cwd.writeFile(io, .{ .sub_path = animation_path, .data = animation_source });
+        const sprite_animation_path = try std.fs.path.join(allocator, &.{ temp_project_dir, "animations/hero_walk.lanim" });
+        defer allocator.free(sprite_animation_path);
+        const sprite_animation_source =
+            \\loomis_animation = 2
+            \\name = hero_walk
+            \\kind = sprite
+            \\sheet = 4, 1
+            \\loop = true
+            \\texture = hero_base
+            \\frame = 0 | 0.125
+            \\frame = 1 | 0.125
+            \\frame = 2 | 0.125
+            \\frame = 3 | 0.125
+        ;
+        try cwd.writeFile(io, .{ .sub_path = sprite_animation_path, .data = sprite_animation_source });
         try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: animation temp project opens");
         _ = runtime.frame(0);
         try smokeExpect(runtime.project.findAnimationConst("bob") != null and runtime.project.findAnimationConst("bob").?.status == .ok, "smoke: animation clip loads from manifest");
+        {
+            const sprite_asset = runtime.project.findAnimationConst("hero_walk") orelse return error.SmokeMissingElement;
+            try smokeExpect(sprite_asset.status == .ok and sprite_asset.clip != null and sprite_asset.clip.?.kind == .sprite and sprite_asset.clip.?.frames.len == 4, "smoke: v2 sprite flipbook clip loads with frames");
+            try smokeExpect(runtime.project.manifest.input_actions.items.len == 2 and std.mem.eql(u8, runtime.project.manifest.input_actions.items[0].name, "move_left") and runtime.project.manifest.input_actions.items[0].keys.len == 2, "smoke: named input actions load from manifest");
+        }
+
+        // Data panel: flipbook clip authoring and named input action authoring.
+        try smokeClickId(runtime, "tab-data");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.debugUiRect("animation-0") != null and runtime.debugUiRect("animation-1") != null, "smoke: Data panel lists authored animation clips");
+        try smokeClickId(runtime, "animation-1");
+        _ = runtime.frame(0);
+        try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "hero_walk") != null, "smoke: selecting a sprite clip updates animation editor");
+        try smokeExpect(runtime.debugUiRect("animation-sheet") != null and runtime.debugUiRect("animation-frame-0-cell") != null and runtime.debugUiRect("animation-timeline") != null, "smoke: sprite clip shows sheet, frame timeline, and frame rows");
+        try smokeClickId(runtime, "animation-fps");
+        smokeSelectAllAndType(runtime, "10");
+        _ = runtime.frame(0);
+        {
+            const clip_opt = (runtime.project.findAnimationConst("hero_walk") orelse return error.SmokeMissingElement).clip;
+            try smokeExpect(clip_opt != null and @abs(clip_opt.?.frames[0].hold - 0.1) < 0.001, "smoke: editing animation FPS rewrites frame holds");
+        }
+        try smokeClickId(runtime, "btn-animation-add-frame");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.project.findAnimationConst("hero_walk").?.clip.?.frames.len == 5, "smoke: Add Frame appends a sheet cell");
+        try smokeClickId(runtime, "animation-frame-4-delete");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.project.findAnimationConst("hero_walk").?.clip.?.frames.len == 4, "smoke: Delete removes an animation frame");
+        try smokeClickId(runtime, "animation-frame-1-cell");
+        smokeSelectAllAndType(runtime, "2");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.project.findAnimationConst("hero_walk").?.clip.?.frames[1].cell == 2, "smoke: frame cell edit updates the clip sheet index");
+        try smokeClickId(runtime, "btn-animation-loop");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.project.findAnimationConst("hero_walk").?.clip.?.loop, "smoke: loop toggle updates the clip loop mode");
+        try smokeClickId(runtime, "btn-animation-loop");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "animation-new-name");
+        smokeSelectAllAndType(runtime, "ui_flip");
+        try smokeClickId(runtime, "btn-animation-add");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.project.findAnimationConst("ui_flip") != null and runtime.project.findAnimationConst("ui_flip").?.status == .ok, "smoke: New creates a sprite animation clip asset");
+        try smokeExpect(runtime.project.findAnimationConst("ui_flip").?.clip.?.kind == .sprite and runtime.project.findAnimationConst("ui_flip").?.dirty, "smoke: new animation clip starts as an editable sprite flipbook");
+        try smokeExpect(runtime.debugUiRect("input-action-row-0") != null and runtime.debugUiRect("input-action-row-1") != null, "smoke: Data panel lists named input actions");
+        try smokeClickId(runtime, "input-action-keys-0");
+        smokeSelectAllAndType(runtime, "A, left, W");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.project.manifest.input_actions.items[0].keys.len == 3, "smoke: editing input action keys updates the project manifest");
+        try smokeClickId(runtime, "input-new-name");
+        smokeSelectAllAndType(runtime, "dash");
+        try smokeClickId(runtime, "input-new-keys");
+        smokeSelectAllAndType(runtime, "K");
+        try smokeClickId(runtime, "btn-input-action-add");
+        _ = runtime.frame(0);
+        try smokeExpect(runtime.project.manifest.input_actions.items.len == 3 and std.mem.eql(u8, runtime.project.manifest.input_actions.items[2].name, "dash") and runtime.project.manifest.input_actions.items[2].keys.len == 1, "smoke: Add Input Action appends a named action");
+        try smokeClickId(runtime, "tab-file");
+        _ = runtime.frame(0);
 
         const root_id = runtime.state.document.nodes.items[0].id;
         const animated_id = loomis.Id.fromWords(0xA1A1, 1);
@@ -3431,14 +3513,68 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
             .components = &animator_components,
         });
         try smokeExpect(runtime.debugComponentSchemaIndex("animation.Animator") >= 0, "smoke: animation.Animator schema is inspectable");
+
+        // Runtime sprite playback and named input actions through Luau.
+        const sprite_id = loomis.Id.fromWords(0xA1A1, 2);
+        const controller_id = loomis.Id.fromWords(0xA1A1, 3);
+        const sprite_components = [_]loomis.model.GeneratedComponent{
+            try smokeMakeComponent(allocator, "render.Sprite", &.{}),
+        };
+        try runtime.state.addNode(runtime.state.document.nodes.items.len, .{
+            .id = sprite_id,
+            .parent = root_id,
+            .name = "Sprite Crate",
+            .kind = .sprite,
+            .components = &sprite_components,
+        });
+        try runtime.state.addNode(runtime.state.document.nodes.items.len, .{
+            .id = controller_id,
+            .parent = root_id,
+            .name = "M4 Controller",
+            .kind = .script,
+        });
+        try runtime.scripts.addDefinition("m4_play", "scripts/m4_play.luau",
+            \\local M = {}
+            \\local sprite = nil
+            \\local ticks = 0
+            \\function M.on_start(_entity)
+            \\  sprite = loomis.find("Sprite Crate")
+            \\  local ok = sprite ~= nil and loomis.play_animation(sprite, "hero_walk", false)
+            \\  local missing = sprite ~= nil and loomis.play_animation(sprite, "does_not_exist", false)
+            \\  loomis.log("m4 play=" .. tostring(ok) .. " missing=" .. tostring(missing))
+            \\end
+            \\function M.update(_entity, dt)
+            \\  if dt <= 0 then return end
+            \\  ticks = ticks + 1
+            \\  if ticks == 1 then
+            \\    loomis.log("m4 action1 held=" .. tostring(loomis.action_held("move_left")) .. " pressed=" .. tostring(loomis.action_pressed("move_left")))
+            \\  elseif ticks == 2 then
+            \\    loomis.log("m4 action2 held=" .. tostring(loomis.action_held("move_left")) .. " released=" .. tostring(loomis.action_released("move_left")))
+            \\  end
+            \\end
+            \\return M
+        );
+        runtime.scripts.validateAllDefinitions();
+        try runtime.state.document.setNodeScript(controller_id, "m4_play");
         runtime.ui_model_dirty = true;
         runtime.redraw_requested = true;
         _ = runtime.frame(0);
         try smokeClickId(runtime, "tab-file");
         try smokeClickId(runtime, "btn-play");
+        runtime.scripts.actionKeyEventCode(loomis.ui.input.key_letter_base + 0, true); // A
+        _ = runtime.frame(0.05);
+        const uv_first = smokePlaySpriteUv(runtime, "Sprite Crate");
+        try smokeExpect(uv_first != null and @abs(uv_first.?[2] - uv_first.?[0] - 0.25) < 0.01, "smoke: play_animation applies a sprite clip frame UV to the target");
+        runtime.scripts.actionKeyEventCode(loomis.ui.input.key_letter_base + 0, false);
+        _ = runtime.frame(0.15);
+        const uv_second = smokePlaySpriteUv(runtime, "Sprite Crate");
+        try smokeExpect(uv_second != null and @abs(uv_second.?[0] - uv_first.?[0]) > 0.01, "smoke: sprite clip advances cells during play");
+        try smokeExpect(smokePlayLogContains(runtime, "m4 play=true missing="), "smoke: Luau play_animation returns true for valid clips and false for missing clips");
+        try smokeExpect(smokePlayLogContains(runtime, "m4 action1 held=true pressed=true"), "smoke: named action query reports held and pressed edges");
+        try smokeExpect(smokePlayLogContains(runtime, "m4 action2 held=false released=true"), "smoke: named action query reports released edge");
         var animation_frames: usize = 0;
         while (animation_frames < 10) : (animation_frames += 1) _ = runtime.frame(0.05);
-        try smokeExpect(@abs(runtime.debugPlayEntityY("Animated Crate") - 1.0) < 0.05, "smoke: animation clip drives authored node position during play");
+        try smokeExpect(@abs(runtime.debugPlayEntityY("Animated Crate") - 1.2) < 0.05, "smoke: animation clip drives authored node position during play");
         var finish_frames: usize = 0;
         while (finish_frames < 10) : (finish_frames += 1) _ = runtime.frame(0.05);
         try smokeExpect(@abs(runtime.debugPlayEntityY("Animated Crate") - 2.0) < 0.05, "smoke: non-looping animation reaches its final keyframe");
@@ -3451,6 +3587,12 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         try smokeExpect(runtime.openProjectDirectory(temp_project_dir), "smoke: animation temp project reopens after save");
         _ = runtime.frame(0);
         try smokeExpect(runtime.state.document.findNodeComponentConst(animated_id, "animation.Animator") != null, "smoke: animation.Animator round-trips through scene save");
+        {
+            const saved_walk = runtime.project.findAnimationConst("hero_walk") orelse return error.SmokeMissingElement;
+            try smokeExpect(saved_walk.status == .ok and saved_walk.clip != null and saved_walk.clip.?.frames.len == 4 and saved_walk.clip.?.frames[1].cell == 2, "smoke: edited sprite flipbook clip persists across save/reload");
+            try smokeExpect(runtime.project.findAnimationConst("ui_flip") != null and runtime.project.findAnimationConst("ui_flip").?.status == .ok, "smoke: newly authored animation clip persists across save/reload");
+            try smokeExpect(runtime.project.manifest.input_actions.items.len == 3 and std.mem.eql(u8, runtime.project.manifest.input_actions.items[0].keys[2], "W") and std.mem.eql(u8, runtime.project.manifest.input_actions.items[2].name, "dash"), "smoke: edited and added input actions persist across save/reload");
+        }
         try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: animation scenario restores original project");
         _ = runtime.frame(0);
     }

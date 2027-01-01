@@ -84,6 +84,7 @@
   const KEY_HOME = 9;
   const KEY_END = 10;
   const KEY_DELETE = 11;
+  const KEY_SPACE = 12;
   const KEY_LETTER_BASE = 32;
 
   const shaders = new Map();
@@ -1793,6 +1794,7 @@
     if (key === "Home") return KEY_HOME;
     if (key === "End") return KEY_END;
     if (key === "Delete") return KEY_DELETE;
+    if (key === " ") return KEY_SPACE;
     if (key.length === 1) {
       const upper = key.toUpperCase();
       if (upper >= "A" && upper <= "Z") {

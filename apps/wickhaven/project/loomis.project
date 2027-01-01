@@ -86,6 +86,28 @@ script = game = scripts/game.luau
 script = room_test = scripts/room_test.luau
 script = probe_a = scripts/probe_a.luau
 script = probe_b = scripts/probe_b.luau
+animation = hero_idle_down = animations/hero_idle_down.lanim
+animation = hero_idle_up = animations/hero_idle_up.lanim
+animation = hero_idle_left = animations/hero_idle_left.lanim
+animation = hero_idle_right = animations/hero_idle_right.lanim
+animation = hero_walk_down = animations/hero_walk_down.lanim
+animation = hero_walk_up = animations/hero_walk_up.lanim
+animation = hero_walk_left = animations/hero_walk_left.lanim
+animation = hero_walk_right = animations/hero_walk_right.lanim
+animation = hero_attack_down = animations/hero_attack_down.lanim
+animation = hero_attack_up = animations/hero_attack_up.lanim
+animation = hero_attack_left = animations/hero_attack_left.lanim
+animation = hero_attack_right = animations/hero_attack_right.lanim
+input_action = move_left = A, left
+input_action = move_right = D, right
+input_action = move_up = W, up
+input_action = move_down = S, down
+input_action = jump = space
+input_action = shoot = F, J
+input_action = dash = K
+input_action = use = E
+input_action = item = Q
+input_action = pause = P
 prefab = room_boss = prefabs/room_boss.lprefab
 prefab = room_brazier = prefabs/room_brazier.lprefab
 prefab = room_breakable_bush = prefabs/room_breakable_bush.lprefab

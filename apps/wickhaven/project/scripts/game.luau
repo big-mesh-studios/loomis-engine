@@ -152,7 +152,7 @@ local function fresh_state()
     static_dirty = true,
     pool_stale = false,
     walk_toggle = 0.0,
-    hero_anim = SpriteAnim.new(Animations.hero_clips, "idle_down"),
+    hero_clip = nil,
     sword_anim = SpriteAnim.new(Animations.sword_clips, "attack_down"),
     anim_dt = 0.0,
     ending_index = 1,
@@ -1251,7 +1251,6 @@ local function start_attack()
   state.guarding = false
   state.guard_time = 0
   state.guard_charged = false
-  SpriteAnim.play(state.hero_anim, "attack_" .. state.facing, true)
   local sword_clip = state.facing == "left" and "attack_right" or ("attack_" .. state.facing)
   SpriteAnim.play(state.sword_anim, sword_clip, true)
   play_sfx("sfx_sword", step >= 3 and 0.62 or 0.5)
@@ -1278,7 +1277,6 @@ local function start_spin()
   state.guard_time = 0
   state.guard_charged = false
   state.attack_anim_played = false
-  SpriteAnim.play(state.hero_anim, "attack_" .. state.facing, true)
   local sword_clip = state.facing == "left" and "attack_right" or ("attack_" .. state.facing)
   SpriteAnim.play(state.sword_anim, sword_clip, true)
   play_sfx("sfx_spin", 0.65)
@@ -2047,6 +2045,14 @@ end
 -- Play update
 -- ---------------------------------------------------------------------------
 
+local function play_hero_clip(name, loop, force)
+  if not refs.player then return end
+  if not force and state.hero_clip == name then return end
+  if loomis.play_animation(refs.player, "hero_" .. name, loop) then
+    state.hero_clip = name
+  end
+end
+
 local function update_play(dt)
   state.time = state.time + dt
   if state.hitstop > 0 then
@@ -2068,8 +2074,8 @@ local function update_play(dt)
   local w = def and def.width or 20
   local h = def and def.height or 12
 
-  local mx = loomis.input_axis(0) or 0
-  local my = loomis.input_axis(1) or 0
+  local mx = loomis.action_axis("move_left", "move_right") or 0
+  local my = loomis.action_axis("move_up", "move_down") or 0
   local length = math.sqrt(mx * mx + my * my)
   if length > 1 then mx, my = mx / length, my / length end
   state.moving = length > 0.1
@@ -2088,7 +2094,7 @@ local function update_play(dt)
   end
 
   local touch_use, touch_interact, touch_item, touch_pause = consume_touch()
-  local use_held = ((loomis.input_axis(4) or 0) > 0.5) or state.touch_attack_hold
+  local use_held = loomis.action_held("shoot") or state.touch_attack_hold
   local use_edge = (use_held and not state.prev_use_held) or touch_use
   local can_act = state.transition <= 0
 
@@ -2180,19 +2186,19 @@ local function update_play(dt)
   state.knock_x = state.knock_x * math.max(0, 1 - Rules.KNOCKBACK_DECAY * dt)
   state.knock_y = state.knock_y * math.max(0, 1 - Rules.KNOCKBACK_DECAY * dt)
 
-  local interact = (loomis.input_axis(7) or 0) > 0.5
+  local interact = loomis.action_held("use")
   local interact_edge = (interact and not prev_interact) or touch_interact
   if interact_edge and state.transition <= 0 and state.mode == "play" then
     try_interact()
   end
   prev_interact = interact
 
-  local item = ((loomis.input_axis(8) or 0) > 0.5) or touch_item
+  local item = loomis.action_pressed("item") or touch_item
   if item and state.transition <= 0 and state.mode == "play" then
     use_flare()
   end
 
-  local pause = ((loomis.input_axis(9) or 0) > 0.5) or touch_pause
+  local pause = loomis.action_pressed("pause") or touch_pause
   if pause then
     state.mode = "pause"
     state.guarding = false
@@ -2206,11 +2212,10 @@ local function update_play(dt)
     local clip = "attack_" .. state.facing
     local sword_clip = state.facing == "left" and "attack_right" or clip
     if not state.attack_anim_played then
-      SpriteAnim.play(state.hero_anim, clip, true)
+      play_hero_clip(clip, false, true)
       SpriteAnim.play(state.sword_anim, sword_clip, true)
       state.attack_anim_played = true
     else
-      SpriteAnim.play(state.hero_anim, clip, false)
       SpriteAnim.play(state.sword_anim, sword_clip, false)
     end
   else
@@ -2219,7 +2224,7 @@ local function update_play(dt)
     if state.moving then
       clip = "walk_" .. state.facing
     end
-    SpriteAnim.play(state.hero_anim, clip, false)
+    play_hero_clip(clip, true, false)
   end
 
   if state.mode == "play" and state.transition <= 0 then
@@ -2246,10 +2251,10 @@ local function update_modal(dt)
   local touch_use, touch_interact, touch_item, touch_pause = consume_touch()
   _ = touch_use
   _ = touch_pause
-  local interact = (loomis.input_axis(7) or 0) > 0.5
+  local interact = loomis.action_held("use")
   local interact_edge = (interact and not prev_interact) or touch_interact
   prev_interact = interact
-  local item = ((loomis.input_axis(8) or 0) > 0.5) or touch_item
+  local item = loomis.action_pressed("item") or touch_item
   if state.transition > 0 then state.transition = math.max(0, state.transition - dt) end
   if state.shake_time > 0 then state.shake_time = math.max(0, state.shake_time - dt) end
   if state.mode == "dialogue" then
@@ -2296,10 +2301,10 @@ local function update_title()
   local touch_use, touch_interact, touch_item, touch_pause = consume_touch()
   _ = touch_use
   _ = touch_pause
-  local interact = (loomis.input_axis(7) or 0) > 0.5
+  local interact = loomis.action_held("use")
   local interact_edge = (interact and not prev_interact) or touch_interact
   prev_interact = interact
-  local item = ((loomis.input_axis(8) or 0) > 0.5) or touch_item
+  local item = loomis.action_pressed("item") or touch_item
   if interact_edge then
     start_new_game()
   elseif item then
@@ -2435,10 +2440,9 @@ function refresh_visuals()
   if refs.player then
     local layer = in_room and 1 or 0
     loomis.set_field(refs.player, "render.Sprite", "layer_mask", layer)
-    local cell = SpriteAnim.update(state.hero_anim, anim_dt)
-    if not cell then cell = 0 end
-    local rect = SpriteAnim.uv_for_cell(cell, Animations.hero_columns, Animations.hero_rows)
-    loomis.set_vector(refs.player, "render.Sprite", "uv", rect)
+    if in_room and state.hero_clip == nil then
+      play_hero_clip("idle_" .. state.facing, true, true)
+    end
     local bob = 0.0
     if state.mode == "title" then
       bob = 0.0

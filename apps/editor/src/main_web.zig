@@ -1183,6 +1183,16 @@ export fn loomis_script_audio_volume(
     return @intFromBool(runtime.scriptAudioVolume(channel[0..channel_length], @floatCast(volume), @floatCast(fade)));
 }
 
+export fn loomis_script_action(name: [*]const u8, name_length: usize, mode: i32) f64 {
+    if (!initialized) return 0;
+    return runtime.scripts.actionState(name[0..name_length], mode);
+}
+
+export fn loomis_script_play_animation(entity: f64, name: [*]const u8, name_length: usize, loop: i32) u32 {
+    if (!initialized) return 0;
+    return @intFromBool(runtime.scripts.playAnimation(entity, name[0..name_length], loop));
+}
+
 export fn loomis_script_texture_id(name: [*]const u8, name_length: usize) f64 {
     if (!initialized) return 0;
     return @floatFromInt(runtime.scripts.textureId(name[0..name_length]));
