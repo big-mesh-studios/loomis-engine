@@ -12,6 +12,7 @@ const scene_document = @import("../scene_document.zig");
 const state_mod = @import("state.zig");
 const history_mod = @import("history.zig");
 const component_schema = @import("component_schema.zig");
+const ecs_component = @import("../ecs/component.zig");
 const behavior_schema = @import("../behavior_schema.zig");
 
 const Allocator = std.mem.Allocator;
@@ -37,6 +38,35 @@ pub const HostPrefabChild = struct {
     added: bool,
     name: []const u8,
     kind: []const u8,
+};
+
+pub const HostPixelState = struct {
+    open: bool = false,
+    asset_name: []const u8 = "",
+    source_path: []const u8 = "",
+    width: u32 = 0,
+    height: u32 = 0,
+    dirty: bool = false,
+    can_undo: bool = false,
+    can_redo: bool = false,
+};
+
+pub const HostTilemapLayer = struct {
+    name: []const u8,
+    kind: []const u8,
+    visible: bool,
+    locked: bool,
+};
+
+pub const HostTilemapState = struct {
+    active_tilemap: ?[]const u8 = null,
+    active_tileset: ?[]const u8 = null,
+    active_layer: u32 = 0,
+    palette_tile: u32 = 0,
+    width: u32 = 0,
+    height: u32 = 0,
+    tile_size: f32 = 0,
+    layers: []HostTilemapLayer = &.{},
 };
 
 pub const HostAsset = struct {
@@ -155,6 +185,23 @@ pub const Host = struct {
     reset_prefab_child_transform: ?*const fn (?*anyopaque, Id, Id, bool) bool = null,
     set_prefab_child_visible: ?*const fn (?*anyopaque, Id, Id, bool, bool) bool = null,
     remove_prefab_child: ?*const fn (?*anyopaque, Id, Id, bool) bool = null,
+    set_prefab_child_field: ?*const fn (?*anyopaque, Id, Id, bool, []const u8, []const u8, ecs_component.Value) bool = null,
+    clear_prefab_child_field: ?*const fn (?*anyopaque, Id, Id, bool, []const u8, []const u8) bool = null,
+    import_model: ?*const fn (?*anyopaque, []const u8, []const u8, bool) bool = null,
+    delete_model: ?*const fn (?*anyopaque, []const u8) bool = null,
+    tilemap_state: ?*const fn (?*anyopaque, Allocator) anyerror!HostTilemapState = null,
+    tilemap_create_node: ?*const fn (?*anyopaque) ?Id = null,
+    tilemap_add_layer: ?*const fn (?*anyopaque) bool = null,
+    tilemap_set_active_layer: ?*const fn (?*anyopaque, u32) bool = null,
+    tilemap_set_tile: ?*const fn (?*anyopaque, i32, i32, u32) bool = null,
+    tilemap_set_palette_tile: ?*const fn (?*anyopaque, u32) bool = null,
+    pixel_state: ?*const fn (?*anyopaque) HostPixelState = null,
+    pixel_open: ?*const fn (?*anyopaque, []const u8) bool = null,
+    pixel_set: ?*const fn (?*anyopaque, i32, i32, [4]u8, bool) bool = null,
+    pixel_get: ?*const fn (?*anyopaque, i32, i32) ?[4]u8 = null,
+    pixel_history: ?*const fn (?*anyopaque, bool) bool = null,
+    pixel_save: ?*const fn (?*anyopaque) bool = null,
+    pixel_close: ?*const fn (?*anyopaque, bool) bool = null,
 };
 
 pub const Options = struct {
@@ -305,6 +352,87 @@ fn handleQuery(
             try appendNode(out, allocator, state, &node, false);
         }
         try out.appendSlice(allocator, "]}}");
+        return true;
+    }
+    if (std.mem.eql(u8, name, "tilemap.get_state")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose tilemap authoring");
+            return true;
+        };
+        const get_state = host.tilemap_state orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose tilemap authoring");
+            return true;
+        };
+        const tilemap = get_state(host.userdata, allocator) catch |err| {
+            try writeHostError(out, allocator, state, "tilemap_failed", "Could not read tilemap state", err);
+            return true;
+        };
+        defer if (tilemap.layers.len != 0) allocator.free(tilemap.layers);
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"active_tilemap\":");
+        if (tilemap.active_tilemap) |map_name| try appendJsonString(out, allocator, map_name) else try out.appendSlice(allocator, "null");
+        try out.appendSlice(allocator, ",\"active_tileset\":");
+        if (tilemap.active_tileset) |set_name| try appendJsonString(out, allocator, set_name) else try out.appendSlice(allocator, "null");
+        try appendFmt(out, allocator, ",\"active_layer\":{d},\"palette_tile\":{d},\"width\":{d},\"height\":{d},\"tile_size\":{d},\"layers\":[", .{ tilemap.active_layer, tilemap.palette_tile, tilemap.width, tilemap.height, tilemap.tile_size });
+        for (tilemap.layers, 0..) |layer, index| {
+            if (index != 0) try out.append(allocator, ',');
+            try out.appendSlice(allocator, "{\"name\":");
+            try appendJsonString(out, allocator, layer.name);
+            try out.appendSlice(allocator, ",\"kind\":");
+            try appendJsonString(out, allocator, layer.kind);
+            try appendBoolField(out, allocator, "visible", layer.visible);
+            try appendBoolField(out, allocator, "locked", layer.locked);
+            try out.append(allocator, '}');
+        }
+        try out.appendSlice(allocator, "]}}");
+        return true;
+    }
+    if (std.mem.eql(u8, name, "pixel_editor.get_state") or std.mem.eql(u8, name, "pixel_editor.get_pixel")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the pixel editor");
+            return true;
+        };
+        const get_state = host.pixel_state orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the pixel editor");
+            return true;
+        };
+        const pixel_state = get_state(host.userdata);
+        if (std.mem.eql(u8, name, "pixel_editor.get_pixel")) {
+            if (!pixel_state.open) {
+                _ = try writeError(out, allocator, state.revision, "pixel_editor_closed", "No pixel document is open");
+                return true;
+            }
+            const x = try integerArgument(out, allocator, state, args, "x") orelse return true;
+            const y = try integerArgument(out, allocator, state, args, "y") orelse return true;
+            if (x > std.math.maxInt(i32) or y > std.math.maxInt(i32)) {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Pixel coordinates are out of range");
+                return true;
+            }
+            const get_pixel = host.pixel_get orelse {
+                _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the pixel editor");
+                return true;
+            };
+            const color = get_pixel(host.userdata, @intCast(x), @intCast(y)) orelse {
+                _ = try writeError(out, allocator, state.revision, "not_found", "Pixel coordinates are outside the open image");
+                return true;
+            };
+            try writeOkPrefix(out, allocator, state.revision);
+            try out.appendSlice(allocator, "\"data\":{\"x\":");
+            try appendFmt(out, allocator, "{d},\"y\":{d},\"color\":[{d},{d},{d},{d}]}}}}", .{ x, y, color[0], color[1], color[2], color[3] });
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"open\":");
+        try out.appendSlice(allocator, if (pixel_state.open) "true" else "false");
+        try out.appendSlice(allocator, ",\"asset_name\":");
+        try appendJsonString(out, allocator, pixel_state.asset_name);
+        try out.appendSlice(allocator, ",\"source_path\":");
+        try appendJsonString(out, allocator, pixel_state.source_path);
+        try appendFmt(out, allocator, ",\"width\":{d},\"height\":{d}", .{ pixel_state.width, pixel_state.height });
+        try appendBoolField(out, allocator, "dirty", pixel_state.dirty);
+        try appendBoolField(out, allocator, "can_undo", pixel_state.can_undo);
+        try appendBoolField(out, allocator, "can_redo", pixel_state.can_redo);
+        try out.appendSlice(allocator, "}}");
         return true;
     }
     if (std.mem.eql(u8, name, "asset.list")) {
@@ -878,6 +1006,69 @@ fn handleCommand(
         document_changed.* = removed_count > 0;
         return true;
     }
+    if (std.mem.eql(u8, name, "prefab.set_child_field") or std.mem.eql(u8, name, "prefab.clear_child_field")) {
+        if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const target = try prefabChildArguments(out, allocator, state, args) orelse return true;
+        const component_name = stringField(args, "component") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'component'");
+            return true;
+        };
+        const field_name = stringField(args, "field") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'field'");
+            return true;
+        };
+        const spec = findComponentSpec(component_name) orelse {
+            _ = try writeError(out, allocator, state.revision, "unknown_component", "No such component in the component catalog");
+            return true;
+        };
+        const field = findComponentField(spec, field_name) orelse {
+            _ = try writeError(out, allocator, state.revision, "unknown_field", "No such field on that component");
+            return true;
+        };
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab instances");
+            return true;
+        };
+        const clearing = std.mem.eql(u8, name, "prefab.clear_child_field");
+        var changed = false;
+        if (clearing) {
+            const clear_child = host.clear_prefab_child_field orelse {
+                _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab instances");
+                return true;
+            };
+            changed = clear_child(host.userdata, target.instance_id, target.local_id, target.added, component_name, field_name);
+        } else {
+            const value = args.get("value") orelse {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing argument 'value'");
+                return true;
+            };
+            const text = (try jsonValueToText(allocator, value)) orelse {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Field value must be a string, number, boolean, or array of numbers");
+                return true;
+            };
+            defer allocator.free(text);
+            var parsed = component_schema.parseValue(allocator, field, text) catch |err| {
+                try writeHostError(out, allocator, state, "invalid_value", "Value is not valid for this field", err);
+                return true;
+            };
+            defer parsed.deinit(allocator);
+            const set_child = host.set_prefab_child_field orelse {
+                _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose prefab instances");
+                return true;
+            };
+            changed = set_child(host.userdata, target.instance_id, target.local_id, target.added, component_name, field_name, parsed.value);
+        }
+        if (!changed) {
+            _ = try writeError(out, allocator, state.revision, "prefab_override_failed", "The editor could not change that prefab field; check the target ids, component presence, lock state, and editor message");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true}}");
+        applied.* = true;
+        document_changed.* = true;
+        return true;
+    }
     if (std.mem.eql(u8, name, "prefab.set_child_transform") or std.mem.eql(u8, name, "prefab.reset_child_transform")) {
         if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
         if (!try requireRevision(out, allocator, state, args)) return true;
@@ -974,6 +1165,321 @@ fn handleCommand(
         try out.appendSlice(allocator, "\"data\":{\"changed\":true}}");
         applied.* = true;
         document_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "pixel_editor.open")) {
+        if (state.playing) return writeError(out, allocator, state.revision, "unavailable", "Stop Play before opening the pixel editor");
+        const asset_name = stringField(args, "name") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'name'");
+            return true;
+        };
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the pixel editor");
+            return true;
+        };
+        const open = host.pixel_open orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the pixel editor");
+            return true;
+        };
+        if (!open(host.userdata, asset_name)) {
+            _ = try writeError(out, allocator, state.revision, "pixel_open_failed", "Could not open that image in the pixel editor; save or close the current pixel document first and verify the asset name");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true,\"asset_name\":");
+        try appendJsonString(out, allocator, asset_name);
+        try out.appendSlice(allocator, "}}");
+        applied.* = true;
+        presentation_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "pixel_editor.set_pixel")) {
+        const x = try integerArgument(out, allocator, state, args, "x") orelse return true;
+        const y = try integerArgument(out, allocator, state, args, "y") orelse return true;
+        if (x > std.math.maxInt(i32) or y > std.math.maxInt(i32)) {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Pixel coordinates are out of range");
+            return true;
+        }
+        const color_value = args.get("color") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing color argument 'color' as [r,g,b,a]");
+            return true;
+        };
+        const color_array = switch (color_value) {
+            .array => |array| array,
+            else => {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'color' must be [r,g,b,a] with values 0-255");
+                return true;
+            },
+        };
+        if (color_array.items.len != 4) {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'color' must be [r,g,b,a] with values 0-255");
+            return true;
+        }
+        var color: [4]u8 = undefined;
+        for (color_array.items, 0..) |item, index| {
+            switch (item) {
+                .integer => |number| {
+                    if (number < 0 or number > 255) {
+                        _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'color' values must be 0-255");
+                        return true;
+                    }
+                    color[index] = @intCast(number);
+                },
+                else => {
+                    _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'color' values must be integers 0-255");
+                    return true;
+                },
+            }
+        }
+        const fill = boolArgument(args, "fill") orelse false;
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the pixel editor");
+            return true;
+        };
+        const set_pixel = host.pixel_set orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the pixel editor");
+            return true;
+        };
+        if (!set_pixel(host.userdata, @intCast(x), @intCast(y), color, fill)) {
+            _ = try writeError(out, allocator, state.revision, "pixel_edit_failed", "Could not edit that pixel; check that the pixel editor is open and coordinates are in bounds");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true}}");
+        applied.* = true;
+        presentation_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "pixel_editor.undo") or std.mem.eql(u8, name, "pixel_editor.redo")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the pixel editor");
+            return true;
+        };
+        const history = host.pixel_history orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the pixel editor");
+            return true;
+        };
+        const redo = std.mem.eql(u8, name, "pixel_editor.redo");
+        if (!history(host.userdata, redo)) {
+            _ = try writeError(out, allocator, state.revision, "nothing_to_undo", if (redo) "There is no pixel redo step" else "There is no pixel undo step");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true}}");
+        applied.* = true;
+        presentation_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "pixel_editor.save")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the pixel editor");
+            return true;
+        };
+        const save = host.pixel_save orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the pixel editor");
+            return true;
+        };
+        if (!save(host.userdata)) {
+            _ = try writeError(out, allocator, state.revision, "pixel_save_failed", "The pixel document could not be saved; check the editor status message");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"saved\":true}}");
+        applied.* = true;
+        presentation_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "pixel_editor.close")) {
+        const discard = boolArgument(args, "discard") orelse false;
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the pixel editor");
+            return true;
+        };
+        const close = host.pixel_close orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose the pixel editor");
+            return true;
+        };
+        if (!close(host.userdata, discard)) {
+            _ = try writeError(out, allocator, state.revision, "pixel_close_failed", "The pixel document has unsaved changes; save it or pass discard=true");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true}}");
+        applied.* = true;
+        presentation_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "tilemap.create_node")) {
+        if (options.playing) return writeError(out, allocator, state.revision, "unavailable", "Scene edits are disabled while Play is running");
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose tilemap authoring");
+            return true;
+        };
+        const create = host.tilemap_create_node orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose tilemap authoring");
+            return true;
+        };
+        const id = create(host.userdata) orelse {
+            _ = try writeError(out, allocator, state.revision, "tilemap_failed", "The editor could not create a tilemap node");
+            return true;
+        };
+        try writeMutationOk(out, allocator, state, true, "node", state.document.findNodeConst(id).?);
+        applied.* = true;
+        document_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "tilemap.add_layer")) {
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose tilemap authoring");
+            return true;
+        };
+        const add_layer = host.tilemap_add_layer orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose tilemap authoring");
+            return true;
+        };
+        if (!add_layer(host.userdata)) {
+            _ = try writeError(out, allocator, state.revision, "tilemap_failed", "The editor could not add a layer; make sure a tilemap is active");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true}}");
+        applied.* = true;
+        presentation_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "tilemap.set_active_layer")) {
+        const layer = switch (args.get("layer") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing integer argument 'layer'");
+            return true;
+        }) {
+            .integer => |number| if (number >= 0 and number <= std.math.maxInt(u32)) @as(u32, @intCast(number)) else {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'layer' must be a non-negative integer");
+                return true;
+            },
+            else => {
+                _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'layer' must be a non-negative integer");
+                return true;
+            },
+        };
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose tilemap authoring");
+            return true;
+        };
+        const set_layer = host.tilemap_set_active_layer orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose tilemap authoring");
+            return true;
+        };
+        if (!set_layer(host.userdata, layer)) {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "No such layer in the active tilemap");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true}}");
+        applied.* = true;
+        presentation_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "tilemap.set_tile")) {
+        const x = try integerArgument(out, allocator, state, args, "x") orelse return true;
+        const y = try integerArgument(out, allocator, state, args, "y") orelse return true;
+        const tile_value = try integerArgument(out, allocator, state, args, "value") orelse return true;
+        if (x > std.math.maxInt(i32) or y > std.math.maxInt(i32) or tile_value > std.math.maxInt(u32)) {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Tile coordinates or value are out of range");
+            return true;
+        }
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose tilemap authoring");
+            return true;
+        };
+        const set_tile = host.tilemap_set_tile orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose tilemap authoring");
+            return true;
+        };
+        if (!set_tile(host.userdata, @intCast(x), @intCast(y), @intCast(tile_value))) {
+            _ = try writeError(out, allocator, state.revision, "tilemap_failed", "Could not set the tile; check the active map/layer, bounds, lock state, and value");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true}}");
+        applied.* = true;
+        presentation_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "tilemap.set_palette_tile")) {
+        const tile_value = try integerArgument(out, allocator, state, args, "value") orelse return true;
+        if (tile_value > std.math.maxInt(u32)) {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'value' is out of range");
+            return true;
+        }
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose tilemap authoring");
+            return true;
+        };
+        const set_palette = host.tilemap_set_palette_tile orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose tilemap authoring");
+            return true;
+        };
+        _ = set_palette(host.userdata, @intCast(tile_value));
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true}}");
+        applied.* = true;
+        presentation_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "asset.import_model")) {
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const model_name = stringField(args, "name") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'name'");
+            return true;
+        };
+        const source = stringField(args, "source") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'source'");
+            return true;
+        };
+        const replace = boolArgument(args, "replace") orelse false;
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not support model asset import");
+            return true;
+        };
+        const import_model = host.import_model orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not support model asset import");
+            return true;
+        };
+        if (!import_model(host.userdata, model_name, source, replace)) {
+            _ = try writeError(out, allocator, state.revision, "asset_import_failed", "The editor could not import that model definition; check the name, source, replace flag, and editor message");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"imported\":true,\"kind\":\"model\",\"name\":");
+        try appendJsonString(out, allocator, model_name);
+        try out.appendSlice(allocator, "}}");
+        applied.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "asset.delete_model")) {
+        if (!try requireRevision(out, allocator, state, args)) return true;
+        const model_name = stringField(args, "name") orelse {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "Missing string argument 'name'");
+            return true;
+        };
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not support model asset deletion");
+            return true;
+        };
+        const delete_model = host.delete_model orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not support model asset deletion");
+            return true;
+        };
+        if (!delete_model(host.userdata, model_name)) {
+            _ = try writeError(out, allocator, state.revision, "asset_delete_failed", "The editor could not delete that model; it may be missing, built in, or still used by a scene or prefab");
+            return true;
+        }
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"deleted\":true,\"kind\":\"model\",\"name\":");
+        try appendJsonString(out, allocator, model_name);
+        try out.appendSlice(allocator, "}}");
+        applied.* = true;
         return true;
     }
     if (std.mem.eql(u8, name, "prefab.open_source")) {

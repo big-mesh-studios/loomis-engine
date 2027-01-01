@@ -136,6 +136,8 @@ Queries:
   defaults, ranges, choices, and data schemas
 - `project_list_scenes`: scene paths, active scene, and dirty flags
 - `asset_list`: asset catalog entries with kind, name, path, load status, and detail
+- `tilemap_get_state`: active tilemap/tileset, dimensions, active layer, palette tile, layers
+- `pixel_editor_get_state` and `pixel_editor_get_pixel`: open pixel document and RGBA pixel reads
 - `prefab_get_edit_state`: whether a prefab source session is open, its name, and dirty state
 - `prefab_inspect_instance`: source and added child nodes with prefab-local ids and parents
 - `script_list`, `script_get`: project scripts with paths, selection, compile diagnostics,
@@ -157,9 +159,13 @@ Commands:
 - Selection and presentation: select nodes, set panel, tool, gizmo, reset the viewport camera
 - History and saving: undo, redo, `project_save`
 - Project scenes: create a scene, open another scene by path
+- Model assets: import/replace `.lmdef` source text and delete unreferenced imported models
+- Tilemaps: create a tilemap node, add/select a layer, choose a palette tile, and set cells
+  with undoable tilemap edits
+- Pixel editor: open a PNG texture/tileset, set pixels or flood-fill, undo/redo, save PNG, close
 - Prefabs: place an existing healthy prefab asset, promote a regular node subtree into a new
   prefab asset, open/save/finish prefab source sessions, inspect instance children, and override
-  child transform/visibility or remove a child from an instance
+  child transform/visibility/component-field overrides or remove a child from an instance
 - Play mode: enter/leave through the editor's normal validation and forked-world path
 
 Scene-document commands require `expected_revision` from the latest read. If the user edits in
@@ -175,7 +181,8 @@ change the document revision and does not add an undo entry. Code editor Luau di
 pending immediately after an edit; re-read `code_editor_get_state` after a frame to see updated
 analysis.
 
-Still not exposed: asset import/delete/replace, prefab component/behaviour overrides, adding
-prefab children, apply/revert/break-link/unpack operations, reference image and model
-param/override authoring, and tilemap/level/terrain/data asset authoring. A browser refresh
-discards unsaved changes just as it does for manual edits.
+Still not exposed: importing/deleting asset kinds other than model definitions, tileset/tilemap
+asset creation and palette editing beyond cell writes, prefab behavior overrides, adding prefab
+children, apply/revert/break-link/unpack operations, reference image and model param/override
+authoring, and level/terrain/data asset authoring. A browser refresh discards unsaved changes
+just as it does for manual edits.

@@ -1225,6 +1225,30 @@
       return 2;
     },
 
+    loomis_host_delete_file(pathPointer, pathLength) {
+      if (!wasm) return 0;
+      const relative = decoder.decode(bytes(pathPointer, pathLength));
+      projectFileMap.delete(relative);
+      projectSnapshots.delete(relative);
+      if (projectDirectoryHandle) {
+        const handle = projectDirectoryHandle;
+        void removeDirectoryFile(handle, relative).then(() => {
+          notifyWriteResult(relative, true);
+        }).catch((error) => {
+          console.error("[loomis] folder delete failed", relative, error);
+          notifyWriteResult(relative, false);
+        });
+        return 1;
+      }
+      void persistFallbackDelete(relative).then(() => {
+        notifyWriteResult(relative, true);
+      }).catch((error) => {
+        console.error("[loomis] browser storage delete failed", relative, error);
+        notifyWriteResult(relative, false);
+      });
+      return 2;
+    },
+
     loomis_host_storage_write(keyPointer, keyLength, dataPointer, dataLength) {
       if (!wasm) return 0;
       try {
@@ -2416,6 +2440,22 @@
     return new Uint8Array(await file.arrayBuffer());
   }
 
+  async function removeDirectoryFile(root, relativePath) {
+    const parts = relativePath.split("/").filter((part) => part.length > 0);
+    if (parts.length === 0) return;
+    let directory = root;
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      try {
+        directory = await directory.getDirectoryHandle(parts[index]);
+      } catch {
+        return;
+      }
+    }
+    try {
+      await directory.removeEntry(parts[parts.length - 1]);
+    } catch {}
+  }
+
   async function writeDirectoryFile(root, relativePath, data) {
     const parts = relativePath.split("/").filter((part) => part.length > 0);
     if (parts.length === 0) throw new Error("empty path");
@@ -2935,6 +2975,23 @@
         fallbackInitialized = true;
       }
       await writeDirectoryFile(dir, relative, copy);
+      return true;
+    });
+    fallbackWriteChain = task.then(() => true, () => true);
+    return task;
+  }
+
+  function persistFallbackDelete(relative) {
+    const task = fallbackWriteChain.then(async () => {
+      const dir = await getFallbackDirectory();
+      if (!dir) return true;
+      if (!fallbackInitialized) {
+        for (const [path, data] of projectFileMap) {
+          await writeDirectoryFile(dir, path, data);
+        }
+        fallbackInitialized = true;
+      }
+      await removeDirectoryFile(dir, relative);
       return true;
     });
     fallbackWriteChain = task.then(() => true, () => true);

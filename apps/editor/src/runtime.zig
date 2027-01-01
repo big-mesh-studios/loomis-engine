@@ -104,6 +104,7 @@ fn stubDetach(_: ?*anyopaque, _: *ecs.World, _: ecs.Entity) anyerror!void {}
 extern fn loomis_host_clipboard_set(text: [*]const u8, length: usize) void;
 extern fn loomis_host_clipboard_get(out: [*]u8, capacity: usize) usize;
 extern fn loomis_host_write_file(path: [*]const u8, path_len: usize, data: [*]const u8, data_len: usize) c_int;
+extern fn loomis_host_delete_file(path: [*]const u8, path_len: usize) c_int;
 extern fn loomis_host_pick_folder() c_int;
 extern fn loomis_host_pick_files() c_int;
 extern fn loomis_host_download_project() c_int;
@@ -20843,6 +20844,425 @@ pub const Runtime = struct {
         return self.prefabCommit(before, if (added) "Delete added prefab child" else "Remove prefab child from instance");
     }
 
+    fn agentSetPrefabChildField(userdata: ?*anyopaque, instance_id: Id, local_id: Id, added: bool, component_name: []const u8, field_name: []const u8, value: ecs.Value) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const target = self.agentPrefabTarget(instance_id, local_id, added) orelse return false;
+        const spec = findSchemaSpecByName(component_name) orelse return false;
+        for (spec.fields) |*field| {
+            if (std.mem.eql(u8, field.name, field_name)) {
+                return self.setPrefabComponentField(target, spec, field, value);
+            }
+        }
+        return false;
+    }
+
+    fn agentClearPrefabChildField(userdata: ?*anyopaque, instance_id: Id, local_id: Id, added: bool, component_name: []const u8, field_name: []const u8) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const target = self.agentPrefabTarget(instance_id, local_id, added) orelse return false;
+        const spec = findSchemaSpecByName(component_name) orelse return false;
+        for (spec.fields) |*field| {
+            if (std.mem.eql(u8, field.name, field_name)) {
+                return self.clearPrefabComponentField(target, spec, field);
+            }
+        }
+        return false;
+    }
+
+    fn agentRebuildModelDefinitions(self: *Runtime) !void {
+        const definitions = try self.allocator.alloc(model.Definition, builtin_definitions.len + self.model_definitions.items.len);
+        for (builtin_definitions, 0..) |definition, index| definitions[index] = definition;
+        for (self.model_definitions.items, 0..) |*parsed, index| {
+            definitions[builtin_definitions.len + index] = parsed.definition();
+        }
+        const previous = self.definitions;
+        self.definitions = definitions;
+        self.project.definitions = definitions;
+        if (previous.len != 0) self.allocator.free(previous);
+    }
+
+    fn agentWriteProjectFile(self: *Runtime, relative_path: []const u8, bytes: []const u8) bool {
+        if (comptime builtin.target.os.tag == .freestanding) {
+            return loomis_host_write_file(relative_path.ptr, relative_path.len, bytes.ptr, bytes.len) != 0;
+        } else if (self.io) |io| {
+            if (self.project.project_dir) |project_dir| {
+                const full_path = std.fs.path.join(self.allocator, &.{ project_dir, relative_path }) catch return false;
+                defer self.allocator.free(full_path);
+                if (std.fs.path.dirname(full_path)) |directory| {
+                    std.Io.Dir.cwd().createDirPath(io, directory) catch return false;
+                }
+                std.Io.Dir.cwd().writeFile(io, .{ .sub_path = full_path, .data = bytes }) catch return false;
+                self.notifyFileWritten(relative_path);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    fn agentDeleteProjectFile(self: *Runtime, relative_path: []const u8) bool {
+        if (comptime builtin.target.os.tag == .freestanding) {
+            return loomis_host_delete_file(relative_path.ptr, relative_path.len) != 0;
+        } else if (self.io) |io| {
+            if (self.project.project_dir) |project_dir| {
+                const full_path = std.fs.path.join(self.allocator, &.{ project_dir, relative_path }) catch return false;
+                defer self.allocator.free(full_path);
+                std.Io.Dir.cwd().deleteFile(io, full_path) catch return false;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    fn agentPersistManifest(self: *Runtime) bool {
+        if (!self.project.manifest_dirty) return true;
+        const bytes = self.project.encodeManifest() catch return false;
+        defer self.allocator.free(bytes);
+        if (comptime builtin.target.os.tag == .freestanding) {
+            if (loomis_host_write_file("loomis.project".ptr, "loomis.project".len, bytes.ptr, bytes.len) == 0) return false;
+            self.project.markManifestClean();
+            return true;
+        } else if (self.io) |io| {
+            if (self.project.project_dir != null) {
+                self.project.saveManifest(io) catch return false;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    fn modelDefinitionInUse(self: *const Runtime, name: []const u8) bool {
+        for (self.project.scenes.items) |entry| {
+            for (entry.document.models.instances.items) |instance| {
+                if (std.mem.eql(u8, instance.definition_name, name)) return true;
+            }
+        }
+        for (self.project.prefabs.items) |source| {
+            for (source.document.models.instances.items) |instance| {
+                if (std.mem.eql(u8, instance.definition_name, name)) return true;
+            }
+        }
+        return false;
+    }
+
+    fn agentImportModel(userdata: ?*anyopaque, name: []const u8, source: []const u8, replace: bool) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        if (name.len == 0 or name.len > 64 or std.mem.eql(u8, name, "editor-box")) return false;
+        for (name) |char| {
+            if (!(std.ascii.isAlphanumeric(char) or char == '_' or char == '-')) return false;
+        }
+        var manifest_index: ?usize = null;
+        for (self.project.manifest.models.items, 0..) |asset, index| {
+            if (std.mem.eql(u8, asset.name, name)) {
+                manifest_index = index;
+                break;
+            }
+        }
+        if (manifest_index != null and !replace) {
+            self.setStatusFmt("Model already exists: {s} (pass replace=true to replace it)", .{name});
+            return false;
+        }
+        var parsed = model_definition.parse(self.allocator, source) catch |err| {
+            self.setStatusFmt("Model import rejected: {s}", .{@errorName(err)});
+            return false;
+        };
+        if (!std.mem.eql(u8, parsed.name, name)) {
+            parsed.deinit();
+            self.setStatus("Model definition name must match the requested asset name");
+            return false;
+        }
+        var parsed_index: ?usize = null;
+        for (self.model_definitions.items, 0..) |existing, index| {
+            if (std.mem.eql(u8, existing.name, name)) {
+                parsed_index = index;
+                break;
+            }
+        }
+        if (replace) {
+            if (parsed_index == null or manifest_index == null) {
+                parsed.deinit();
+                return false;
+            }
+            const previous = &self.model_definitions.items[parsed_index.?];
+            if (parsed.specs.len != previous.specs.len) {
+                parsed.deinit();
+                self.setStatus("Model replacement cannot change the parameter schema while the model is in use");
+                return false;
+            }
+            for (parsed.specs, previous.specs) |new_spec, old_spec| {
+                if (!std.mem.eql(u8, new_spec.name, old_spec.name) or new_spec.kind != old_spec.kind) {
+                    parsed.deinit();
+                    self.setStatus("Model replacement cannot change parameter names or types");
+                    return false;
+                }
+            }
+            parsed.deinit();
+            const path = self.project.manifest.models.items[manifest_index.?].path;
+            if (!self.agentWriteProjectFile(path, source)) {
+                self.setStatus("Model file write failed");
+                return false;
+            }
+            if (!self.reloadModelDefinition(name, source)) return false;
+            self.asset_catalog_dirty = true;
+            self.prefab_selection = null;
+            return true;
+        }
+        if (parsed_index != null or manifest_index != null) {
+            parsed.deinit();
+            return false;
+        }
+        const path = std.fmt.allocPrint(self.allocator, "models/{s}.lmdef", .{name}) catch {
+            parsed.deinit();
+            return false;
+        };
+        defer self.allocator.free(path);
+        if (!self.agentWriteProjectFile(path, source)) {
+            parsed.deinit();
+            self.setStatus("Model file write failed");
+            return false;
+        }
+        self.model_definitions.append(self.allocator, parsed) catch {
+            var rejected = parsed;
+            rejected.deinit();
+            return false;
+        };
+        const manifest_allocator = self.project.manifest.arena.allocator();
+        const owned_name = manifest_allocator.dupe(u8, name) catch return false;
+        const owned_path = manifest_allocator.dupe(u8, path) catch return false;
+        self.project.manifest.models.append(manifest_allocator, .{ .name = owned_name, .path = owned_path }) catch return false;
+        self.project.manifest_dirty = true;
+        self.agentRebuildModelDefinitions() catch return false;
+        self.asset_catalog_dirty = true;
+        if (!self.agentPersistManifest()) {
+            self.setStatus("Model imported in memory, but manifest save failed");
+            return false;
+        }
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Imported model asset {s}", .{name});
+        return true;
+    }
+
+    fn agentDeleteModel(userdata: ?*anyopaque, name: []const u8) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        if (std.mem.eql(u8, name, "editor-box") or self.modelDefinitionInUse(name)) {
+            self.setStatusFmt("Model {s} is in use or built in", .{name});
+            return false;
+        }
+        var manifest_index: ?usize = null;
+        for (self.project.manifest.models.items, 0..) |asset, index| {
+            if (std.mem.eql(u8, asset.name, name)) {
+                manifest_index = index;
+                break;
+            }
+        }
+        var parsed_index: ?usize = null;
+        for (self.model_definitions.items, 0..) |existing, index| {
+            if (std.mem.eql(u8, existing.name, name)) {
+                parsed_index = index;
+                break;
+            }
+        }
+        const mi = manifest_index orelse return false;
+        const pi = parsed_index orelse return false;
+        const path = self.project.manifest.models.items[mi].path;
+        if (!self.agentDeleteProjectFile(path)) {
+            self.setStatus("Model file delete failed");
+            return false;
+        }
+        _ = self.project.manifest.models.orderedRemove(mi);
+        self.project.manifest_dirty = true;
+        var removed = self.model_definitions.orderedRemove(pi);
+        removed.deinit();
+        self.agentRebuildModelDefinitions() catch return false;
+        self.asset_catalog_dirty = true;
+        if (!self.agentPersistManifest()) return false;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Deleted model asset {s}", .{name});
+        return true;
+    }
+
+    fn agentTilemapState(userdata: ?*anyopaque, allocator: Allocator) !editor.commands.HostTilemapState {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return error.InvalidHost));
+        var result = editor.commands.HostTilemapState{
+            .active_tilemap = self.active_tilemap_name,
+            .active_tileset = self.active_tileset_name,
+            .active_layer = @intCast(@min(self.active_layer_index, std.math.maxInt(u32))),
+            .palette_tile = self.palette_tile,
+        };
+        if (self.active_tilemap_name) |name| {
+            if (self.findTilemap(name)) |map| {
+                result.width = map.asset.width;
+                result.height = map.asset.height;
+                result.tile_size = map.asset.tile_size;
+                const layers = try allocator.alloc(editor.commands.HostTilemapLayer, map.asset.layers.items.len);
+                errdefer allocator.free(layers);
+                for (layers, map.asset.layers.items) |*layer, source| {
+                    layer.* = .{
+                        .name = source.name,
+                        .kind = @tagName(source.kind),
+                        .visible = source.visible,
+                        .locked = source.locked,
+                    };
+                }
+                result.layers = layers;
+            }
+        }
+        return result;
+    }
+
+    fn agentTilemapCreateNode(userdata: ?*anyopaque) ?Id {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return null));
+        const before = self.state.document.nodes.items.len;
+        self.addTilemapNode();
+        if (self.state.document.nodes.items.len == before) return null;
+        const selected = self.state.selection orelse return null;
+        const node = self.state.document.findNodeConst(selected) orelse return null;
+        if (node.kind != .tilemap) return null;
+        return selected;
+    }
+
+    fn agentTilemapAddLayer(userdata: ?*anyopaque) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const name = self.active_tilemap_name orelse return false;
+        const map = self.findTilemap(name) orelse return false;
+        const before = map.asset.layers.items.len;
+        self.addAuthoringLayer(false);
+        const current = self.findTilemap(name) orelse return false;
+        return current.asset.layers.items.len > before;
+    }
+
+    fn agentTilemapSetActiveLayer(userdata: ?*anyopaque, layer: u32) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const name = self.active_tilemap_name orelse return false;
+        const map = self.findTilemap(name) orelse return false;
+        if (layer >= map.asset.layers.items.len) return false;
+        self.active_layer_index = @intCast(layer);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        return true;
+    }
+
+    fn agentTilemapSetTile(userdata: ?*anyopaque, x: i32, y: i32, value: u32) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const name = self.active_tilemap_name orelse return false;
+        const tilemap = self.findTilemapMut(name) orelse return false;
+        if (self.active_layer_index >= tilemap.asset.layers.items.len) return false;
+        const layer = &tilemap.asset.layers.items[self.active_layer_index];
+        if (layer.locked or !layer.visible) return false;
+        if (x < 0 or y < 0 or x >= @as(i32, @intCast(tilemap.asset.width)) or y >= @as(i32, @intCast(tilemap.asset.height))) return false;
+        const index: u32 = @intCast(@as(u64, @intCast(y)) * tilemap.asset.width + @as(u64, @intCast(x)));
+        const before = tilemap.asset.sourceValue(self.active_layer_index, @intCast(index)) catch return false;
+        if (before == value) return true;
+        const changed = tilemap.asset.setSourceValue(self.active_layer_index, @intCast(index), value) catch return false;
+        if (!changed) return false;
+        const entries = [_]tile_assets.PatchEntry{.{ .index = index, .before = before, .after = value }};
+        _ = self.state.recordTilemapPatch(name, self.active_layer_index, layer.kind, &entries, "Agent tile edit") catch {
+            tile_assets.applyPatch(&tilemap.asset, self.active_layer_index, &entries, false) catch {};
+            self.syncAuthoredTilemaps();
+            return false;
+        };
+        self.project.markTileAssetDirty(name);
+        self.syncAuthoredTilemaps();
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        self.setStatusFmt("Agent set tile ({d},{d})", .{ x, y });
+        return true;
+    }
+
+    fn agentTilemapSetPaletteTile(userdata: ?*anyopaque, value: u32) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        self.palette_tile = value;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        return true;
+    }
+
+    fn agentPixelState(userdata: ?*anyopaque) editor.commands.HostPixelState {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return .{}));
+        const session = if (self.pixel_editor) |*active| active else return .{};
+        return .{
+            .open = true,
+            .asset_name = session.asset_name,
+            .source_path = session.source_path,
+            .width = session.document.width,
+            .height = session.document.height,
+            .dirty = session.document.isDirty(),
+            .can_undo = session.document.canUndo(),
+            .can_redo = session.document.canRedo(),
+        };
+    }
+
+    fn agentPixelOpen(userdata: ?*anyopaque, name: []const u8) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        if (self.pixel_editor) |*active| {
+            if (active.document.isDirty()) return false;
+            self.closePixelEditor();
+        }
+        self.ensureAssetCatalog();
+        for (self.asset_catalog.items, 0..) |entry, index| {
+            if (!std.mem.eql(u8, entry.name, name)) continue;
+            if (entry.kind != .texture and entry.kind != .tileset) continue;
+            self.openPixelEditor(index);
+            if (self.pixel_editor) |*active| {
+                return std.mem.eql(u8, active.asset_name, name);
+            }
+        }
+        return false;
+    }
+
+    fn agentPixelSet(userdata: ?*anyopaque, x: i32, y: i32, color: [4]u8, fill: bool) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const session = if (self.pixel_editor) |*active| active else return false;
+        const rgba: pixel_document.Rgba = color;
+        const changed = if (fill) blk: {
+            break :blk session.document.fill(x, y, rgba) catch return false;
+        } else blk: {
+            session.document.beginChange();
+            const updated = session.document.setPixel(x, y, rgba) catch {
+                session.document.endChange();
+                return false;
+            };
+            session.document.endChange();
+            break :blk updated;
+        };
+        if (changed) session.texture_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        return true;
+    }
+
+    fn agentPixelGet(userdata: ?*anyopaque, x: i32, y: i32) ?[4]u8 {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return null));
+        const session = if (self.pixel_editor) |*active| active else return null;
+        return session.document.getPixel(x, y);
+    }
+
+    fn agentPixelHistory(userdata: ?*anyopaque, redo: bool) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const session = if (self.pixel_editor) |*active| active else return false;
+        const changed = if (redo) session.document.redo() else session.document.undo();
+        if (changed) {
+            session.texture_dirty = true;
+            self.ui_model_dirty = true;
+            self.redraw_requested = true;
+        }
+        return changed;
+    }
+
+    fn agentPixelSave(userdata: ?*anyopaque) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        return self.pixelEditorSave();
+    }
+
+    fn agentPixelClose(userdata: ?*anyopaque, discard: bool) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const session = if (self.pixel_editor) |*active| active else return false;
+        if (session.document.isDirty() and !discard) return false;
+        self.closePixelEditor();
+        return self.pixel_editor == null;
+    }
+
     fn agentHostScript(
         self: *Runtime,
         arena: Allocator,
@@ -21095,6 +21515,23 @@ pub const Runtime = struct {
                 .reset_prefab_child_transform = agentResetPrefabChildTransform,
                 .set_prefab_child_visible = agentSetPrefabChildVisible,
                 .remove_prefab_child = agentRemovePrefabChild,
+                .set_prefab_child_field = agentSetPrefabChildField,
+                .clear_prefab_child_field = agentClearPrefabChildField,
+                .import_model = agentImportModel,
+                .delete_model = agentDeleteModel,
+                .tilemap_state = agentTilemapState,
+                .tilemap_create_node = agentTilemapCreateNode,
+                .tilemap_add_layer = agentTilemapAddLayer,
+                .tilemap_set_active_layer = agentTilemapSetActiveLayer,
+                .tilemap_set_tile = agentTilemapSetTile,
+                .tilemap_set_palette_tile = agentTilemapSetPaletteTile,
+                .pixel_state = agentPixelState,
+                .pixel_open = agentPixelOpen,
+                .pixel_set = agentPixelSet,
+                .pixel_get = agentPixelGet,
+                .pixel_history = agentPixelHistory,
+                .pixel_save = agentPixelSave,
+                .pixel_close = agentPixelClose,
             },
         });
         if (result.command_applied) {
