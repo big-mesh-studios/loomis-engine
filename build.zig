@@ -677,6 +677,7 @@ pub fn build(b: *std.Build) void {
             wickhaven_native_module.addImport("editor_runtime", wickhaven_runtime_module);
             wickhaven_native_module.link_libc = true;
             wickhaven_native_module.addCSourceFile(.{ .file = b.path("third_party/stb_vorbis.c"), .flags = &.{} });
+            wickhaven_native_module.addCSourceFile(.{ .file = b.path("apps/wickhaven/src/analysis_stubs.c"), .flags = &.{} });
             wickhaven_native_module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
             wickhaven_native_module.addRPathSpecial(b.pathJoin(&.{ prefix, "lib" }));
             wickhaven_native_module.linkSystemLibrary("SDL3", .{});
