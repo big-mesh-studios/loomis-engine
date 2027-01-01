@@ -198,6 +198,9 @@ pack/script ABI changes). The editor's Export button only cooks and packages:
       with held/pressed/released/axis queries, and Wickhaven hero/control migration to them.
 - [ ] M5: prebuilt player containers + pack/config export pipeline, plus an end-to-end
       Mega Man-style vertical slice authored through the editor as the acceptance test.
+      In progress: the headless-playable `apps/nes-platformer` horizontal slice now exists
+      (see `docs/nes-platformer-slice-plan.md`); desktop editor polish and container export
+      remain.
       Staged export order: (1) cooked-pack web-player zip, (2) self-contained single-folder
       /single-HTML/PWA web build, (3) native desktop bundle, (4) Android APK template.
 

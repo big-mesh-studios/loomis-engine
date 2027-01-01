@@ -1,0 +1,131 @@
+# Blue Circuit Stage 1 acceptance scenario: keyboard + touch controls (virtual joystick,
+# JUMP and FIRE buttons), one-way platform, pit fall, pickups, buster combat, spikes,
+# checkpoint respawn, camera clamp, stage clear.
+loomis_scenario = 1
+name = slice_level1
+scene = scenes/level1.scene
+advance = 5
+assert_log = level1 start
+assert_component = Player | animation.Animator | clip | player_idle
+assert_component = Player | gameplay.Character2D | grounded | true
+assert_field = HUD HP | ui.Text | text | HP 4/4
+assert_field = HUD Score | ui.Text | text | SCORE 0
+
+# Run right with named move action.
+key = D | down
+advance = 15
+assert_component = Player | animation.Animator | clip | player_run
+emit = test.probe | string | x
+advance = 1
+assert_log = probe player=4.12
+key = D | up
+advance = 1
+
+# Touch joystick moves right and updates the authored joystick visual.
+emit = test.set | string | x=4;y=2.56
+advance = 2
+event = ui.joystick | string | 1,0
+advance = 15
+assert_component = Touch Joystick | ui.Joystick | x | 1
+emit = test.probe | string | x
+advance = 1
+assert_log = probe player=5.03
+event = ui.joystick | string | 0,0
+advance = 1
+assert_component = Touch Joystick | ui.Joystick | x | 0
+
+# Jump off the floor and land again (space action).
+key = space | down
+advance = 1
+key = space | up
+advance = 4
+assert_component = Player | gameplay.Character2D | grounded | false
+assert_component = Player | animation.Animator | clip | player_jump
+advance = 45
+assert_component = Player | gameplay.Character2D | grounded | true
+
+# On-screen Jump button triggers the same jump edge as Space.
+emit = test.set | string | x=5;y=2.56
+advance = 2
+press = Touch Jump
+advance = 1
+release = Touch Jump
+advance = 4
+assert_component = Player | gameplay.Character2D | grounded | false
+assert_component = Player | animation.Animator | clip | player_jump
+advance = 45
+assert_component = Player | gameplay.Character2D | grounded | true
+
+# Jump up through the one-way platform tile (tile 16) and land on top.
+emit = test.set | string | x=5;y=2.56
+advance = 2
+key = space | down
+advance = 1
+key = space | up
+advance = 60
+emit = test.probe | string | x
+advance = 1
+assert_log = probe player=5.00,4.55
+
+# Falling into the first pit respawns at the starting checkpoint.
+emit = test.set | string | x=18.5;y=2.56
+advance = 80
+assert_log = player fell
+assert_log = player respawn at 3.00,2.56
+
+# Health pickup on the start step.
+emit = test.set | string | health=2;x=8.5;y=3.56
+advance = 2
+assert_log = pickup health hp=3/4
+assert_field = HUD HP | ui.Text | text | HP 3/4
+
+# Two buster shots defeat the first patrol enemy.
+emit = test.set | string | x=15.0;y=2.56
+advance = 1
+key = A | down
+advance = 1
+key = A | up
+advance = 1
+key = F | down
+advance = 1
+key = F | up
+advance = 18
+press = Touch Fire
+advance = 1
+release = Touch Fire
+advance = 20
+assert_log = player shoot
+assert_log = enemy hit
+assert_log = enemy defeated score=100
+assert_field = HUD Score | ui.Text | text | SCORE 100
+
+# Spikes deal 2 damage and set invulnerability frames.
+emit = test.set | string | x=30.5;y=2.56
+advance = 2
+assert_log = player hit hp=1/4
+assert_field = HUD HP | ui.Text | text | HP 1/4
+
+# Checkpoint trigger updates respawn point.
+emit = test.set | string | health=4;x=42.5;y=2.56
+advance = 2
+assert_log = checkpoint saved
+
+# Lethal hazard triggers death and respawns at the checkpoint.
+emit = test.set | string | health=1;x=30.5;y=2.56
+advance = 2
+assert_log = player down
+advance = 45
+assert_log = player respawn at 42.50,2.56
+emit = test.probe | string | x
+advance = 1
+assert_log = probe player=42.50
+
+# Camera follows toward the goal and clamps to the map edge.
+emit = test.set | string | x=69.5;y=2.56
+advance = 120
+assert_log = stage clear score=100
+assert_field = HUD Message Panel | ui.Layout | visible | true
+emit = test.probe | string | x
+advance = 1
+assert_log = cam=62.00,6.00
+assert_log = done=true

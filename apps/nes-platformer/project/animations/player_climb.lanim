@@ -1,0 +1,10 @@
+loomis_animation = 2
+name = player_climb
+kind = sprite
+sheet = 5, 4
+loop = true
+texture = player
+frame = 14 | 0.166667
+frame = 15 | 0.166667
+frame = 16 | 0.166667
+frame = 17 | 0.166667
