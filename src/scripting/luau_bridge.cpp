@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,7 +22,7 @@ extern "C" {
 
 // Increment when the host<->Luau C ABI structs or semantics change. The browser host checks
 // this before parsing behavior declarations so a stale cached luau_web.mjs fails clearly.
-int loomis_luau_bridge_abi_version(void) { return 8; }
+int loomis_luau_bridge_abi_version(void) { return 9; }
 
 typedef struct LoomisScriptHost {
     void* userdata;
@@ -68,6 +69,11 @@ typedef struct LoomisScriptHost {
     int (*audio_play)(void* userdata, const char* asset, const char* channel, double volume, int loop, double fade);
     int (*audio_stop)(void* userdata, const char* channel, double fade);
     int (*audio_volume)(void* userdata, const char* channel, double volume, double fade);
+    int (*tilemap_info)(void* userdata, const char* map, uint32_t* out_width, uint32_t* out_height, uint32_t* out_layers);
+    int (*tilemap_tileset)(void* userdata, const char* map, char* out, int capacity);
+    int (*tilemap_layer_name)(void* userdata, const char* map, int layer_index, char* out, int capacity);
+    int (*tilemap_layer_tiles)(void* userdata, const char* map, int layer_index, uint32_t* out, int capacity);
+    int (*tilemap_collision)(void* userdata, const char* map, unsigned char* out, int capacity);
 } LoomisScriptHost;
 
 typedef struct LoomisBehaviorParamMeta {
@@ -584,6 +590,155 @@ static const char* loomis_hit_kind_name(double code) {
         case 6: return "mesh";
         default: return "unknown";
     }
+}
+
+static int read_host_string(
+    int (*callback)(void* userdata, const char* map, char* out, int capacity),
+    void* userdata,
+    const char* map,
+    std::string& result
+) {
+    if (!callback || !map) return -1;
+    int length = callback(userdata, map, nullptr, 0);
+    if (length < 0) return -1;
+    result.resize(static_cast<size_t>(length));
+    if (length == 0) return 0;
+    int copied = callback(userdata, map, result.data(), length);
+    if (copied != length) return -1;
+    return copied;
+}
+
+static int resolve_tilemap_layer(lua_State* state, LoomisLuauContext* context, const char* map, int arg_index, uint32_t layer_count) {
+    if (lua_type(state, arg_index) == LUA_TNUMBER) {
+        int index = static_cast<int>(lua_tonumber(state, arg_index)) - 1;
+        if (index < 0 || static_cast<uint32_t>(index) >= layer_count) return -1;
+        return index;
+    }
+    const char* wanted = lua_tostring(state, arg_index);
+    if (!wanted || !context->host.tilemap_layer_name) return -1;
+    for (uint32_t index = 0; index < layer_count; ++index) {
+        int length = context->host.tilemap_layer_name(context->host.userdata, map, static_cast<int>(index), nullptr, 0);
+        if (length < 0) continue;
+        std::vector<char> name(static_cast<size_t>(length));
+        if (length > 0) {
+            int copied = context->host.tilemap_layer_name(context->host.userdata, map, static_cast<int>(index), name.data(), length);
+            if (copied != length) continue;
+        }
+        if (std::string(name.begin(), name.end()) == wanted) return static_cast<int>(index);
+    }
+    return -1;
+}
+
+static int script_tilemap_info(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* map = lua_tostring(state, 1);
+    uint32_t width = 0, height = 0, layers = 0;
+    if (!context || !context->host.tilemap_info || !map ||
+        !context->host.tilemap_info(context->host.userdata, map, &width, &height, &layers)) {
+        lua_pushnil(state);
+        return 1;
+    }
+    lua_createtable(state, 0, 4);
+    lua_pushnumber(state, static_cast<double>(width));
+    lua_setfield(state, -2, "width");
+    lua_pushnumber(state, static_cast<double>(height));
+    lua_setfield(state, -2, "height");
+    std::string tileset;
+    if (read_host_string(context->host.tilemap_tileset, context->host.userdata, map, tileset) >= 0) {
+        lua_pushlstring(state, tileset.data(), tileset.size());
+        lua_setfield(state, -2, "tileset");
+    } else {
+        lua_pushnil(state);
+        lua_setfield(state, -2, "tileset");
+    }
+    lua_createtable(state, static_cast<int>(layers), 0);
+    for (uint32_t index = 0; index < layers; ++index) {
+        if (!context->host.tilemap_layer_name) break;
+        int length = context->host.tilemap_layer_name(context->host.userdata, map, static_cast<int>(index), nullptr, 0);
+        if (length < 0) continue;
+        std::vector<char> buffer(static_cast<size_t>(length));
+        if (length > 0) {
+            int copied = context->host.tilemap_layer_name(context->host.userdata, map, static_cast<int>(index), buffer.data(), length);
+            if (copied != length) continue;
+        }
+        lua_pushlstring(state, buffer.data(), buffer.size());
+        lua_rawseti(state, -2, static_cast<int>(index + 1));
+    }
+    lua_setfield(state, -2, "layers");
+    return 1;
+}
+
+static int script_tilemap_rows(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* map = lua_tostring(state, 1);
+    uint32_t width = 0, height = 0, layer_count = 0;
+    if (!context || !context->host.tilemap_info || !context->host.tilemap_layer_tiles || !map ||
+        !context->host.tilemap_info(context->host.userdata, map, &width, &height, &layer_count)) {
+        lua_pushnil(state);
+        return 1;
+    }
+    int layer_index = resolve_tilemap_layer(state, context, map, 2, layer_count);
+    if (layer_index < 0) {
+        lua_pushnil(state);
+        return 1;
+    }
+    int count = context->host.tilemap_layer_tiles(context->host.userdata, map, layer_index, nullptr, 0);
+    if (count < 0 || static_cast<uint32_t>(count) != width * height) {
+        lua_pushnil(state);
+        return 1;
+    }
+    std::vector<uint32_t> tiles(static_cast<size_t>(count));
+    if (count > 0) {
+        int copied = context->host.tilemap_layer_tiles(context->host.userdata, map, layer_index, tiles.data(), count);
+        if (copied != count) {
+            lua_pushnil(state);
+            return 1;
+        }
+    }
+    lua_createtable(state, static_cast<int>(height), 0);
+    for (uint32_t row = 0; row < height; ++row) {
+        lua_createtable(state, static_cast<int>(width), 0);
+        for (uint32_t column = 0; column < width; ++column) {
+            lua_pushnumber(state, static_cast<double>(tiles[static_cast<size_t>(row) * width + column]));
+            lua_rawseti(state, -2, static_cast<int>(column + 1));
+        }
+        lua_rawseti(state, -2, static_cast<int>(row + 1));
+    }
+    return 1;
+}
+
+static int script_tilemap_collision(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* map = lua_tostring(state, 1);
+    uint32_t width = 0, height = 0, layer_count = 0;
+    if (!context || !context->host.tilemap_info || !context->host.tilemap_collision || !map ||
+        !context->host.tilemap_info(context->host.userdata, map, &width, &height, &layer_count)) {
+        lua_pushnil(state);
+        return 1;
+    }
+    int count = context->host.tilemap_collision(context->host.userdata, map, nullptr, 0);
+    if (count < 0 || static_cast<uint32_t>(count) != width * height) {
+        lua_pushnil(state);
+        return 1;
+    }
+    std::vector<unsigned char> flags(static_cast<size_t>(count));
+    if (count > 0) {
+        int copied = context->host.tilemap_collision(context->host.userdata, map, flags.data(), count);
+        if (copied != count) {
+            lua_pushnil(state);
+            return 1;
+        }
+    }
+    lua_createtable(state, static_cast<int>(height), 0);
+    for (uint32_t row = 0; row < height; ++row) {
+        lua_createtable(state, static_cast<int>(width), 0);
+        for (uint32_t column = 0; column < width; ++column) {
+            lua_pushnumber(state, static_cast<double>(flags[static_cast<size_t>(row) * width + column]));
+            lua_rawseti(state, -2, static_cast<int>(column + 1));
+        }
+        lua_rawseti(state, -2, static_cast<int>(row + 1));
+    }
+    return 1;
 }
 
 static int script_raycast3d(lua_State* state) {
@@ -1517,6 +1672,9 @@ void* loomis_luau_context_create(
     register_function(state, context, "audio_play", script_audio_play);
     register_function(state, context, "audio_stop", script_audio_stop);
     register_function(state, context, "audio_volume", script_audio_volume);
+    register_function(state, context, "tilemap_info", script_tilemap_info);
+    register_function(state, context, "tilemap_rows", script_tilemap_rows);
+    register_function(state, context, "tilemap_collision", script_tilemap_collision);
     register_function(state, context, "move_player", script_move_player);
     register_function(state, context, "orbit_camera", script_orbit_camera);
     register_function(state, context, "find", script_find);
@@ -1559,6 +1717,9 @@ void* loomis_luau_context_create(
 
     // Small pure-Luau timer helpers built on the host-resumed coroutine scheduler.
     const char* helper_source =
+        "loomis.TILE_SOLID = 1\n"
+        "loomis.TILE_WATER = 2\n"
+        "loomis.TILE_HAZARD = 4\n"
         "function loomis._wrap(fn)\n"
         "  return function(...)\n"
         "    local ok, result = xpcall(fn, loomis._traceback, ...)\n"

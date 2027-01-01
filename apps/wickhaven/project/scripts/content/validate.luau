@@ -2,7 +2,6 @@
 -- references, generated layout dimensions, walkable reachability on the enlarged maps,
 -- critical-path content, save schema, and composed-hero animation clips.
 local Rooms = require("content/rooms")
-local Layouts = require("content/layouts")
 local Dialogue = require("content/dialogue")
 local Save = require("lib/save")
 local SpriteAnim = require("lib/sprite_anim")
@@ -54,79 +53,32 @@ function Validate.run()
   local breakable_ids = {}
   local heart_containers = 0
   for id, def in pairs(Rooms) do
-    local layout = Layouts[id]
-    if not layout then
-      err("missing layout for " .. id)
+    -- Grid-based checks (cell chars, borders, doors, reachability) are derived/validated
+    -- by content/room_grid.luau at room load and mirrored offline by room_layout_check.py.
+    -- Keep startup validation metadata-only so the first script frame stays within budget.
+    local width, height = def.width, def.height
+    if not width or not height then
+      err("missing tilemap dimensions for " .. id)
     else
-      if layout.scene ~= def.scene then err("scene mismatch for " .. id) end
-      if layout.width ~= def.width or layout.height ~= def.height then err("layout dimensions mismatch for " .. id) end
-      if not layout.rows or #layout.rows ~= layout.height then err("layout rows for " .. id) end
-      for row_index, row in ipairs(layout.rows or {}) do
-        if #row ~= layout.width then err(string.format("layout row width %s:%d", id, row_index)) end
-        for col_index = 1, #row do
-          local ch = string.sub(row, col_index, col_index)
-          if not ALLOWED_CELLS[ch] then err(string.format("unknown cell '%s' %s:%d:%d", ch, id, row_index, col_index)) end
-        end
-      end
+      if width <= 0 or height <= 0 then err("invalid map size for " .. id) end
       -- Enlarged 2-3 screen maps: overworld 40x24..60x36, dungeon/boss at least 32x22.
       local is_overworld = (id == "room.village" or id == "room.cliff_path" or id == "room.pine_hollow" or id == "room.lighthouse_approach")
       if is_overworld then
-        if layout.width < 40 or layout.height < 24 or layout.width > 60 or layout.height > 36 then
+        if width < 40 or height < 24 or width > 60 or height > 36 then
           err("overworld map size out of range for " .. id)
         end
       else
-        if layout.width < 32 or layout.height < 22 or layout.width > 48 or layout.height > 32 then
+        if width < 32 or height < 22 or width > 48 or height > 32 then
           err("dungeon map size out of range for " .. id)
         end
       end
-      -- Structural reachability (breakables/cracked walls count as passable for solvability).
-      local sx, sy
-      if def.spawn then
-        local gx, gy = world_cell(layout, def.spawn.x, def.spawn.y)
-        sx, sy = gx, gy
-      else
-        local first_door = (def.doors or {})[1]
-        local d = first_door and first_door.dir or "south"
-        local mx, my = layout.width // 2, layout.height // 2
-        if d == "north" then sx, sy = mx, 1 elseif d == "west" then sx, sy = 2, my - 1 elseif d == "east" then sx, sy = layout.width - 3, my - 1 else sx, sy = mx, layout.height - 3 end
-      end
-      if SOLID[grid_cell(layout, sx, sy)] then
-        err("non-walkable spawn/start for " .. id)
-      end
-      local function check_point(label, x, y)
-        if not standable(layout, x, y) then
-          local gx, gy = world_cell(layout, x, y)
-          err(string.format("%s on solid cell %s (%d,%d)", label, id, gx, gy))
-        end
-      end
-      for _, door in ipairs(def.doors or {}) do
-        local mx = layout.width // 2
-        local my = layout.height // 2
-        local cells = {}
-        if door.dir == "north" then cells = { { mx - 1, 0 }, { mx, 0 } }
-        elseif door.dir == "south" then cells = { { mx - 1, layout.height - 1 }, { mx, layout.height - 1 } }
-        elseif door.dir == "west" then cells = { { 0, my - 1 }, { 0, my } }
-        else cells = { { layout.width - 1, my - 1 }, { layout.width - 1, my } } end
-        for _, c in ipairs(cells) do
-          if SOLID[grid_cell(layout, c[1], c[2])] then err("blocked doorway " .. id .. "." .. door.dir) end
-        end
-      end
-      for _, npc in ipairs(def.npcs or {}) do if npc.x then check_point("npc " .. npc.id, npc.x, npc.y) end end
-      for _, sign in ipairs(def.signs or {}) do check_point("sign " .. sign.id, sign.x, sign.y) end
-      for _, enemy in ipairs(def.enemies or {}) do check_point("enemy " .. enemy.kind, enemy.x, enemy.y) end
-      for _, chest in ipairs(def.chests or {}) do check_point("chest " .. chest.id, chest.x, chest.y) end
-      for _, pickup in ipairs(def.pickups or {}) do
-        check_point("pickup " .. pickup.id, pickup.x, pickup.y)
-        if pickup.kind == "tideheart" then heart_containers = heart_containers + 1 end
-      end
-      for _, sp in ipairs(def.save_points or {}) do check_point("save point " .. sp.id, sp.x, sp.y) end
-      for _, rack in ipairs(def.racks or {}) do check_point("rack " .. rack.id, rack.x, rack.y) end
-      for _, br in ipairs(def.breakables or {}) do
-        check_point("breakable " .. br.id, br.x, br.y)
-        if breakable_ids[br.id] then err("duplicate breakable id " .. br.id) end
-        breakable_ids[br.id] = true
-      end
-      if def.boss then check_point("boss", def.boss.x, def.boss.y) end
+    end
+    for _, pickup in ipairs(def.pickups or {}) do
+      if pickup.kind == "tideheart" then heart_containers = heart_containers + 1 end
+    end
+    for _, br in ipairs(def.breakables or {}) do
+      if breakable_ids[br.id] then err("duplicate breakable id " .. br.id) end
+      breakable_ids[br.id] = true
     end
     if def.scene ~= ("scenes/room_" .. string.sub(id, 6) .. ".scene") then
       err("unexpected scene path for " .. id .. ": " .. tostring(def.scene))

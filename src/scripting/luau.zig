@@ -49,6 +49,11 @@ pub const Host = extern struct {
     audio_play: ?*const fn (?*anyopaque, [*:0]const u8, [*:0]const u8, f64, c_int, f64) callconv(.c) c_int = null,
     audio_stop: ?*const fn (?*anyopaque, [*:0]const u8, f64) callconv(.c) c_int = null,
     audio_volume: ?*const fn (?*anyopaque, [*:0]const u8, f64, f64) callconv(.c) c_int = null,
+    tilemap_info: ?*const fn (?*anyopaque, [*:0]const u8, *u32, *u32, *u32) callconv(.c) c_int = null,
+    tilemap_tileset: ?*const fn (?*anyopaque, [*:0]const u8, ?[*]u8, c_int) callconv(.c) c_int = null,
+    tilemap_layer_name: ?*const fn (?*anyopaque, [*:0]const u8, c_int, ?[*]u8, c_int) callconv(.c) c_int = null,
+    tilemap_layer_tiles: ?*const fn (?*anyopaque, [*:0]const u8, c_int, ?[*]u32, c_int) callconv(.c) c_int = null,
+    tilemap_collision: ?*const fn (?*anyopaque, [*:0]const u8, ?[*]u8, c_int) callconv(.c) c_int = null,
 };
 
 pub const BehaviorParamMeta = extern struct {

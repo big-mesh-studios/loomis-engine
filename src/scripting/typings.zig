@@ -472,6 +472,35 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\---@return boolean
         \\function loomis.audio_volume(channel, volume, fade_seconds) end
         \\
+        \\---Read authored tilemap metadata. Returns a table with `width`, `height`,
+        \\---`tileset` (asset name), and `layers` (ordered layer names), or nil when the tilemap
+        \\---asset is missing.
+        \\---@param map string Tilemap asset name (for example "map_village")
+        \\---@return { width: number, height: number, tileset: string?, layers: {string} }?
+        \\function loomis.tilemap_info(map) end
+        \\
+        \\---Read one plain tilemap layer as a top-down 2D array of one-based tile IDs
+        \\---(`rows[y][x]`, y=1 is the top row). `layer` may be a layer name or a 1-based
+        \\---layer index. Returns nil when the map/layer is missing or not a plain layer.
+        \\---@param map string
+        \\---@param layer string|number
+        \\---@return {number[][]}?
+        \\function loomis.tilemap_rows(map, layer) end
+        \\
+        \\---Read the engine-cached collision mask for the map's Ground layer as top-down
+        \\---rows of tile flag bytes (`loomis.TILE_SOLID`, `TILE_WATER`, `TILE_HAZARD`).
+        \\---Returns nil when the tilemap or its tileset is missing.
+        \\---@param map string
+        \\---@return {number[][]}?
+        \\function loomis.tilemap_collision(map) end
+        \\
+        \\---@type number Per-tile collision flag: blocks character movement.
+        \\loomis.TILE_SOLID = 1
+        \\---@type number Per-tile collision flag: water terrain (solid for characters).
+        \\loomis.TILE_WATER = 2
+        \\---@type number Per-tile collision flag: walkable hazard/vent marker.
+        \\loomis.TILE_HAZARD = 4
+        \\
         \\---Queue inserting a zero-initialised component on an entity. Chain with set_field or
         \\---position setters before the frame ends to populate it.
         \\---@param entity LoomisEntity
@@ -775,6 +804,12 @@ pub const analysis_definitions =
     \\    audio_play: (asset: string, channel: string?, volume: number?, loop: boolean?, fade_seconds: number?) -> boolean,
     \\    audio_stop: (channel: string, fade_seconds: number?) -> boolean,
     \\    audio_volume: (channel: string, volume: number, fade_seconds: number?) -> boolean,
+    \\    tilemap_info: (map: string) -> { width: number, height: number, tileset: string?, layers: {string} }?,
+    \\    tilemap_rows: (map: string, layer: string|number) -> {number[][]}?,
+    \\    tilemap_collision: (map: string) -> {number[][]}?,
+    \\    TILE_SOLID: number,
+    \\    TILE_WATER: number,
+    \\    TILE_HAZARD: number,
     \\    insert: (entity: number, component: string) -> boolean,
     \\    remove: (entity: number, component: string) -> boolean,
     \\    get_vector: (entity: number, component: string, field: string) -> {number}?,

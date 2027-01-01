@@ -476,10 +476,14 @@ const EditorTilemap = struct {
     name: []u8,
     asset: tile_assets.Tilemap,
     render_handle: u32 = 0,
+    /// Derived top-down collision flag mask (Ground layer tiles + tileset tile flags).
+    collision_mask: ?[]u8 = null,
 
     fn deinit(self: *EditorTilemap, allocator: Allocator) void {
         allocator.free(self.name);
         self.asset.deinit();
+        if (self.collision_mask) |mask| allocator.free(mask);
+        self.* = undefined;
     }
 };
 
@@ -1801,6 +1805,14 @@ pub const Runtime = struct {
             .play = cbEditorAudioPlay,
             .stop = cbEditorAudioStop,
             .volume = cbEditorAudioVolume,
+        });
+        self.scripts.setTilemapHost(.{
+            .userdata = self,
+            .info = cbEditorTilemapInfo,
+            .tileset = cbEditorTilemapTileset,
+            .layer_name = cbEditorTilemapLayerName,
+            .layer_tiles = cbEditorTilemapLayerTiles,
+            .collision = cbEditorTilemapCollision,
         });
         self.clearSaveStorage();
         self.clearSounds();
@@ -3536,6 +3548,9 @@ pub const Runtime = struct {
             step_number += 1;
             const failure = try self.executeScenarioStep(step, arena);
             if (failure) |message| {
+                if (self.scripts.lastErrorEntry()) |entry| {
+                    return .{ .passed = false, .message = try std.fmt.allocPrint(self.allocator, "step {d}: {s} (last script error: {s})", .{ step_number, message, entry.message }) };
+                }
                 return .{ .passed = false, .message = try std.fmt.allocPrint(self.allocator, "step {d}: {s}", .{ step_number, message }) };
             }
         }
@@ -3705,6 +3720,14 @@ pub const Runtime = struct {
             .play = cbEditorAudioPlay,
             .stop = cbEditorAudioStop,
             .volume = cbEditorAudioVolume,
+        });
+        self.scripts.setTilemapHost(.{
+            .userdata = self,
+            .info = cbEditorTilemapInfo,
+            .tileset = cbEditorTilemapTileset,
+            .layer_name = cbEditorTilemapLayerName,
+            .layer_tiles = cbEditorTilemapLayerTiles,
+            .collision = cbEditorTilemapCollision,
         });
         self.node_clipboard = editor.history.Clipboard.init(allocator);
         self.recoveries = .empty;
@@ -11002,6 +11025,91 @@ pub const Runtime = struct {
         return self.storageClear(key);
     }
 
+    fn scriptTilemapInfo(self: *Runtime, map: []const u8, width: *u32, height: *u32, layer_count: *u32) bool {
+        const tilemap = self.findTilemap(map) orelse return false;
+        width.* = tilemap.asset.width;
+        height.* = tilemap.asset.height;
+        layer_count.* = @intCast(tilemap.asset.layers.items.len);
+        return true;
+    }
+
+    fn scriptTilemapTileset(self: *Runtime, map: []const u8, out: []u8) i64 {
+        const tilemap = self.findTilemap(map) orelse return -1;
+        const name = tilemap.asset.tileset;
+        if (out.len == 0) return @intCast(name.len);
+        if (out.len < name.len) return -1;
+        @memcpy(out[0..name.len], name);
+        return @intCast(name.len);
+    }
+
+    fn scriptTilemapLayerName(self: *Runtime, map: []const u8, layer_index: u32, out: []u8) i64 {
+        const tilemap = self.findTilemap(map) orelse return -1;
+        if (layer_index >= tilemap.asset.layers.items.len) return -1;
+        const name = tilemap.asset.layers.items[layer_index].name;
+        if (out.len == 0) return @intCast(name.len);
+        if (out.len < name.len) return -1;
+        @memcpy(out[0..name.len], name);
+        return @intCast(name.len);
+    }
+
+    fn scriptTilemapLayerTiles(self: *Runtime, map: []const u8, layer_index: u32, out: []u32) i64 {
+        const tilemap = self.findTilemap(map) orelse return -1;
+        if (layer_index >= tilemap.asset.layers.items.len) return -1;
+        const layer = &tilemap.asset.layers.items[layer_index];
+        if (layer.kind != .plain) return -1;
+        const width: usize = @intCast(tilemap.asset.width);
+        const height: usize = @intCast(tilemap.asset.height);
+        const count = width * height;
+        if (out.len == 0) return @intCast(count);
+        if (out.len < count) return -1;
+        // Scripts use top-down rows (row 1 = top); tilemap storage is bottom-up.
+        var row: usize = 0;
+        while (row < height) : (row += 1) {
+            const source_row = height - 1 - row;
+            @memcpy(out[row * width .. (row + 1) * width], layer.plain_tiles[source_row * width .. (source_row + 1) * width]);
+        }
+        return @intCast(count);
+    }
+
+    fn ensureTilemapCollisionMask(self: *Runtime, tilemap: *EditorTilemap) ?[]const u8 {
+        if (tilemap.collision_mask) |mask| return mask;
+        const tileset = self.findTileset(tilemap.asset.tileset) orelse return null;
+        var layer_index: ?usize = tilemap.asset.layerIndex("Ground");
+        if (layer_index == null) {
+            for (tilemap.asset.layers.items, 0..) |layer, index| {
+                if (layer.kind == .plain) {
+                    layer_index = index;
+                    break;
+                }
+            }
+        }
+        const selected_layer = layer_index orelse return null;
+        const width: usize = @intCast(tilemap.asset.width);
+        const height: usize = @intCast(tilemap.asset.height);
+        const count = width * height;
+        const mask = self.allocator.alloc(u8, count) catch return null;
+        var row: usize = 0;
+        while (row < height) : (row += 1) {
+            const source_row = height - 1 - row;
+            var column: usize = 0;
+            while (column < width) : (column += 1) {
+                const tile_id = tilemap.asset.resolveCell(&tileset.asset, selected_layer, @intCast(column), @intCast(source_row)) catch null;
+                mask[row * width + column] = if (tile_id) |id| tileset.asset.tileFlags(id) else 0;
+            }
+        }
+        tilemap.collision_mask = mask;
+        return mask;
+    }
+
+    fn scriptTilemapCollision(self: *Runtime, map: []const u8, out: []u8) i64 {
+        const tilemap = self.findTilemapMut(map) orelse return -1;
+        const mask = self.ensureTilemapCollisionMask(tilemap) orelse return -1;
+        if (out.len == 0) return @intCast(mask.len);
+        if (out.len < mask.len) return -1;
+        @memcpy(out[0..mask.len], mask);
+        return @intCast(mask.len);
+    }
+
     pub fn scriptAudioPlay(self: *Runtime, asset: []const u8, channel: []const u8, volume: f32, loop: bool, fade: f32) bool {
         return self.scripts.audioPlay(asset, channel, volume, loop, fade);
     }
@@ -13210,6 +13318,10 @@ pub const Runtime = struct {
     fn syncAuthoredTilemaps(self: *Runtime) void {
         const allocator = self.allocator;
         for (self.tilemaps.items) |*tilemap| {
+            if (tilemap.collision_mask) |mask| {
+                allocator.free(mask);
+                tilemap.collision_mask = null;
+            }
             if (tilemap.render_handle == 0) continue;
             const tileset: ?*const EditorTileset = self.findTileset(tilemap.asset.tileset);
             var layers = std.ArrayList(scene_renderer.AuthoredLayer).empty;
@@ -21985,6 +22097,31 @@ fn cbEditorStorageRead(userdata: ?*anyopaque, key: []const u8, out: []u8) i64 {
 fn cbEditorStorageClear(userdata: ?*anyopaque, key: []const u8) bool {
     const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
     return self.storageClear(key);
+}
+
+fn cbEditorTilemapInfo(userdata: ?*anyopaque, map: []const u8, width: *u32, height: *u32, layer_count: *u32) bool {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+    return self.scriptTilemapInfo(map, width, height, layer_count);
+}
+
+fn cbEditorTilemapTileset(userdata: ?*anyopaque, map: []const u8, out: []u8) i64 {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return -1));
+    return self.scriptTilemapTileset(map, out);
+}
+
+fn cbEditorTilemapLayerName(userdata: ?*anyopaque, map: []const u8, layer_index: u32, out: []u8) i64 {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return -1));
+    return self.scriptTilemapLayerName(map, layer_index, out);
+}
+
+fn cbEditorTilemapLayerTiles(userdata: ?*anyopaque, map: []const u8, layer_index: u32, out: []u32) i64 {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return -1));
+    return self.scriptTilemapLayerTiles(map, layer_index, out);
+}
+
+fn cbEditorTilemapCollision(userdata: ?*anyopaque, map: []const u8, out: []u8) i64 {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return -1));
+    return self.scriptTilemapCollision(map, out);
 }
 
 fn cbEditorAudioPlay(userdata: ?*anyopaque, asset: []const u8, channel: []const u8, volume: f32, loop: bool, fade: f32) bool {

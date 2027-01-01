@@ -1183,6 +1183,97 @@ export fn loomis_script_audio_volume(
     return @intFromBool(runtime.scriptAudioVolume(channel[0..channel_length], @floatCast(volume), @floatCast(fade)));
 }
 
+export fn loomis_script_tilemap_info(
+    map: [*]const u8,
+    map_length: usize,
+    out_width: *u32,
+    out_height: *u32,
+    out_layers: *u32,
+) u32 {
+    if (!initialized) return 0;
+    const info = runtime.scripts.tilemapInfo(map[0..map_length]) orelse return 0;
+    out_width.* = info.width;
+    out_height.* = info.height;
+    out_layers.* = info.layer_count;
+    return 1;
+}
+
+export fn loomis_script_tilemap_tileset(
+    map: [*]const u8,
+    map_length: usize,
+    out: ?[*]u8,
+    capacity: c_int,
+) c_int {
+    if (!initialized) return -1;
+    const map_slice = map[0..map_length];
+    if (capacity <= 0 or out == null) {
+        const needed = runtime.scripts.tilemapTileset(map_slice, &.{});
+        if (needed < 0 or needed > std.math.maxInt(c_int)) return -1;
+        return @intCast(needed);
+    }
+    const copied = runtime.scripts.tilemapTileset(map_slice, out.?[0..@intCast(capacity)]);
+    if (copied < 0 or copied > capacity) return -1;
+    return @intCast(copied);
+}
+
+export fn loomis_script_tilemap_layer_name(
+    map: [*]const u8,
+    map_length: usize,
+    layer_index: c_int,
+    out: ?[*]u8,
+    capacity: c_int,
+) c_int {
+    if (!initialized or layer_index < 0) return -1;
+    const map_slice = map[0..map_length];
+    const index: u32 = @intCast(layer_index);
+    if (capacity <= 0 or out == null) {
+        const needed = runtime.scripts.tilemapLayerName(map_slice, index, &.{});
+        if (needed < 0 or needed > std.math.maxInt(c_int)) return -1;
+        return @intCast(needed);
+    }
+    const copied = runtime.scripts.tilemapLayerName(map_slice, index, out.?[0..@intCast(capacity)]);
+    if (copied < 0 or copied > capacity) return -1;
+    return @intCast(copied);
+}
+
+export fn loomis_script_tilemap_layer_tiles(
+    map: [*]const u8,
+    map_length: usize,
+    layer_index: c_int,
+    out: ?[*]u32,
+    capacity: c_int,
+) c_int {
+    if (!initialized or layer_index < 0) return -1;
+    const map_slice = map[0..map_length];
+    const index: u32 = @intCast(layer_index);
+    if (capacity <= 0 or out == null) {
+        const needed = runtime.scripts.tilemapLayerTiles(map_slice, index, &.{});
+        if (needed < 0 or needed > std.math.maxInt(c_int)) return -1;
+        return @intCast(needed);
+    }
+    const copied = runtime.scripts.tilemapLayerTiles(map_slice, index, out.?[0..@intCast(capacity)]);
+    if (copied < 0 or copied > capacity) return -1;
+    return @intCast(copied);
+}
+
+export fn loomis_script_tilemap_collision(
+    map: [*]const u8,
+    map_length: usize,
+    out: ?[*]u8,
+    capacity: c_int,
+) c_int {
+    if (!initialized) return -1;
+    const map_slice = map[0..map_length];
+    if (capacity <= 0 or out == null) {
+        const needed = runtime.scripts.tilemapCollision(map_slice, &.{});
+        if (needed < 0 or needed > std.math.maxInt(c_int)) return -1;
+        return @intCast(needed);
+    }
+    const copied = runtime.scripts.tilemapCollision(map_slice, out.?[0..@intCast(capacity)]);
+    if (copied < 0 or copied > capacity) return -1;
+    return @intCast(copied);
+}
+
 export fn loomis_script_raycast3d(
     ox: f64,
     oy: f64,

@@ -78,6 +78,18 @@ pub const SoundHost = struct {
     volume: ?*const fn (?*anyopaque, channel: []const u8, volume: f32, fade: f32) void = null,
 };
 
+/// Host hook for authored tilemap inspection (`loomis.tilemap_*`). `out` buffers use the
+/// query-then-fill convention: pass an empty slice to get the needed length/point count,
+/// negative means missing/failed. Layer tile buffers are filled top-down row-major.
+pub const TilemapHost = struct {
+    userdata: ?*anyopaque = null,
+    info: ?*const fn (?*anyopaque, map: []const u8, width: *u32, height: *u32, layer_count: *u32) bool = null,
+    tileset: ?*const fn (?*anyopaque, map: []const u8, out: []u8) i64 = null,
+    layer_name: ?*const fn (?*anyopaque, map: []const u8, layer_index: u32, out: []u8) i64 = null,
+    layer_tiles: ?*const fn (?*anyopaque, map: []const u8, layer_index: u32, out: []u32) i64 = null,
+    collision: ?*const fn (?*anyopaque, map: []const u8, out: []u8) i64 = null,
+};
+
 const PendingRoomRequest = struct {
     room: []u8,
     entry: []u8,
@@ -356,6 +368,7 @@ pub const ScriptRuntime = struct {
     room_host: RoomHost = .{},
     storage_host: StorageHost = .{},
     sound_host: SoundHost = .{},
+    tilemap_host: TilemapHost = .{},
     pending_room: ?PendingRoomRequest = null,
     world: ?*World = null,
     world_ready: bool = false,
@@ -414,6 +427,44 @@ pub const ScriptRuntime = struct {
 
     pub fn setSoundHost(self: *ScriptRuntime, host: SoundHost) void {
         self.sound_host = host;
+    }
+
+    pub fn setTilemapHost(self: *ScriptRuntime, host: TilemapHost) void {
+        self.tilemap_host = host;
+    }
+
+    pub fn tilemapInfo(self: *ScriptRuntime, map: []const u8) ?struct { width: u32, height: u32, layer_count: u32 } {
+        const host = self.tilemap_host;
+        const callback = host.info orelse return null;
+        var width: u32 = 0;
+        var height: u32 = 0;
+        var layer_count: u32 = 0;
+        if (!callback(host.userdata, map, &width, &height, &layer_count)) return null;
+        return .{ .width = width, .height = height, .layer_count = layer_count };
+    }
+
+    pub fn tilemapTileset(self: *ScriptRuntime, map: []const u8, out: []u8) i64 {
+        const host = self.tilemap_host;
+        const callback = host.tileset orelse return -1;
+        return callback(host.userdata, map, out);
+    }
+
+    pub fn tilemapLayerName(self: *ScriptRuntime, map: []const u8, layer_index: u32, out: []u8) i64 {
+        const host = self.tilemap_host;
+        const callback = host.layer_name orelse return -1;
+        return callback(host.userdata, map, layer_index, out);
+    }
+
+    pub fn tilemapLayerTiles(self: *ScriptRuntime, map: []const u8, layer_index: u32, out: []u32) i64 {
+        const host = self.tilemap_host;
+        const callback = host.layer_tiles orelse return -1;
+        return callback(host.userdata, map, layer_index, out);
+    }
+
+    pub fn tilemapCollision(self: *ScriptRuntime, map: []const u8, out: []u8) i64 {
+        const host = self.tilemap_host;
+        const callback = host.collision orelse return -1;
+        return callback(host.userdata, map, out);
     }
 
     pub fn audioPlay(self: *ScriptRuntime, asset: []const u8, channel: []const u8, volume: f32, loop: bool, fade: f32) bool {
@@ -2248,7 +2299,94 @@ fn scriptHost(self: *ScriptRuntime) luau.Host {
         .audio_play = cbAudioPlay,
         .audio_stop = cbAudioStop,
         .audio_volume = cbAudioVolume,
+        .tilemap_info = cbTilemapInfo,
+        .tilemap_tileset = cbTilemapTileset,
+        .tilemap_layer_name = cbTilemapLayerName,
+        .tilemap_layer_tiles = cbTilemapLayerTiles,
+        .tilemap_collision = cbTilemapCollision,
     };
+}
+
+fn cbTilemapInfo(userdata: ?*anyopaque, map: [*:0]const u8, width: *u32, height: *u32, layer_count: *u32) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
+    const host = self.tilemap_host;
+    const callback = host.info orelse return 0;
+    var w: u32 = 0;
+    var h: u32 = 0;
+    var layers: u32 = 0;
+    if (!callback(host.userdata, std.mem.sliceTo(map, 0), &w, &h, &layers)) return 0;
+    width.* = w;
+    height.* = h;
+    layer_count.* = layers;
+    return 1;
+}
+
+fn cbTilemapTileset(userdata: ?*anyopaque, map: [*:0]const u8, out: ?[*]u8, capacity: c_int) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return -1));
+    const host = self.tilemap_host;
+    const callback = host.tileset orelse return -1;
+    const map_slice = std.mem.sliceTo(map, 0);
+    if (capacity <= 0 or out == null) {
+        const needed = callback(host.userdata, map_slice, &.{});
+        if (needed < 0 or needed > std.math.maxInt(c_int)) return -1;
+        return @intCast(needed);
+    }
+    const cap: usize = @intCast(capacity);
+    const copied = callback(host.userdata, map_slice, out.?[0..cap]);
+    if (copied < 0 or copied > capacity) return -1;
+    return @intCast(copied);
+}
+
+fn cbTilemapLayerName(userdata: ?*anyopaque, map: [*:0]const u8, layer_index: c_int, out: ?[*]u8, capacity: c_int) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return -1));
+    if (layer_index < 0) return -1;
+    const host = self.tilemap_host;
+    const callback = host.layer_name orelse return -1;
+    const map_slice = std.mem.sliceTo(map, 0);
+    const index: u32 = @intCast(layer_index);
+    if (capacity <= 0 or out == null) {
+        const needed = callback(host.userdata, map_slice, index, &.{});
+        if (needed < 0 or needed > std.math.maxInt(c_int)) return -1;
+        return @intCast(needed);
+    }
+    const cap: usize = @intCast(capacity);
+    const copied = callback(host.userdata, map_slice, index, out.?[0..cap]);
+    if (copied < 0 or copied > capacity) return -1;
+    return @intCast(copied);
+}
+
+fn cbTilemapLayerTiles(userdata: ?*anyopaque, map: [*:0]const u8, layer_index: c_int, out: ?[*]u32, capacity: c_int) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return -1));
+    if (layer_index < 0) return -1;
+    const host = self.tilemap_host;
+    const callback = host.layer_tiles orelse return -1;
+    const map_slice = std.mem.sliceTo(map, 0);
+    const index: u32 = @intCast(layer_index);
+    if (capacity <= 0 or out == null) {
+        const needed = callback(host.userdata, map_slice, index, &.{});
+        if (needed < 0 or needed > std.math.maxInt(c_int)) return -1;
+        return @intCast(needed);
+    }
+    const cap: usize = @intCast(capacity);
+    const copied = callback(host.userdata, map_slice, index, out.?[0..cap]);
+    if (copied < 0 or copied > capacity) return -1;
+    return @intCast(copied);
+}
+
+fn cbTilemapCollision(userdata: ?*anyopaque, map: [*:0]const u8, out: ?[*]u8, capacity: c_int) callconv(.c) c_int {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return -1));
+    const host = self.tilemap_host;
+    const callback = host.collision orelse return -1;
+    const map_slice = std.mem.sliceTo(map, 0);
+    if (capacity <= 0 or out == null) {
+        const needed = callback(host.userdata, map_slice, &.{});
+        if (needed < 0 or needed > std.math.maxInt(c_int)) return -1;
+        return @intCast(needed);
+    }
+    const cap: usize = @intCast(capacity);
+    const copied = callback(host.userdata, map_slice, out.?[0..cap]);
+    if (copied < 0 or copied > capacity) return -1;
+    return @intCast(copied);
 }
 
 fn cbAudioPlay(userdata: ?*anyopaque, asset: [*:0]const u8, channel: [*:0]const u8, volume: f64, loop: c_int, fade: f64) callconv(.c) c_int {

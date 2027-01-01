@@ -139,13 +139,19 @@ python3 apps/wickhaven/tools/curate_armm_assets.py "/path/to/gfx"
 # Adventure pack: https://pixel-boy.itch.io/ninja-adventure-asset-pack (audio only; the
 # previous Ninja art subset was removed after the ArMM1998 swap was accepted).
 
-# 2. Regenerate the 12 enlarged room tilemaps/scenes, rooms/layouts Luau data, and game.scene:
-zig run --dep loomis -Mroot=apps/wickhaven/tools/generate_game_project.zig -Mloomis=src/loomis.zig
+# 2. Map editing workflow: the 12 room tilemaps in project/assets/maps/*.tilemap are the
+#    authored visual source of truth (edit them in the Loomis editor or via the tilemap MCP
+#    tools). Per-tile collision flags live on the tilesets (tiles_village.tileset /
+#    tiles_dungeon.tileset); room entities/doors/props live in content/rooms.luau. The game
+#    derives room collision grids at runtime in content/room_grid.luau via the engine
+#    loomis.tilemap_* API. Validate maps, tile flags, borders/doors, and reachability with:
+python3 apps/wickhaven/tools/room_layout_check.py
 
 # 3. Regenerate the Phase 0 pixel-pipeline / room-lifecycle test rooms:
 zig run --dep loomis -Mroot=apps/wickhaven/tools/generate_pipeline_test.zig -Mloomis=src/loomis.zig
 
-# 4. Render every room tilemap + static content to PNG for visual seam review:
+# 4. Render every room tilemap + static content to PNG for visual seam review
+#    (also runs the room layout check first):
 python3 apps/wickhaven/tools/render_tilemaps.py      # docs/tilemap-review/*.png
 ```
 
@@ -155,13 +161,16 @@ licenses, previews) are in
 ArMM1998 kit was chosen and imported; the previous Ninja art subset was removed after
 acceptance, leaving only the CC0 Ninja Adventure OGG audio.
 
-`generate_game_project.zig` writes `tiles_village.tileset`/`tiles_dungeon.tileset`, 12 room
-tilemaps/scenes (Ground + Detail + Foreground layers), generated `content/layouts.luau` and
-`content/rooms.luau`, and the persistent `scenes/game.scene` shell (camera, composed hero
-layers, boss sprite, 192-slot prop/entity pool, HUD/boss/room-title/title/pause/ending panels,
-touch controls). `curate_armm_assets.py` writes `generated_tiles.zig` and
-`scripts/content/atlas.luau`; `curate_audio.py` re-curates the active OGG audio and audio
-provenance entries without touching the ArMM art.
+Map tilemaps (`assets/maps/*.tilemap`, Ground + Detail + Foreground layers), tileset
+collision flags (`assets/tiles_*.tileset`), and `content/rooms.luau` are authored sources of
+truth. The engine caches a collision mask per tilemap from the Ground layer + tileset tile
+flags and exposes it to Luau (`loomis.tilemap_info`, `loomis.tilemap_rows`,
+`loomis.tilemap_collision`). At room load, `content/room_grid.luau` overlays prop/breakable/
+crack/secret-wall/hazard cells from `rooms.luau` onto that mask. `tools/room_layout_check.py`
+mirrors the derivation offline and validates border openings against declared doors and
+content reachability. `curate_armm_assets.py` writes `generated_tiles.zig`,
+`scripts/content/atlas.luau`, and the tileset assets; `curate_audio.py` re-curates the active
+OGG audio and audio provenance entries without touching the ArMM art.
 
 ## Project layout
 
@@ -177,8 +186,8 @@ apps/wickhaven/
       rules.luau            -- tuning/constants, map-size-aware door spawn/trigger, camera clamp
       game.luau             -- persistent controller (state machine, camera, composed hero,
                                combat/parry/spin, flares, braziers/cracks, boss, rooms, UI)
-      content/layouts.luau  -- GENERATED room grids + dimensions + scene/map refs
-      content/rooms.luau    -- GENERATED room graph + props/breakables/cracks/braziers/NPCs/enemies
+      content/room_grid.luau -- runtime collision grid derivation from tilemap flags + rooms data
+      content/rooms.luau    -- AUTHORED room graph + props/breakables/cracks/braziers/NPCs/enemies
       content/atlas.luau    -- GENERATED object UV table for objects.png
       content/animations.luau -- composed hero/sword/shield clip and offset tables
       content/dialogue.luau -- original dialogue, signs, banners, ending
@@ -188,7 +197,7 @@ apps/wickhaven/
       lib/sprite_anim.luau  -- shared named sprite-clip playback (frames/fps/loop/once)
       room_test.luau, probe_a.luau, probe_b.luau -- two-room lifecycle test scripts
     scenarios/              -- 17 headless smoke/lifecycle/slice scenarios
-  tools/                    -- ArMM art + OGG audio curation scripts, deterministic generators, web smoke
+  tools/                    -- ArMM art/audio curation, room_layout_check.py, review renderer, web smoke
 ```
 
 ## Scenarios

@@ -174,6 +174,9 @@ pub fn main(init: std.process.Init) !void {
     // ---- Tileset: tiles_village.png is 8x2 tiles of 16x16 (128x32) ----
     var tileset = try tile_assets.Tileset.init(temp, "tiles_village", 256, 128, 16, 16, 0, 0);
     defer tileset.deinit();
+    for (21..31) |tile_id| try tileset.setTileFlags(@intCast(tile_id), tile_assets.tile_flag_solid | tile_assets.tile_flag_water);
+    try tileset.setTileFlags(13, tile_assets.tile_flag_solid);
+    try tileset.setTileFlags(14, tile_assets.tile_flag_solid);
     const tileset_bytes = try tile_assets.encodeTileset(temp, &tileset);
     try writeFile(io, "apps/wickhaven/project/assets/pipeline.tileset", tileset_bytes);
 

@@ -9,7 +9,7 @@
 (() => {
   "use strict";
 
-  const EXPECTED_ABI_VERSION = 8;
+  const EXPECTED_ABI_VERSION = 9;
 
   function installLuauHostBridge(options) {
     const luau = options && options.luau;
@@ -551,6 +551,122 @@
       const result = getWasm().loomis_script_audio_volume(channelInEngine, channel.length, volume, fade);
       getWasm().loomis_free(channelInEngine, channelBuffer);
       return result;
+    }],
+    ["tilemap_info", "iiiiii", (_userdata, mapPointer, outWidth, outHeight, outLayers) => {
+      if (!getWasm() || !getWasm().loomis_script_tilemap_info) return 0;
+      const encoded = encoder.encode(readLuauCString(mapPointer));
+      const mapBuffer = Math.max(encoded.length, 1);
+      const mapInEngine = getWasm().loomis_alloc(mapBuffer);
+      const outInEngine = getWasm().loomis_alloc(12);
+      if (!mapInEngine || !outInEngine) {
+        if (mapInEngine) getWasm().loomis_free(mapInEngine, mapBuffer);
+        if (outInEngine) getWasm().loomis_free(outInEngine, 12);
+        return 0;
+      }
+      if (encoded.length > 0) new Uint8Array(getMemory().buffer, mapInEngine, encoded.length).set(encoded);
+      const ok = getWasm().loomis_script_tilemap_info(mapInEngine, encoded.length, outInEngine, outInEngine + 4, outInEngine + 8);
+      if (ok) {
+        const values = new Uint32Array(getMemory().buffer, outInEngine, 3);
+        luau.HEAP32[outWidth >> 2] = values[0];
+        luau.HEAP32[outHeight >> 2] = values[1];
+        luau.HEAP32[outLayers >> 2] = values[2];
+      }
+      getWasm().loomis_free(mapInEngine, mapBuffer);
+      getWasm().loomis_free(outInEngine, 12);
+      return ok;
+    }],
+    ["tilemap_tileset", "iiiii", (_userdata, mapPointer, outPointer, capacity) => {
+      if (!getWasm() || !getWasm().loomis_script_tilemap_tileset) return -1;
+      const encoded = encoder.encode(readLuauCString(mapPointer));
+      const mapBuffer = Math.max(encoded.length, 1);
+      const mapInEngine = getWasm().loomis_alloc(mapBuffer);
+      if (!mapInEngine) return -1;
+      if (encoded.length > 0) new Uint8Array(getMemory().buffer, mapInEngine, encoded.length).set(encoded);
+      if (capacity <= 0 || !outPointer) {
+        const length = getWasm().loomis_script_tilemap_tileset(mapInEngine, encoded.length, 0, 0);
+        getWasm().loomis_free(mapInEngine, mapBuffer);
+        return length;
+      }
+      const outInEngine = getWasm().loomis_alloc(capacity);
+      if (!outInEngine) {
+        getWasm().loomis_free(mapInEngine, mapBuffer);
+        return -1;
+      }
+      const copied = getWasm().loomis_script_tilemap_tileset(mapInEngine, encoded.length, outInEngine, capacity);
+      if (copied > 0) luau.HEAPU8.set(new Uint8Array(getMemory().buffer, outInEngine, copied), outPointer);
+      getWasm().loomis_free(mapInEngine, mapBuffer);
+      getWasm().loomis_free(outInEngine, capacity);
+      return copied;
+    }],
+    ["tilemap_layer_name", "iiiiii", (_userdata, mapPointer, layerIndex, outPointer, capacity) => {
+      if (!getWasm() || !getWasm().loomis_script_tilemap_layer_name) return -1;
+      const encoded = encoder.encode(readLuauCString(mapPointer));
+      const mapBuffer = Math.max(encoded.length, 1);
+      const mapInEngine = getWasm().loomis_alloc(mapBuffer);
+      if (!mapInEngine) return -1;
+      if (encoded.length > 0) new Uint8Array(getMemory().buffer, mapInEngine, encoded.length).set(encoded);
+      if (capacity <= 0 || !outPointer) {
+        const length = getWasm().loomis_script_tilemap_layer_name(mapInEngine, encoded.length, layerIndex, 0, 0);
+        getWasm().loomis_free(mapInEngine, mapBuffer);
+        return length;
+      }
+      const outInEngine = getWasm().loomis_alloc(capacity);
+      if (!outInEngine) {
+        getWasm().loomis_free(mapInEngine, mapBuffer);
+        return -1;
+      }
+      const copied = getWasm().loomis_script_tilemap_layer_name(mapInEngine, encoded.length, layerIndex, outInEngine, capacity);
+      if (copied > 0) luau.HEAPU8.set(new Uint8Array(getMemory().buffer, outInEngine, copied), outPointer);
+      getWasm().loomis_free(mapInEngine, mapBuffer);
+      getWasm().loomis_free(outInEngine, capacity);
+      return copied;
+    }],
+    ["tilemap_layer_tiles", "iiiiii", (_userdata, mapPointer, layerIndex, outPointer, capacity) => {
+      if (!getWasm() || !getWasm().loomis_script_tilemap_layer_tiles) return -1;
+      const encoded = encoder.encode(readLuauCString(mapPointer));
+      const mapBuffer = Math.max(encoded.length, 1);
+      const mapInEngine = getWasm().loomis_alloc(mapBuffer);
+      if (!mapInEngine) return -1;
+      if (encoded.length > 0) new Uint8Array(getMemory().buffer, mapInEngine, encoded.length).set(encoded);
+      if (capacity <= 0 || !outPointer) {
+        const count = getWasm().loomis_script_tilemap_layer_tiles(mapInEngine, encoded.length, layerIndex, 0, 0);
+        getWasm().loomis_free(mapInEngine, mapBuffer);
+        return count;
+      }
+      const bytes = capacity * 4;
+      const outInEngine = getWasm().loomis_alloc(bytes);
+      if (!outInEngine) {
+        getWasm().loomis_free(mapInEngine, mapBuffer);
+        return -1;
+      }
+      const copied = getWasm().loomis_script_tilemap_layer_tiles(mapInEngine, encoded.length, layerIndex, outInEngine, capacity);
+      if (copied > 0) luau.HEAPU8.set(new Uint8Array(getMemory().buffer, outInEngine, copied * 4), outPointer);
+      getWasm().loomis_free(mapInEngine, mapBuffer);
+      getWasm().loomis_free(outInEngine, bytes);
+      return copied;
+    }],
+    ["tilemap_collision", "iiiii", (_userdata, mapPointer, outPointer, capacity) => {
+      if (!getWasm() || !getWasm().loomis_script_tilemap_collision) return -1;
+      const encoded = encoder.encode(readLuauCString(mapPointer));
+      const mapBuffer = Math.max(encoded.length, 1);
+      const mapInEngine = getWasm().loomis_alloc(mapBuffer);
+      if (!mapInEngine) return -1;
+      if (encoded.length > 0) new Uint8Array(getMemory().buffer, mapInEngine, encoded.length).set(encoded);
+      if (capacity <= 0 || !outPointer) {
+        const count = getWasm().loomis_script_tilemap_collision(mapInEngine, encoded.length, 0, 0);
+        getWasm().loomis_free(mapInEngine, mapBuffer);
+        return count;
+      }
+      const outInEngine = getWasm().loomis_alloc(capacity);
+      if (!outInEngine) {
+        getWasm().loomis_free(mapInEngine, mapBuffer);
+        return -1;
+      }
+      const copied = getWasm().loomis_script_tilemap_collision(mapInEngine, encoded.length, outInEngine, capacity);
+      if (copied > 0) luau.HEAPU8.set(new Uint8Array(getMemory().buffer, outInEngine, copied), outPointer);
+      getWasm().loomis_free(mapInEngine, mapBuffer);
+      getWasm().loomis_free(outInEngine, capacity);
+      return copied;
     }],
     ];
 

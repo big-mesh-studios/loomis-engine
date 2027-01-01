@@ -176,13 +176,14 @@ test "released prefab, model, tileset, and tilemap fixtures decode and reject un
     setVersion(model_doc_future, model_io.magic.len, versioning.model_document.current + 1);
     try testing.expectError(error.UnsupportedDocumentVersion, model_io.decode(testing.allocator, model_doc_future, &.{}));
 
-    const tileset_bytes = try readFixture(testing.allocator, "tileset_v1.ltileset");
+    const tileset_bytes = try readFixture(testing.allocator, "tileset_v2.ltileset");
     defer testing.allocator.free(tileset_bytes);
-    try testing.expectEqual(@as(u32, 1), versionAt(tileset_bytes, tile_assets.tileset_magic.len));
+    try testing.expectEqual(@as(u32, 2), versionAt(tileset_bytes, tile_assets.tileset_magic.len));
     var tileset = try tile_assets.decodeTileset(testing.allocator, tileset_bytes);
     defer tileset.deinit();
     try testing.expectEqual(@as(u32, 2), tileset.columns());
     try testing.expectEqual(@as(u32, 1), tileset.rows());
+    try testing.expectEqual(@as(u8, 0), tileset.tileFlags(1));
     const tileset_future = try testing.allocator.dupe(u8, tileset_bytes);
     defer testing.allocator.free(tileset_future);
     setVersion(tileset_future, tile_assets.tileset_magic.len, versioning.tileset.current + 1);

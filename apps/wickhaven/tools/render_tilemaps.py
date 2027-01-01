@@ -7,7 +7,7 @@ Usage:
 Reads the built project files directly:
   - project/assets/maps/*.tilemap (Ground, Detail, Foreground plain layers)
   - project/assets/tiles_*.png + curation_manifest.json (tile atlases)
-  - project/scripts/content/{layouts,rooms}.luau (grid metadata + static room content)
+  - project/scripts/content/rooms.luau (room metadata + static room content)
   - project/assets/objects.png + atlas rects (props, NPCs, enemies, items, FX)
 
 The renderer is review-only (no engine rendering / shader work); it composites tiles and
@@ -24,6 +24,10 @@ import sys
 from pathlib import Path
 
 from PIL import Image
+
+# Review renders must match the runtime-derived collision rules; fail fast on border/door/
+# reachability/tileset issues before rendering.
+import room_layout_check
 
 ROOT = Path(__file__).resolve().parents[3]
 PROJ = ROOT / "apps" / "wickhaven" / "project"
@@ -61,23 +65,6 @@ def read_tilemap(path: Path):
         offset += 4 * width * height
         layers[name] = tiles
     return tileset, width, height, tile_size, layers
-
-
-def parse_layouts(text: str):
-    layouts = {}
-    pattern = re.compile(
-        r'\["(room\.[a-z_]+)"\] = \{\s*scene = "([^"]+)",\s*map = "([^"]+)",\s*'
-        r"width = (\d+),\s*height = (\d+),"
-    )
-    for match in pattern.finditer(text):
-        rid, scene, map_name, width, height = match.groups()
-        layouts[rid] = {
-            "scene": scene,
-            "map": map_name,
-            "width": int(width),
-            "height": int(height),
-        }
-    return layouts
 
 
 def room_blocks(text: str, room_ids):
@@ -199,6 +186,8 @@ def render_room(rid: str, layout: dict, block: str, out_path: Path, manifest: di
 
 
 def main():
+    if room_layout_check.main() != 0:
+        raise SystemExit(1)
     args = sys.argv[1:]
     out_dir = ROOT / "docs" / "tilemap-review"
     rooms = []
@@ -211,8 +200,19 @@ def main():
         rooms.append(args[i])
         i += 1
     manifest = json.loads(MANIFEST.read_text())
-    layouts = parse_layouts((PROJ / "scripts/content/layouts.luau").read_text())
-    blocks = room_blocks((PROJ / "scripts/content/rooms.luau").read_text(), layouts.keys())
+    rooms_text = (PROJ / "scripts/content/rooms.luau").read_text()
+    blocks = room_layout_check.parse_rooms(rooms_text)
+    layouts = {}
+    for rid in blocks:
+        slug = rid.removeprefix("room.")
+        map_path = PROJ / "assets" / "maps" / f"{slug}.tilemap"
+        _ts, width, height, _tile_size, _layers = read_tilemap(map_path)
+        layouts[rid] = {
+            "scene": f"scenes/room_{slug}.scene",
+            "map": f"map_{slug}",
+            "width": width,
+            "height": height,
+        }
     tile_images = {
         "tiles_village": Image.open(PROJ / "assets/tiles_village.png").convert("RGBA"),
         "tiles_dungeon": Image.open(PROJ / "assets/tiles_dungeon.png").convert("RGBA"),

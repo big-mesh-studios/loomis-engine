@@ -42,6 +42,10 @@ is not started—use:
 ./serve-editor-mcp.sh         # relay only
 ```
 
+Both launchers accept `o` followed by Enter while running in an interactive terminal to open the
+printed editor pairing link in the system browser (`termux-open-url` on Termux, `xdg-open` or
+`open` elsewhere).
+
 `serve-editor-mcp.sh` accepts an editor URL and relay port (`./serve-editor-mcp.sh
 http://127.0.0.1:8000/ 8765`). It uses the same loopback token defaults. Set
 `LOOMIS_RELAY_HOST=0.0.0.0` when the relay needs to be reachable from a mobile browser on the

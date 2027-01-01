@@ -9,7 +9,9 @@ python3 apps/wickhaven/tools/render_tilemaps.py
 Each PNG composites one room's authored `.tilemap` layers (Ground + Detail + Foreground)
 plus its static props, NPCs, enemies, chests, pickups, racks, braziers, cracks, and
 breakables from `content/rooms.luau`, using the same y-sort order as the runtime scene
-renderer. These are review renders, not engine screenshots; they let us inspect every
+renderer. `render_tilemaps.py` first runs `room_layout_check.py`, which validates tileset
+collision flags, border openings vs doors, and content reachability for the same runtime
+derivation used by `content/room_grid.luau`. These are review renders, not engine screenshots; they let us inspect every
 tile boundary for disjoint/non-continuous pieces.
 
 Current set: the 12 rooms using the curated CC0 **ArMM1998** atlas (plus project-original
@@ -34,6 +36,24 @@ All 12 maps were re-rendered and reviewed after switching to ArMM1998:
   walls, basin rims, and door approaches all read as continuous surfaces; no disjoint prefab
   panel fragments or path hash holes remain. Village houses/roof recolors and props render
   cleanly, and Cistern Hub/Pump Room basin layouts remain intact from the earlier pass.
+- **Incomplete house sprites (`house_beige`, `house_red`):** the Overworld sheet house spans
+  x=179..252 (74 px wide), but curation cropped x=192..256 (64 px), chopping off its left wall
+  and roof overhang so the sprite ended abruptly at a flat vertical edge. The crop now matches
+  the full 74×80 sprite, restoring the full house silhouette in Village and Lighthouse Approach.
+- **Full 12-map review fixes:**
+  - Removed unintended wall openings where path bands ran through map borders with no door:
+    Village south edge (3 tiles), Cistern Landing (`lantern_combat_a`) west edge (2 tiles), and
+    Pump Room (`lantern_combat_b`) east edge (2 tiles).
+  - Aligned overworld doorway gaps to the 2-tile door openings: Cliff Path west/east had an
+    extra path row across the border; Pine Hollow west had an extra path row; Lighthouse
+    Approach north/south openings were 3 tiles wide and offset half a tile from the gate arch.
+  - Enclosed the Flare Vault (`lantern_item_room`) east secret-cache chamber: previously the
+    chamber was open above/below the short wall strip, so the hidden heart was reachable
+    without opening the secret wall. It is now a 4×4 room inside the east wall mass, reachable
+    only through the secret-wall cells at rows 11–12.
+  - Fixed the Cliff Path southern shoreline where a dark-grass fill overwrote the top water
+    row, leaving a rectangular notch in the coast.
+  - Removed the empty 5×5 dark-grass square in the Lighthouse Approach's north-east corner.
 - Reachability flood fill and all 17 headless scenarios still pass after the swap.
 
 ## Layout fixes carried over from the Ninja pass (2026-12-30)

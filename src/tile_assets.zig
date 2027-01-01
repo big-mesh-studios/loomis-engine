@@ -19,6 +19,14 @@ pub const format_version: u32 = tileset_format_version;
 pub const max_dimension: u32 = 4096;
 pub const max_tile_dimension: u32 = 4096;
 
+/// Per-tile collision metadata bits stored on the tileset (one byte per one-based tile id).
+/// The engine uses these flags to derive a cached collision mask for each tilemap; scripts
+/// can read either the raw flags or the derived mask through the tilemap Luau API.
+pub const tile_flag_solid: u8 = 1;
+pub const tile_flag_water: u8 = 2;
+pub const tile_flag_hazard: u8 = 4;
+pub const tile_flag_mask: u8 = 7;
+
 pub const Error = error{
     OutOfMemory,
     InvalidTileset,
@@ -59,6 +67,8 @@ pub const Tileset = struct {
     margin: u32,
     spacing: u32,
     auto_sets: ArrayList(AutoTileSet) = .empty,
+    /// One byte per one-based atlas tile id (`tile_flags[tile_id - 1]`).
+    tile_flags: []u8 = &.{},
 
     pub fn init(
         allocator: Allocator,
@@ -82,6 +92,11 @@ pub const Tileset = struct {
             .spacing = spacing,
         };
         errdefer tileset.deinit();
+        const count = tileset.columns() *% tileset.rows();
+        if (count != 0 and count <= max_dimension * max_dimension) {
+            tileset.tile_flags = try allocator.alloc(u8, count);
+            @memset(tileset.tile_flags, 0);
+        }
         tileset.validate() catch |err| return err;
         return tileset;
     }
@@ -90,6 +105,7 @@ pub const Tileset = struct {
         self.allocator.free(self.atlas_texture);
         for (self.auto_sets.items) |*set| set.deinit(self.allocator);
         self.auto_sets.deinit(self.allocator);
+        if (self.tile_flags.len != 0) self.allocator.free(self.tile_flags);
         self.* = undefined;
     }
 
@@ -116,6 +132,10 @@ pub const Tileset = struct {
         if (min_extent_x > self.atlas_width or min_extent_y > self.atlas_height) return error.InvalidTileset;
         const count64 = @as(u64, self.columns()) * @as(u64, self.rows());
         if (count64 == 0 or count64 > max_dimension * max_dimension) return error.InvalidTileset;
+        if (self.tile_flags.len != count64) return error.InvalidTileset;
+        for (self.tile_flags) |flags| {
+            if ((flags & ~tile_flag_mask) != 0) return error.InvalidTileset;
+        }
         for (self.auto_sets.items, 0..) |set, index| {
             if (set.name.len == 0) return error.InvalidTileset;
             for (self.auto_sets.items[0..index]) |earlier| {
@@ -161,6 +181,18 @@ pub const Tileset = struct {
         if (set_index >= self.auto_sets.items.len or mask >= 16) return null;
         const tile = self.auto_sets.items[set_index].tiles[mask];
         return if (tile == 0) null else tile;
+    }
+
+    /// Collision flags for a one-based tile id. Zero/out-of-range ids are walkable.
+    pub fn tileFlags(self: *const Tileset, tile_id: u32) u8 {
+        if (tile_id == 0 or tile_id > self.tile_flags.len) return 0;
+        return self.tile_flags[tile_id - 1];
+    }
+
+    pub fn setTileFlags(self: *Tileset, tile_id: u32, flags: u8) Error!void {
+        if (tile_id == 0 or tile_id > self.tile_flags.len) return error.InvalidTileset;
+        if ((flags & ~tile_flag_mask) != 0) return error.InvalidTileset;
+        self.tile_flags[tile_id - 1] = flags;
     }
 };
 
@@ -616,6 +648,7 @@ pub fn encodeTileset(allocator: Allocator, tileset: *const Tileset) Error![]u8 {
         try writer.string(set.name);
         for (set.tiles) |tile| try writer.u32v(tile);
     }
+    for (tileset.tile_flags) |flags| try writer.u8v(flags);
     return writer.finish();
 }
 
@@ -643,6 +676,11 @@ pub fn decodeTileset(allocator: Allocator, bytes: []const u8) Error!Tileset {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.CorruptTileset,
         };
+    }
+    for (tileset.tile_flags) |*flags| {
+        const value = reader.u8v() catch return error.CorruptTileset;
+        if ((value & ~tile_flag_mask) != 0) return error.CorruptTileset;
+        flags.* = value;
     }
     if (reader.cursor != reader.bytes.len) return error.CorruptTileset;
     return tileset;
@@ -972,6 +1010,8 @@ test "tilemap sparse patches and deterministic encode/decode round-trip" {
     defer testing.allocator.free(encoded_again);
     try testing.expectEqualSlices(u8, encoded, encoded_again);
 
+    try tileset.setTileFlags(2, tile_flag_solid | tile_flag_water);
+    try tileset.setTileFlags(4, tile_flag_hazard);
     const tileset_bytes = try encodeTileset(testing.allocator, &tileset);
     defer testing.allocator.free(tileset_bytes);
     var decoded_tileset = try decodeTileset(testing.allocator, tileset_bytes);
@@ -979,6 +1019,8 @@ test "tilemap sparse patches and deterministic encode/decode round-trip" {
     try testing.expectEqual(@as(u32, 3), decoded_tileset.columns());
     try testing.expectEqual(@as(u32, 3), decoded_tileset.rows());
     try testing.expectEqual(@as(u32, 1), decoded_tileset.auto_sets.items[0].tiles[15]);
+    try testing.expectEqual(@as(u8, tile_flag_solid | tile_flag_water), decoded_tileset.tileFlags(2));
+    try testing.expectEqual(@as(u8, tile_flag_hazard), decoded_tileset.tileFlags(4));
     const tileset_again = try encodeTileset(testing.allocator, &decoded_tileset);
     defer testing.allocator.free(tileset_again);
     try testing.expectEqualSlices(u8, tileset_bytes, tileset_again);

@@ -10,6 +10,9 @@
 # context for browser folder access and avoids exposing the relay on the network. Set
 # LOOMIS_DEV_HOST=0.0.0.0 to serve the LAN; the printed editor link then uses this device's LAN
 # address for browsers on another device.
+#
+# When run interactively, type `o` then Enter to open the printed editor pairing link in the
+# system browser (termux-open-url on Termux, xdg-open/open elsewhere).
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -24,13 +27,6 @@ if [ ! -f "$web_dir/project/loomis.project" ]; then
 fi
 
 advertise_host=$dev_host
-if [ "$dev_host" = "127.0.0.1" ] || [ "$dev_host" = "localhost" ] || [ "$dev_host" = "::1" ]; then
-    # Stable local-only defaults so the checked-in OpenCode loopback config works without
-    # exporting tokens. LAN mode keeps generating random tokens unless explicitly supplied.
-    : "${LOOMIS_MCP_AGENT_TOKEN:=dev-agent}"
-    : "${LOOMIS_MCP_EDITOR_TOKEN:=dev-editor}"
-    export LOOMIS_MCP_AGENT_TOKEN LOOMIS_MCP_EDITOR_TOKEN
-fi
 if [ "$dev_host" = "0.0.0.0" ]; then
     advertise_host=$(python3 -c '
 import socket
@@ -46,24 +42,86 @@ except OSError:
     printf '%s\n' "Serving web editor and relay on the local network at ${advertise_host}." >&2
 fi
 
+case "$dev_host" in
+    127.0.0.1|localhost|::1)
+        # Stable local-only defaults so the OpenCode loopback config works without exporting
+        # tokens. LAN mode keeps generating random secrets unless explicitly supplied.
+        : "${LOOMIS_MCP_AGENT_TOKEN:=dev-agent}"
+        : "${LOOMIS_MCP_EDITOR_TOKEN:=dev-editor}"
+        ;;
+esac
+if [ -z "${LOOMIS_MCP_AGENT_TOKEN:-}" ]; then
+    LOOMIS_MCP_AGENT_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+fi
+if [ -z "${LOOMIS_MCP_EDITOR_TOKEN:-}" ]; then
+    LOOMIS_MCP_EDITOR_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+fi
+export LOOMIS_MCP_AGENT_TOKEN LOOMIS_MCP_EDITOR_TOKEN
+
+editor_url="http://${advertise_host}:${web_port}/"
+relay_ws_url="ws://${advertise_host}:${relay_port}/editor"
+editor_link=$(python3 -c '
+import sys, urllib.parse
+base, relay, token = sys.argv[1:4]
+print(base + "#" + urllib.parse.urlencode({"agentRelay": relay, "agentToken": token}))
+' "$editor_url" "$relay_ws_url" "$LOOMIS_MCP_EDITOR_TOKEN")
+
 python3 -m http.server "$web_port" --bind "$dev_host" --directory "$web_dir" &
 static_pid=$!
 python3 "$script_dir/tools/editor_mcp_relay.py" \
     --host "$dev_host" --port "$relay_port" \
     --public-url "http://${advertise_host}:${relay_port}" \
-    --editor-url "http://${advertise_host}:${web_port}/" &
+    --editor-url "$editor_url" &
 relay_pid=$!
+watcher_pid=
 
 cleanup() {
+    if [ -n "$watcher_pid" ]; then
+        kill "$watcher_pid" 2>/dev/null || true
+    fi
     kill "$static_pid" "$relay_pid" 2>/dev/null || true
     wait "$static_pid" 2>/dev/null || true
     wait "$relay_pid" 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 0' INT TERM
 
-while kill -0 "$static_pid" 2>/dev/null && kill -0 "$relay_pid" 2>/dev/null; do
-    sleep 1
-done
+launch_browser() {
+    if [ -n "${LOOMIS_OPEN_COMMAND:-}" ]; then
+        "$LOOMIS_OPEN_COMMAND" "$editor_link" >/dev/null 2>&1 &
+    elif command -v termux-open-url >/dev/null 2>&1; then
+        termux-open-url "$editor_link" >/dev/null 2>&1 &
+    elif command -v termux-open >/dev/null 2>&1; then
+        termux-open "$editor_link" >/dev/null 2>&1 &
+    elif command -v xdg-open >/dev/null 2>&1; then
+        xdg-open "$editor_link" >/dev/null 2>&1 &
+    elif command -v open >/dev/null 2>&1; then
+        open "$editor_link" >/dev/null 2>&1 &
+    else
+        printf '%s\n' "Open this link in a browser: $editor_link" >&2
+    fi
+}
 
-# If either server exits, clean up the other instead of leaving a half-running stack.
+if [ -t 0 ]; then
+    printf '%s\n' "Press o then Enter to open the editor in the browser." >&2
+    (
+        while kill -0 "$static_pid" 2>/dev/null && kill -0 "$relay_pid" 2>/dev/null; do
+            sleep 1
+        done
+        kill -TERM $$ 2>/dev/null || true
+    ) &
+    watcher_pid=$!
+    while IFS= read -r line; do
+        case "$line" in
+            o|O) launch_browser ;;
+        esac
+    done
+else
+    while kill -0 "$static_pid" 2>/dev/null && kill -0 "$relay_pid" 2>/dev/null; do
+        sleep 1
+    done
+fi
+
+# If either server exits or input closes, clean up the other instead of leaving a half-running
+# stack.
 exit 1

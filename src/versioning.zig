@@ -44,7 +44,7 @@ pub const prefab_asset = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const prefab_document = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const model_document = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const model_definition = VersionSpan{ .current = 1, .min_supported = 1 };
-pub const tileset = VersionSpan{ .current = 1, .min_supported = 1 };
+pub const tileset = VersionSpan{ .current = 2, .min_supported = 2 };
 pub const tilemap = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const level_geometry = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const data_schema = VersionSpan{ .current = 1, .min_supported = 1 };

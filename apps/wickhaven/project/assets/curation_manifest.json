@@ -184,7 +184,7 @@
         448,
         206
       ],
-      "sha256": "81c6e21c9750bf563a9664bc5ad1616af9be04e2579dcf85ad9a9e78d3927e7d",
+      "sha256": "720471eedd3f62b54dfade9cc91e112e174e014720cd41ea8551792aa7c3649f",
       "entries": {
         "house_shop": [
           1,
@@ -192,38 +192,38 @@
           80,
           85
         ],
-        "house_green": [
+        "house_beige": [
           82,
           1,
           74,
           80
         ],
-        "house_orange": [
+        "house_green": [
           157,
           1,
           74,
           80
         ],
-        "house_beige": [
+        "house_orange": [
           232,
           1,
-          64,
+          74,
           80
         ],
         "house_red": [
-          297,
+          307,
           1,
-          64,
+          74,
           80
         ],
         "tree_big": [
-          362,
+          382,
           1,
           32,
           42
         ],
         "tree_dark": [
-          395,
+          415,
           1,
           32,
           42
@@ -857,11 +857,5 @@
       "sha256": "6c5794cb7f099f289af80134ebd90f0f4666baf380f26a2fa5c9bdab6f808dba"
     }
   },
-  "notes": "Characters/tiles/FX from ArMM1998 CC0 pack; shield, boss, enemies, utility props, and FX arcs/explosions are project-original pixel art in the ArMM palette. Audio is the preserved OGG set curated from the CC0 Ninja Adventure pack by tools/curate_audio.py.",
-  "audio_pack": {
-    "pack": "Ninja Adventure - Asset Pack",
-    "authors": "Pixel-Boy + AAA",
-    "license": "CC0 1.0 Universal",
-    "source_url": "https://pixel-boy.itch.io/ninja-adventure-asset-pack"
-  }
+  "notes": "Characters/tiles/FX from ArMM1998 CC0 pack; shield, boss, enemies, utility props, and FX arcs/explosions are project-original pixel art in the ArMM palette. Audio is the preserved OGG set curated from the CC0 Ninja Adventure pack by tools/curate_audio.py."
 }

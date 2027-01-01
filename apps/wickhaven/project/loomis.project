@@ -71,8 +71,8 @@ sound = sfx_splash = assets/audio/sfx_splash.ogg
 sound = sfx_sword = assets/audio/sfx_sword.ogg
 sound = sfx_victory = assets/audio/sfx_victory.ogg
 script = rules = scripts/rules.luau
-script = content/layouts = scripts/content/layouts.luau
 script = content/rooms = scripts/content/rooms.luau
+script = content/room_grid = scripts/content/room_grid.luau
 script = content/atlas = scripts/content/atlas.luau
 script = content/animations = scripts/content/animations.luau
 script = content/dialogue = scripts/content/dialogue.luau
