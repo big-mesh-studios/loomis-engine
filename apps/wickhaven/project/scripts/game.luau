@@ -159,6 +159,8 @@ local function fresh_state()
     message_once = {},
     gameover_timer = 0.0,
     title_has_save = false,
+    joy_x = 0.0,
+    joy_y = 0.0,
     touch_attack = false,
     touch_attack_hold = false,
     touch_interact = false,
@@ -814,6 +816,8 @@ local function return_to_title()
   state.room_title_time = 0
   state.guarding = false
   state.touch_attack_hold = false
+  state.joy_x = 0
+  state.joy_y = 0
   state.static_dirty = true
   state.music_track = "music_title"
   play_music("music_title", 0.30, 0.35)
@@ -2074,8 +2078,8 @@ local function update_play(dt)
   local w = def and def.width or 20
   local h = def and def.height or 12
 
-  local mx = loomis.action_axis("move_left", "move_right") or 0
-  local my = loomis.action_axis("move_up", "move_down") or 0
+  local mx = (loomis.action_axis("move_left", "move_right") or 0) + (state.joy_x or 0)
+  local my = (loomis.action_axis("move_up", "move_down") or 0) + (state.joy_y or 0)
   local length = math.sqrt(mx * mx + my * my)
   if length > 1 then mx, my = mx / length, my / length end
   state.moving = length > 0.1
@@ -2583,6 +2587,10 @@ end
 local function bind_events()
   loomis.on("ui.joystick", function(payload)
     local x, y = parse_axis_payload(payload)
+    if state then
+      state.joy_x = x
+      state.joy_y = y
+    end
     if refs.touch_joystick then
       loomis.set_field(refs.touch_joystick, "ui.Joystick", "x", x)
       loomis.set_field(refs.touch_joystick, "ui.Joystick", "y", y)

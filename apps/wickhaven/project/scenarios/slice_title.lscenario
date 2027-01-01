@@ -35,3 +35,12 @@ assert_component = Player | animation.Animator | clip | hero_idle_down
 assert_component = Player | animation.Animator | playing | 1
 assert_field = Player Sword | render.Sprite | layer_mask | 0
 assert_field = Player Shield | render.Sprite | layer_mask | 0
+
+# Analog touch joystick input moves the hero in named-action play.
+emit = test.set | string | x=41.5;y=13.5
+advance = 25
+emit = ui.joystick | string | 1,0
+advance = 6
+assert_position_x = Player | 41.8
+emit = ui.joystick | string | 0,0
+advance = 1
