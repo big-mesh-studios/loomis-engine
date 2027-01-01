@@ -1,6 +1,7 @@
 # Editor Entity / Prefab Authoring Plan
 
-Status: in progress (started 2027-01-01; runtime `loomis.spawn_prefab` core landing)
+Status: in progress (started 2027-01-01; M1 core landed, M2 next; M5 export design
+settled as prebuilt player containers)
 
 ## Goal
 
@@ -96,7 +97,41 @@ Engine plumbing:
 - Offline validator for room scenes + prefab instances (spawn points, doors, triggers,
   reachability, missing prefabs/scripts).
 - Scenario coverage for prefab spawning, cleanup on room transition, and editor placement.
-- One-click standalone export from the editor project.
+- One-click standalone export from the editor project using prebuilt player containers.
+
+### Export architecture (decided)
+
+Export must not compile the engine per game. Each platform is a **prebuilt player
+container** shipped ahead of time (built by us/CI, rebuilt only when the player engine or
+pack/script ABI changes). The editor's Export button only cooks and packages:
+
+1. Cook the project into `game.lmpack` (scripts, textures, audio, fonts, meshes, data;
+   reuses the existing `project_cook` / `loomis-assetc cook` path).
+2. Copy the matching prebuilt container for the target.
+3. Patch small export config (title, root scene, player mode, save namespace, icon/version).
+4. Zip/emit the bundle.
+
+**Targets and container contents**
+
+- **Web container:** `index.html`, player wasm (dedicated player target rather than the
+  editor wasm where practical), host JS, `luau_host.js`, `luau_web.mjs`, runtime pack
+  loader, and `game.lmpack` (or embedded/inlined pack).
+- **Native desktop container:** prebuilt SDL/OpenGL player binary per OS/arch with the pack
+  adjacent or embedded (single-file exe later).
+- **Android container (later):** prebuilt unsigned APK shell that loads the pack from
+  private storage; export inserts the pack and aligns/signs with installed build-tools.
+  First-time template/build-tools setup is a one-time cost, not a per-export compile.
+
+**Constraints**
+
+- Container and project must agree on pack format / script ABI; verify at boot and show a
+  clear error on mismatch.
+- Exported output must not include editor code or project source authoring files; scripts
+  live cooked inside the pack.
+- Browsers restrict wasm/module/fetch from `file://`: a zip with `index.html` needs a static
+  host unless the container embeds the pack into JS/HTML or ships a tiny launcher/PWA path.
+- Export remains fast (asset cooking/compression + zip are the main costs); unsupported
+  target/arch falls back to building or requires a matching template.
 
 ## Milestones
 
@@ -108,4 +143,18 @@ Engine plumbing:
       reduced to room metadata.
 - [ ] M3: 2D character/collider/trigger component kit usable from prefabs.
 - [ ] M4: visual 2D animation + named input action authoring.
-- [ ] M5: end-to-end Mega Man-style vertical slice authored through the editor.
+- [ ] M5: prebuilt player containers + pack/config export pipeline, plus an end-to-end
+      Mega Man-style vertical slice authored through the editor as the acceptance test.
+      Staged export order: (1) cooked-pack web-player zip, (2) self-contained single-folder
+      /single-HTML/PWA web build, (3) native desktop bundle, (4) Android APK template.
+
+## Immediate next steps (resume here)
+
+1. Finish M1: add a Luau/world smoke test that spawns a prefab through `loomis.spawn_prefab`,
+   checks components/scripts/behaviors, and verifies cleanup on room transition; add
+   `loomis.texture(name)` sprite asset-ID lookup.
+2. Start M2: author marker/entity prefabs (spawn, door, pickup, enemy spawn, trigger), make
+   room load consume scene-placed prefab instances, validate them offline, and migrate
+   Wickhaven off `content/rooms.luau` entity lists.
+3. Then M3 gameplay components, M4 animation/input authoring, and M5 container export +
+   vertical slice.
