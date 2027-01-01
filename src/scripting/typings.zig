@@ -482,6 +482,12 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\---@return LoomisEntity
         \\function loomis.spawn_prefab(prefab, x, y, z) end
         \\
+        \\---Resolve a texture asset name (or path) to the stable texture asset ID used by
+        \\---`render.Sprite.texture_asset` and `ui.Image.texture`. Returns 0 when missing.
+        \\---@param name string Texture asset name or path
+        \\---@return number
+        \\function loomis.texture(name) end
+        \\
         \\---Read authored tilemap metadata. Returns a table with `width`, `height`,
         \\---`tileset` (asset name), and `layers` (ordered layer names), or nil when the tilemap
         \\---asset is missing.
@@ -807,6 +813,7 @@ pub const analysis_definitions =
     \\    is_alive: (entity: number) -> boolean,
     \\    spawn: () -> number,
     \\    spawn_prefab: (prefab: string, x: number?, y: number?, z: number?) -> number,
+    \\    texture: (name: string) -> number,
     \\    set_parent: (child: number, parent: number) -> boolean,
     \\    enter_room: (room: string, entry: string?) -> boolean,
     \\    storage_write: (key: string, value: string) -> boolean,

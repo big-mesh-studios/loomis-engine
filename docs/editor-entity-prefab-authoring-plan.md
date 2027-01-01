@@ -1,6 +1,6 @@
 # Editor Entity / Prefab Authoring Plan
 
-Status: in progress (started 2027-01-01; M1 core landed, M2 next; M5 export design
+Status: in progress (started 2027-01-01; M1 complete, M2 next; M5 export design
 settled as prebuilt player containers)
 
 ## Goal
@@ -72,8 +72,9 @@ Engine plumbing:
 - Host callback through the Luau bridge (`luau.zig`, `luau_bridge.cpp`,
   `script_runtime.zig`, editor runtime host, web `luau_host.js` + `main_web.zig`).
 - Expose `loomis.spawn_prefab` in generated LuaLS + native Luau analysis definitions.
-- Add `loomis.texture(name)` / sprite asset-ID lookup as a follow-up helper for runtime
-  sprite prefabs.
+- [x] Expose `loomis.texture(name)` to resolve a texture asset name/path to the stable
+      `render.Sprite.texture_asset` ID (0 when missing) across native/browser hosts, docs,
+      and analysis definitions.
 
 ## Workstream 3 — 2D gameplay component kit
 
@@ -135,10 +136,12 @@ pack/script ABI changes). The editor's Export button only cooks and packages:
 
 ## Milestones
 
-- [x] M1 partial: prefab placement flow already smoke-tested in editor smoke; runtime
-      `loomis.spawn_prefab(name, x, y, z)` core implemented (native/browser bridge + scene
-      runtime ownership + analysis typings). Remaining: scripted/world smoke test and
-      texture-id helper.
+- [x] M1: prefab placement flow documented and smoke-tested; runtime
+      `loomis.spawn_prefab(name, x, y, z)` and `loomis.texture(name)` implemented across
+      native/browser bridges, typings, and analysis definitions. Editor headless smoke drives
+      a Luau script that spawns a prefab, verifies its components, script, behavior params
+      and defaults, and confirms despawn + dead handle after a Luau room transition;
+      browser host ABI check passes.
 - [ ] M2: Wickhaven entities migrated to room-scene prefab/marker instances; rooms.luau
       reduced to room metadata.
 - [ ] M3: 2D character/collider/trigger component kit usable from prefabs.
@@ -150,11 +153,8 @@ pack/script ABI changes). The editor's Export button only cooks and packages:
 
 ## Immediate next steps (resume here)
 
-1. Finish M1: add a Luau/world smoke test that spawns a prefab through `loomis.spawn_prefab`,
-   checks components/scripts/behaviors, and verifies cleanup on room transition; add
-   `loomis.texture(name)` sprite asset-ID lookup.
-2. Start M2: author marker/entity prefabs (spawn, door, pickup, enemy spawn, trigger), make
+1. Start M2: author marker/entity prefabs (spawn, door, pickup, enemy spawn, trigger), make
    room load consume scene-placed prefab instances, validate them offline, and migrate
    Wickhaven off `content/rooms.luau` entity lists.
-3. Then M3 gameplay components, M4 animation/input authoring, and M5 container export +
+2. Then M3 gameplay components, M4 animation/input authoring, and M5 container export +
    vertical slice.

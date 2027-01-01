@@ -37,6 +37,25 @@ fn smokeExpect(ok: bool, message: []const u8) !void {
     }
     std.debug.print("PASS  {s}\n", .{message});
 }
+fn smokePlayLogContains(runtime: *runtime_mod.Runtime, needle: []const u8) bool {
+    const count = runtime.debugPlayLogCount();
+    var index: i32 = 0;
+    while (index < count) : (index += 1) {
+        if (std.mem.indexOf(u8, runtime.debugPlayLogMessage(index), needle) != null) return true;
+    }
+    return false;
+}
+
+fn smokePlayEntityHasComponent(runtime: *runtime_mod.Runtime, entity_name: []const u8, component_name: []const u8) bool {
+    const world = runtime.play.world() orelse return false;
+    const component_id = world.componentIdByName(component_name) orelse return false;
+    var query = world.query(.{loomis.scene_runtime.SceneName}, .{}) catch return false;
+    while (query.next()) |item| {
+        if (!std.mem.eql(u8, item.values[0].asSlice(), entity_name)) continue;
+        return world.hasId(item.entity, component_id);
+    }
+    return false;
+}
 
 fn smokeClick(runtime: *runtime_mod.Runtime, x: f32, y: f32) void {
     smokeClickWithModifiers(runtime, x, y, 0);
@@ -2655,6 +2674,89 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         try smokeExpect(saw_missing_prefab, "smoke: validation reports missing prefab source");
         try smokeClickId(runtime, "btn-undo");
         _ = runtime.frame(0);
+
+        // Runtime prefab spawning from Luau: spawn a prefab, verify its authored components,
+        // script, behavior parameters, and room-transition cleanup.
+        try runtime.scripts.addDefinition("prefab_probe", "scripts/prefab_probe.luau",
+            \\local M = {}
+            \\function M.on_start(entity)
+            \\  local x, _, _ = loomis.get_position3d(entity)
+            \\  if x ~= nil and math.abs(x - 10) < 0.01 then
+            \\    local tex = loomis.texture("tiles_png")
+            \\    loomis.log("prefab_probe spawned x=10 tex_nonzero=" .. tostring(tex > 0))
+            \\  end
+            \\end
+            \\return M
+        );
+        try runtime.scripts.addDefinition("prefab_spawner", "scripts/prefab_spawner.luau",
+            \\local M = {}
+            \\local spawned = 0
+            \\local tick = 0
+            \\function M.on_start(_entity)
+            \\  spawned = loomis.spawn_prefab("door", 10, 2, 0)
+            \\  local tex = loomis.texture("tiles_png")
+            \\  local same = loomis.texture("assets/tiles.png")
+            \\  local missing = loomis.texture("missing_texture")
+            \\  loomis.log("prefab_spawner spawned=" .. tostring(spawned > 0) .. " tex=" .. tostring(tex > 0 and tex == same) .. " missing=" .. tostring(missing == 0))
+            \\end
+            \\function M.update(_entity, dt)
+            \\  if dt <= 0 then return end
+            \\  tick = tick + 1
+            \\  if spawned == 0 then return end
+            \\  if tick == 1 then
+            \\    local x, _, _ = loomis.get_position3d(spawned)
+            \\    loomis.log("prefab_spawner pos=" .. tostring(math.floor((x or -1) + 0.5)) .. " alive=" .. tostring(loomis.is_alive(spawned)))
+            \\  elseif tick == 2 then
+            \\    local ok = loomis.enter_room("level2", "start")
+            \\    loomis.log("prefab_spawner enter_room=" .. tostring(ok))
+            \\  elseif tick == 3 then
+            \\    loomis.log("prefab_spawner after_transition alive=" .. tostring(loomis.is_alive(spawned)))
+            \\  end
+            \\end
+            \\return M
+        );
+        runtime.scripts.validateAllDefinitions();
+        if (runtime.project.findPrefab("door")) |source| {
+            if (loomis.prefab.sourceRootNode(&source.document)) |source_root| {
+                try source.document.setNodeScript(source_root.id, "prefab_probe");
+            }
+            source.dirty = true;
+        }
+        const spawner_id = loomis.Id.fromWords(0xD001, 10);
+        try runtime.state.addNode(runtime.state.document.nodes.items.len, .{
+            .id = spawner_id,
+            .parent = root_id,
+            .name = "Spawner",
+            .kind = .group,
+            .script = "prefab_spawner",
+        });
+        runtime.ui_model_dirty = true;
+        runtime.redraw_requested = true;
+        _ = runtime.frame(0);
+        {
+            const spawner_node = runtime.state.document.findNodeConst(spawner_id) orelse return error.SmokeMissingElement;
+            const script_index = runtime.scripts.definitionIndex("prefab_spawner") orelse return error.SmokeMissingElement;
+            const script_def = runtime.scripts.definitionAt(script_index) orelse return error.SmokeMissingElement;
+            try smokeExpect(script_def.valid and std.mem.eql(u8, spawner_node.script orelse "", "prefab_spawner"), "smoke: spawn_prefab test spawner node and script are authored");
+        }
+        try smokeClickId(runtime, "btn-play");
+        _ = runtime.frame(0.1);
+        try smokeExpect(runtime.debugPlaying(), "smoke: spawn_prefab play session starts");
+        try smokeExpect(smokePlayLogContains(runtime, "prefab_spawner spawned=true tex=true missing=true"), "smoke: Luau spawn_prefab returns an entity and loomis.texture resolves asset IDs");
+        try smokeExpect(smokePlayLogContains(runtime, "prefab_probe spawned x=10 tex_nonzero=true"), "smoke: spawned prefab script runs on_start");
+        try smokeExpect(smokePlayLogContains(runtime, "prefab_spawner pos=10 alive=true"), "smoke: spawned prefab root is alive at the requested position");
+        try smokeExpect(@abs(runtime.debugPlayEntityX("door") - 10.0) < 0.01, "smoke: spawned prefab root uses the placement transform");
+        try smokeExpect(smokePlayEntityHasComponent(runtime, "door", "render.Transform3D"), "smoke: spawned prefab root carries authored components");
+        try smokeExpect(@abs(runtime.debugPlayBehaviorParamNumber("door", "Pickup", "amount") - 1.0) < 0.001, "smoke: spawned prefab behavior binding uses prefab default params");
+        try smokeExpect(@abs(runtime.debugPlayEntityY("door") - 3.0) < 0.01, "smoke: spawned prefab behavior updates the live entity");
+        _ = runtime.frame(0.1);
+        try smokeExpect(smokePlayLogContains(runtime, "prefab_spawner enter_room=true"), "smoke: Luau room transition queued after spawn");
+        try smokeExpect(std.math.isNan(runtime.debugPlayEntityX("door")), "smoke: room transition despawns runtime-spawned prefab entities");
+        _ = runtime.frame(0.1);
+        try smokeExpect(smokePlayLogContains(runtime, "prefab_spawner after_transition alive=false"), "smoke: spawned prefab handle reports dead after room transition");
+        try smokeClickId(runtime, "btn-play");
+        _ = runtime.frame(0);
+        try smokeExpect(!runtime.debugPlaying(), "smoke: spawn_prefab test leaves play cleanly");
 
         // Introduce a self-cycle in a prefab source; expansion/validation must terminate with a clear error.
         if (runtime.project.findPrefab("door")) |source| {

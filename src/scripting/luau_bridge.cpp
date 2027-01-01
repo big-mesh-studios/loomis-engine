@@ -22,7 +22,7 @@ extern "C" {
 
 // Increment when the host<->Luau C ABI structs or semantics change. The browser host checks
 // this before parsing behavior declarations so a stale cached luau_web.mjs fails clearly.
-int loomis_luau_bridge_abi_version(void) { return 10; }
+int loomis_luau_bridge_abi_version(void) { return 11; }
 
 typedef struct LoomisScriptHost {
     void* userdata;
@@ -75,6 +75,7 @@ typedef struct LoomisScriptHost {
     int (*tilemap_layer_tiles)(void* userdata, const char* map, int layer_index, uint32_t* out, int capacity);
     int (*tilemap_collision)(void* userdata, const char* map, unsigned char* out, int capacity);
     double (*spawn_prefab)(void* userdata, const char* prefab, double x, double y, double z);
+    unsigned int (*texture_id)(void* userdata, const char* name);
 } LoomisScriptHost;
 
 typedef struct LoomisBehaviorParamMeta {
@@ -628,6 +629,16 @@ static int resolve_tilemap_layer(lua_State* state, LoomisLuauContext* context, c
         if (std::string(name.begin(), name.end()) == wanted) return static_cast<int>(index);
     }
     return -1;
+}
+
+static int script_texture(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* name = lua_tostring(state, 1);
+    unsigned int id = (context && context->host.texture_id && name)
+        ? context->host.texture_id(context->host.userdata, name)
+        : 0;
+    lua_pushnumber(state, static_cast<double>(id));
+    return 1;
 }
 
 static int script_spawn_prefab(lua_State* state) {
@@ -1692,6 +1703,7 @@ void* loomis_luau_context_create(
     register_function(state, context, "tilemap_rows", script_tilemap_rows);
     register_function(state, context, "tilemap_collision", script_tilemap_collision);
     register_function(state, context, "spawn_prefab", script_spawn_prefab);
+    register_function(state, context, "texture", script_texture);
     register_function(state, context, "move_player", script_move_player);
     register_function(state, context, "orbit_camera", script_orbit_camera);
     register_function(state, context, "find", script_find);

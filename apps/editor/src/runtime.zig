@@ -1816,6 +1816,7 @@ pub const Runtime = struct {
             .collision = cbEditorTilemapCollision,
         });
         self.scripts.setPrefabHost(.{ .userdata = self, .spawn = cbEditorSpawnPrefab });
+        self.scripts.setTextureHost(.{ .userdata = self, .resolve = cbEditorTextureId });
         self.clearSaveStorage();
         self.clearSounds();
         self.play.stop();
@@ -3732,6 +3733,7 @@ pub const Runtime = struct {
             .collision = cbEditorTilemapCollision,
         });
         self.scripts.setPrefabHost(.{ .userdata = self, .spawn = cbEditorSpawnPrefab });
+        self.scripts.setTextureHost(.{ .userdata = self, .resolve = cbEditorTextureId });
         self.node_clipboard = editor.history.Clipboard.init(allocator);
         self.recoveries = .empty;
         self.asset_catalog = .empty;
@@ -11124,6 +11126,13 @@ pub const Runtime = struct {
             return 0;
         };
         return @floatFromInt(entity.toBits());
+    }
+
+    /// Resolve a texture asset name or path to the stable texture ID stored in sprite/image
+    /// components. Returns 0 when no loaded project texture matches.
+    pub fn scriptTextureId(self: *Runtime, name: []const u8) u32 {
+        const texture = self.findEditorTexture(name) orelse return 0;
+        return loomis.ui.texture.idFromName(texture.name);
     }
 
     pub fn scriptAudioPlay(self: *Runtime, asset: []const u8, channel: []const u8, volume: f32, loop: bool, fade: f32) bool {
@@ -22187,6 +22196,11 @@ fn cbEditorTilemapCollision(userdata: ?*anyopaque, map: []const u8, out: []u8) i
 fn cbEditorSpawnPrefab(userdata: ?*anyopaque, name: []const u8, x: f32, y: f32, z: f32) f64 {
     const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
     return self.scriptSpawnPrefab(name, x, y, z);
+}
+
+fn cbEditorTextureId(userdata: ?*anyopaque, name: []const u8) u32 {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return self.scriptTextureId(name);
 }
 
 fn cbEditorAudioPlay(userdata: ?*anyopaque, asset: []const u8, channel: []const u8, volume: f32, loop: bool, fade: f32) bool {

@@ -55,6 +55,7 @@ pub const Host = extern struct {
     tilemap_layer_tiles: ?*const fn (?*anyopaque, [*:0]const u8, c_int, ?[*]u32, c_int) callconv(.c) c_int = null,
     tilemap_collision: ?*const fn (?*anyopaque, [*:0]const u8, ?[*]u8, c_int) callconv(.c) c_int = null,
     spawn_prefab: ?*const fn (?*anyopaque, [*:0]const u8, f64, f64, f64) callconv(.c) f64 = null,
+    texture_id: ?*const fn (?*anyopaque, [*:0]const u8) callconv(.c) c_uint = null,
 };
 
 pub const BehaviorParamMeta = extern struct {

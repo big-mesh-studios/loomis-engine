@@ -1183,6 +1183,11 @@ export fn loomis_script_audio_volume(
     return @intFromBool(runtime.scriptAudioVolume(channel[0..channel_length], @floatCast(volume), @floatCast(fade)));
 }
 
+export fn loomis_script_texture_id(name: [*]const u8, name_length: usize) f64 {
+    if (!initialized) return 0;
+    return @floatFromInt(runtime.scripts.textureId(name[0..name_length]));
+}
+
 export fn loomis_script_spawn_prefab(
     name: [*]const u8,
     name_length: usize,
