@@ -739,6 +739,153 @@ local function bind_wards()
   end
 end
 
+local DOOR_HINGE_LOCAL_X = -0.43
+local DOOR_SWING_RADIANS = math.rad(96)
+local DOOR_OPEN_SPEED = 2.6
+local DOOR_CLOSE_SPEED = 2.0
+local DOOR_AUTO_CLOSE_SECONDS = 4.0
+local DOOR_PATIENT_TRIGGER_DISTANCE = 1.35
+local DOOR_DEFS = {
+  { name = "Ward 1 Door", x = 8.8400, z = -5.1960, yaw_deg = 0.91, swing = -1 },
+  { name = "Ward 2 Door", x = 8.7840, z = -1.7665, yaw_deg = 0.73, swing = 1 },
+  { name = "Ward 3 Door", x = 16.1570, z = -5.1980, yaw_deg = -0.83, swing = -1 },
+  { name = "Ward 4 Door", x = 16.1080, z = -1.7635, yaw_deg = -0.87, swing = 1 },
+  { name = "Ward 5 Door", x = 19.7800, z = -3.2840, yaw_deg = -89.95, swing = -1 },
+  { name = "Ward 6 Entry Door", x = -11.4670, z = -1.8555, yaw_deg = -1.41, swing = 1 },
+  { name = "Ward 6 Door", x = -12.5535, z = -0.5695, yaw_deg = -89.96, swing = 1 },
+  { name = "Ward 7 Door", x = -12.3495, z = -6.5855, yaw_deg = -90.05, swing = 1 },
+  { name = "Ward 7 Rear Door", x = -13.2590, z = -9.5245, yaw_deg = 0.84, swing = -1 },
+  { name = "Ward 8 Surgery Door", x = -17.6840, z = -3.5415, yaw_deg = -89.90, swing = 1 },
+}
+local room_doors = {}
+local door_by_entity = {}
+
+local function apply_door_pose(door)
+  if not loomis.is_alive(door.entity) then return end
+  local eased = door.progress * door.progress * (3 - 2 * door.progress)
+  local yaw = door.base_yaw + door.swing_sign * DOOR_SWING_RADIANS * eased
+  local hinge_x = door.center_x + DOOR_HINGE_LOCAL_X * math.cos(door.base_yaw)
+  local hinge_z = door.center_z - DOOR_HINGE_LOCAL_X * math.sin(door.base_yaw)
+  local offset_x = -DOOR_HINGE_LOCAL_X
+  local cx = hinge_x + offset_x * math.cos(yaw)
+  local cz = hinge_z - offset_x * math.sin(yaw)
+  loomis.set_position3d(door.entity, cx, door.center_y, cz)
+  loomis.set_vector(door.entity, "render.Transform3D", "rotation", yaw_quat(yaw))
+end
+
+local function bind_room_doors(saved_states)
+  room_doors = {}
+  door_by_entity = {}
+  for _, def in ipairs(DOOR_DEFS) do
+    local entity = find_alive(def.name)
+    if entity ~= 0 then
+      local px, py, pz = loomis.get_position3d(entity)
+      local door = {
+        name = def.name,
+        entity = entity,
+        center_x = px or def.x,
+        center_y = py or 1.03,
+        center_z = pz or def.z,
+        base_yaw = math.rad(def.yaw_deg),
+        swing_sign = def.swing,
+        target_open = false,
+        progress = 0,
+        hold_ticks = 0,
+      }
+      local saved = saved_states and saved_states[def.name]
+      if saved ~= nil then
+        door.target_open = saved.target_open == true
+        door.progress = math.max(0, math.min(1, saved.progress or 0))
+        door.hold_ticks = saved.hold_ticks or 0
+      end
+      loomis.set_field(entity, "render.MeshInstance3D", "layer_mask", 6)
+      apply_door_pose(door)
+      table.insert(room_doors, door)
+      door_by_entity[entity] = door
+    end
+  end
+end
+
+local function save_door_states()
+  local out = {}
+  for _, door in ipairs(room_doors) do
+    out[door.name] = {
+      target_open = door.target_open,
+      progress = door.progress,
+      hold_ticks = door.hold_ticks,
+    }
+  end
+  return out
+end
+
+local function reset_room_doors()
+  for _, door in ipairs(room_doors) do
+    door.target_open = false
+    door.progress = 0
+    door.hold_ticks = 0
+    apply_door_pose(door)
+  end
+end
+
+local function open_door(door, hold_seconds)
+  if door == nil then return end
+  local hold_ticks = math.floor((hold_seconds or DOOR_AUTO_CLOSE_SECONDS) * TICKS_PER_SECOND)
+  if not door.target_open then
+    door.target_open = true
+    door.hold_ticks = hold_ticks
+    loomis.play_sound(0, 0.18, false)
+  else
+    door.hold_ticks = math.max(door.hold_ticks, hold_ticks)
+  end
+end
+
+local function close_door(door)
+  if door == nil then return end
+  door.target_open = false
+  door.hold_ticks = 0
+end
+
+local function interact_door(door)
+  if door == nil then return end
+  if door.target_open then
+    close_door(door)
+  else
+    open_door(door, DOOR_AUTO_CLOSE_SECONDS)
+  end
+end
+
+local function update_room_doors()
+  for _, patient in ipairs(patients) do
+    if not patient.dead and not patient.departed and patient.running ~= nil and patient.running.type == "walkTo" then
+      local px, pz = wx(patient.at[1]), wz(patient.at[3])
+      for _, door in ipairs(room_doors) do
+        local dx = px - door.center_x
+        local dz = pz - door.center_z
+        if dx * dx + dz * dz <= DOOR_PATIENT_TRIGGER_DISTANCE * DOOR_PATIENT_TRIGGER_DISTANCE then
+          open_door(door, DOOR_AUTO_CLOSE_SECONDS)
+        end
+      end
+    end
+  end
+  for _, door in ipairs(room_doors) do
+    if door.target_open then
+      door.hold_ticks = math.max(0, door.hold_ticks - 1)
+      if door.hold_ticks <= 0 then door.target_open = false end
+    end
+    local target = if door.target_open then 1 else 0
+    if door.progress ~= target then
+      local speed = if target > door.progress then DOOR_OPEN_SPEED else DOOR_CLOSE_SPEED
+      local step = speed / TICKS_PER_SECOND
+      if door.progress < target then
+        door.progress = math.min(target, door.progress + step)
+      else
+        door.progress = math.max(target, door.progress - step)
+      end
+      apply_door_pose(door)
+    end
+  end
+end
+
 local function bind_vending_medicines()
   for _, medicine in ipairs(VENDING_MEDICINES) do
     for row = 1, 3 do
@@ -2131,6 +2278,16 @@ local function update_interaction()
           end
         end
       end
+      if target == nil then
+        local door = door_by_entity[entity]
+        if door ~= nil and loomis.is_alive(entity) then
+          target = {
+            kind = "door",
+            door = door,
+            label = if door.target_open then "CLOSE DOOR" else "OPEN DOOR",
+          }
+        end
+      end
     end
   end
   if target == nil and ray ~= nil then
@@ -3127,6 +3284,7 @@ local function begin_shift(number)
   next_patient_id = 0
   next_patient_index = 0
   current_target = nil
+  reset_room_doors()
   if ui.shift_report_overlay ~= 0 then loomis.set_field(ui.shift_report_overlay, "ui.Layout", "visible", false) end
   if ui.hud_patience ~= 0 then loomis.set_field(ui.hud_patience, "ui.Layout", "visible", false) end
   set_text(ui.hud_patience, "ui.Text", "")
@@ -3163,6 +3321,7 @@ local function fixed_tick()
     spawn_patient()
   end
   update_patients()
+  update_room_doors()
   if sh.phase == "active" and shutter_closed then
     reject_counter_patient()
   end
@@ -3300,6 +3459,8 @@ local function fixed_tick()
         interact_prop(current_target.id)
       elseif current_target.kind == "patient" then
         interact_patient(current_target.patient)
+      elseif current_target.kind == "door" then
+        interact_door(current_target.door)
       end
     elseif sh.phase == "active" and not perks_open and mg.kind == nil and not dbg.open and not prog.open and current_target == nil then
       local item = active_item()
@@ -3394,6 +3555,7 @@ function M.on_save_state(entity)
     },
     shutter_closed = shutter_closed,
     shutter_progress = shutter_progress,
+    door_states = save_door_states(),
     next_arrival_tick = next_arrival_tick,
     counter_patient_id = if counter_patient ~= nil then counter_patient.id else nil,
   }
@@ -3496,6 +3658,7 @@ function M.on_load_state(state, entity)
     end
   end
   bind_wards()
+  bind_room_doors(state.door_states)
   bind_vending_medicines()
   bind_perk_items()
   bind_surgery_items()
@@ -3800,6 +3963,7 @@ function M.on_start(entity)
 
   bind_fixed_props()
   bind_wards()
+  bind_room_doors(nil)
   bind_vending_medicines()
   bind_perk_items()
   bind_surgery_items()

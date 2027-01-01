@@ -57,3 +57,5 @@ mesh = anomaly-extra-eye = assets/models/anomalies/extra_eye.3mf
 mesh = anomaly-extra-limb = assets/models/anomalies/extra_limb.3mf
 mesh = perk-coffee = assets/models/perks/coffee.3mf
 mesh = perk-steady-nerves = assets/models/perks/nerves.3mf
+mesh = entrance-door = assets/models/entrance-door.3mf
+mesh = swing-door = assets/models/swing-door.3mf
