@@ -208,7 +208,7 @@ function M_on_start(entity)
   loomis.on("test.set", on_test_set)
   loomis.on("test.probe", on_test_probe)
   refresh_hud()
-  play_music("music_stage1", 0.32, true, 0.25)
+  play_music("music_stage1", 0.45, true, 0.25)
   show_message("STAGE 1", 1.2)
   loomis.log("level1 start")
 end

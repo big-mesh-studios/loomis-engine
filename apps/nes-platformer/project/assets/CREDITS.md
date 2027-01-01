@@ -36,11 +36,11 @@ budget and to keep the slice small. Both keep their original duration.
 
 ### Music
 
-- `audio/music_stage1.ogg` — **Plains Stage** by **MintoDog**
-  (<https://opengameart.org/content/plains-stage>), CC0 1.0. Source file:
-  `plains_stage_bpm125_0.ogg`; re-encoded from stereo 256 kbps to 44.1 kHz mono Vorbis
-  q1 (~50 kbps, 362 KB, 57.6 s) for the loop. Described by the author as loopable 8-bit
-  action stage music.
+- `audio/music_stage1.ogg` — **Mega Bot Bay** by **ansimuz** (optional credit), from
+  **MegaBot Areas Pack 1** (<https://opengameart.org/content/megabot-areas-pack-1>),
+  CC0 1.0. The pack is an NES-era Mega Man-style area set with three music tracks. Source:
+  `Mega Bot Areas Pack 1 Files/Music/Mega Bot Bay Music/Mega Bot Bay.wav`; re-encoded to
+  32 kHz mono Vorbis q2 (~61 kbps, 496 KB, 65.1 s) for the stage loop.
 - `audio/music_stage_clear.ogg` — **Glorious victory fanfare NES** by **congusbongus**
   (<https://opengameart.org/content/glorious-victory-fanfare-nes>), CC0 1.0. Source file:
   `victory2_0.ogg`; re-encoded from 192 kbps to 44.1 kHz mono Vorbis q4 (~84 kbps,

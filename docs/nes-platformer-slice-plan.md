@@ -79,14 +79,14 @@ Curation:
      preview "Mega Bot Assets Pack" CC0 on OpenGameArt before adopting).
   2. Otherwise create simple original 16x16 enemy/bullet/effect sprites in the same palette
      and record them as project-original art.
-- Audio (CC0 OGG, wired): stage loop **Plains Stage** by MintoDog, stage-clear fanfare
-  **Glorious victory fanfare NES** by congusbongus, and 7 sound effects from **SFX: The
-  Ultimate 2017 8 bit Mini pack** by phoenix1291. Curated files live in
-  `apps/nes-platformer/project/assets/audio/` and are declared in the manifest. Playback uses
-  `loomis.audio_play` on logical `music`/`sfx` channels for the stage loop, fanfare, jump,
-  shoot, pickup, enemy hit, enemy down, player hurt, and checkpoint. The two music tracks are
-  re-encoded mono Vorbis (stage loop 362 KB, fanfare 116 KB) so first-play native decode stays
-  within the 100 ms Luau script budget.
+- Audio (CC0 OGG, wired): stage loop **Mega Bot Bay** by ansimuz (from the Mega Man-style
+  **MegaBot Areas Pack 1**), stage-clear fanfare **Glorious victory fanfare NES** by
+  congusbongus, and 7 sound effects from **SFX: The Ultimate 2017 8 bit Mini pack** by
+  phoenix1291. Curated files live in `apps/nes-platformer/project/assets/audio/` and are
+  declared in the manifest. Playback uses `loomis.audio_play` on logical `music`/`sfx`
+  channels for the stage loop, fanfare, jump, shoot, pickup, enemy hit, enemy down, player
+  hurt, and checkpoint. The two music tracks are re-encoded mono Vorbis (stage loop 496 KB,
+  fanfare 116 KB) so first-play native decode stays within the 100 ms Luau script budget.
 
 ## Project layout
 
