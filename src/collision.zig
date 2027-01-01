@@ -38,6 +38,8 @@ pub const BoxCollider2D = struct {
     center: [2]f32 = .{ 0, 0 },
     layer_mask: u32 = 1,
     enabled: u32 = 1,
+    /// Non-zero platforms only block downward movement from above (jump-through).
+    one_way: u32 = 0,
 };
 
 pub const CharacterController3D = struct {

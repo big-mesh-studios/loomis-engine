@@ -16,6 +16,7 @@ const animation = @import("../animation.zig");
 const ui_components = @import("../ui/components.zig");
 const ui_layout = @import("../ui/layout.zig");
 const marker_mod = @import("../marker.zig");
+const gameplay2d = @import("../gameplay2d.zig");
 
 const Allocator = std.mem.Allocator;
 const NodeKind = scene_document.NodeKind;
@@ -294,6 +295,7 @@ pub const components = [_]ComponentSpec{
             .{ .name = "center", .label = "Center", .kind = .vector, .default_vector = &.{ 0, 0 }, .step = 0.05 },
             .{ .name = "layer_mask", .label = "Layer mask", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .step = 1 },
             .{ .name = "enabled", .label = "Enabled", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1, .step = 1 },
+            .{ .name = "one_way", .label = "One-way platform", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .max = 1, .step = 1 },
         },
     },
     .{
@@ -339,6 +341,131 @@ pub const components = [_]ComponentSpec{
             .{ .name = "order", .label = "Authored order", .kind = .signed_integer, .default_integer = 0, .step = 1 },
             .{ .name = "locked_key", .label = "Locked key door", .kind = .boolean, .default_boolean = false },
             .{ .name = "hint", .label = "Crack hint", .kind = .boolean, .default_boolean = false },
+        },
+    },
+    .{
+        .name = "gameplay.Character2D",
+        .label = "Character 2D",
+        .category = "Gameplay",
+        .fields = &.{
+            .{ .name = "half_extents", .label = "Half extents", .kind = .vector, .default_vector = &.{ 0.35, 0.45 }, .min = 0.01, .step = 0.05 },
+            .{ .name = "move_speed", .label = "Move speed", .kind = .number, .default_number = 6, .min = 0, .step = 0.1 },
+            .{ .name = "acceleration", .label = "Acceleration", .kind = .number, .default_number = 50, .min = 0, .step = 1 },
+            .{ .name = "friction", .label = "Friction", .kind = .number, .default_number = 45, .min = 0, .step = 1 },
+            .{ .name = "gravity", .label = "Gravity", .kind = .number, .default_number = 24, .min = 0, .step = 0.5 },
+            .{ .name = "max_fall_speed", .label = "Max fall speed", .kind = .number, .default_number = 20, .min = 0, .step = 0.5 },
+            .{ .name = "jump_speed", .label = "Jump speed", .kind = .number, .default_number = 9, .min = 0, .step = 0.1 },
+            .{ .name = "velocity", .label = "Velocity", .kind = .vector, .default_vector = &.{ 0, 0 }, .step = 0.1 },
+            .{ .name = "input_x", .label = "Input X (-1..1)", .kind = .number, .default_number = 0, .min = -1, .max = 1, .step = 0.1 },
+            .{ .name = "jump_requested", .label = "Jump requested", .kind = .boolean, .default_boolean = false },
+            .{ .name = "grounded", .label = "Grounded", .kind = .boolean, .default_boolean = false },
+            .{ .name = "enabled", .label = "Enabled", .kind = .boolean, .default_boolean = true },
+            .{ .name = "one_way_platforms", .label = "One-way platforms", .kind = .boolean, .default_boolean = true },
+            .{ .name = "collision_mask", .label = "Collision mask", .kind = .unsigned_integer, .default_unsigned = 4294967295, .min = 0, .step = 1 },
+            .{ .name = "tilemap", .label = "Tilemap asset (optional)", .kind = .text, .fixed_size = gameplay2d.text_capacity },
+            .{ .name = "tile_size", .label = "Tile size (world units)", .kind = .number, .default_number = 1, .min = 0.0001, .step = 0.1 },
+        },
+    },
+    .{
+        .name = "gameplay.Health",
+        .label = "Health",
+        .category = "Gameplay",
+        .fields = &.{
+            .{ .name = "current", .label = "Current HP", .kind = .number, .default_number = 3, .min = 0, .step = 1 },
+            .{ .name = "max", .label = "Max HP", .kind = .number, .default_number = 3, .min = 0, .step = 1 },
+            .{ .name = "invulnerable", .label = "Invulnerable time left", .kind = .number, .default_number = 0, .min = 0, .step = 0.05 },
+            .{ .name = "invulnerable_time", .label = "I-frame duration", .kind = .number, .default_number = 0.75, .min = 0, .step = 0.05 },
+            .{ .name = "dead", .label = "Dead", .kind = .boolean, .default_boolean = false },
+        },
+    },
+    .{
+        .name = "gameplay.Hitbox2D",
+        .label = "Hitbox 2D",
+        .category = "Gameplay",
+        .fields = &.{
+            .{ .name = "half_extents", .label = "Half extents", .kind = .vector, .default_vector = &.{ 0.4, 0.3 }, .min = 0.01, .step = 0.05 },
+            .{ .name = "center", .label = "Center offset", .kind = .vector, .default_vector = &.{ 0, 0 }, .step = 0.05 },
+            .{ .name = "damage", .label = "Damage", .kind = .number, .default_number = 1, .min = 0, .step = 0.5 },
+            .{ .name = "team", .label = "Team", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .step = 1 },
+            .{ .name = "layer_mask", .label = "Layer mask", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .step = 1 },
+            .{ .name = "active", .label = "Active", .kind = .boolean, .default_boolean = true },
+        },
+    },
+    .{
+        .name = "gameplay.Hurtbox2D",
+        .label = "Hurtbox 2D",
+        .category = "Gameplay",
+        .fields = &.{
+            .{ .name = "half_extents", .label = "Half extents", .kind = .vector, .default_vector = &.{ 0.35, 0.45 }, .min = 0.01, .step = 0.05 },
+            .{ .name = "center", .label = "Center offset", .kind = .vector, .default_vector = &.{ 0, 0 }, .step = 0.05 },
+            .{ .name = "team", .label = "Team", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .step = 1 },
+            .{ .name = "layer_mask", .label = "Layer mask", .kind = .unsigned_integer, .default_unsigned = 4294967295, .min = 0, .step = 1 },
+            .{ .name = "active", .label = "Active", .kind = .boolean, .default_boolean = true },
+        },
+    },
+    .{
+        .name = "gameplay.Hazard",
+        .label = "Hazard",
+        .category = "Gameplay",
+        .fields = &.{
+            .{ .name = "half_extents", .label = "Half extents", .kind = .vector, .default_vector = &.{ 0.45, 0.45 }, .min = 0.01, .step = 0.05 },
+            .{ .name = "center", .label = "Center offset", .kind = .vector, .default_vector = &.{ 0, 0 }, .step = 0.05 },
+            .{ .name = "damage", .label = "Damage", .kind = .number, .default_number = 1, .min = 0, .step = 0.5 },
+            .{ .name = "team", .label = "Team", .kind = .unsigned_integer, .default_unsigned = 0, .min = 0, .step = 1 },
+            .{ .name = "layer_mask", .label = "Layer mask", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .step = 1 },
+            .{ .name = "active", .label = "Active", .kind = .boolean, .default_boolean = true },
+        },
+    },
+    .{
+        .name = "gameplay.Pickup",
+        .label = "Pickup",
+        .category = "Gameplay",
+        .fields = &.{
+            .{ .name = "radius", .label = "Pickup radius", .kind = .number, .default_number = 0.6, .min = 0.01, .step = 0.05 },
+            .{ .name = "center", .label = "Center offset", .kind = .vector, .default_vector = &.{ 0, 0 }, .step = 0.05 },
+            .{ .name = "kind", .label = "Pickup kind", .kind = .text, .fixed_size = gameplay2d.text_capacity },
+            .{ .name = "amount", .label = "Amount", .kind = .number, .default_number = 1, .min = 0, .step = 1 },
+            .{ .name = "active", .label = "Active", .kind = .boolean, .default_boolean = true },
+            .{ .name = "consume", .label = "Despawn on collect", .kind = .boolean, .default_boolean = true },
+        },
+    },
+    .{
+        .name = "gameplay.Trigger",
+        .label = "Trigger",
+        .category = "Gameplay",
+        .fields = &.{
+            .{ .name = "half_extents", .label = "Half extents", .kind = .vector, .default_vector = &.{ 0.5, 0.5 }, .min = 0.01, .step = 0.05 },
+            .{ .name = "center", .label = "Center offset", .kind = .vector, .default_vector = &.{ 0, 0 }, .step = 0.05 },
+            .{ .name = "id", .label = "Trigger id", .kind = .text, .fixed_size = gameplay2d.text_capacity },
+            .{ .name = "once", .label = "Fire once", .kind = .boolean, .default_boolean = false },
+            .{ .name = "active", .label = "Active", .kind = .boolean, .default_boolean = true },
+            .{ .name = "occupied", .label = "Occupied", .kind = .boolean, .default_boolean = false },
+            .{ .name = "fired", .label = "Fired", .kind = .boolean, .default_boolean = false },
+        },
+    },
+    .{
+        .name = "gameplay.Door",
+        .label = "Door",
+        .category = "Gameplay",
+        .fields = &.{
+            .{ .name = "half_extents", .label = "Half extents", .kind = .vector, .default_vector = &.{ 0.5, 0.75 }, .min = 0.01, .step = 0.05 },
+            .{ .name = "center", .label = "Center offset", .kind = .vector, .default_vector = &.{ 0, 0 }, .step = 0.05 },
+            .{ .name = "target_room", .label = "Target room/scene", .kind = .text, .fixed_size = gameplay2d.text_capacity },
+            .{ .name = "target_entry", .label = "Target entry", .kind = .text, .fixed_size = gameplay2d.text_capacity },
+            .{ .name = "active", .label = "Active", .kind = .boolean, .default_boolean = true },
+            .{ .name = "occupied", .label = "Occupied", .kind = .boolean, .default_boolean = false },
+        },
+    },
+    .{
+        .name = "gameplay.CameraFollow2D",
+        .label = "Camera Follow 2D",
+        .category = "Gameplay",
+        .fields = &.{
+            .{ .name = "target", .label = "Target entity name (blank = first Character2D)", .kind = .text, .fixed_size = gameplay2d.text_capacity },
+            .{ .name = "smoothing", .label = "Smoothing", .kind = .number, .default_number = 8, .min = 0, .step = 0.5 },
+            .{ .name = "deadzone", .label = "Deadzone", .kind = .vector, .default_vector = &.{ 0, 0 }, .min = 0, .step = 0.05 },
+            .{ .name = "offset", .label = "Offset", .kind = .vector, .default_vector = &.{ 0, 0 }, .step = 0.05 },
+            .{ .name = "clamp_to_map", .label = "Clamp to tilemap", .kind = .boolean, .default_boolean = false },
         },
     },
     .{
@@ -976,6 +1103,15 @@ test "component catalogue matches runtime reflection field names and storage" {
         .{ .spec = "collision.Character3D", .T = collision.CharacterController3D },
         .{ .spec = "animation.Animator", .T = animation.Animator },
         .{ .spec = "gameplay.Marker", .T = marker_mod.Marker },
+        .{ .spec = "gameplay.Character2D", .T = gameplay2d.Character2D },
+        .{ .spec = "gameplay.Health", .T = gameplay2d.Health },
+        .{ .spec = "gameplay.Hitbox2D", .T = gameplay2d.Hitbox2D },
+        .{ .spec = "gameplay.Hurtbox2D", .T = gameplay2d.Hurtbox2D },
+        .{ .spec = "gameplay.Hazard", .T = gameplay2d.Hazard },
+        .{ .spec = "gameplay.Pickup", .T = gameplay2d.Pickup },
+        .{ .spec = "gameplay.Trigger", .T = gameplay2d.Trigger },
+        .{ .spec = "gameplay.Door", .T = gameplay2d.Door },
+        .{ .spec = "gameplay.CameraFollow2D", .T = gameplay2d.CameraFollow2D },
         .{ .spec = "data.RecordRef", .T = render.DataRecordRef },
         .{ .spec = "ui.Root", .T = ui_components.Root },
         .{ .spec = "ui.Root3D", .T = ui_components.Root3D },
@@ -1019,8 +1155,8 @@ test "component catalogue matches runtime reflection field names and storage" {
                 try testing.expectEqual(field.fixed_size, meta.size);
                 if (std.mem.eql(u8, field.name, "placeholder")) {
                     try testing.expectEqual(ui_components.placeholder_capacity, field.fixed_size);
-                } else if (std.mem.eql(u8, spec.name, "gameplay.Marker")) {
-                    try testing.expectEqual(marker_mod.text_capacity, field.fixed_size);
+                } else if (std.mem.startsWith(u8, spec.name, "gameplay.")) {
+                    try testing.expectEqual(gameplay2d.text_capacity, field.fixed_size);
                 } else {
                     try testing.expectEqual(ui_components.text_capacity, field.fixed_size);
                 }

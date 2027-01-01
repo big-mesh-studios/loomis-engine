@@ -2036,6 +2036,7 @@ pub const Shell = struct {
                 .{ .key = "tile-flag-solid", .label = "Solid", .mask = 1 },
                 .{ .key = "tile-flag-water", .label = "Water", .mask = 2 },
                 .{ .key = "tile-flag-hazard", .label = "Hazard", .mask = 4 },
+                .{ .key = "tile-flag-one-way", .label = "One-Way", .mask = 8 },
             };
             for (flag_defs) |flag_def| {
                 _ = try self.button(flag_def.key, flag_row, flag_def.label, .{ .toggle_tile_flag = flag_def.mask }, (tile.palette_flags & flag_def.mask) != 0, false, .button, true);

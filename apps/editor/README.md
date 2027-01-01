@@ -429,6 +429,33 @@ Hospital project uses `0.6` with `{ 0.32, 0.5, 0.32 }` half extents for a 1.1 m 
 This is intentionally a query/controller layer rather than a general rigid-body physics
 engine.
 
+## 2D gameplay component kit
+
+`src/gameplay2d.zig` supplies reusable prefab-authorable 2D components stepped by the host
+after scripts each fixed frame:
+
+- `gameplay.Character2D` — platformer actor with acceleration/friction/gravity/jump fields,
+  grounded state, one-way platforms, and collision against an optional tilemap collision mask
+  (`tilemap` + `tile_size`) plus `collision.Box2D` colliders. Scripts set `input_x` and
+  `jump_requested`; the host consumes/resets them after moving the entity's `Transform2D`.
+- `gameplay.Health` — current/max HP, configurable invulnerability window, and dead state.
+- `gameplay.Hitbox2D` / `gameplay.Hurtbox2D` — team/layer-filtered rectangles; active
+  overlaps apply damage through `Health` once per i-frame window.
+- `gameplay.Hazard` — contact-damage region applied to overlapping characters/hurtboxes.
+- `gameplay.Pickup` — radius pickup that emits `pickup.collected` (text = `kind`) and
+  despawns when `consume` is enabled.
+- `gameplay.Trigger` — area emitting `trigger.entered` / `trigger.exited` (text = `id`),
+  with optional `once`.
+- `gameplay.Door` — area that queues a room transition on overlap and emits
+  `door.entered` / `door.failed` (text = `target_room`).
+- `gameplay.CameraFollow2D` — smooth/deadzone/offset follow for `render.Camera2D`, optional
+  clamp to the target's tilemap bounds.
+
+Damage events emit `gameplay.hit` / `gameplay.dead` with the entity handle as the numeric
+payload. `collision.Box2D.one_way` and tileset `one_way` flag (bit 8, toggleable in
+Tools → Tile Authoring) provide jump-through platforms. All kit components are listed in the
+generic Add Component inspector and round-trip through scenes/prefabs.
+
 ## UI components
 
 The editor authoring catalogue (`src/editor/component_schema.zig`) includes the shared UI

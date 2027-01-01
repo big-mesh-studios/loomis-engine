@@ -27,6 +27,7 @@ const ui_components = @import("ui/components.zig");
 const collision_mod = @import("collision.zig");
 const animation_mod = @import("animation.zig");
 const marker_mod = @import("marker.zig");
+const gameplay2d = @import("gameplay2d.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -214,6 +215,15 @@ pub const SceneRuntime = struct {
         };
         _ = try world.registerComponent(render.DataRecordRef, "data.RecordRef");
         _ = try world.registerComponent(marker_mod.Marker, "gameplay.Marker");
+        _ = try world.registerComponent(gameplay2d.Character2D, "gameplay.Character2D");
+        _ = try world.registerComponent(gameplay2d.Health, "gameplay.Health");
+        _ = try world.registerComponent(gameplay2d.Hitbox2D, "gameplay.Hitbox2D");
+        _ = try world.registerComponent(gameplay2d.Hurtbox2D, "gameplay.Hurtbox2D");
+        _ = try world.registerComponent(gameplay2d.Hazard, "gameplay.Hazard");
+        _ = try world.registerComponent(gameplay2d.Pickup, "gameplay.Pickup");
+        _ = try world.registerComponent(gameplay2d.Trigger, "gameplay.Trigger");
+        _ = try world.registerComponent(gameplay2d.Door, "gameplay.Door");
+        _ = try world.registerComponent(gameplay2d.CameraFollow2D, "gameplay.CameraFollow2D");
         return .{
             .allocator = allocator,
             .world = world,

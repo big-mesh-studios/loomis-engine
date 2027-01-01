@@ -57,6 +57,48 @@ fn smokePlayEntityHasComponent(runtime: *runtime_mod.Runtime, entity_name: []con
     return false;
 }
 
+const SmokeFieldOverride = struct {
+    field: []const u8,
+    value: []const u8,
+};
+
+fn smokeMakeComponent(allocator: std.mem.Allocator, name: []const u8, overrides: []const SmokeFieldOverride) !loomis.model.GeneratedComponent {
+    const schema = loomis.editor.component_schema;
+    const index = schema.componentIndex(name) orelse return error.SmokeUnknownComponent;
+    const spec = &schema.components[index];
+    var comp = try schema.makeDefaultComponent(allocator, spec);
+    const fields = @constCast(comp.fields);
+    for (overrides) |override| {
+        var found = false;
+        for (spec.fields, 0..) |*field_spec, field_index| {
+            if (!std.mem.eql(u8, field_spec.name, override.field)) continue;
+            const parsed = try schema.parseValue(allocator, field_spec, override.value);
+            fields[field_index].value = parsed.value;
+            found = true;
+            break;
+        }
+        if (!found) return error.SmokeUnknownComponentField;
+    }
+    comp.fields = fields;
+    return comp;
+}
+
+fn smokeMakeMarkerPrefab(allocator: std.mem.Allocator, name: []const u8, position: [3]f32, components: []const loomis.model.GeneratedComponent) !loomis.prefab.Source {
+    const path = try std.fmt.allocPrint(allocator, "prefabs/{s}.lprefab", .{name});
+    defer allocator.free(path);
+    var source = try loomis.prefab.Source.init(allocator, name, path);
+    errdefer source.deinit(allocator);
+    try source.document.setName(name);
+    try source.document.addNode(.{
+        .id = loomis.Id.derive(loomis.Id.fromWords(0x474D3200, 0), name),
+        .name = name,
+        .kind = .sprite,
+        .transform = .{ .position = position },
+        .components = components,
+    });
+    return source;
+}
+
 fn smokeClick(runtime: *runtime_mod.Runtime, x: f32, y: f32) void {
     smokeClickWithModifiers(runtime, x, y, 0);
 }
@@ -2792,6 +2834,95 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         try smokeClickId(runtime, "tab-file");
         try smokeClickId(runtime, "btn-save-all");
         _ = runtime.frame(0);
+
+        // Reusable 2D gameplay kit components on prefabs: character movement, health/
+        // i-frames, hazard contact, pickup collection, and trigger events driven from Luau.
+        {
+            const actor_comps = [_]loomis.model.GeneratedComponent{
+                try smokeMakeComponent(allocator, "gameplay.Character2D", &.{
+                    .{ .field = "half_extents", .value = "0.3, 0.4" },
+                    .{ .field = "move_speed", .value = "4" },
+                    .{ .field = "acceleration", .value = "100" },
+                    .{ .field = "friction", .value = "100" },
+                    .{ .field = "gravity", .value = "0" },
+                    .{ .field = "jump_speed", .value = "8" },
+                    .{ .field = "collision_mask", .value = "65535" },
+                    .{ .field = "tile_size", .value = "1" },
+                }),
+                try smokeMakeComponent(allocator, "gameplay.Health", &.{
+                    .{ .field = "current", .value = "2" },
+                    .{ .field = "max", .value = "2" },
+                    .{ .field = "invulnerable_time", .value = "0.5" },
+                }),
+                try smokeMakeComponent(allocator, "gameplay.Hurtbox2D", &.{
+                    .{ .field = "team", .value = "1" },
+                    .{ .field = "half_extents", .value = "0.35, 0.45" },
+                }),
+                try smokeMakeComponent(allocator, "gameplay.Trigger", &.{
+                    .{ .field = "id", .value = "zone" },
+                    .{ .field = "once", .value = "true" },
+                    .{ .field = "half_extents", .value = "1.5, 1.5" },
+                }),
+            };
+            const pickup_comps = [_]loomis.model.GeneratedComponent{
+                try smokeMakeComponent(allocator, "gameplay.Pickup", &.{
+                    .{ .field = "kind", .value = "gem" },
+                    .{ .field = "radius", .value = "0.8" },
+                }),
+            };
+            const hazard_comps = [_]loomis.model.GeneratedComponent{
+                try smokeMakeComponent(allocator, "gameplay.Hazard", &.{
+                    .{ .field = "damage", .value = "1" },
+                    .{ .field = "team", .value = "0" },
+                    .{ .field = "half_extents", .value = "0.8, 0.8" },
+                }),
+            };
+            _ = try runtime.project.addPrefabSource(try smokeMakeMarkerPrefab(allocator, "g2d_actor", .{ 0, 0, 0 }, &actor_comps));
+            _ = try runtime.project.addPrefabSource(try smokeMakeMarkerPrefab(allocator, "g2d_pickup", .{ 0, 0, 0 }, &pickup_comps));
+            _ = try runtime.project.addPrefabSource(try smokeMakeMarkerPrefab(allocator, "g2d_hazard", .{ 0, 0, 0 }, &hazard_comps));
+            try runtime.scripts.addDefinition("g2d_test", "scripts/g2d_test.luau",
+                \\local M = {}
+                \\local actor = 0
+                \\local ticks = 0
+                \\function M.on_start(_entity)
+                \\  loomis.on("pickup.collected", function(kind) loomis.log("g2d pickup=" .. tostring(kind)) end)
+                \\  loomis.on("trigger.entered", function(id) loomis.log("g2d trigger=" .. tostring(id)) end)
+                \\  loomis.on("gameplay.hit", function(target) loomis.log("g2d hit=" .. tostring(target > 0)) end)
+                \\  actor = loomis.spawn_prefab("g2d_actor", 20, 5, 0)
+                \\  loomis.spawn_prefab("g2d_pickup", 20.4, 5, 0)
+                \\  loomis.spawn_prefab("g2d_hazard", 20, 5, 0)
+                \\  loomis.set_field(actor, "gameplay.Character2D", "input_x", 1)
+                \\  loomis.log("g2d spawned=" .. tostring(actor > 0))
+                \\end
+                \\function M.update(_entity, dt)
+                \\  if dt <= 0 then return end
+                \\  ticks = ticks + 1
+                \\  if ticks == 1 or ticks == 2 then
+                \\    local x = loomis.get_position2d(actor)
+                \\    local hp = loomis.get_field(actor, "gameplay.Health", "current")
+                \\    loomis.log(string.format("g2d tick%d x=%.2f hp=%s", ticks, x or -1, tostring(hp)))
+                \\  end
+                \\end
+                \\return M
+            );
+            runtime.scripts.validateAllDefinitions();
+            try runtime.state.document.setNodeScript(spawner_id, "g2d_test");
+            runtime.ui_model_dirty = true;
+            runtime.redraw_requested = true;
+            _ = runtime.frame(0);
+            try smokeClickId(runtime, "btn-play");
+            _ = runtime.frame(0.1);
+            _ = runtime.frame(0.1);
+            try smokeExpect(smokePlayLogContains(runtime, "g2d spawned=true"), "smoke: gameplay2d prefabs spawn through Luau");
+            try smokeExpect(smokePlayLogContains(runtime, "g2d tick1 x=20.00 hp=2"), "smoke: Character2D starts at authored prefab position with Health");
+            try smokeExpect(smokePlayLogContains(runtime, "g2d tick2 x=20.20 hp=1"), "smoke: Character2D movement and Hazard contact damage step host-side");
+            try smokeExpect(smokePlayLogContains(runtime, "g2d pickup=gem"), "smoke: Pickup overlap emits pickup.collected and consumes");
+            try smokeExpect(smokePlayLogContains(runtime, "g2d trigger=zone"), "smoke: Trigger overlap emits trigger.entered");
+            try smokeExpect(smokePlayLogContains(runtime, "g2d hit=true"), "smoke: hitbox/hazard damage emits gameplay.hit");
+            try smokeClickId(runtime, "btn-play");
+            _ = runtime.frame(0);
+        }
+
         try smokeExpect(runtime.openProjectDirectory(original_project_dir), "smoke: phase5 scenario restores original project");
         _ = runtime.frame(0);
     }

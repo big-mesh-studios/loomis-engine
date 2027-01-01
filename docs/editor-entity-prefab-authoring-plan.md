@@ -1,6 +1,6 @@
 # Editor Entity / Prefab Authoring Plan
 
-Status: in progress (started 2027-01-01; M1–M2 complete, M3 next; M5 export design
+Status: in progress (started 2027-01-01; M1–M3 complete, M4 next; M5 export design
 settled as prebuilt player containers)
 
 ## Goal
@@ -99,13 +99,19 @@ Engine plumbing:
 
 ## Workstream 3 — 2D gameplay component kit
 
-- `gameplay.Character2D` / actor component: move speed, gravity, grounded, one-way
-  platforms, collision queries against tilemap masks or physics components.
-- `gameplay.Hitbox2D` / `gameplay.Hurtbox2D` / contact damage + i-frames.
-- `gameplay.Hazard`, `gameplay.Pickup`, `gameplay.Trigger`, `gameplay.Door`,
-  `gameplay.CameraFollow2D` behaviors inspectable in the editor.
-- Common behaviors implemented once as reusable script behaviors/host components with
-  parameters, not per-game hand-written copies.
+- [x] `gameplay.Character2D` actor component: move speed, acceleration/friction, gravity,
+      jump, grounded, one-way platforms (tileset `one_way` flag + `collision.Box2D.one_way`),
+      collision against tilemap masks and `collision.Box2D` components; host steps after
+      scripts with `input_x`/`jump_requested` consumed each frame.
+- [x] `gameplay.Health`, `gameplay.Hitbox2D`, `gameplay.Hurtbox2D`, `gameplay.Hazard`:
+      team/layer-filtered contact damage, configurable i-frames, `gameplay.hit` /
+      `gameplay.dead` events.
+- [x] `gameplay.Pickup`, `gameplay.Trigger`, `gameplay.Door`, `gameplay.CameraFollow2D`
+      host components with editor inspector schemas and gameplay events/room transitions.
+- [x] Common behaviors implemented once in `src/gameplay2d.zig` and registered by every
+      scene runtime, so prefabs use them without per-game copy-pasted scripts; tested with
+      Zig unit tests (tilemap/bounds/one-way, damage/i-frames, pickups/triggers/doors, camera)
+      and an end-to-end headless editor smoke driving the kit through Luau prefab spawns.
 
 ## Workstream 4 — Sprite animation + input authoring
 
@@ -167,7 +173,10 @@ pack/script ABI changes). The editor's Export button only cooks and packages:
       reduced to room metadata. 49 marker prefabs + 490 scene prefab instances across 12 rooms;
       runtime `content/room_markers.luau` reconstructs content and hides preview sprites;
       offline validator/renderer decode scene markers directly; all 19 Wickhaven scenarios pass.
-- [ ] M3: 2D character/collider/trigger component kit usable from prefabs.
+- [x] M3: 2D character/collider/trigger component kit usable from prefabs. Added
+      `gameplay.Character2D`, `Health`, `Hitbox2D`, `Hurtbox2D`, `Hazard`, `Pickup`,
+      `Trigger`, `Door`, and `CameraFollow2D` with editor schemas, host stepping, events,
+      one-way tile/box platforms, and unit + editor smoke coverage.
 - [ ] M4: visual 2D animation + named input action authoring.
 - [ ] M5: prebuilt player containers + pack/config export pipeline, plus an end-to-end
       Mega Man-style vertical slice authored through the editor as the acceptance test.
@@ -176,7 +185,6 @@ pack/script ABI changes). The editor's Export button only cooks and packages:
 
 ## Immediate next steps (resume here)
 
-1. Start M3: reusable 2D gameplay component kit — `Character2D` actor/movement against tilemap
-   collision masks, hitbox/hurtbox/damage/i-frames, pickups, triggers, doors, hazards, and
-   camera follow behaviors inspectable in the editor.
-2. Then M4 animation/input authoring, and M5 container export + vertical slice.
+1. Start M4: visual 2D sprite-sheet/frame animation clip authoring with timeline/playback
+   API (`loomis.play_animation`) and named input actions replacing hardcoded axis indices.
+2. Then M5 prebuilt player container export + Mega Man-style vertical slice.

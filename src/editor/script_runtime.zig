@@ -24,6 +24,7 @@ const behavior_schema = @import("../behavior_schema.zig");
 const scene_document = @import("../scene_document.zig");
 const data_assets = @import("../data_assets.zig");
 const collision_mod = @import("../collision.zig");
+const gameplay2d = @import("../gameplay2d.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -382,6 +383,7 @@ pub const ScriptRuntime = struct {
     storage_host: StorageHost = .{},
     sound_host: SoundHost = .{},
     tilemap_host: TilemapHost = .{},
+    gameplay_tilemap_mask: ArrayList(u8) = .empty,
     prefab_host: PrefabHost = .{},
     texture_host: TextureHost = .{},
     pending_room: ?PendingRoomRequest = null,
@@ -422,6 +424,7 @@ pub const ScriptRuntime = struct {
         self.bindings.deinit(self.allocator);
         self.instances.deinit(self.allocator);
         self.commands.deinit(self.allocator);
+        self.gameplay_tilemap_mask.deinit(self.allocator);
         for (self.mesh_names.items) |entry| self.allocator.free(entry.name);
         self.mesh_names.deinit(self.allocator);
         self.* = undefined;
@@ -495,6 +498,31 @@ pub const ScriptRuntime = struct {
         const host = self.tilemap_host;
         const callback = host.layer_tiles orelse return -1;
         return callback(host.userdata, map, layer_index, out);
+    }
+
+    fn gameplayTilemapGrid(self: *ScriptRuntime, map: []const u8, out: *gameplay2d.TilemapGrid) bool {
+        const info = self.tilemapInfo(map) orelse return false;
+        const length_i = self.tilemapCollision(map, &.{});
+        if (length_i <= 0 or length_i > std.math.maxInt(usize)) return false;
+        const length: usize = @intCast(length_i);
+        self.gameplay_tilemap_mask.resize(self.allocator, length) catch return false;
+        const copied = self.tilemapCollision(map, self.gameplay_tilemap_mask.items);
+        if (copied != length_i) return false;
+        out.* = .{
+            .width = info.width,
+            .height = info.height,
+            .cells = self.gameplay_tilemap_mask.items,
+        };
+        return true;
+    }
+
+    pub fn stepGameplay2D(self: *ScriptRuntime, dt: f32) void {
+        const world = self.world orelse return;
+        gameplay2d.step(world, dt, .{
+            .tilemaps = .{ .userdata = self, .grid = cbGameplayTilemapGrid },
+            .events = .{ .userdata = self, .emit = cbGameplayEvent },
+            .rooms = .{ .userdata = self, .enter = cbGameplayEnterRoom },
+        });
     }
 
     pub fn tilemapCollision(self: *ScriptRuntime, map: []const u8, out: []u8) i64 {
@@ -1438,6 +1466,7 @@ pub const ScriptRuntime = struct {
         }
         self.flushEvents(world);
         self.applyCommands(world);
+        self.stepGameplay2D(dt);
         self.processRoomRequest(world);
         if (world.resourceMut(ScriptInput) catch null) |input| {
             input.use_pulse = false;
@@ -2379,6 +2408,21 @@ fn cbSpawnPrefab(userdata: ?*anyopaque, name: [*:0]const u8, x: f64, y: f64, z: 
 fn cbTextureId(userdata: ?*anyopaque, name: [*:0]const u8) callconv(.c) c_uint {
     const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
     return @intCast(self.textureId(std.mem.sliceTo(name, 0)));
+}
+
+fn cbGameplayTilemapGrid(userdata: ?*anyopaque, map: []const u8, out: *gameplay2d.TilemapGrid) bool {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return false));
+    return self.gameplayTilemapGrid(map, out);
+}
+
+fn cbGameplayEvent(userdata: ?*anyopaque, name: []const u8, kind: c_int, number: f64, boolean: bool, text: []const u8) void {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return));
+    _ = self.emitEvent(name, kind, number, boolean, text);
+}
+
+fn cbGameplayEnterRoom(userdata: ?*anyopaque, room: []const u8, entry: []const u8) bool {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return false));
+    return self.enterRoom(room, entry);
 }
 
 fn cbTilemapInfo(userdata: ?*anyopaque, map: [*:0]const u8, width: *u32, height: *u32, layer_count: *u32) callconv(.c) c_int {

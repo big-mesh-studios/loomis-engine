@@ -25,7 +25,8 @@ pub const max_tile_dimension: u32 = 4096;
 pub const tile_flag_solid: u8 = 1;
 pub const tile_flag_water: u8 = 2;
 pub const tile_flag_hazard: u8 = 4;
-pub const tile_flag_mask: u8 = 7;
+pub const tile_flag_one_way: u8 = 8;
+pub const tile_flag_mask: u8 = 15;
 
 pub const Error = error{
     OutOfMemory,
