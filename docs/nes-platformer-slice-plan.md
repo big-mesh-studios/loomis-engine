@@ -79,8 +79,11 @@ Curation:
      preview "Mega Bot Assets Pack" CC0 on OpenGameArt before adopting).
   2. Otherwise create simple original 16x16 enemy/bullet/effect sprites in the same palette
      and record them as project-original art.
-- Optional audio: generate a few tiny original blips for jump/shoot/hit/clear so audio cooking
-  and export are exercised; not required for the core loop.
+- Audio (selected, CC0 OGG): stage loop **Plains Stage** by MintoDog, stage-clear fanfare
+  **Glorious victory fanfare NES** by congusbongus, and 7 sound effects from **SFX: The
+  Ultimate 2017 8 bit Mini pack** by phoenix1291. Curated files live in
+  `apps/nes-platformer/project/assets/audio/` and are declared in the manifest; script wiring
+  is pending.
 
 ## Project layout
 
@@ -178,6 +181,7 @@ Later on desktop PC (M5):
 - [x] **Build level 1:** start/pit/platform/spike/checkpoint/plateau/final arena layout with
   one-way platform, hazards, two health pickups, five patrol enemies, and goal beacon.
   (Generated deterministically; editor polish remains for the desktop pass.)
+- [ ] **Audio wiring:** play stage loop, jump/shoot/hit/pickup/hurt/checkpoint/clear cues.
 - [x] **Scenarios + polish:** `slice_level1.lscenario` covers keyboard + touch joystick
   movement, keyboard + touch jump, one-way platform, pit respawn, pickup/HUD, two-shot enemy
   defeat (keyboard + touch FIRE), spikes/i-frames, checkpoint death respawn, camera clamp,

@@ -29,4 +29,31 @@
 
 ## Audio
 
-No audio is included in this first pass.
+All audio is CC0 1.0 (public domain dedication). Raw downloads are not committed; the
+curated `.ogg` files are copied unchanged under `audio/`.
+
+### Music
+
+- `audio/music_stage1.ogg` — **Plains Stage** by **MintoDog**
+  (<https://opengameart.org/content/plains-stage>), CC0 1.0. Source file:
+  `plains_stage_bpm125_0.ogg` (renamed only). Described by the author as loopable 8-bit
+  action stage music.
+- `audio/music_stage_clear.ogg` — **Glorious victory fanfare NES** by **congusbongus**
+  (<https://opengameart.org/content/glorious-victory-fanfare-nes>), CC0 1.0. Source file:
+  `victory2_0.ogg` (renamed only). NES/Famicom-style stage-clear fanfare.
+
+### Sound effects
+
+- `audio/sfx_*.ogg` — selected OGG files from **SFX: The Ultimate 2017 8 bit Mini pack** by
+  **phoenix1291 / SwissArcadeGameEntertainment**
+  (<https://opengameart.org/content/sfx-the-ultimate-2017-8-bit-mini-pack>), CC0 1.0.
+
+| Curated file | Source file in pack |
+|---|---|
+| `sfx_jump.ogg` | `Jump/Ogg/Jump__001.ogg` |
+| `sfx_shoot.ogg` | `Pew/Ogg/Pew__001.ogg` |
+| `sfx_enemy_hit.ogg` | `Punch1/Ogg/Punch1__001.ogg` |
+| `sfx_enemy_down.ogg` | `Explosion1/Ogg/Explosion1__002.ogg` |
+| `sfx_pickup.ogg` | `Pickup/Ogg/Pickup__002.ogg` |
+| `sfx_player_hurt.ogg` | `Ouch/Ogg/Ouch__001.ogg` |
+| `sfx_checkpoint.ogg` | `Powerup/Ogg/Powerup__001.ogg` |

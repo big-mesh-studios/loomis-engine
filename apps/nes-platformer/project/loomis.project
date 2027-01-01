@@ -18,6 +18,15 @@ animation = player_shoot_jump = animations/player_shoot_jump.lanim
 animation = player_hurt = animations/player_hurt.lanim
 animation = player_climb = animations/player_climb.lanim
 animation = enemy_walk = animations/enemy_walk.lanim
+sound = music_stage1 = assets/audio/music_stage1.ogg
+sound = music_stage_clear = assets/audio/music_stage_clear.ogg
+sound = sfx_jump = assets/audio/sfx_jump.ogg
+sound = sfx_shoot = assets/audio/sfx_shoot.ogg
+sound = sfx_enemy_hit = assets/audio/sfx_enemy_hit.ogg
+sound = sfx_enemy_down = assets/audio/sfx_enemy_down.ogg
+sound = sfx_pickup = assets/audio/sfx_pickup.ogg
+sound = sfx_player_hurt = assets/audio/sfx_player_hurt.ogg
+sound = sfx_checkpoint = assets/audio/sfx_checkpoint.ogg
 prefab = player = prefabs/player.lprefab
 prefab = enemy_patrol = prefabs/enemy_patrol.lprefab
 prefab = player_shot = prefabs/player_shot.lprefab
