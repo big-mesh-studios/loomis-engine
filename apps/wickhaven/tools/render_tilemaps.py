@@ -4,10 +4,10 @@
 Usage:
     python3 apps/wickhaven/tools/render_tilemaps.py [--out DIR] [room ...]
 
-Reads the built project files directly:
+Reads the built project files directly (expanded through room_layout_check):
   - project/assets/maps/*.tilemap (Ground, Detail, Foreground plain layers)
   - project/assets/tiles_*.png + curation_manifest.json (tile atlases)
-  - project/scripts/content/rooms.luau (room metadata + static room content)
+  - project/scenes/room_*.scene + project/prefabs/*.lprefab (room marker prefabs)
   - project/assets/objects.png + atlas rects (props, NPCs, enemies, items, FX)
 
 The renderer is review-only (no engine rendering / shader work); it composites tiles and
@@ -105,7 +105,7 @@ def blit_foot(canvas: Image.Image, src: Image.Image, x: float, y: float, map_h: 
     canvas.alpha_composite(src, (px, py))
 
 
-def render_room(rid: str, layout: dict, block: str, out_path: Path, manifest: dict, tile_images: dict, objects: Image.Image):
+def render_room(rid: str, layout: dict, content: dict, out_path: Path, manifest: dict, tile_images: dict, objects: Image.Image):
     map_file = PROJ / "assets" / "maps" / (layout["map"].replace("map_", "") + ".tilemap")
     tileset, width, height, _tile_size, layers = read_tilemap(map_file)
     tiles_image = tile_images[tileset]
@@ -140,16 +140,16 @@ def render_room(rid: str, layout: dict, block: str, out_path: Path, manifest: di
         blit_foot(canvas, objects.crop((rx, ry, rx + rw, ry + rh)), x, y, height)
 
     objects_to_draw = []
-    for prop in parse_list(block, "props"):
+    for prop in content["props"]:
         objects_to_draw.append((prop["kind"], prop["x"], prop["y"]))
     npc_map = {"maren": "npc_maren", "old_pell": "npc_pell", "june": "npc_june", "tobin": "npc_tobin"}
-    for npc in parse_list(block, "npcs"):
+    for npc in content["npcs"]:
         objects_to_draw.append((npc_map.get(npc["id"], "npc_maren"), npc["x"], npc["y"] - 0.44))
-    for sign in parse_list(block, "signs"):
+    for sign in content["signs"]:
         objects_to_draw.append(("sign", sign["x"], sign["y"] - 0.44))
-    for chest in parse_list(block, "chests"):
+    for chest in content["chests"]:
         objects_to_draw.append(("chest_closed", chest["x"], chest["y"] - 0.40))
-    for pickup in parse_list(block, "pickups"):
+    for pickup in content["pickups"]:
         kind = pickup.get("kind")
         if kind == "heart":
             objects_to_draw.append(("heart", pickup["x"], pickup["y"] - 0.25))
@@ -157,24 +157,20 @@ def render_room(rid: str, layout: dict, block: str, out_path: Path, manifest: di
             objects_to_draw.append(("tideheart", pickup["x"], pickup["y"] - 0.30))
         elif kind == "everflame":
             objects_to_draw.append(("everflame", pickup["x"], pickup["y"] - 0.55))
-    for save in parse_list(block, "save_points"):
+    for save in content["save_points"]:
         objects_to_draw.append(("save_lamp", save["x"], save["y"] - 0.44))
-    for rack in parse_list(block, "racks"):
+    for rack in content["racks"]:
         objects_to_draw.append(("crate", rack["x"], rack["y"] - 0.44))
         objects_to_draw.append(("flare", rack["x"] + 0.04, rack["y"] - 0.10))
-    for brazier in parse_list(block, "braziers"):
+    for brazier in content["braziers"]:
         objects_to_draw.append(("brazier_lit", brazier["x"], brazier["y"] - 0.42))
-    for crack in parse_list(block, "cracks"):
+    for crack in content["cracks"]:
         objects_to_draw.append(("crack_wall", crack["x"], crack["y"] - 0.45))
-    for breakable in parse_list(block, "breakables"):
+    for breakable in content["breakables"]:
         objects_to_draw.append((breakable["kind"], breakable["x"], breakable["y"] - 0.48))
-    for enemy in parse_list(block, "enemies"):
+    for enemy in content["enemies"]:
         kind = "crawler_0" if enemy["kind"] == "crawler" else "wisp_0"
         objects_to_draw.append((kind, enemy["x"], enemy["y"] - 0.50))
-    for boss in parse_list(block, "boss"):
-        rect = rects.get("boss")
-        if rect:
-            _ = rect
     # Y-sort by foot Y (farther/higher first), matching the runtime renderer.
     objects_to_draw.sort(key=lambda entry: -entry[2])
     for kind, x, y in objects_to_draw:
@@ -183,7 +179,6 @@ def render_room(rid: str, layout: dict, block: str, out_path: Path, manifest: di
     out_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(out_path)
     return canvas
-
 
 def main():
     if room_layout_check.main() != 0:
@@ -203,6 +198,7 @@ def main():
     rooms_text = (PROJ / "scripts/content/rooms.luau").read_text()
     blocks = room_layout_check.parse_rooms(rooms_text)
     layouts = {}
+    contents = {}
     for rid in blocks:
         slug = rid.removeprefix("room.")
         map_path = PROJ / "assets" / "maps" / f"{slug}.tilemap"
@@ -213,6 +209,7 @@ def main():
             "width": width,
             "height": height,
         }
+        contents[rid] = room_layout_check.load_room_content(rid)
     tile_images = {
         "tiles_village": Image.open(PROJ / "assets/tiles_village.png").convert("RGBA"),
         "tiles_dungeon": Image.open(PROJ / "assets/tiles_dungeon.png").convert("RGBA"),
@@ -224,7 +221,7 @@ def main():
             print(f"skip unknown room {rid}", file=sys.stderr)
             continue
         out = out_dir / (rid.replace("room.", "") + ".png")
-        render_room(rid, layouts[rid], blocks.get(rid, ""), out, manifest, tile_images, objects)
+        render_room(rid, layouts[rid], contents[rid], out, manifest, tile_images, objects)
         print(out)
 
 

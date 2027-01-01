@@ -15,6 +15,7 @@ const collision = @import("../collision.zig");
 const animation = @import("../animation.zig");
 const ui_components = @import("../ui/components.zig");
 const ui_layout = @import("../ui/layout.zig");
+const marker_mod = @import("../marker.zig");
 
 const Allocator = std.mem.Allocator;
 const NodeKind = scene_document.NodeKind;
@@ -317,6 +318,27 @@ pub const components = [_]ComponentSpec{
             .{ .name = "speed", .label = "Speed", .kind = .number, .default_number = 1, .step = 0.05 },
             .{ .name = "loop", .label = "Loop", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1, .step = 1 },
             .{ .name = "playing", .label = "Playing", .kind = .unsigned_integer, .default_unsigned = 1, .min = 0, .max = 1, .step = 1 },
+        },
+    },
+    .{
+        .name = "gameplay.Marker",
+        .label = "Gameplay Marker",
+        .category = "Gameplay",
+        .fields = &.{
+            .{ .name = "kind", .label = "Kind (prop, door, npc, enemy, ...)", .kind = .text, .fixed_size = marker_mod.text_capacity },
+            .{ .name = "variant", .label = "Variant / subtype", .kind = .text, .fixed_size = marker_mod.text_capacity },
+            .{ .name = "id", .label = "Stable id", .kind = .text, .fixed_size = marker_mod.text_capacity },
+            .{ .name = "group", .label = "Group / crack set", .kind = .text, .fixed_size = marker_mod.text_capacity },
+            .{ .name = "target", .label = "Door target room", .kind = .text, .fixed_size = marker_mod.text_capacity },
+            .{ .name = "entry", .label = "Door target entry", .kind = .text, .fixed_size = marker_mod.text_capacity },
+            .{ .name = "flag", .label = "State flag", .kind = .text, .fixed_size = marker_mod.text_capacity },
+            .{ .name = "requires_flag", .label = "Requires flag", .kind = .text, .fixed_size = marker_mod.text_capacity },
+            .{ .name = "drop", .label = "Drop / reward", .kind = .text, .fixed_size = marker_mod.text_capacity },
+            .{ .name = "tx", .label = "Tile X", .kind = .signed_integer, .default_integer = 0, .step = 1 },
+            .{ .name = "ty", .label = "Tile Y (top-down)", .kind = .signed_integer, .default_integer = 0, .step = 1 },
+            .{ .name = "order", .label = "Authored order", .kind = .signed_integer, .default_integer = 0, .step = 1 },
+            .{ .name = "locked_key", .label = "Locked key door", .kind = .boolean, .default_boolean = false },
+            .{ .name = "hint", .label = "Crack hint", .kind = .boolean, .default_boolean = false },
         },
     },
     .{
@@ -953,6 +975,7 @@ test "component catalogue matches runtime reflection field names and storage" {
         .{ .spec = "collision.Box2D", .T = collision.BoxCollider2D },
         .{ .spec = "collision.Character3D", .T = collision.CharacterController3D },
         .{ .spec = "animation.Animator", .T = animation.Animator },
+        .{ .spec = "gameplay.Marker", .T = marker_mod.Marker },
         .{ .spec = "data.RecordRef", .T = render.DataRecordRef },
         .{ .spec = "ui.Root", .T = ui_components.Root },
         .{ .spec = "ui.Root3D", .T = ui_components.Root3D },
@@ -996,6 +1019,8 @@ test "component catalogue matches runtime reflection field names and storage" {
                 try testing.expectEqual(field.fixed_size, meta.size);
                 if (std.mem.eql(u8, field.name, "placeholder")) {
                     try testing.expectEqual(ui_components.placeholder_capacity, field.fixed_size);
+                } else if (std.mem.eql(u8, spec.name, "gameplay.Marker")) {
+                    try testing.expectEqual(marker_mod.text_capacity, field.fixed_size);
                 } else {
                     try testing.expectEqual(ui_components.text_capacity, field.fixed_size);
                 }

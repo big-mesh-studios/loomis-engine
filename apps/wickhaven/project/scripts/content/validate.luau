@@ -1,41 +1,14 @@
--- Content validation for the Wickhaven living slice: room/door links, dialogue/sign
--- references, generated layout dimensions, walkable reachability on the enlarged maps,
--- critical-path content, save schema, and composed-hero animation clips.
+-- Content validation for the Wickhaven living slice: room metadata, layout dimensions,
+-- save schema, composition/animation clips, and atlas coverage. Scene-authored room
+-- markers, doors, dialogue references, reachability, and critical content are validated
+-- offline by apps/wickhaven/tools/room_layout_check.py.
 local Rooms = require("content/rooms")
-local Dialogue = require("content/dialogue")
 local Save = require("lib/save")
 local SpriteAnim = require("lib/sprite_anim")
 local Animations = require("content/animations")
 local Atlas = require("content/atlas")
 
 local Validate = {}
-
-local OPPOSITE = { north = "south", south = "north", east = "west", west = "east" }
-local SOLID = { ["#"] = true, ["w"] = true, ["t"] = true, ["r"] = true, ["h"] = true, ["x"] = true }
-
-local function grid_cell(layout, gx, gy)
-  if gx < 0 or gy < 0 or gx >= layout.width or gy >= layout.height then return "#" end
-  local line = layout.rows[gy + 1]
-  if not line then return "#" end
-  return string.sub(line, gx + 1, gx + 1)
-end
-
-local function world_cell(layout, x, y)
-  local gx = math.floor(x)
-  local gy = layout.height - 1 - math.floor(y)
-  return gx, gy
-end
-
-local ALLOWED_CELLS = {
-  ["#"] = true, ["."] = true, [","] = true, [":"] = true, ["_"] = true, ["w"] = true,
-  ["t"] = true, ["r"] = true, ["h"] = true, ["x"] = true, ["b"] = true, ["o"] = true,
-  ["v"] = true, ["c"] = true, ["s"] = true,
-}
-
-local function standable(layout, x, y)
-  local gx, gy = world_cell(layout, x, y)
-  return not SOLID[grid_cell(layout, gx, gy)]
-end
 
 function Validate.run()
   local errors = {}
@@ -46,22 +19,20 @@ function Validate.run()
     "room.lantern_entrance", "room.lantern_hub", "room.lantern_combat_a", "room.lantern_key_room",
     "room.lantern_combat_b", "room.lantern_item_room", "room.lantern_boss", "room.lantern_ending",
   }
+  local valid_music = { village = true, field = true, dungeon = true, boss = true, ending = true }
   for _, id in ipairs(required_rooms) do
     if not Rooms[id] then err("missing room " .. id) end
   end
 
-  local breakable_ids = {}
-  local heart_containers = 0
   for id, def in pairs(Rooms) do
-    -- Grid-based checks (cell chars, borders, doors, reachability) are derived/validated
-    -- by content/room_grid.luau at room load and mirrored offline by room_layout_check.py.
+    -- Room entities (doors, props, NPCs, enemies, pickups, hazards, cracks, braziers, boss,
+    -- spawn) are scene-authored prefab markers validated offline by room_layout_check.py.
     -- Keep startup validation metadata-only so the first script frame stays within budget.
     local width, height = def.width, def.height
     if not width or not height then
       err("missing tilemap dimensions for " .. id)
     else
       if width <= 0 or height <= 0 then err("invalid map size for " .. id) end
-      -- Enlarged 2-3 screen maps: overworld 40x24..60x36, dungeon/boss at least 32x22.
       local is_overworld = (id == "room.village" or id == "room.cliff_path" or id == "room.pine_hollow" or id == "room.lighthouse_approach")
       if is_overworld then
         if width < 40 or height < 24 or width > 60 or height > 36 then
@@ -73,85 +44,14 @@ function Validate.run()
         end
       end
     end
-    for _, pickup in ipairs(def.pickups or {}) do
-      if pickup.kind == "tideheart" then heart_containers = heart_containers + 1 end
-    end
-    for _, br in ipairs(def.breakables or {}) do
-      if breakable_ids[br.id] then err("duplicate breakable id " .. br.id) end
-      breakable_ids[br.id] = true
-    end
+    if not def.name or def.name == "" then err("missing room name for " .. id) end
+    if not valid_music[def.music or ""] then err("invalid music track for " .. id) end
     if def.scene ~= ("scenes/room_" .. string.sub(id, 6) .. ".scene") then
       err("unexpected scene path for " .. id .. ": " .. tostring(def.scene))
     end
-    for _, npc in ipairs(def.npcs or {}) do
-      if not Dialogue.npcs[npc.id] then err("missing npc dialogue " .. npc.id) end
-    end
-    for _, sign in ipairs(def.signs or {}) do
-      if not Dialogue.signs[sign.id] then err("missing sign dialogue " .. sign.id) end
-    end
-    for _, door in ipairs(def.doors or {}) do
-      local target = Rooms[door.to]
-      if not target then
-        err("door target missing " .. id .. " -> " .. tostring(door.to))
-      else
-        local paired = false
-        for _, back in ipairs(target.doors or {}) do
-          if back.id == door.entry then
-            paired = true
-            if back.to ~= id then err("asymmetric door " .. id .. "." .. door.id .. " -> " .. door.to .. "." .. door.entry) end
-            if OPPOSITE[door.dir] ~= back.dir then err("non-opposite door directions " .. id .. "." .. door.id) end
-          end
-        end
-        if not paired then err("missing return door " .. id .. "." .. door.id .. " -> " .. door.to .. "." .. door.entry) end
-      end
-    end
   end
-
-  -- Every room must be reachable from the start through doors (ignoring locks for reachability).
-  local visited = {}
-  local queue = { "room.village" }
-  visited["room.village"] = true
-  local head = 1
-  while head <= #queue do
-    local id = queue[head]
-    head = head + 1
-    local def = Rooms[id]
-    if def then
-      for _, door in ipairs(def.doors or {}) do
-        if Rooms[door.to] and not visited[door.to] then
-          visited[door.to] = true
-          queue[#queue + 1] = door.to
-        end
-      end
-    end
-  end
-  for _, id in ipairs(required_rooms) do
-    if not visited[id] then err("unreachable room " .. id) end
-  end
-
-  -- Critical content checks (content cap stays unchanged: 4 NPCs, 2 regular enemy archetypes,
-  -- hazards, two-phase boss, Signal Flares, one heart container).
-  if #(Rooms["room.lantern_key_room"].chests or {}) == 0 then err("missing key chest") end
-  if #(Rooms["room.lantern_item_room"].chests or {}) == 0 then err("missing flare chest") end
-  if not Rooms["room.lantern_boss"].boss then err("missing boss") end
-  if #(Rooms["room.lantern_boss"].pickups or {}) == 0 then err("missing everflame pickup") end
-  if not Rooms["room.lantern_ending"].ending then err("missing ending room") end
-  if heart_containers ~= 1 then err("expected exactly one heart container, found " .. tostring(heart_containers)) end
-  if #(Rooms["room.lantern_item_room"].cracks or {}) < 2 then err("missing cracked wall in item room") end
   if not Rooms["room.lantern_item_room"].brazier_reward then err("missing brazier secret reward") end
-  if #(Rooms["room.lantern_item_room"].braziers or {}) < 4 then err("missing item room braziers") end
-  if #(Rooms["room.village"].npcs or {}) ~= 4 then err("expected 4 village NPCs") end
-  local enemy_kinds = {}
-  for _, def in pairs(Rooms) do
-    for _, e in ipairs(def.enemies or {}) do enemy_kinds[e.kind] = true end
-    for _, h in ipairs(def.hazards or {}) do if not h.id then err("hazard without id") end end
-  end
-  if not enemy_kinds.crawler or not enemy_kinds.wisp then err("missing one of the two enemy archetypes") end
-  if enemy_kinds.crawler and enemy_kinds.wisp then
-    local count = 0
-    for _ in pairs(enemy_kinds) do count = count + 1 end
-    if count ~= 2 then err("enemy archetype cap exceeded") end
-  end
+  if not Rooms["room.lantern_ending"].ending then err("missing ending room") end
 
   -- Save parser rejects corrupt input and unsupported format/content versions.
   if Save.decode("") ~= nil then err("empty save should be rejected") end

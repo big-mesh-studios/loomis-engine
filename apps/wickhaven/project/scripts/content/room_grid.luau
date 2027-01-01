@@ -1,7 +1,8 @@
--- Runtime collision/occupancy grid derivation from authored tilemaps + room content.
+-- Runtime collision/occupancy grid derivation from authored tilemaps + room scene markers.
 --
 -- Terrain collision comes from the engine's cached tilemap collision mask (Ground layer
--- tile IDs + tileset tile flags); entity footprints/blockers are overlaid from content/rooms.
+-- tile IDs + tileset tile flags); entity footprints/blockers are overlaid from the active
+-- room's marker entities populated by content/room_markers.luau.
 -- Rows are top-down strings using the same cell language as lib/collision.luau expects.
 local RoomGrid = {}
 

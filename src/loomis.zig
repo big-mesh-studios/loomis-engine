@@ -52,6 +52,7 @@ pub const model = @import("model.zig");
 pub const model_io = @import("model_io.zig");
 pub const model_definition = @import("model_definition.zig");
 pub const scene = @import("scene.zig");
+pub const marker = @import("marker.zig");
 pub const scene_document = @import("scene_document.zig");
 pub const prefab = @import("prefab.zig");
 pub const data_assets = @import("data_assets.zig");

@@ -26,6 +26,7 @@ const prefab = @import("prefab.zig");
 const ui_components = @import("ui/components.zig");
 const collision_mod = @import("collision.zig");
 const animation_mod = @import("animation.zig");
+const marker_mod = @import("marker.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -212,6 +213,7 @@ pub const SceneRuntime = struct {
             .speed_modifier = try world.registerComponent(@import("first_person.zig").SpeedModifier, "first_person.SpeedModifier"),
         };
         _ = try world.registerComponent(render.DataRecordRef, "data.RecordRef");
+        _ = try world.registerComponent(marker_mod.Marker, "gameplay.Marker");
         return .{
             .allocator = allocator,
             .world = world,

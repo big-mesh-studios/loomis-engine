@@ -5,6 +5,7 @@
 
 local Rules = require("rules")
 local Rooms = require("content/rooms")
+local RoomMarkers = require("content/room_markers")
 local Dialogue = require("content/dialogue")
 local Collision = require("lib/collision")
 local Save = require("lib/save")
@@ -700,6 +701,7 @@ local function room_entered(entry)
   state.room = room_id
   state.entry = entry
   local def = Rooms[room_id]
+  RoomMarkers.apply(def)
   if state.restoring and state.restore_x and state.restore_y then
     state.x = clamp(state.restore_x, 0.3, def.width - 0.3)
     state.y = clamp(state.restore_y, 0.3, def.height - 0.3)

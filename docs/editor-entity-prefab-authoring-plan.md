@@ -1,6 +1,6 @@
 # Editor Entity / Prefab Authoring Plan
 
-Status: in progress (started 2027-01-01; M1 complete, M2 next; M5 export design
+Status: in progress (started 2027-01-01; M1–M2 complete, M3 next; M5 export design
 settled as prebuilt player containers)
 
 ## Goal
@@ -46,12 +46,33 @@ from the editor:
 
 - [x] Verify and document the editor prefab placement flow (Assets → Place / drag, scene
       tree, inspector overrides, MCP `prefab_place`).
-- Add visible marker/prefab sprites for common gameplay entity types (spawn, door, pickup,
-  enemy spawn, trigger) with preview-friendly components.
-- Make room load consume authored prefab instances/markers as active room content instead of
-  hand-maintained Lua entity lists (`content/rooms.luau`).
-- Validate placed entity markers/overrides offline and enforce room-local ownership.
-- Migrate Wickhaven room entities out of `rooms.luau` as the proof case.
+- [x] Add `gameplay.Marker` component (kind/variant/id/target/entry/flags/grid coords/order)
+      with editor inspector schema and prefab preview sprites.
+- [x] Make room load consume authored prefab instances/markers as active room content:
+      `content/room_markers.luau` queries `gameplay.Marker` entities, reconstructs room content
+      tables, and hides preview sprites; `game.luau` applies it on every room entry.
+- [x] Validate placed entity markers/overrides offline and enforce room-local ownership:
+      `tools/room_layout_check.py` decodes scene/prefab binaries, validates ownership, ids,
+      required fields, doors, reachability, and critical content; `render_tilemaps.py` uses
+      the same expanded content.
+- [x] Migrate Wickhaven room entities out of `rooms.luau` as the proof case: 49 marker
+      prefabs (27 prop kinds + gameplay/pickup/enemy/NPC markers), 490 prefab instances across
+      12 room scenes, `rooms.luau` reduced to metadata only, and `slice_scene_markers` scenario
+      coverage added.
+
+### Room entity marker workflow (M2)
+
+1. Open a room scene (for example `scenes/room_village.scene`); the tilemap and existing
+   prefab marker instances render in the viewport.
+2. Place marker prefabs from **Assets** (`room_prop_*`, `room_door`, `room_enemy_*`,
+   `room_npc_*`, `room_pickup_*`, etc.) or duplicate existing placed markers.
+3. Select the instance and edit `gameplay.Marker` fields (`kind`, `variant`, `id`, `target`,
+   `entry`, `flag`, `requires_flag`, `drop`, `tx`/`ty`, `order`) in the Inspector; position the
+   instance in the room.
+4. Run `python3 apps/wickhaven/tools/render_tilemaps.py` (or `room_layout_check.py`) to
+   validate ownership, required fields, footprints/reachability, doors, and critical content.
+5. At runtime `content/room_markers.luau` reads the active room's marker entities and hides
+   their preview sprites so gameplay pools own rendering.
 
 ## Workstream 2 — Runtime prefab spawning API
 
@@ -142,8 +163,10 @@ pack/script ABI changes). The editor's Export button only cooks and packages:
       a Luau script that spawns a prefab, verifies its components, script, behavior params
       and defaults, and confirms despawn + dead handle after a Luau room transition;
       browser host ABI check passes.
-- [ ] M2: Wickhaven entities migrated to room-scene prefab/marker instances; rooms.luau
-      reduced to room metadata.
+- [x] M2: Wickhaven entities migrated to room-scene prefab/marker instances; rooms.luau
+      reduced to room metadata. 49 marker prefabs + 490 scene prefab instances across 12 rooms;
+      runtime `content/room_markers.luau` reconstructs content and hides preview sprites;
+      offline validator/renderer decode scene markers directly; all 19 Wickhaven scenarios pass.
 - [ ] M3: 2D character/collider/trigger component kit usable from prefabs.
 - [ ] M4: visual 2D animation + named input action authoring.
 - [ ] M5: prebuilt player containers + pack/config export pipeline, plus an end-to-end
@@ -153,8 +176,7 @@ pack/script ABI changes). The editor's Export button only cooks and packages:
 
 ## Immediate next steps (resume here)
 
-1. Start M2: author marker/entity prefabs (spawn, door, pickup, enemy spawn, trigger), make
-   room load consume scene-placed prefab instances, validate them offline, and migrate
-   Wickhaven off `content/rooms.luau` entity lists.
-2. Then M3 gameplay components, M4 animation/input authoring, and M5 container export +
-   vertical slice.
+1. Start M3: reusable 2D gameplay component kit — `Character2D` actor/movement against tilemap
+   collision masks, hitbox/hurtbox/damage/i-frames, pickups, triggers, doors, hazards, and
+   camera follow behaviors inspectable in the editor.
+2. Then M4 animation/input authoring, and M5 container export + vertical slice.

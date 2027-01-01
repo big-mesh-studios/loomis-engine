@@ -143,10 +143,13 @@ python3 apps/wickhaven/tools/curate_armm_assets.py "/path/to/gfx"
 #    authored visual source of truth (edit them in the Loomis editor or via the tilemap MCP
 #    tools). Per-tile collision flags live on the tilesets (tiles_village.tileset /
 #    tiles_dungeon.tileset) and can be toggled for the selected palette tile in Tools → Tile
-#    Authoring or via the tilemap_set_tile_flags MCP command. Room entities/doors/props live
-#    in content/rooms.luau. The game
-#    derives room collision grids at runtime in content/room_grid.luau via the engine
-#    loomis.tilemap_* API. Validate maps, tile flags, borders/doors, and reachability with:
+#    Authoring or via the tilemap_set_tile_flags MCP command. Room entities/doors/props are
+#    authored as prefab marker instances in project/scenes/room_*.scene using prefabs in
+#    project/prefabs/*.lprefab (gameplay.Marker component + preview sprite). content/rooms.luau
+#    holds room metadata only; content/room_markers.luau queries the active room scene at
+#    runtime. The game derives room collision grids in content/room_grid.luau via the engine
+#    loomis.tilemap_* API. Validate maps, tile flags, marker ownership/fields, borders/doors,
+#    and reachability with:
 python3 apps/wickhaven/tools/room_layout_check.py
 
 # 3. Regenerate the Phase 0 pixel-pipeline / room-lifecycle test rooms:
@@ -164,14 +167,19 @@ ArMM1998 kit was chosen and imported; the previous Ninja art subset was removed 
 acceptance, leaving only the CC0 Ninja Adventure OGG audio.
 
 Map tilemaps (`assets/maps/*.tilemap`, Ground + Detail + Foreground layers), tileset
-collision flags (`assets/tiles_*.tileset`), and `content/rooms.luau` are authored sources of
-truth. The engine caches a collision mask per tilemap from the Ground layer + tileset tile
-flags and exposes it to Luau (`loomis.tilemap_info`, `loomis.tilemap_rows`,
-`loomis.tilemap_collision`). At room load, `content/room_grid.luau` overlays prop/breakable/
-crack/secret-wall/hazard cells from `rooms.luau` using shared footprint metadata in
-`content/room_footprints.luau`. `tools/room_layout_check.py` reads the same tileset flags and
-footprint metadata to mirror the derivation offline and validate border openings against
-declared doors and content reachability. `curate_armm_assets.py` writes `generated_tiles.zig`,
+collision flags (`assets/tiles_*.tileset`), and room scenes (`scenes/room_*.scene`) are
+authored sources of truth. Room entities are `prefab_instance` nodes referencing marker
+prefabs in `prefabs/` (each carries a `gameplay.Marker` component plus a preview sprite in
+the editor); `content/rooms.luau` is metadata only (name, music, auto-save flag, ending,
+brazier reward). The engine caches a collision mask per tilemap from the Ground layer +
+tileset tile flags and exposes it to Luau (`loomis.tilemap_info`, `loomis.tilemap_rows`,
+`loomis.tilemap_collision`). On room entry, `content/room_markers.luau` queries
+`gameplay.Marker` entities, reconstructs room content tables, and hides their preview
+sprites; `content/room_grid.luau` then overlays prop/breakable/crack/secret-wall/hazard cells
+using shared footprint metadata in `content/room_footprints.luau`. `tools/room_layout_check.py`
+decodes the scene/prefab binaries directly to mirror the derivation offline and validate
+room-local marker ownership, required fields, borders/doors, reachability, and critical
+content. `tools/render_tilemaps.py` consumes the same expanded markers for review renders. `curate_armm_assets.py` writes `generated_tiles.zig`,
 `scripts/content/atlas.luau`, and the tileset assets; `curate_audio.py` re-curates the active
 OGG audio and audio provenance entries without touching the ArMM art.
 
@@ -181,7 +189,8 @@ OGG audio and audio provenance entries without touching the ArMM art.
 apps/wickhaven/
   project/
     loomis.project
-    scenes/                 -- game.scene shell + 12 room scenes + room-lifecycle test scenes
+    scenes/                 -- game.scene shell + 12 room scenes (prefab marker instances) + tests
+    prefabs/                -- room marker/entity prefabs (gameplay.Marker + preview sprite)
     assets/                 -- curated ArMM1998 PNGs + derived sprites, tilesets, font, pipeline
                                test assets, audio/*.ogg (29, Ninja CC0), maps/*.tilemap,
                                CREDITS.md, curation_manifest.json
@@ -189,8 +198,9 @@ apps/wickhaven/
       rules.luau            -- tuning/constants, map-size-aware door spawn/trigger, camera clamp
       game.luau             -- persistent controller (state machine, camera, composed hero,
                                combat/parry/spin, flares, braziers/cracks, boss, rooms, UI)
-      content/room_grid.luau -- runtime collision grid derivation from tilemap flags + rooms data
-      content/rooms.luau    -- AUTHORED room graph + props/breakables/cracks/braziers/NPCs/enemies
+      content/room_grid.luau -- runtime collision grid derivation from tilemap flags + markers
+      content/room_markers.luau -- queries gameplay.Marker scene prefabs into room content
+      content/rooms.luau    -- room metadata only (name, music, flags, brazier reward)
       content/atlas.luau    -- GENERATED object UV table for objects.png
       content/animations.luau -- composed hero/sword/shield clip and offset tables
       content/dialogue.luau -- original dialogue, signs, banners, ending
@@ -199,7 +209,7 @@ apps/wickhaven/
       lib/save.luau         -- versioned Continue JSON schema
       lib/sprite_anim.luau  -- shared named sprite-clip playback (frames/fps/loop/once)
       room_test.luau, probe_a.luau, probe_b.luau -- two-room lifecycle test scripts
-    scenarios/              -- 18 headless smoke/lifecycle/slice scenarios
+    scenarios/              -- 19 headless smoke/lifecycle/slice scenarios
   tools/                    -- ArMM art/audio curation, room_layout_check.py, review renderer, web smoke
 ```
 
@@ -208,6 +218,8 @@ apps/wickhaven/
 - `pipeline_test` — 320×192 pixel-pipeline test room (anchors, UV frames, tilemap).
 - `room_lifecycle` — persistent root + Room A → Room B → Room A overlay transfers and spawn
   placement with old-room teardown.
+- `slice_scene_markers` — scene-authored prefab markers populate room content, expose
+  `gameplay.Marker` fields/transforms, hide preview sprites, and unload across room changes.
 - `slice_title` — title → New Game → village loaded with persistent HUD/player and hidden
   composed layers.
 - `slice_village_pell` — page Old Pell's guard/parry/combo/flare hints, grant Lamp-Shield,
