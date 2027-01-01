@@ -1,0 +1,35 @@
+# Death/retry respawn clears pooled map sprites from the room where the player died.
+loomis_scenario = 1
+name = slice_death_respawn
+scene = scenes/game.scene
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 4
+assert_log = entered room room.village start
+
+# Enter the Entry hall, whose auto-save checkpoint is used for Try Again.
+emit = test.warp | string | room.lantern_entrance,south
+advance = 4
+assert_log = entered room room.lantern_entrance south
+assert_log = progress saved room.lantern_entrance south
+
+# Enter the Flare Vault (17 static pool sprites), stand on a vent, and die.
+emit = test.warp | string | room.lantern_item_room,south
+advance = 4
+assert_log = entered room room.lantern_item_room south
+emit = test.set | string | health=1;x=18.5;y=12.5
+advance = 1
+advance = 260
+assert_log = player hurt HP 0
+
+# Try Again reloads the Entry save; slots only used by the vault must be hidden.
+key = E | down
+advance = 1
+key = E | up
+advance = 4
+assert_log = continue loaded room.lantern_entrance
+assert_log = entered room room.lantern_entrance south
+assert_field = Pool 15 | render.Sprite | layer_mask | 0
+assert_field = Pool 16 | render.Sprite | layer_mask | 0

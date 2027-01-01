@@ -22,6 +22,7 @@ local prev_interact = false
 local saved_ui_cache = {}
 local POOL_SIZE = 192
 local pool_flip = {}
+local last_pool_visible_end = 0
 
 local FACING_CLIP = { down = "down", up = "up", left = "left", right = "right" }
 local FACING_VEC = { down = { 0, -1 }, up = { 0, 1 }, left = { -1, 0 }, right = { 1, 0 } }
@@ -424,6 +425,15 @@ local function hide_pool(slot)
   if entity then loomis.set_field(entity, "render.Sprite", "layer_mask", 0) end
 end
 
+local function hide_all_pool()
+  -- Only touch slots that could have been drawn; respawning resets state counters, so the
+  -- module-level high-water mark keeps stale map sprites from surviving a fresh state.
+  for slot = 1, math.min(POOL_SIZE, math.max(last_pool_visible_end, 0)) do
+    hide_pool(slot)
+  end
+  last_pool_visible_end = 0
+end
+
 local function brazier_is_lit(bz)
   if bz.flag and bz.flag ~= "" then return has_flag(bz.flag) end
   return has_room_progress(state.room, "brazier." .. bz.id)
@@ -499,7 +509,7 @@ local function rebuild_static()
   local old_static = state.static_slots
   local old_dynamic = state.dynamic_end
   -- Hide stale pool entries (rebuilt only when room state changes).
-  local upto = math.max(old_static, old_dynamic)
+  local upto = math.max(old_static, old_dynamic, last_pool_visible_end)
   for idx = slot, upto do hide_pool(idx) end
   if old_dynamic > upto then
     for idx = slot, old_dynamic do hide_pool(idx) end
@@ -582,6 +592,9 @@ end
 
 local function load_room_contents(room_id)
   local def = Rooms[room_id]
+  -- Fresh room load: clear every pooled sprite so a respawn/transition can never leave
+  -- props from the previous map visible (state slots are reset by fresh-state respawns).
+  hide_all_pool()
   state.enemies = {}
   state.projectiles = {}
   state.active_flares = {}
@@ -730,6 +743,7 @@ local function start_new_game()
   state = fresh_state()
   state.mode = "play"
   bind_refs()
+  hide_all_pool()
   apply_ui()
   refresh_stats()
   set_visible(refs.title_panel, false)
@@ -772,6 +786,7 @@ local function continue_game()
   fresh.transition = 0.2
   state = fresh
   bind_refs()
+  hide_all_pool()
   apply_ui()
   refresh_stats()
   set_visible(refs.title_panel, false)
@@ -784,6 +799,7 @@ end
 local function return_to_title()
   state.mode = "title"
   state.dialog = nil
+  hide_all_pool()
   state.pending_room = nil
   state.transition = 0
   state.enemies = {}
@@ -2408,6 +2424,7 @@ function refresh_visuals()
   end
   hide_dynamic_from(slot)
   state.dynamic_end = slot - 1
+  last_pool_visible_end = state.dynamic_end
 
   -- Room presence: hide hero layers entirely on the title screen.
   local in_room = state.room ~= nil

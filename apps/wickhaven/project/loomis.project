@@ -102,3 +102,4 @@ scenario = slice_camera_follow = scenarios/slice_camera_follow.lscenario
 scenario = slice_spin_parry = scenarios/slice_spin_parry.lscenario
 scenario = slice_flare_puzzle = scenarios/slice_flare_puzzle.lscenario
 scenario = slice_ember_parry = scenarios/slice_ember_parry.lscenario
+scenario = slice_death_respawn = scenarios/slice_death_respawn.lscenario

@@ -199,7 +199,7 @@ apps/wickhaven/
       lib/save.luau         -- versioned Continue JSON schema
       lib/sprite_anim.luau  -- shared named sprite-clip playback (frames/fps/loop/once)
       room_test.luau, probe_a.luau, probe_b.luau -- two-room lifecycle test scripts
-    scenarios/              -- 17 headless smoke/lifecycle/slice scenarios
+    scenarios/              -- 18 headless smoke/lifecycle/slice scenarios
   tools/                    -- ArMM art/audio curation, room_layout_check.py, review renderer, web smoke
 ```
 
@@ -234,6 +234,8 @@ apps/wickhaven/
   both braziers to open the secret cache, walking through the secret wall and collecting the
   hidden heart.
 - `slice_ember_parry` — timed guard parry reflects a Wisp ember back and defeats the Wisp.
+- `slice_death_respawn` — dying in a later room and choosing Try Again restores the saved room
+  without leaking pooled sprites from the death room.
 
 Scenarios use project-local `test.warp` / `test.set` / `test.probe` events emitted only by
 scenario files to place the player in a room/flag combination or request camera/game state
