@@ -26,8 +26,10 @@ together:
 ```
 
 The launcher serves the editor on port 8000 and the relay on port 8765 and stops both on Ctrl+C.
-For Termux/mobile browsers it listens on the LAN by default and prints a link using the device's
-LAN address. Use `LOOMIS_DEV_HOST=127.0.0.1 ./serve-editor-web-mcp.sh` to keep it on loopback.
+By default it listens on loopback (`127.0.0.1`), so the printed link is a secure-context
+`http://127.0.0.1` URL and the relay is not exposed on the network. Use
+`LOOMIS_DEV_HOST=0.0.0.0 ./serve-editor-web-mcp.sh` to listen on the LAN and print a link using the
+device's LAN address for browsers on other devices.
 
 To run the pieces separately—for example while using the native editor so the static web server
 is not started—use:

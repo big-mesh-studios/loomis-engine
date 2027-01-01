@@ -6,16 +6,17 @@
 # Stops both servers together on Ctrl+C. For native editing, keep using the relay-only
 # ./serve-editor-mcp.sh so the static web server is not started.
 #
-# By default both services listen on the LAN and the printed editor link uses this device's LAN
-# address, which is what a real mobile browser on the same network needs. Set
-# LOOMIS_DEV_HOST=127.0.0.1 to keep everything on loopback.
+# By default both services listen on loopback (127.0.0.1), which keeps the editor in a secure
+# context for browser folder access and avoids exposing the relay on the network. Set
+# LOOMIS_DEV_HOST=0.0.0.0 to serve the LAN; the printed editor link then uses this device's LAN
+# address for browsers on another device.
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 web_dir="$script_dir/zig-out/editor-web"
 web_port=${1:-8000}
 relay_port=${2:-8765}
-dev_host=${LOOMIS_DEV_HOST:-0.0.0.0}
+dev_host=${LOOMIS_DEV_HOST:-127.0.0.1}
 
 if [ ! -f "$web_dir/project/loomis.project" ]; then
     printf '%s\n' 'Web editor build not found. Run ./build.sh web first.' >&2
