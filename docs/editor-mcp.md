@@ -27,9 +27,12 @@ together:
 
 The launcher serves the editor on port 8000 and the relay on port 8765 and stops both on Ctrl+C.
 By default it listens on loopback (`127.0.0.1`), so the printed link is a secure-context
-`http://127.0.0.1` URL and the relay is not exposed on the network. Use
-`LOOMIS_DEV_HOST=0.0.0.0 ./serve-editor-web-mcp.sh` to listen on the LAN and print a link using the
-device's LAN address for browsers on other devices.
+`http://127.0.0.1` URL and the relay is not exposed on the network. In loopback mode the
+launchers default to the stable local tokens `dev-agent` (agent) and `dev-editor` (editor) when
+`LOOMIS_MCP_AGENT_TOKEN` / `LOOMIS_MCP_EDITOR_TOKEN` are unset, so the local OpenCode config works
+without exporting them. Use `LOOMIS_DEV_HOST=0.0.0.0 ./serve-editor-web-mcp.sh` to listen on the
+LAN and print a link using the device's LAN address for browsers on other devices; in LAN mode
+leave the tokens unset to generate random secrets or supply strong values explicitly.
 
 To run the pieces separately—for example while using the native editor so the static web server
 is not started—use:
@@ -40,8 +43,9 @@ is not started—use:
 ```
 
 `serve-editor-mcp.sh` accepts an editor URL and relay port (`./serve-editor-mcp.sh
-http://127.0.0.1:8000/ 8765`). Set `LOOMIS_RELAY_HOST=0.0.0.0` when the relay needs to be
-reachable from a mobile browser on the LAN; the printed link then uses the LAN address.
+http://127.0.0.1:8000/ 8765`). It uses the same loopback token defaults. Set
+`LOOMIS_RELAY_HOST=0.0.0.0` when the relay needs to be reachable from a mobile browser on the
+LAN; the printed link then uses the LAN address and tokens are generated randomly unless supplied.
 
 The relay prints three things:
 

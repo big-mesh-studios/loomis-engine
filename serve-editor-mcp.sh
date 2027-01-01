@@ -17,6 +17,14 @@ relay_host=${LOOMIS_RELAY_HOST:-127.0.0.1}
 advertise_host=$relay_host
 public_url=
 
+if [ "$relay_host" = "127.0.0.1" ] || [ "$relay_host" = "localhost" ] || [ "$relay_host" = "::1" ]; then
+    # Stable local-only defaults so the checked-in OpenCode loopback config works without
+    # exporting tokens. LAN mode keeps generating random tokens unless explicitly supplied.
+    : "${LOOMIS_MCP_AGENT_TOKEN:=dev-agent}"
+    : "${LOOMIS_MCP_EDITOR_TOKEN:=dev-editor}"
+    export LOOMIS_MCP_AGENT_TOKEN LOOMIS_MCP_EDITOR_TOKEN
+fi
+
 if [ -z "$editor_url" ] || [ "$relay_host" = "0.0.0.0" ]; then
     if [ "$relay_host" = "0.0.0.0" ]; then
         advertise_host=$(python3 -c '
