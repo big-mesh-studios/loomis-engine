@@ -75,8 +75,8 @@ cmake -S "$luau_src" -B "$work/luau-build" "${cmake_common[@]}" \
   -DLUAU_BUILD_TESTS=OFF \
   -DLUAU_BUILD_WEB=OFF \
   -DLUAU_BUILD_SHARED=OFF \
-  -DCMAKE_CXX_FLAGS="-fexceptions" \
-  -DCMAKE_C_FLAGS="-fexceptions" >/dev/null
+  -DCMAKE_CXX_FLAGS="-fexceptions -g0" \
+  -DCMAKE_C_FLAGS="-fexceptions -g0" >/dev/null
 cmake --build "$work/luau-build" --target Luau.VM Luau.Compiler Luau.Ast Luau.Bytecode Luau.Common Luau.Analysis Luau.Config -j2 >/dev/null
 cp "$work/luau-build"/libLuau.*.a "$luau_prefix/lib/"
 

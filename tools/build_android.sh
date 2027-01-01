@@ -139,6 +139,11 @@ echo "Linking libloomis_android.so..."
   -static-libstdc++ \
   -landroid -llog -lEGL -lGLESv3 -lOpenSLES -lm -ldl
 
+# The NDK CMake toolchain compiles dependencies with -g even in Release, and Zig
+# keeps debug info in static libraries; strip the final shared object before
+# packaging so DWARF does not dominate the uncompressed APK.
+"$toolchain/bin/llvm-strip" --strip-unneeded "$out/lib/arm64-v8a/libloomis_android.so"
+
 echo "Staging editor project and font assets..."
 cp -a "$root/apps/editor/project" "$out/assets/project"
 cp "$root/apps/editor/assets/LatoLatin-Regular.ttf" "$out/assets/LatoLatin-Regular.ttf"
