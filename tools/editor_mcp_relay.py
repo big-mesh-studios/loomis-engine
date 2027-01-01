@@ -626,6 +626,14 @@ TOOLS = [
         "_command": "tilemap.set_tile",
     },
     {
+        "name": "tilemap_set_tile_flags",
+        "description": "Set per-tile collision flags on a tileset (defaults to the active tileset). Bit 1 solid, bit 2 water, bit 4 hazard; flags 0..7. Invalidates cached tilemap collision masks and persists through normal project save.",
+        "inputSchema": _obj({"tile": {"type": "integer", "minimum": 1}, "flags": {"type": "integer", "minimum": 0, "maximum": 7}, "tileset": {"type": "string"}}, ["tile", "flags"]),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "command",
+        "_command": "tilemap.set_tile_flags",
+    },
+    {
         "name": "tilemap_set_palette_tile",
         "description": "Choose the active palette tile id used by interactive tile tools.",
         "inputSchema": _obj({"value": {"type": "integer", "minimum": 0}}, ["value"]),

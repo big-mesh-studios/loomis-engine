@@ -148,6 +148,7 @@ pub const TileAuthoringView = struct {
     active_layer: u32 = 0,
     layer_count: u32 = 0,
     palette_tile: u32 = 1,
+    palette_flags: u8 = 0,
     active_auto_set: []const u8 = "",
     auto_set_names: []const []const u8 = &.{},
     auto_slots: [16]u32 = @splat(0),
@@ -805,6 +806,7 @@ pub const Action = union(enum) {
     toggle_layer_flag: struct { index: u32, flag: u8 },
     remove_layer: u32,
     select_palette_tile: u32,
+    toggle_tile_flag: u8,
     set_auto_tile_set: FixedText,
     add_auto_tile_set: FixedText,
     set_tileset_field: struct { field: u8, text: FixedText },
@@ -2017,6 +2019,28 @@ pub const Shell = struct {
             .width = .{ .percent = 100 },
             .height = .auto,
         }, null);
+        // Collision metadata for the currently selected palette tile (engine tile_flags).
+        _ = try self.text("tile-flags-label", parent, "Selected tile collision flags", 11.5, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        const flag_row = try self.container("tile-flags-row", parent, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_direction = .row,
+            .gap = 4,
+            .flex_shrink = 0,
+        }, null);
+        {
+            const flag_defs = [_]struct { key: []const u8, label: []const u8, mask: u8 }{
+                .{ .key = "tile-flag-solid", .label = "Solid", .mask = 1 },
+                .{ .key = "tile-flag-water", .label = "Water", .mask = 2 },
+                .{ .key = "tile-flag-hazard", .label = "Hazard", .mask = 4 },
+            };
+            for (flag_defs) |flag_def| {
+                _ = try self.button(flag_def.key, flag_row, flag_def.label, .{ .toggle_tile_flag = flag_def.mask }, (tile.palette_flags & flag_def.mask) != 0, false, .button, true);
+            }
+        }
         var value_buffer: [32]u8 = undefined;
         const slice_fields = [_]struct { label: []const u8, value: u32 }{
             .{ .label = "Tile W", .value = tile.tile_width },

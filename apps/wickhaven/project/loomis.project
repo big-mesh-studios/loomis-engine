@@ -73,6 +73,7 @@ sound = sfx_victory = assets/audio/sfx_victory.ogg
 script = rules = scripts/rules.luau
 script = content/rooms = scripts/content/rooms.luau
 script = content/room_grid = scripts/content/room_grid.luau
+script = content/room_footprints = scripts/content/room_footprints.luau
 script = content/atlas = scripts/content/atlas.luau
 script = content/animations = scripts/content/animations.luau
 script = content/dialogue = scripts/content/dialogue.luau

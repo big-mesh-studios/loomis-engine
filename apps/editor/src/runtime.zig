@@ -245,6 +245,7 @@ const CommandKind = enum(c_int) {
     level_add_opening = 115,
     level_remove_opening = 116,
     level_select_element = 117,
+    toggle_tile_flag = 118,
     _,
 };
 
@@ -5477,6 +5478,7 @@ pub const Runtime = struct {
                 tile_view.margin = tileset.asset.margin;
                 tile_view.spacing = tileset.asset.spacing;
                 tile_view.tile_count = tileset.asset.tileCount();
+                tile_view.palette_flags = tileset.asset.tileFlags(self.palette_tile);
                 if (self.activeAutoSetIndex(tileset)) |set_index| {
                     const set = &tileset.asset.auto_sets.items[set_index];
                     tile_view.active_auto_set = set.name;
@@ -7387,6 +7389,7 @@ pub const Runtime = struct {
             .toggle_layer_flag => |toggle| self.applyShellCommandWithFlag(.set_layer_flag, @intCast(@min(toggle.index, @as(u32, std.math.maxInt(i32)))), toggle.flag, ""),
             .remove_layer => |layer_index| self.applyShellCommand(.remove_layer, @intCast(@min(layer_index, @as(u32, std.math.maxInt(i32))))),
             .select_palette_tile => |tile_id| self.applyShellCommand(.select_palette_tile, @intCast(@min(tile_id, @as(u32, std.math.maxInt(i32))))),
+            .toggle_tile_flag => |mask| self.applyShellCommandWithFlag(.toggle_tile_flag, @intCast(self.palette_tile), mask, ""),
             .set_auto_tile_set => |value| self.applyShellCommandWithFlag(.set_auto_tile_set, 0, 0, value.slice()),
             .add_auto_tile_set => |value| self.applyShellCommandWithFlag(.add_auto_tile_set, 0, 0, value.slice()),
             .set_tileset_field => |value| self.applyShellCommandWithFlag(.set_tileset_field, value.field, 0, value.text.slice()),
@@ -10573,6 +10576,7 @@ pub const Runtime = struct {
             .add_auto_tile_set => self.addAuthoringAutoSet(text),
             .set_auto_tile_slot => self.setAuthoringAutoSlot(index, text),
             .set_tileset_field => self.setAuthoringTilesetField(index, text),
+            .toggle_tile_flag => self.toggleAuthoringTileFlag(@intCast(@max(index, 0)), @intCast(@max(flag, 0))),
             .set_active_tileset => {
                 if (index >= 0 and @as(usize, @intCast(index)) < self.tilesets.items.len) {
                     self.replaceOptionalName(&self.active_tileset_name, self.tilesets.items[@intCast(index)].name);
@@ -14948,6 +14952,37 @@ pub const Runtime = struct {
         self.ui_model_dirty = true;
         self.redraw_requested = true;
         self.setStatusFmt("Mapped mask {d} -> tile {d}", .{ mask, tile_id });
+    }
+
+    fn applyTileFlagsToTileset(self: *Runtime, tileset_name: []const u8, tile_id: u32, flags: u8) bool {
+        const tileset = self.findTilesetMut(tileset_name) orelse return false;
+        if (tile_id == 0 or tile_id > tileset.asset.tileCount()) return false;
+        if ((flags & ~tile_assets.tile_flag_mask) != 0) return false;
+        if (tileset.asset.tileFlags(tile_id) == flags) return true;
+        tileset.asset.setTileFlags(tile_id, flags) catch return false;
+        const bytes = tile_assets.encodeTileset(self.allocator, &tileset.asset) catch return false;
+        defer self.allocator.free(bytes);
+        self.syncTileAssetToProject(.tileset, tileset.name, bytes) catch return false;
+        self.project.markTileAssetDirty(tileset.name);
+        self.state.markDirty();
+        // Tile flags feed tilemap collision masks; sync invalidates cached masks.
+        self.syncAuthoredTilemaps();
+        self.preview_dirty = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        return true;
+    }
+
+    fn toggleAuthoringTileFlag(self: *Runtime, tile_id: u32, mask: u8) void {
+        if (mask == 0 or (mask & ~tile_assets.tile_flag_mask) != 0) return;
+        const tileset_name = self.active_tileset_name orelse return;
+        const tileset = self.findTileset(tileset_name) orelse return;
+        const current = tileset.asset.tileFlags(tile_id);
+        if (!self.applyTileFlagsToTileset(tileset_name, tile_id, current ^ mask)) {
+            self.setStatusFmt("Could not update collision flags for tile {d}", .{tile_id});
+            return;
+        }
+        self.setStatusFmt("Tile {d} collision flags = {d}", .{ tile_id, current ^ mask });
     }
 
     fn setAuthoringTilesetField(self: *Runtime, field: i32, raw: []const u8) void {
@@ -21206,6 +21241,10 @@ pub const Runtime = struct {
                 result.width = map.asset.width;
                 result.height = map.asset.height;
                 result.tile_size = map.asset.tile_size;
+                if (self.findTileset(map.asset.tileset)) |tileset| {
+                    result.tile_count = tileset.asset.tileCount();
+                    result.tile_flags = tileset.asset.tile_flags;
+                }
                 const layers = try allocator.alloc(editor.commands.HostTilemapLayer, map.asset.layers.items.len);
                 errdefer allocator.free(layers);
                 for (layers, map.asset.layers.items) |*layer, source| {
@@ -21279,6 +21318,14 @@ pub const Runtime = struct {
         self.ui_model_dirty = true;
         self.redraw_requested = true;
         self.setStatusFmt("Agent set tile ({d},{d})", .{ x, y });
+        return true;
+    }
+
+    fn agentTilemapSetTileFlags(userdata: ?*anyopaque, tileset_name: ?[]const u8, tile_id: u32, flags: u8) bool {
+        const self: *Runtime = @ptrCast(@alignCast(userdata orelse return false));
+        const name = tileset_name orelse (self.active_tileset_name orelse return false);
+        if (!self.applyTileFlagsToTileset(name, tile_id, flags)) return false;
+        self.setStatusFmt("Agent set tile {d} collision flags = {d}", .{ tile_id, flags });
         return true;
     }
 
@@ -21637,6 +21684,7 @@ pub const Runtime = struct {
                 .tilemap_set_active_layer = agentTilemapSetActiveLayer,
                 .tilemap_set_tile = agentTilemapSetTile,
                 .tilemap_set_palette_tile = agentTilemapSetPaletteTile,
+                .tilemap_set_tile_flags = agentTilemapSetTileFlags,
                 .pixel_state = agentPixelState,
                 .pixel_open = agentPixelOpen,
                 .pixel_set = agentPixelSet,

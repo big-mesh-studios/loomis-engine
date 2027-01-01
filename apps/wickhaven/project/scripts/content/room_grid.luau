@@ -5,17 +5,17 @@
 -- Rows are top-down strings using the same cell language as lib/collision.luau expects.
 local RoomGrid = {}
 
-local TREE_KINDS = {
-  tree_green = true, tree_green2 = true, tree_leafy = true, tree_big = true,
-  tree_dark = true, tree_dark2 = true, tree_dead = true, tree_sakura = true,
-}
-local HOUSE_KINDS = {
-  house_orange = true, house_beige = true, house_red = true, house_shop = true, house_green = true,
-}
-local SOLID_PROP_KINDS = {
-  box = true, box_red = true, urn_blue = true, urn_gold = true, urn_red = true, urn_orange = true,
-  crate = true, pillar = true, crystal = true,
-}
+local Footprints = require("content/room_footprints")
+
+local function set_of(names)
+  local result = {}
+  for _, name in ipairs(names or {}) do result[name] = true end
+  return result
+end
+
+local TREE_KINDS = set_of(Footprints.tree_kinds)
+local HOUSE_KINDS = set_of(Footprints.house_kinds)
+local SOLID_PROP_KINDS = set_of(Footprints.solid_prop_kinds)
 
 function RoomGrid.build(def)
   local info = loomis.tilemap_info(def.map)
@@ -60,10 +60,10 @@ function RoomGrid.build(def)
     elseif kind == "rock_brown" then
       set_cell(px, py, "r")
     elseif HOUSE_KINDS[kind] then
-      local x0 = math.floor(prop.x) - 2
-      local y0 = height - 3 - math.floor(prop.y)
-      for cy = y0, y0 + 2 do
-        for cx = x0, x0 + 3 do
+      local x0 = math.floor(prop.x) - Footprints.house_anchor_offset_x
+      local y0 = height - Footprints.house_height - math.floor(prop.y)
+      for cy = y0, y0 + Footprints.house_height - 1 do
+        for cx = x0, x0 + Footprints.house_width - 1 do
           set_cell(cx, cy, "h")
         end
       end

@@ -148,7 +148,10 @@ Queries:
   defaults, ranges, choices, and data schemas
 - `project_list_scenes`: scene paths, active scene, and dirty flags
 - `asset_list`: asset catalog entries with kind, name, path, load status, and detail
-- `tilemap_get_state`: active tilemap/tileset, dimensions, active layer, palette tile, layers
+- `tilemap_get_state`: active tilemap/tileset, dimensions, active layer, palette tile, layers,
+  and the active tileset's per-tile collision flags
+- `tilemap_set_tile_flags`: set per-tile collision metadata on a tileset (bit 1 solid,
+  bit 2 water, bit 4 hazard) and invalidate cached tilemap collision masks
 - `pixel_editor_get_state` and `pixel_editor_get_pixel`: open pixel document and RGBA pixel reads
 - `prefab_get_edit_state`: whether a prefab source session is open, its name, and dirty state
 - `prefab_inspect_instance`: source and added child nodes with prefab-local ids and parents
@@ -172,8 +175,8 @@ Commands:
 - History and saving: undo, redo, `project_save`
 - Project scenes: create a scene, open another scene by path
 - Model assets: import/replace `.lmdef` source text and delete unreferenced imported models
-- Tilemaps: create a tilemap node, add/select a layer, choose a palette tile, and set cells
-  with undoable tilemap edits
+- Tilemaps: create a tilemap node, add/select a layer, choose a palette tile, set cells with
+  undoable tilemap edits, and toggle per-tile collision flags in Tools → Tile Authoring
 - Pixel editor: open a PNG texture/tileset, set pixels or flood-fill, undo/redo, save PNG, close
 - Prefabs: place an existing healthy prefab asset, promote a regular node subtree into a new
   prefab asset, open/save/finish prefab source sessions, inspect instance children, and override

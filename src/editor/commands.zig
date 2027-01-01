@@ -67,6 +67,9 @@ pub const HostTilemapState = struct {
     height: u32 = 0,
     tile_size: f32 = 0,
     layers: []HostTilemapLayer = &.{},
+    tile_count: u32 = 0,
+    /// One byte per one-based atlas tile id (borrowed from the active tileset asset).
+    tile_flags: []const u8 = &.{},
 };
 
 pub const HostAsset = struct {
@@ -195,6 +198,7 @@ pub const Host = struct {
     tilemap_set_active_layer: ?*const fn (?*anyopaque, u32) bool = null,
     tilemap_set_tile: ?*const fn (?*anyopaque, i32, i32, u32) bool = null,
     tilemap_set_palette_tile: ?*const fn (?*anyopaque, u32) bool = null,
+    tilemap_set_tile_flags: ?*const fn (?*anyopaque, ?[]const u8, u32, u8) bool = null,
     pixel_state: ?*const fn (?*anyopaque) HostPixelState = null,
     pixel_open: ?*const fn (?*anyopaque, []const u8) bool = null,
     pixel_set: ?*const fn (?*anyopaque, i32, i32, [4]u8, bool) bool = null,
@@ -383,6 +387,11 @@ fn handleQuery(
             try appendBoolField(out, allocator, "visible", layer.visible);
             try appendBoolField(out, allocator, "locked", layer.locked);
             try out.append(allocator, '}');
+        }
+        try appendFmt(out, allocator, "],\"tile_count\":{d},\"tile_flags\":[", .{tilemap.tile_count});
+        for (tilemap.tile_flags, 0..) |flags, index| {
+            if (index != 0) try out.append(allocator, ',');
+            try appendFmt(out, allocator, "{d}", .{flags});
         }
         try out.appendSlice(allocator, "]}}");
         return true;
@@ -1421,6 +1430,32 @@ fn handleCommand(
             return true;
         };
         _ = set_palette(host.userdata, @intCast(tile_value));
+        try writeOkPrefix(out, allocator, state.revision);
+        try out.appendSlice(allocator, "\"data\":{\"changed\":true}}");
+        applied.* = true;
+        presentation_changed.* = true;
+        return true;
+    }
+    if (std.mem.eql(u8, name, "tilemap.set_tile_flags")) {
+        const tile_value = try integerArgument(out, allocator, state, args, "tile") orelse return true;
+        const flags_value = try integerArgument(out, allocator, state, args, "flags") orelse return true;
+        if (tile_value <= 0 or tile_value > std.math.maxInt(u32) or flags_value < 0 or flags_value > 7) {
+            _ = try writeError(out, allocator, state.revision, "invalid_arguments", "'tile' must be a one-based tile id and 'flags' must be 0..7 (1 solid, 2 water, 4 hazard)");
+            return true;
+        }
+        const tileset_name = stringField(args, "tileset");
+        const host = options.host orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose tileset authoring");
+            return true;
+        };
+        const set_flags = host.tilemap_set_tile_flags orelse {
+            _ = try writeError(out, allocator, state.revision, "unavailable", "This host does not expose tileset authoring");
+            return true;
+        };
+        if (!set_flags(host.userdata, tileset_name, @intCast(tile_value), @intCast(flags_value))) {
+            _ = try writeError(out, allocator, state.revision, "tilemap_failed", "Could not set tile collision flags; check the tileset and tile id");
+            return true;
+        }
         try writeOkPrefix(out, allocator, state.revision);
         try out.appendSlice(allocator, "\"data\":{\"changed\":true}}");
         applied.* = true;

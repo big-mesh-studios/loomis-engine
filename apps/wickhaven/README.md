@@ -142,7 +142,9 @@ python3 apps/wickhaven/tools/curate_armm_assets.py "/path/to/gfx"
 # 2. Map editing workflow: the 12 room tilemaps in project/assets/maps/*.tilemap are the
 #    authored visual source of truth (edit them in the Loomis editor or via the tilemap MCP
 #    tools). Per-tile collision flags live on the tilesets (tiles_village.tileset /
-#    tiles_dungeon.tileset); room entities/doors/props live in content/rooms.luau. The game
+#    tiles_dungeon.tileset) and can be toggled for the selected palette tile in Tools → Tile
+#    Authoring or via the tilemap_set_tile_flags MCP command. Room entities/doors/props live
+#    in content/rooms.luau. The game
 #    derives room collision grids at runtime in content/room_grid.luau via the engine
 #    loomis.tilemap_* API. Validate maps, tile flags, borders/doors, and reachability with:
 python3 apps/wickhaven/tools/room_layout_check.py
@@ -166,9 +168,10 @@ collision flags (`assets/tiles_*.tileset`), and `content/rooms.luau` are authore
 truth. The engine caches a collision mask per tilemap from the Ground layer + tileset tile
 flags and exposes it to Luau (`loomis.tilemap_info`, `loomis.tilemap_rows`,
 `loomis.tilemap_collision`). At room load, `content/room_grid.luau` overlays prop/breakable/
-crack/secret-wall/hazard cells from `rooms.luau` onto that mask. `tools/room_layout_check.py`
-mirrors the derivation offline and validates border openings against declared doors and
-content reachability. `curate_armm_assets.py` writes `generated_tiles.zig`,
+crack/secret-wall/hazard cells from `rooms.luau` using shared footprint metadata in
+`content/room_footprints.luau`. `tools/room_layout_check.py` reads the same tileset flags and
+footprint metadata to mirror the derivation offline and validate border openings against
+declared doors and content reachability. `curate_armm_assets.py` writes `generated_tiles.zig`,
 `scripts/content/atlas.luau`, and the tileset assets; `curate_audio.py` re-curates the active
 OGG audio and audio provenance entries without touching the ArMM art.
 

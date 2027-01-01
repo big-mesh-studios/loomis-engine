@@ -34,16 +34,40 @@ TILE_FLAG_WATER = 2
 TILE_FLAG_HAZARD = 4
 
 SOLID_CHARS = set("#wtrhx")
-TREE_KINDS = {
-    "tree_green", "tree_green2", "tree_leafy", "tree_big",
-    "tree_dark", "tree_dark2", "tree_dead", "tree_sakura",
-}
-HOUSE_KINDS = {"house_orange", "house_beige", "house_red", "house_shop", "house_green"}
-SOLID_PROP_KINDS = {
-    "box", "box_red", "urn_blue", "urn_gold", "urn_red", "urn_orange",
-    "crate", "pillar", "crystal",
-}
-DECORATIVE_PROP_KINDS = {"lantern_gate", "everflame", "brazier_lit", "crystal_white"}
+FOOTPRINTS_PATH = PROJ / "scripts" / "content" / "room_footprints.luau"
+
+
+def load_footprints():
+    text = FOOTPRINTS_PATH.read_text()
+
+    def string_list(name):
+        match = re.search(rf"{name} = \{{(.*?)\}}", text, re.S)
+        if not match:
+            raise ValueError(f"room_footprints.luau: missing {name}")
+        return set(re.findall(r'"([^"]+)"', match.group(1)))
+
+    def number(name):
+        match = re.search(rf"{name} = (\d+)", text)
+        if not match:
+            raise ValueError(f"room_footprints.luau: missing {name}")
+        return int(match.group(1))
+
+    return {
+        "tree_kinds": string_list("tree_kinds"),
+        "house_kinds": string_list("house_kinds"),
+        "solid_prop_kinds": string_list("solid_prop_kinds"),
+        "decorative_prop_kinds": string_list("decorative_prop_kinds"),
+        "house_width": number("house_width"),
+        "house_height": number("house_height"),
+        "house_anchor_offset_x": number("house_anchor_offset_x"),
+    }
+
+
+FOOTPRINTS = load_footprints()
+TREE_KINDS = FOOTPRINTS["tree_kinds"]
+HOUSE_KINDS = FOOTPRINTS["house_kinds"]
+SOLID_PROP_KINDS = FOOTPRINTS["solid_prop_kinds"]
+DECORATIVE_PROP_KINDS = FOOTPRINTS["decorative_prop_kinds"]
 
 
 def read_tilemap(path: Path):
@@ -212,10 +236,10 @@ def derive_room(rid: str, block: str):
         elif kind == "rock_brown":
             set_cell(px, py, "r")
         elif kind in HOUSE_KINDS:
-            x0 = int(prop["x"]) - 2
-            y0 = height - 3 - int(prop["y"])
-            for cy in range(y0, y0 + 3):
-                for cx in range(x0, x0 + 4):
+            x0 = int(prop["x"]) - FOOTPRINTS["house_anchor_offset_x"]
+            y0 = height - FOOTPRINTS["house_height"] - int(prop["y"])
+            for cy in range(y0, y0 + FOOTPRINTS["house_height"]):
+                for cx in range(x0, x0 + FOOTPRINTS["house_width"]):
                     set_cell(cx, cy, "h")
         elif kind in SOLID_PROP_KINDS:
             set_cell(px, py, "x")
