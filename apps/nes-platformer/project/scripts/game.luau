@@ -8,6 +8,14 @@ local message_panel = nil
 local message_text = nil
 local state = nil
 
+local function play_music(asset, volume, loop, fade)
+  loomis.audio_play(asset, "music", volume or 0.32, loop == true, fade or 0)
+end
+
+local function play_sfx(asset, volume)
+  loomis.audio_play(asset, "sfx", volume or 0.5, false, 0)
+end
+
 local function set_visible(entity, visible)
   if entity then loomis.set_field(entity, "ui.Layout", "visible", visible) end
 end
@@ -76,6 +84,7 @@ local function on_pickup(kind)
     hp = math.min(max_hp, hp + 1)
     loomis.set_field(player, "gameplay.Health", "current", hp)
     refresh_hud(hp, max_hp)
+    play_sfx("sfx_pickup", 0.55)
     loomis.log(string.format("pickup health hp=%d/%d", math.floor(hp + 0.5), math.floor(max_hp + 0.5)))
   else
     loomis.log("pickup " .. kind)
@@ -85,8 +94,10 @@ end
 local function on_hit(target)
   if target == player then
     refresh_hud()
+    play_sfx("sfx_player_hurt", 0.65)
     loomis.log(string.format("player hit hp=%d/%d", math.floor(player_health() + 0.5), math.floor(player_max_health() + 0.5)))
   else
+    play_sfx("sfx_enemy_hit", 0.5)
     loomis.log("enemy hit")
   end
 end
@@ -98,6 +109,7 @@ local function on_dead(target)
     return
   end
   state.score = state.score + 100
+  play_sfx("sfx_enemy_down", 0.6)
   loomis.log(string.format("enemy defeated score=%d", state.score))
   loomis.despawn(target)
   refresh_hud()
@@ -159,6 +171,7 @@ local function on_trigger(id)
   if id == "checkpoint" then
     state.checkpoint_x = 42.5
     state.checkpoint_y = 2.56
+    play_sfx("sfx_checkpoint", 0.55)
     loomis.log("checkpoint saved")
     show_message("CHECKPOINT", 0.8)
   elseif id == "goal" and not state.done then
@@ -166,6 +179,7 @@ local function on_trigger(id)
     state.respawn_timer = 0
     loomis.set_field(player, "gameplay.Character2D", "enabled", false)
     loomis.set_field(player, "gameplay.Character2D", "input_x", 0)
+    play_music("music_stage_clear", 0.55, false, 0.15)
     loomis.log(string.format("stage clear score=%d", state.score))
     show_message(string.format("STAGE CLEAR\nSCORE %d", state.score), 0)
   end
@@ -194,6 +208,7 @@ function M_on_start(entity)
   loomis.on("test.set", on_test_set)
   loomis.on("test.probe", on_test_probe)
   refresh_hud()
+  play_music("music_stage1", 0.32, true, 0.25)
   show_message("STAGE 1", 1.2)
   loomis.log("level1 start")
 end

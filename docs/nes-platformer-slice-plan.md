@@ -79,11 +79,14 @@ Curation:
      preview "Mega Bot Assets Pack" CC0 on OpenGameArt before adopting).
   2. Otherwise create simple original 16x16 enemy/bullet/effect sprites in the same palette
      and record them as project-original art.
-- Audio (selected, CC0 OGG): stage loop **Plains Stage** by MintoDog, stage-clear fanfare
+- Audio (CC0 OGG, wired): stage loop **Plains Stage** by MintoDog, stage-clear fanfare
   **Glorious victory fanfare NES** by congusbongus, and 7 sound effects from **SFX: The
   Ultimate 2017 8 bit Mini pack** by phoenix1291. Curated files live in
-  `apps/nes-platformer/project/assets/audio/` and are declared in the manifest; script wiring
-  is pending.
+  `apps/nes-platformer/project/assets/audio/` and are declared in the manifest. Playback uses
+  `loomis.audio_play` on logical `music`/`sfx` channels for the stage loop, fanfare, jump,
+  shoot, pickup, enemy hit, enemy down, player hurt, and checkpoint. The two music tracks are
+  re-encoded mono Vorbis (stage loop 362 KB, fanfare 116 KB) so first-play native decode stays
+  within the 100 ms Luau script budget.
 
 ## Project layout
 
@@ -181,12 +184,13 @@ Later on desktop PC (M5):
 - [x] **Build level 1:** start/pit/platform/spike/checkpoint/plateau/final arena layout with
   one-way platform, hazards, two health pickups, five patrol enemies, and goal beacon.
   (Generated deterministically; editor polish remains for the desktop pass.)
-- [ ] **Audio wiring:** play stage loop, jump/shoot/hit/pickup/hurt/checkpoint/clear cues.
+- [x] **Audio wiring:** stage loop, stage-clear fanfare, and jump/shoot/pickup/enemy
+  hit/enemy down/player hurt/checkpoint cues wired and exercised by the scenario.
 - [x] **Scenarios + polish:** `slice_level1.lscenario` covers keyboard + touch joystick
   movement, keyboard + touch jump, one-way platform, pit respawn, pickup/HUD, two-shot enemy
   defeat (keyboard + touch FIRE), spikes/i-frames, checkpoint death respawn, camera clamp,
   and stage clear; app README + credits written.
-- [ ] **Desktop pass / M5:** editor visual polish/ladders/audio as desired, then M5
+- [ ] **Desktop pass / M5:** editor visual polish/ladders as desired, then M5
   prebuilt-container export and end-to-end playtest/export verification.
 
 ## Defaults

@@ -43,8 +43,10 @@ joystick, touch jump, and touch fire.
 - **Luau gameplay**: named action input, buster prefab spawning, shot lifetime/tilemap solid
   checks, health pickups/HUD, enemy defeat scoring, spikes i-frames, checkpoint respawn,
   pit fall respawn, camera follow/clamp, and stage clear.
-- **Audio assets**: curated CC0 OGG loop music, stage-clear fanfare, and 8-bit sound effects
-  under `project/assets/audio/` (see credits); script wiring is the next step.
+- **Audio**: curated CC0 OGG stage loop, stage-clear fanfare, and 8-bit sound effects under
+  `project/assets/audio/` (see credits), wired through `loomis.audio_play` on logical
+  `music` and `sfx` channels. The stage loop starts with the level; jump, shoot, pickup,
+  enemy hit/down, player hurt, checkpoint, and stage clear trigger their cues.
 - **Touch controls**: authored joystick + Jump/Fire buttons in the HUD, wired to the same
   movement/jump/shoot logic as keyboard actions.
 - **Acceptance scenario**: `scenarios/slice_level1.lscenario` drives the real scripts and
@@ -97,6 +99,5 @@ generation.
 
 - Author/polish in the desktop editor and run the M5 prebuilt-container export pipeline
   (cooked `game.lmpack` + player container + config patch).
-- Wire the curated audio assets into gameplay/UI events.
 - Optional later polish: ladder support using the authored `player_climb` clip, extra enemy
   type/boss, pause/restart hint.

@@ -124,6 +124,7 @@ function M_update(entity, dt)
     local grounded = loomis.get_field(entity, "gameplay.Character2D", "grounded") == true
     if grounded then
       loomis.set_field(entity, "gameplay.Character2D", "jump_requested", true)
+      loomis.audio_play("sfx_jump", "sfx", 0.5, false, 0)
     end
   end
 
@@ -148,6 +149,7 @@ function M_update(entity, dt)
           shoot_anim = 0.18
           current_clip = nil
           loomis.log("player shoot")
+          loomis.audio_play("sfx_shoot", "sfx", 0.45, false, 0)
         end
       end
     end

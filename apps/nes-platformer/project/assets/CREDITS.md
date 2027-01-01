@@ -29,18 +29,22 @@
 
 ## Audio
 
-All audio is CC0 1.0 (public domain dedication). Raw downloads are not committed; the
-curated `.ogg` files are copied unchanged under `audio/`.
+All audio is CC0 1.0 (public domain dedication). Raw downloads are not committed. Sound
+effects are copied unchanged under `audio/`; the two music tracks were re-encoded with
+ffmpeg (`libvorbis`, mono) to keep first-play native decode within the runtime's script
+budget and to keep the slice small. Both keep their original duration.
 
 ### Music
 
 - `audio/music_stage1.ogg` — **Plains Stage** by **MintoDog**
   (<https://opengameart.org/content/plains-stage>), CC0 1.0. Source file:
-  `plains_stage_bpm125_0.ogg` (renamed only). Described by the author as loopable 8-bit
+  `plains_stage_bpm125_0.ogg`; re-encoded from stereo 256 kbps to 44.1 kHz mono Vorbis
+  q1 (~50 kbps, 362 KB, 57.6 s) for the loop. Described by the author as loopable 8-bit
   action stage music.
 - `audio/music_stage_clear.ogg` — **Glorious victory fanfare NES** by **congusbongus**
   (<https://opengameart.org/content/glorious-victory-fanfare-nes>), CC0 1.0. Source file:
-  `victory2_0.ogg` (renamed only). NES/Famicom-style stage-clear fanfare.
+  `victory2_0.ogg`; re-encoded from 192 kbps to 44.1 kHz mono Vorbis q4 (~84 kbps,
+  116 KB, 11.0 s). NES/Famicom-style stage-clear fanfare.
 
 ### Sound effects
 
