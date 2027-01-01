@@ -745,20 +745,30 @@ local DOOR_OPEN_SPEED = 2.6
 local DOOR_CLOSE_SPEED = 2.0
 local DOOR_AUTO_CLOSE_SECONDS = 4.0
 local DOOR_PATIENT_TRIGGER_DISTANCE = 1.35
+local DOOR_LIGHT_VACANT = { 0.12, 0.85, 0.32, 1 }
+local DOOR_LIGHT_OCCUPIED = { 0.92, 0.16, 0.14, 1 }
 local DOOR_DEFS = {
-  { name = "Ward 1 Door", x = 8.8400, z = -5.1960, yaw_deg = 0.91, swing = -1 },
-  { name = "Ward 2 Door", x = 8.7840, z = -1.7665, yaw_deg = 0.73, swing = 1 },
-  { name = "Ward 3 Door", x = 16.1570, z = -5.1980, yaw_deg = -0.83, swing = -1 },
-  { name = "Ward 4 Door", x = 16.1080, z = -1.7635, yaw_deg = -0.87, swing = 1 },
-  { name = "Ward 5 Door", x = 19.7800, z = -3.2840, yaw_deg = -89.95, swing = -1 },
-  { name = "Ward 6 Entry Door", x = -11.4670, z = -1.8555, yaw_deg = -1.41, swing = 1 },
-  { name = "Ward 6 Door", x = -12.5535, z = -0.5695, yaw_deg = -89.96, swing = 1 },
-  { name = "Ward 7 Door", x = -12.3495, z = -6.5855, yaw_deg = -90.05, swing = 1 },
-  { name = "Ward 7 Rear Door", x = -13.2590, z = -9.5245, yaw_deg = 0.84, swing = -1 },
-  { name = "Ward 8 Surgery Door", x = -17.6840, z = -3.5415, yaw_deg = -89.90, swing = 1 },
+  { name = "Ward 1 Door", ward = 1, x = 8.8400, z = -5.1960, yaw_deg = 0.91, swing = -1 },
+  { name = "Ward 2 Door", ward = 2, x = 8.7840, z = -1.7665, yaw_deg = 0.73, swing = 1 },
+  { name = "Ward 3 Door", ward = 3, x = 16.1570, z = -5.1980, yaw_deg = -0.83, swing = -1 },
+  { name = "Ward 4 Door", ward = 4, x = 16.1080, z = -1.7635, yaw_deg = -0.87, swing = 1 },
+  { name = "Ward 5 Door", ward = 5, x = 19.7800, z = -3.2840, yaw_deg = -89.95, swing = -1 },
+  { name = "Ward 6 Entry Door", ward = 6, x = -11.4670, z = -1.8555, yaw_deg = -1.41, swing = 1 },
+  { name = "Ward 6 Door", ward = 6, x = -12.5535, z = -0.5695, yaw_deg = -89.96, swing = 1 },
+  { name = "Ward 7 Door", ward = 7, x = -12.3495, z = -6.5855, yaw_deg = -90.05, swing = 1 },
+  { name = "Ward 7 Rear Door", ward = 7, x = -13.2590, z = -9.5245, yaw_deg = 0.84, swing = -1 },
+  { name = "Ward 8 Surgery Door", ward = 8, x = -17.6840, z = -3.5415, yaw_deg = -89.90, swing = 1 },
 }
 local room_doors = {}
 local door_by_entity = {}
+
+local function set_door_light(door, occupied)
+  if door.light_entity == nil or door.light_entity == 0 or not loomis.is_alive(door.light_entity) then return end
+  if door.light_occupied == occupied then return end
+  door.light_occupied = occupied
+  local color = if occupied then DOOR_LIGHT_OCCUPIED else DOOR_LIGHT_VACANT
+  loomis.set_vector(door.light_entity, "render.MeshInstance3D", "tint", color)
+end
 
 local function apply_door_pose(door)
   if not loomis.is_alive(door.entity) then return end
@@ -782,7 +792,10 @@ local function bind_room_doors(saved_states)
       local px, py, pz = loomis.get_position3d(entity)
       local door = {
         name = def.name,
+        ward = def.ward,
         entity = entity,
+        light_entity = find_alive(def.name .. " Light"),
+        light_occupied = nil,
         center_x = px or def.x,
         center_y = py or 1.03,
         center_z = pz or def.z,
@@ -799,6 +812,7 @@ local function bind_room_doors(saved_states)
         door.hold_ticks = saved.hold_ticks or 0
       end
       loomis.set_field(entity, "render.MeshInstance3D", "layer_mask", 6)
+      set_door_light(door, false)
       apply_door_pose(door)
       table.insert(room_doors, door)
       door_by_entity[entity] = door
@@ -868,6 +882,8 @@ local function update_room_doors()
     end
   end
   for _, door in ipairs(room_doors) do
+    local ward = wards[door.ward]
+    set_door_light(door, ward ~= nil and ward.patient ~= nil)
     if door.target_open then
       door.hold_ticks = math.max(0, door.hold_ticks - 1)
       if door.hold_ticks <= 0 then door.target_open = false end
