@@ -34,6 +34,7 @@
   let memory = null;
   let ready = false;
   let scheduled = false;
+  const pendingCaptures = [];
   let frames = 0;
   let lastFrameTime = 0;
   let frameTimeSamples = [];
@@ -1429,6 +1430,67 @@
     if (scheduleFrame) requestFrame();
   }
 
+  function bytesToBase64(bytes) {
+    let binary = "";
+    const chunk = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(offset, Math.min(offset + chunk, bytes.length)));
+    }
+    return btoa(binary);
+  }
+
+  function captureWithOptions(options, resolve, reject) {
+    let source = canvas;
+    let cropX = 0;
+    let cropY = 0;
+    let cropWidth = 0;
+    let cropHeight = 0;
+    if (options && options.viewport_only) {
+      const rect = window.__loomisEditor && typeof window.__loomisEditor.rect === "function"
+        ? window.__loomisEditor.rect("viewport")
+        : null;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        // UI debug rects are already in canvas backing pixels (the wasm editor is resized to
+        // canvas.width/canvas.height), so do not apply device-pixel-ratio scaling again.
+        cropX = Math.max(0, Math.round(rect.x));
+        cropY = Math.max(0, Math.round(rect.y));
+        cropWidth = Math.max(1, Math.min(canvas.width - cropX, Math.round(rect.width)));
+        cropHeight = Math.max(1, Math.min(canvas.height - cropY, Math.round(rect.height)));
+        const output = document.createElement("canvas");
+        output.width = cropWidth;
+        output.height = cropHeight;
+        const context = output.getContext("2d");
+        if (context) {
+          context.drawImage(canvas, cropX, cropY, cropWidth, cropHeight, 0, 0, cropWidth, cropHeight);
+          source = output;
+        }
+      }
+    }
+    const width = source.width;
+    const height = source.height;
+    source.toBlob((blob) => {
+      if (!blob) {
+        reject(new Error("Canvas capture returned no image"));
+        return;
+      }
+      blob.arrayBuffer().then((buffer) => {
+        resolve({
+          mime_type: "image/png",
+          width,
+          height,
+          viewport_only: Boolean(options && options.viewport_only),
+          data_base64: bytesToBase64(new Uint8Array(buffer)),
+        });
+      }).catch(reject);
+    }, "image/png");
+  }
+
+  function flushPendingCaptures() {
+    if (pendingCaptures.length === 0) return;
+    const batch = pendingCaptures.splice(0);
+    for (const capture of batch) captureWithOptions(capture.options, capture.resolve, capture.reject);
+  }
+
   function frame(now) {
     scheduled = false;
     if (!ready) return;
@@ -1440,6 +1502,7 @@
     lastFrameTime = now;
     syncEditorSafeArea(false);
     const playing = wasm.loomis_editor_frame(deltaSeconds) !== 0;
+    flushPendingCaptures();
     if (document.pointerLockElement === canvas && typeof wasm.loomis_editor_pointer_lock_active === "function" &&
         wasm.loomis_editor_pointer_lock_active() === 0) {
       document.exitPointerLock();
@@ -4085,6 +4148,16 @@
       wasm.loomis_editor_set_agent_relay(code);
       requestFrame();
       return true;
+    },
+    captureView(options = {}) {
+      return new Promise((resolve, reject) => {
+        if (!ready || !wasm) {
+          reject(new Error("Editor is still starting"));
+          return;
+        }
+        pendingCaptures.push({ options, resolve, reject });
+        requestFrame();
+      });
     },
     agentRequest(payload) {
       if (!ready || !wasm || typeof wasm.loomis_editor_agent_request !== "function") {

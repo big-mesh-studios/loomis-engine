@@ -83,6 +83,41 @@
   let stopped = false;
   let retryMs = 800;
 
+  async function handleRequest(ws, editor, message) {
+    let payload;
+    let request = null;
+    try {
+      request = JSON.parse(message.payload);
+    } catch {}
+    try {
+      if (request && request.name === "editor.capture_view") {
+        const stateText = editor.agentRequest(JSON.stringify({ kind: "query", name: "editor.get_state", arguments: {} }));
+        const state = JSON.parse(stateText);
+        const revision = typeof state.revision === "number" ? state.revision : null;
+        const options = request.arguments && typeof request.arguments === "object" ? request.arguments : {};
+        const image = await editor.captureView({ viewport_only: Boolean(options.viewport_only) });
+        payload = JSON.stringify({
+          api_version: 1,
+          ok: true,
+          revision,
+          data: {
+            ...image,
+            viewport_only: Boolean(options.viewport_only),
+            revision,
+            scene_name: state.ok && state.data ? state.data.scene_name : "",
+          },
+        });
+      } else {
+        payload = editor.agentRequest(message.payload);
+      }
+    } catch (error) {
+      payload = failure(error && error.message ? error.message : "Editor request failed");
+    }
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "response", id: message.id, payload }));
+    }
+  }
+
   async function connect() {
     if (stopped) return;
     show("connecting");
@@ -119,15 +154,11 @@
         return;
       }
       if (message.type === "request" && typeof message.id === "string" && typeof message.payload === "string") {
-        let payload;
-        try {
-          payload = editor.agentRequest(message.payload);
-        } catch (error) {
-          payload = failure(error && error.message ? error.message : "Editor request failed");
-        }
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: "response", id: message.id, payload }));
-        }
+        void handleRequest(ws, editor, message).catch((error) => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "response", id: message.id, payload: failure(error && error.message ? error.message : "Editor request failed") }));
+          }
+        });
       }
     });
 

@@ -130,6 +130,8 @@ not expose it without authentication. Tokens are generated on every start unless
 Queries:
 
 - `editor_get_state`: scene name, revision, dirty flag, selection, and undo/redo status
+- `editor_capture_view`: return the rendered web editor as an MCP PNG image, optionally cropped to
+  the viewport, with dimensions, scene name, and revision metadata
 - `scene_get_tree` and `scene_get_node` (node details include components and behaviour names)
 - `schema_list_components`: component fields, kinds, defaults, ranges, and enum choices
 - `schema_list_behaviors`: script-declared behaviors, owning scripts, parameters, kinds,
@@ -180,6 +182,9 @@ download), so an agent does not get a separate filesystem capability. A successf
 change the document revision and does not add an undo entry. Code editor Luau diagnostics may be
 pending immediately after an edit; re-read `code_editor_get_state` after a frame to see updated
 analysis.
+
+Rendered view capture is currently specific to the web editor; the native editor does not yet
+provide the image source.
 
 Still not exposed: importing/deleting asset kinds other than model definitions, tileset/tilemap
 asset creation and palette editing beyond cell writes, prefab behavior overrides, adding prefab

@@ -51,7 +51,7 @@ SERVER_VERSION = "0.1.0"
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_BODY_BYTES = 1024 * 1024
-MAX_WS_BYTES = 2 * 1024 * 1024
+MAX_WS_BYTES = 32 * 1024 * 1024
 TOOL_TIMEOUT_SECONDS = 20.0
 
 
@@ -714,6 +714,15 @@ TOOLS = [
         "_command": "prefab.promote",
     },
     {
+        "name": "editor_capture_view",
+        "description": "Capture the current rendered web editor as a PNG image for visual inspection. Returns the image plus revision, scene name, and dimensions. viewport_only=true crops to the 3D/2D viewport instead of the full editor UI.",
+        "inputSchema": _obj({"viewport_only": {"type": "boolean"}}),
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "_kind": "query",
+        "_command": "editor.capture_view",
+        "_image": True,
+    },
+    {
         "name": "project_list_scenes",
         "description": "List project scenes with paths, active status, and dirty status.",
         "inputSchema": _obj({}),
@@ -976,6 +985,18 @@ def call_tool(relay: Relay, name: str, arguments: object) -> dict:
         "arguments": arguments,
     }
     response = relay.forward(json.dumps(request, separators=(",", ":")))
+    if tool.get("_image") and response.get("ok") and isinstance(response.get("data"), dict):
+        data = response["data"]
+        image_data = data.get("data_base64")
+        if isinstance(image_data, str) and image_data:
+            metadata = {key: value for key, value in data.items() if key != "data_base64"}
+            return {
+                "content": [
+                    {"type": "image", "data": image_data, "mimeType": data.get("mime_type", "image/png")},
+                    {"type": "text", "text": json.dumps(metadata, separators=(",", ":"))},
+                ],
+                "isError": False,
+            }
     return tool_result(response)
 
 
@@ -1081,7 +1102,7 @@ class Handler(BaseHTTPRequestHandler):
                     "immediately in the editor and share its undo history. Regular scene nodes, components, "
                     "script-declared behaviors, scripts, the Luau code editor, scene switching/creation, save, "
                     "asset catalog reads, placing/promoting prefabs, and viewport/play presentation are exposed; "
-                    "prefab source sessions plus child transform/visibility/field/removal overrides and model asset import/replace/delete are exposed; remaining asset kinds and advanced prefab operations are not exposed yet."
+                    "prefab source sessions plus child transform/visibility/field/removal overrides, model asset import/replace/delete, tilemap and pixel editing, and rendered view capture are exposed; remaining asset kinds and advanced prefab operations are not exposed yet."
                 ),
             }
             self._send_json(200, {"jsonrpc": "2.0", "id": request_id, "result": result}, {"Mcp-Session-Id": secrets.token_hex(16)})
