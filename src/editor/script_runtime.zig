@@ -81,6 +81,12 @@ pub const SoundHost = struct {
 /// Host hook for authored tilemap inspection (`loomis.tilemap_*`). `out` buffers use the
 /// query-then-fill convention: pass an empty slice to get the needed length/point count,
 /// negative means missing/failed. Layer tile buffers are filled top-down row-major.
+/// Host hook for runtime prefab spawning (`loomis.spawn_prefab`).
+pub const PrefabHost = struct {
+    userdata: ?*anyopaque = null,
+    spawn: ?*const fn (?*anyopaque, name: []const u8, x: f32, y: f32, z: f32) f64 = null,
+};
+
 pub const TilemapHost = struct {
     userdata: ?*anyopaque = null,
     info: ?*const fn (?*anyopaque, map: []const u8, width: *u32, height: *u32, layer_count: *u32) bool = null,
@@ -369,6 +375,7 @@ pub const ScriptRuntime = struct {
     storage_host: StorageHost = .{},
     sound_host: SoundHost = .{},
     tilemap_host: TilemapHost = .{},
+    prefab_host: PrefabHost = .{},
     pending_room: ?PendingRoomRequest = null,
     world: ?*World = null,
     world_ready: bool = false,
@@ -431,6 +438,17 @@ pub const ScriptRuntime = struct {
 
     pub fn setTilemapHost(self: *ScriptRuntime, host: TilemapHost) void {
         self.tilemap_host = host;
+    }
+
+    pub fn setPrefabHost(self: *ScriptRuntime, host: PrefabHost) void {
+        self.prefab_host = host;
+    }
+
+    pub fn spawnPrefab(self: *ScriptRuntime, name: []const u8, x: f64, y: f64, z: f64) f64 {
+        const host = self.prefab_host;
+        const callback = host.spawn orelse return 0;
+        if (!std.math.isFinite(x) or !std.math.isFinite(y) or !std.math.isFinite(z)) return 0;
+        return callback(host.userdata, name, @floatCast(x), @floatCast(y), @floatCast(z));
     }
 
     pub fn tilemapInfo(self: *ScriptRuntime, map: []const u8) ?struct { width: u32, height: u32, layer_count: u32 } {
@@ -870,6 +888,7 @@ pub const ScriptRuntime = struct {
             .attach = cbAttach,
             .detach = cbDetach,
             .sync_behaviors = cbSyncBehaviors,
+            .add_behaviors = cbAddBehaviors,
         };
     }
 
@@ -2159,6 +2178,24 @@ fn copyBehaviorBinding(allocator: Allocator, source: scene_runtime.BehaviorBindi
     return binding;
 }
 
+fn cbAddBehaviors(userdata: ?*anyopaque, _: *World, bindings: []const scene_runtime.BehaviorBinding) anyerror!void {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return));
+    const allocator = self.allocator;
+    for (bindings) |source| {
+        var exists = false;
+        for (self.behavior_bindings.items) |existing| {
+            if (existing.entity.eql(source.entity) and std.mem.eql(u8, existing.name, source.name)) {
+                exists = true;
+                break;
+            }
+        }
+        if (exists) continue;
+        var binding = try copyBehaviorBinding(allocator, source);
+        errdefer binding.deinit(allocator);
+        try self.behavior_bindings.append(allocator, binding);
+    }
+}
+
 fn cbSyncBehaviors(userdata: ?*anyopaque, _: *World, bindings: []const scene_runtime.BehaviorBinding) anyerror!void {
     const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return));
     const allocator = self.allocator;
@@ -2304,7 +2341,13 @@ fn scriptHost(self: *ScriptRuntime) luau.Host {
         .tilemap_layer_name = cbTilemapLayerName,
         .tilemap_layer_tiles = cbTilemapLayerTiles,
         .tilemap_collision = cbTilemapCollision,
+        .spawn_prefab = cbSpawnPrefab,
     };
+}
+
+fn cbSpawnPrefab(userdata: ?*anyopaque, name: [*:0]const u8, x: f64, y: f64, z: f64) callconv(.c) f64 {
+    const self: *ScriptRuntime = @ptrCast(@alignCast(userdata orelse return 0));
+    return self.spawnPrefab(std.mem.sliceTo(name, 0), x, y, z);
 }
 
 fn cbTilemapInfo(userdata: ?*anyopaque, map: [*:0]const u8, width: *u32, height: *u32, layer_count: *u32) callconv(.c) c_int {

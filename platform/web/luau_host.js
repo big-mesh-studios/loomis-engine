@@ -9,7 +9,7 @@
 (() => {
   "use strict";
 
-  const EXPECTED_ABI_VERSION = 9;
+  const EXPECTED_ABI_VERSION = 10;
 
   function installLuauHostBridge(options) {
     const luau = options && options.luau;
@@ -667,6 +667,17 @@
       getWasm().loomis_free(mapInEngine, mapBuffer);
       getWasm().loomis_free(outInEngine, capacity);
       return copied;
+    }],
+    ["spawn_prefab", "diiddd", (_userdata, namePointer, x, y, z) => {
+      if (!getWasm() || !getWasm().loomis_script_spawn_prefab) return 0;
+      const encoded = encoder.encode(readLuauCString(namePointer));
+      const nameBuffer = Math.max(encoded.length, 1);
+      const nameInEngine = getWasm().loomis_alloc(nameBuffer);
+      if (!nameInEngine) return 0;
+      if (encoded.length > 0) new Uint8Array(getMemory().buffer, nameInEngine, encoded.length).set(encoded);
+      const result = getWasm().loomis_script_spawn_prefab(nameInEngine, encoded.length, x, y, z);
+      getWasm().loomis_free(nameInEngine, nameBuffer);
+      return result;
     }],
     ];
 

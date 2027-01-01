@@ -1815,6 +1815,7 @@ pub const Runtime = struct {
             .layer_tiles = cbEditorTilemapLayerTiles,
             .collision = cbEditorTilemapCollision,
         });
+        self.scripts.setPrefabHost(.{ .userdata = self, .spawn = cbEditorSpawnPrefab });
         self.clearSaveStorage();
         self.clearSounds();
         self.play.stop();
@@ -3730,6 +3731,7 @@ pub const Runtime = struct {
             .layer_tiles = cbEditorTilemapLayerTiles,
             .collision = cbEditorTilemapCollision,
         });
+        self.scripts.setPrefabHost(.{ .userdata = self, .spawn = cbEditorSpawnPrefab });
         self.node_clipboard = editor.history.Clipboard.init(allocator);
         self.recoveries = .empty;
         self.asset_catalog = .empty;
@@ -11112,6 +11114,16 @@ pub const Runtime = struct {
         if (out.len < mask.len) return -1;
         @memcpy(out[0..mask.len], mask);
         return @intCast(mask.len);
+    }
+
+    pub fn scriptSpawnPrefab(self: *Runtime, name: []const u8, x: f32, y: f32, z: f32) f64 {
+        if (!self.play.isPlaying()) return 0;
+        const scene_rt = self.play.sceneRuntime() orelse return 0;
+        const entity = scene_rt.spawnPrefab(name, .{ x, y, z }) catch |err| {
+            self.setStatusFmt("spawn_prefab {s} failed: {s}", .{ name, @errorName(err) });
+            return 0;
+        };
+        return @floatFromInt(entity.toBits());
     }
 
     pub fn scriptAudioPlay(self: *Runtime, asset: []const u8, channel: []const u8, volume: f32, loop: bool, fade: f32) bool {
@@ -22170,6 +22182,11 @@ fn cbEditorTilemapLayerTiles(userdata: ?*anyopaque, map: []const u8, layer_index
 fn cbEditorTilemapCollision(userdata: ?*anyopaque, map: []const u8, out: []u8) i64 {
     const self: *Runtime = @ptrCast(@alignCast(userdata orelse return -1));
     return self.scriptTilemapCollision(map, out);
+}
+
+fn cbEditorSpawnPrefab(userdata: ?*anyopaque, name: []const u8, x: f32, y: f32, z: f32) f64 {
+    const self: *Runtime = @ptrCast(@alignCast(userdata orelse return 0));
+    return self.scriptSpawnPrefab(name, x, y, z);
 }
 
 fn cbEditorAudioPlay(userdata: ?*anyopaque, asset: []const u8, channel: []const u8, volume: f32, loop: bool, fade: f32) bool {

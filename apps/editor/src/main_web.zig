@@ -1183,6 +1183,17 @@ export fn loomis_script_audio_volume(
     return @intFromBool(runtime.scriptAudioVolume(channel[0..channel_length], @floatCast(volume), @floatCast(fade)));
 }
 
+export fn loomis_script_spawn_prefab(
+    name: [*]const u8,
+    name_length: usize,
+    x: f64,
+    y: f64,
+    z: f64,
+) f64 {
+    if (!initialized) return 0;
+    return runtime.scripts.spawnPrefab(name[0..name_length], x, y, z);
+}
+
 export fn loomis_script_tilemap_info(
     map: [*]const u8,
     map_length: usize,

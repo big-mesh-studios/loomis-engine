@@ -22,7 +22,7 @@ extern "C" {
 
 // Increment when the host<->Luau C ABI structs or semantics change. The browser host checks
 // this before parsing behavior declarations so a stale cached luau_web.mjs fails clearly.
-int loomis_luau_bridge_abi_version(void) { return 9; }
+int loomis_luau_bridge_abi_version(void) { return 10; }
 
 typedef struct LoomisScriptHost {
     void* userdata;
@@ -74,6 +74,7 @@ typedef struct LoomisScriptHost {
     int (*tilemap_layer_name)(void* userdata, const char* map, int layer_index, char* out, int capacity);
     int (*tilemap_layer_tiles)(void* userdata, const char* map, int layer_index, uint32_t* out, int capacity);
     int (*tilemap_collision)(void* userdata, const char* map, unsigned char* out, int capacity);
+    double (*spawn_prefab)(void* userdata, const char* prefab, double x, double y, double z);
 } LoomisScriptHost;
 
 typedef struct LoomisBehaviorParamMeta {
@@ -627,6 +628,21 @@ static int resolve_tilemap_layer(lua_State* state, LoomisLuauContext* context, c
         if (std::string(name.begin(), name.end()) == wanted) return static_cast<int>(index);
     }
     return -1;
+}
+
+static int script_spawn_prefab(lua_State* state) {
+    LoomisLuauContext* context = context_from_upvalue(state);
+    const char* prefab = lua_tostring(state, 1);
+    if (!context || !context->host.spawn_prefab || !prefab) {
+        lua_pushnumber(state, 0);
+        return 1;
+    }
+    const double x = lua_isnoneornil(state, 2) ? 0.0 : lua_tonumber(state, 2);
+    const double y = lua_isnoneornil(state, 3) ? 0.0 : lua_tonumber(state, 3);
+    const double z = lua_isnoneornil(state, 4) ? 0.0 : lua_tonumber(state, 4);
+    const double entity = context->host.spawn_prefab(context->host.userdata, prefab, x, y, z);
+    lua_pushnumber(state, entity > 0.0 ? entity : 0.0);
+    return 1;
 }
 
 static int script_tilemap_info(lua_State* state) {
@@ -1675,6 +1691,7 @@ void* loomis_luau_context_create(
     register_function(state, context, "tilemap_info", script_tilemap_info);
     register_function(state, context, "tilemap_rows", script_tilemap_rows);
     register_function(state, context, "tilemap_collision", script_tilemap_collision);
+    register_function(state, context, "spawn_prefab", script_spawn_prefab);
     register_function(state, context, "move_player", script_move_player);
     register_function(state, context, "orbit_camera", script_orbit_camera);
     register_function(state, context, "find", script_find);

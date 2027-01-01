@@ -60,6 +60,9 @@ pub const ScriptBinder = struct {
     attach: ?*const fn (?*anyopaque, *World, Entity, []const u8) anyerror!void = null,
     detach: ?*const fn (?*anyopaque, *World, Entity) anyerror!void = null,
     sync_behaviors: ?*const fn (?*anyopaque, *World, []const BehaviorBinding) anyerror!void = null,
+    /// Append behavior bindings for dynamically spawned prefab entities without replacing the
+    /// authored scene's bindings.
+    add_behaviors: ?*const fn (?*anyopaque, *World, []const BehaviorBinding) anyerror!void = null,
 };
 
 pub const Visibility = struct {
@@ -158,6 +161,7 @@ pub const SceneRuntime = struct {
     seen: std.AutoHashMapUnmanaged([16]u8, void) = .empty,
     stale_keys: ArrayList([16]u8) = .empty,
     ids: ComponentIds,
+    dynamic_serial: u64 = 1,
 
     pub fn init(
         allocator: Allocator,
@@ -232,6 +236,102 @@ pub const SceneRuntime = struct {
         entry.component_ids.deinit(self.allocator);
         if (entry.has_script) self.allocator.free(entry.script);
         entry.* = undefined;
+    }
+
+    /// Spawn an authored prefab into the live world with fresh runtime IDs. Returns the root
+    /// entity. Dynamic instances are room-scoped: the next base/overlay scene sync despawns
+    /// them through the normal stale-mapping cleanup.
+    pub fn spawnPrefab(self: *SceneRuntime, asset_name: []const u8, position: [3]f32) !Entity {
+        if (asset_name.len == 0) return error.PrefabMissing;
+        const source = prefab.findSource(self.prefabs, asset_name) orelse return error.PrefabMissing;
+        if (source.status != .ok) return error.PrefabUnavailable;
+
+        var temp_arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer temp_arena.deinit();
+        const temp = temp_arena.allocator();
+
+        const root_id = Id.fromWords(0xD1A70000, self.dynamic_serial);
+        self.dynamic_serial +%= 1;
+        if (self.mapping.contains(root_id.bytes)) return error.DuplicateNodeId;
+
+        var placement_doc = scene_document.SceneDocument.init(self.allocator);
+        defer placement_doc.deinit();
+        try placement_doc.setName("__spawn_prefab");
+        try placement_doc.addNode(.{
+            .id = root_id,
+            .name = asset_name,
+            .kind = .prefab_instance,
+            .prefab_asset = asset_name,
+            .transform = .{ .position = position },
+        });
+
+        var expanded = try prefab.expand(self.allocator, &placement_doc, self.prefabs, self.definitions);
+        defer expanded.deinit();
+        var resolved = try model.expand(self.allocator, &expanded.document.models, self.definitions);
+        defer resolved.deinit();
+
+        var specs: ArrayList(RuntimeNodeSpec) = .empty;
+        defer specs.deinit(self.allocator);
+        try self.buildSpecs(&expanded.document, &resolved, temp, &specs);
+        if (specs.items.len == 0) return error.PrefabUnavailable;
+
+        var spawned_ids: ArrayList([16]u8) = .empty;
+        defer spawned_ids.deinit(self.allocator);
+        errdefer {
+            for (spawned_ids.items) |key_bytes| {
+                if (self.mapping.fetchRemove(key_bytes)) |removed| {
+                    if (removed.value.has_script) {
+                        if (self.binder.detach) |detach| detach(self.binder.userdata, self.world, removed.value.entity) catch {};
+                    }
+                    if (self.world.isAlive(removed.value.entity)) self.world.despawnRecursive(removed.value.entity) catch {};
+                    var value = removed.value;
+                    self.destroyEntry(&value);
+                }
+            }
+        }
+
+        for (specs.items) |*spec| {
+            const entity = try self.world.spawn();
+            var desired_ids: ArrayList(ComponentId) = .empty;
+            defer desired_ids.deinit(self.allocator);
+            try self.collectDesiredComponents(spec, &desired_ids);
+            for (desired_ids.items) |component_id| {
+                _ = try self.writeDesiredComponent(entity, component_id, spec);
+            }
+            if (spec.script) |script_name| {
+                const attach = self.binder.attach orelse return error.MissingScriptBinder;
+                attach(self.binder.userdata, self.world, entity, script_name) catch |err| {
+                    self.world.despawn(entity) catch {};
+                    return err;
+                };
+            }
+            var entry = Entry{ .entity = entity };
+            errdefer self.destroyEntry(&entry);
+            try entry.component_ids.appendSlice(self.allocator, desired_ids.items);
+            if (spec.script) |script_name| {
+                entry.script = try self.allocator.dupe(u8, script_name);
+                entry.has_script = true;
+            }
+            try self.mapping.put(self.allocator, spec.id.bytes, entry);
+            try spawned_ids.append(self.allocator, spec.id.bytes);
+        }
+
+        for (specs.items) |*spec| {
+            const entry = self.mapping.getPtr(spec.id.bytes) orelse continue;
+            if (spec.parent) |parent_id| {
+                const parent_entry = self.mapping.get(parent_id.bytes) orelse return error.MissingParentEntity;
+                try self.world.setParent(entry.entity, parent_entry.entity);
+            }
+        }
+
+        if (self.binder.add_behaviors) |add_behaviors| {
+            var bindings: ArrayList(BehaviorBinding) = .empty;
+            try self.collectBehaviorBindings(&expanded.document, temp, &bindings);
+            if (bindings.items.len != 0) try add_behaviors(self.binder.userdata, self.world, bindings.items);
+        }
+
+        const root_entry = self.mapping.get(root_id.bytes) orelse return error.PrefabUnavailable;
+        return root_entry.entity;
     }
 
     pub fn entityFor(self: *const SceneRuntime, id: Id) ?Entity {
@@ -1411,4 +1511,53 @@ test "scene bridge expands prefab instances with overrides and hides prefab book
     try testing.expectEqual(@as(usize, 0), second.spawned);
     try testing.expectEqual(@as(usize, 0), second.updated);
     try testing.expectEqual(@as(usize, 4), second.unchanged);
+}
+
+test "scene bridge spawns prefabs at runtime and clears them on overlay sync" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+
+    var source = try prefab.Source.init(testing.allocator, "spark", "prefabs/spark.lprefab");
+    const src_root = Id.fromWords(0xB002, 1);
+    const src_child = Id.fromWords(0xB002, 2);
+    try source.document.setName("spark");
+    try source.document.addNode(.{ .id = src_root, .name = "Spark Root", .kind = .group });
+    try source.document.addNode(.{
+        .id = src_child,
+        .parent = src_root,
+        .name = "Spark Child",
+        .kind = .group,
+        .transform = .{ .position = .{ 1, 0, 0 } },
+    });
+    const sources = [_]prefab.Source{source};
+    defer source.deinit(testing.allocator);
+
+    var empty_doc = scene_document.SceneDocument.init(testing.allocator);
+    defer empty_doc.deinit();
+    try empty_doc.setName("empty");
+
+    var scene_runtime = try SceneRuntime.init(testing.allocator, &world, &bridge_definitions, .{});
+    defer scene_runtime.deinit();
+    scene_runtime.prefabs = &sources;
+
+    _ = try scene_runtime.sync(&empty_doc);
+    const first = try scene_runtime.spawnPrefab("spark", .{ 10, 2, 0 });
+    try testing.expectEqual(@as(usize, 2), world.entityCount());
+    try testing.expectApproxEqAbs(@as(f32, 10), world.get(first, render.Transform3D).?.position[0], 0.001);
+    try testing.expectApproxEqAbs(@as(f32, 2), world.get(first, render.Transform3D).?.position[1], 0.001);
+    const first_child = world.parentOf(scene_runtime.entityFor(Id.derive(Id.fromWords(0xD1A70000, 1), &src_child.toHex())) orelse return error.MissingChildEntity).?;
+    try testing.expect(first_child.eql(first));
+    try testing.expectApproxEqAbs(@as(f32, 11), world.get(scene_runtime.entityFor(Id.derive(Id.fromWords(0xD1A70000, 1), &src_child.toHex())).?, render.Transform3D).?.position[0], 0.001);
+
+    const second = try scene_runtime.spawnPrefab("spark", .{ 20, 3, 0 });
+    try testing.expectEqual(@as(usize, 4), world.entityCount());
+    try testing.expect(!second.eql(first));
+    try testing.expectApproxEqAbs(@as(f32, 20), world.get(second, render.Transform3D).?.position[0], 0.001);
+
+    // Room overlay sync owns runtime-spawned prefabs and removes them as stale mappings.
+    _ = try scene_runtime.sync(&empty_doc);
+    try testing.expectEqual(@as(usize, 0), world.entityCount());
+    try testing.expect(!world.isAlive(first));
+    try testing.expect(!world.isAlive(second));
+    try testing.expectError(error.PrefabMissing, scene_runtime.spawnPrefab("missing", .{ 0, 0, 0 }));
 }

@@ -472,6 +472,16 @@ pub fn generateFor(allocator: Allocator, declarations: []const *const behavior_s
         \\---@return boolean
         \\function loomis.audio_volume(channel, volume, fade_seconds) end
         \\
+        \\---Spawn an authored prefab asset into the live play world. Returns the root entity
+        \\---handle, or 0 when the prefab is missing/invalid or play is not running. Dynamic
+        \\---prefabs are room-scoped and removed by the next room overlay sync or despawn().
+        \\---@param prefab string Prefab asset name
+        \\---@param x number|nil World X (defaults 0)
+        \\---@param y number|nil World Y (defaults 0)
+        \\---@param z number|nil World Z (defaults 0)
+        \\---@return LoomisEntity
+        \\function loomis.spawn_prefab(prefab, x, y, z) end
+        \\
         \\---Read authored tilemap metadata. Returns a table with `width`, `height`,
         \\---`tileset` (asset name), and `layers` (ordered layer names), or nil when the tilemap
         \\---asset is missing.
@@ -796,6 +806,7 @@ pub const analysis_definitions =
     \\    despawn: (entity: number) -> boolean,
     \\    is_alive: (entity: number) -> boolean,
     \\    spawn: () -> number,
+    \\    spawn_prefab: (prefab: string, x: number?, y: number?, z: number?) -> number,
     \\    set_parent: (child: number, parent: number) -> boolean,
     \\    enter_room: (room: string, entry: string?) -> boolean,
     \\    storage_write: (key: string, value: string) -> boolean,
