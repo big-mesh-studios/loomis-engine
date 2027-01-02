@@ -3448,6 +3448,37 @@ pub fn run(runtime: *runtime_mod.Runtime, scripts: []const runtime_mod.ScriptFil
         _ = runtime.frame(0);
         try smokeExpect(std.mem.indexOf(u8, runtime.debugStatus(), "hero_walk") != null, "smoke: selecting a sprite clip updates animation editor");
         try smokeExpect(runtime.debugUiRect("animation-sheet") != null and runtime.debugUiRect("animation-frame-0-cell") != null and runtime.debugUiRect("animation-timeline") != null, "smoke: sprite clip shows sheet, frame timeline, and frame rows");
+        try smokeExpect(runtime.debugUiRect("btn-animation-cells") != null, "smoke: sprite clip exposes explicit cell layout toggle");
+        try smokeClickId(runtime, "animation-texture");
+        smokeSelectAllAndType(runtime, "tiles_png");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "btn-animation-cells");
+        _ = runtime.frame(0);
+        {
+            const clip_opt = (runtime.project.findAnimationConst("hero_walk") orelse return error.SmokeMissingElement).clip;
+            const layout = if (clip_opt) |clip| clip.cell_layout else null;
+            try smokeExpect(layout != null and layout.?.cell_width == 192 and layout.?.cell_height == 256 and layout.?.gap == 0, "smoke: explicit cell layout derives initial pixel cells from the loaded texture");
+            try smokeExpect(runtime.debugUiRect("animation-cell-origin") != null and runtime.debugUiRect("animation-cell-size") != null and runtime.debugUiRect("animation-cell-gap") != null and runtime.debugUiRect("animation-sheet-size") != null, "smoke: explicit cell layout shows origin, size, gap, and live texture size");
+        }
+        try smokeClickId(runtime, "animation-cell-size");
+        smokeSelectAllAndType(runtime, "100, 100");
+        _ = runtime.frame(0);
+        try smokeClickId(runtime, "animation-cell-gap");
+        smokeSelectAllAndType(runtime, "2");
+        _ = runtime.frame(0);
+        {
+            const clip_opt = (runtime.project.findAnimationConst("hero_walk") orelse return error.SmokeMissingElement).clip;
+            const layout = if (clip_opt) |clip| clip.cell_layout else null;
+            try smokeExpect(layout != null and layout.?.cell_width == 100 and layout.?.cell_height == 100 and layout.?.gap == 2, "smoke: editing explicit cell size and gap updates the clip");
+            const source = (runtime.project.findAnimationConst("hero_walk") orelse return error.SmokeMissingElement).source;
+            try smokeExpect(std.mem.startsWith(u8, source, "loomis_animation = 3\n") and std.mem.indexOf(u8, source, "cell_gap = 2\n") != null, "smoke: explicit cell layout writes version 3 geometry");
+        }
+        try smokeClickId(runtime, "btn-animation-cells");
+        _ = runtime.frame(0);
+        try smokeExpect((runtime.project.findAnimationConst("hero_walk") orelse return error.SmokeMissingElement).clip.?.cell_layout != null and std.mem.indexOf(u8, runtime.debugStatus(), "again") != null, "smoke: discarding a non-uniform cell layout requires confirmation");
+        try smokeClickId(runtime, "btn-animation-cells");
+        _ = runtime.frame(0);
+        try smokeExpect((runtime.project.findAnimationConst("hero_walk") orelse return error.SmokeMissingElement).clip.?.cell_layout == null, "smoke: confirmed discard returns the clip to a uniform grid");
         try smokeClickId(runtime, "animation-fps");
         smokeSelectAllAndType(runtime, "10");
         _ = runtime.frame(0);

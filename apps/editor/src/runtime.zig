@@ -497,6 +497,17 @@ const EditorTexture = struct {
     rgba: []u8 = &.{},
 };
 
+const SpriteClipFields = struct {
+    name: []const u8,
+    columns: u32,
+    rows: u32,
+    layout: ?animation_mod.CellLayout,
+    loop: bool,
+    target: []const u8,
+    texture: []const u8,
+    frames: []animation_mod.Frame,
+};
+
 const EditorTileset = struct {
     name: []u8,
     asset: tile_assets.Tileset,
@@ -1411,6 +1422,9 @@ pub const Runtime = struct {
     animation_active_clip: ?[]u8 = null,
     animation_new_name: [64]u8 = @splat(0),
     animation_new_name_len: usize = 0,
+    /// Clip name awaiting a second click before discarding a non-uniform cell layout.
+    animation_layout_discard: [64]u8 = @splat(0),
+    animation_layout_discard_len: usize = 0,
     input_new_name: [64]u8 = @splat(0),
     input_new_name_len: usize = 0,
     input_new_keys: [128]u8 = @splat(0),
@@ -3252,9 +3266,27 @@ pub const Runtime = struct {
                     view.animation_kind = clip.kind.label();
                     view.animation_duration = try std.fmt.allocPrint(arena, "{d:.2}", .{clip.duration});
                     view.animation_sheet = try std.fmt.allocPrint(arena, "{d}, {d}", .{ clip.sheet_columns, clip.sheet_rows });
+                    view.animation_use_cells = clip.cell_layout != null;
                     view.animation_loop = clip.loop;
                     view.animation_target = clip.target;
                     view.animation_texture = clip.texture;
+                    if (clip.cell_layout) |layout| {
+                        view.animation_cell_origin = try std.fmt.allocPrint(arena, "{d}, {d}", .{ layout.origin_x, layout.origin_y });
+                        view.animation_cell_size = try std.fmt.allocPrint(arena, "{d}, {d}", .{ layout.cell_width, layout.cell_height });
+                        view.animation_cell_gap = try std.fmt.allocPrint(arena, "{d}", .{layout.gap});
+                        if (self.animationPreviewTextureSize(clip.texture)) |size| {
+                            view.animation_sheet_size = try std.fmt.allocPrint(arena, "{d} x {d}", .{ size.width, size.height });
+                            if (clip.validateSpriteLayout(size)) |_| {} else |_| {
+                                view.animation_layout_diagnostic = try std.fmt.allocPrint(arena, "One or more frames exceed the {d} x {d} texture bounds", .{ size.width, size.height });
+                            }
+                        } else if (clip.texture.len == 0) {
+                            view.animation_sheet_size = "not selected";
+                            view.animation_layout_diagnostic = "Assign a preview texture to validate cell bounds";
+                        } else {
+                            view.animation_sheet_size = "not loaded";
+                            view.animation_layout_diagnostic = try std.fmt.allocPrint(arena, "Preview texture '{s}' is not loaded; cell bounds cannot be checked", .{clip.texture});
+                        }
+                    }
                     if (clip.frames.len > 0) {
                         const fps = 1.0 / clip.frames[0].hold;
                         view.animation_fps = try std.fmt.allocPrint(arena, "{d:.2}", .{fps});
@@ -3308,6 +3340,7 @@ pub const Runtime = struct {
         if (index >= self.project.animations.items.len) return;
         const asset = &self.project.animations.items[index];
         self.setOptionalOwnedName(&self.animation_active_clip, asset.name);
+        self.animation_layout_discard_len = 0;
         self.ui_model_dirty = true;
         self.redraw_requested = true;
         self.setStatusFmt("Selected animation clip {s}", .{asset.name});
@@ -3366,6 +3399,7 @@ pub const Runtime = struct {
         self: *Runtime,
         columns: u32,
         rows: u32,
+        layout: ?animation_mod.CellLayout,
         loop: bool,
         target: []const u8,
         texture: []const u8,
@@ -3378,7 +3412,7 @@ pub const Runtime = struct {
             self.setStatus("Animation clip needs at least one frame");
             return;
         }
-        const bytes = animation_mod.encodeSpriteClip(self.allocator, name, columns, rows, loop, target, texture, frames) catch |err| {
+        const bytes = animation_mod.encodeSpriteClipWithLayout(self.allocator, name, columns, rows, layout, loop, target, texture, frames) catch |err| {
             self.setStatusFmt("Animation encode failed: {s}", .{@errorName(err)});
             return;
         };
@@ -3394,7 +3428,7 @@ pub const Runtime = struct {
         return copy;
     }
 
-    fn activeClipSpriteFields(self: *Runtime) ?struct { name: []const u8, columns: u32, rows: u32, loop: bool, target: []const u8, texture: []const u8, frames: []animation_mod.Frame } {
+    fn activeClipSpriteFields(self: *Runtime) ?SpriteClipFields {
         const name = self.activeAnimationName();
         const asset = self.project.findAnimationConst(name) orelse return null;
         if (asset.status != .ok) return null;
@@ -3405,6 +3439,7 @@ pub const Runtime = struct {
             .name = name,
             .columns = clip.sheet_columns,
             .rows = clip.sheet_rows,
+            .layout = clip.cell_layout,
             .loop = clip.loop,
             .target = clip.target,
             .texture = clip.texture,
@@ -3412,19 +3447,157 @@ pub const Runtime = struct {
         };
     }
 
+    fn animationPreviewTextureSize(self: *const Runtime, texture_name: []const u8) ?animation_mod.TextureSize {
+        if (texture_name.len == 0) return null;
+        const texture = self.findEditorTexture(texture_name) orelse return null;
+        if (texture.width == 0 or texture.height == 0) return null;
+        return .{ .width = texture.width, .height = texture.height };
+    }
+
+    fn layoutFitsPreviewTexture(
+        self: *Runtime,
+        layout: animation_mod.CellLayout,
+        columns: u32,
+        frames: []const animation_mod.Frame,
+        texture_name: []const u8,
+    ) bool {
+        const size = self.animationPreviewTextureSize(texture_name) orelse return true;
+        animation_mod.validateCellLayoutFrames(layout, columns, size, frames) catch |err| {
+            switch (err) {
+                error.InvalidTextureSize => self.setStatus("Preview texture has no pixel dimensions"),
+                error.CellOutOfBounds => self.setStatusFmt("Cell layout exceeds the {d} x {d} texture bounds", .{ size.width, size.height }),
+            }
+            return false;
+        };
+        return true;
+    }
+
+    fn layoutMatchesUniformGrid(self: *const Runtime, layout: animation_mod.CellLayout, fields: SpriteClipFields) bool {
+        const size = self.animationPreviewTextureSize(fields.texture) orelse return false;
+        return layout.origin_x == 0 and layout.origin_y == 0 and layout.gap == 0 and
+            @as(u64, layout.cell_width) * fields.columns == size.width and
+            @as(u64, layout.cell_height) * fields.rows == size.height;
+    }
+
     fn setAnimationSheet(self: *Runtime, text: []const u8) void {
         const fields = self.activeClipSpriteFields() orelse return;
         defer self.allocator.free(fields.frames);
-        var tokens = std.mem.tokenizeAny(u8, text, ", xX " ++ "\t");
-        const first = tokens.next() orelse return;
-        const second = tokens.next() orelse return;
-        const columns = std.fmt.parseInt(u32, first, 10) catch return;
-        const rows = std.fmt.parseInt(u32, second, 10) catch return;
+        const parsed = parseUnsignedPair(text, ", xX") orelse return;
+        const columns = parsed[0];
+        const rows = parsed[1];
         if (columns == 0 or rows == 0 or columns > 64 or rows > 64) {
             self.setStatus("Sheet must be cols, rows between 1 and 64");
             return;
         }
-        self.rebuildActiveSpriteClip(columns, rows, fields.loop, fields.target, fields.texture, fields.frames, "Edit animation sheet");
+        const grid_cells = @as(u64, columns) * rows;
+        for (fields.frames) |sprite_frame| {
+            if (sprite_frame.cell >= grid_cells) {
+                self.setStatus("Frame cell is outside the sheet grid");
+                return;
+            }
+        }
+        if (fields.layout) |layout| {
+            if (!self.layoutFitsPreviewTexture(layout, columns, fields.frames, fields.texture)) return;
+        }
+        self.rebuildActiveSpriteClip(columns, rows, fields.layout, fields.loop, fields.target, fields.texture, fields.frames, "Edit animation sheet");
+    }
+
+    fn setAnimationCellOrigin(self: *Runtime, text: []const u8) void {
+        const fields = self.activeClipSpriteFields() orelse return;
+        defer self.allocator.free(fields.frames);
+        const layout = fields.layout orelse return;
+        const parsed = parseUnsignedPair(text, ", xX") orelse {
+            self.setStatus("Cell origin must be x, y in pixels");
+            return;
+        };
+        var next = layout;
+        next.origin_x = parsed[0];
+        next.origin_y = parsed[1];
+        if (!self.layoutFitsPreviewTexture(next, fields.columns, fields.frames, fields.texture)) return;
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, next, fields.loop, fields.target, fields.texture, fields.frames, "Edit animation cell origin");
+    }
+
+    fn setAnimationCellSize(self: *Runtime, text: []const u8) void {
+        const fields = self.activeClipSpriteFields() orelse return;
+        defer self.allocator.free(fields.frames);
+        const layout = fields.layout orelse return;
+        const parsed = parseUnsignedPair(text, ", xX") orelse {
+            self.setStatus("Cell size must be w, h in pixels");
+            return;
+        };
+        if (parsed[0] == 0 or parsed[1] == 0) {
+            self.setStatus("Cell size must be at least 1 x 1 pixel");
+            return;
+        }
+        var next = layout;
+        next.cell_width = parsed[0];
+        next.cell_height = parsed[1];
+        if (!self.layoutFitsPreviewTexture(next, fields.columns, fields.frames, fields.texture)) return;
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, next, fields.loop, fields.target, fields.texture, fields.frames, "Edit animation cell size");
+    }
+
+    fn setAnimationCellGap(self: *Runtime, text: []const u8) void {
+        const fields = self.activeClipSpriteFields() orelse return;
+        defer self.allocator.free(fields.frames);
+        const layout = fields.layout orelse return;
+        const trimmed = std.mem.trim(u8, text, " \t\r\n");
+        const gap = std.fmt.parseInt(u32, trimmed, 10) catch {
+            self.setStatus("Cell gap must be a non-negative pixel value");
+            return;
+        };
+        var next = layout;
+        next.gap = gap;
+        if (!self.layoutFitsPreviewTexture(next, fields.columns, fields.frames, fields.texture)) return;
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, next, fields.loop, fields.target, fields.texture, fields.frames, "Edit animation cell gap");
+    }
+
+    fn toggleAnimationCellLayout(self: *Runtime) void {
+        const fields = self.activeClipSpriteFields() orelse return;
+        defer self.allocator.free(fields.frames);
+        if (fields.layout) |layout| {
+            if (self.layoutMatchesUniformGrid(layout, fields)) {
+                self.animation_layout_discard_len = 0;
+                self.rebuildActiveSpriteClip(fields.columns, fields.rows, null, fields.loop, fields.target, fields.texture, fields.frames, "Disable animation cell layout");
+                return;
+            }
+            const pending = self.animation_layout_discard[0..self.animation_layout_discard_len];
+            if (self.animation_layout_discard_len == fields.name.len and std.mem.eql(u8, pending, fields.name)) {
+                self.animation_layout_discard_len = 0;
+                self.rebuildActiveSpriteClip(fields.columns, fields.rows, null, fields.loop, fields.target, fields.texture, fields.frames, "Disable animation cell layout");
+                self.setStatus("Removed explicit cell layout; using an even grid");
+            } else {
+                const length = @min(fields.name.len, self.animation_layout_discard.len - 1);
+                @memset(&self.animation_layout_discard, 0);
+                @memcpy(self.animation_layout_discard[0..length], fields.name[0..length]);
+                self.animation_layout_discard_len = length;
+                self.setStatus("Click Explicit cells again to discard the non-uniform cell layout");
+            }
+            return;
+        }
+        self.animation_layout_discard_len = 0;
+        const size = self.animationPreviewTextureSize(fields.texture) orelse {
+            self.setStatus("Assign a loaded preview texture before enabling explicit cells");
+            return;
+        };
+        const cell_width = size.width / fields.columns;
+        const cell_height = size.height / fields.rows;
+        if (cell_width == 0 or cell_height == 0) {
+            self.setStatus("Texture is smaller than the sheet grid");
+            return;
+        }
+        const layout = animation_mod.CellLayout{
+            .origin_x = 0,
+            .origin_y = 0,
+            .cell_width = cell_width,
+            .cell_height = cell_height,
+            .gap = 0,
+        };
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, layout, fields.loop, fields.target, fields.texture, fields.frames, "Enable animation cell layout");
+        if (cell_width * fields.columns != size.width or cell_height * fields.rows != size.height) {
+            self.setStatusFmt("Enabled explicit cells; {d} x {d} does not divide evenly by {d} columns and {d} rows", .{ size.width, size.height, fields.columns, fields.rows });
+        } else {
+            self.setStatus("Enabled explicit pixel cell layout");
+        }
     }
 
     fn setAnimationFps(self: *Runtime, text: []const u8) void {
@@ -3437,7 +3610,7 @@ pub const Runtime = struct {
         }
         const hold = 1.0 / fps;
         for (fields.frames) |*sprite_frame| sprite_frame.hold = hold;
-        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.loop, fields.target, fields.texture, fields.frames, "Edit animation fps");
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.layout, fields.loop, fields.target, fields.texture, fields.frames, "Edit animation fps");
     }
 
     fn setAnimationTarget(self: *Runtime, text: []const u8) void {
@@ -3445,20 +3618,20 @@ pub const Runtime = struct {
         defer self.allocator.free(fields.frames);
         const trimmed = std.mem.trim(u8, text, " \t\r\n");
         const target = if (trimmed.len == 0) "@self" else trimmed;
-        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.loop, target, fields.texture, fields.frames, "Edit animation target");
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.layout, fields.loop, target, fields.texture, fields.frames, "Edit animation target");
     }
 
     fn setAnimationTexture(self: *Runtime, text: []const u8) void {
         const fields = self.activeClipSpriteFields() orelse return;
         defer self.allocator.free(fields.frames);
         const trimmed = std.mem.trim(u8, text, " \t\r\n");
-        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.loop, fields.target, trimmed, fields.frames, "Edit animation texture");
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.layout, fields.loop, fields.target, trimmed, fields.frames, "Edit animation texture");
     }
 
     fn toggleAnimationLoop(self: *Runtime) void {
         const fields = self.activeClipSpriteFields() orelse return;
         defer self.allocator.free(fields.frames);
-        self.rebuildActiveSpriteClip(fields.columns, fields.rows, !fields.loop, fields.target, fields.texture, fields.frames, "Toggle animation loop");
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.layout, !fields.loop, fields.target, fields.texture, fields.frames, "Toggle animation loop");
     }
 
     fn addAnimationFrame(self: *Runtime) void {
@@ -3471,7 +3644,7 @@ pub const Runtime = struct {
         defer self.allocator.free(next);
         @memcpy(next[0..fields.frames.len], fields.frames);
         next[fields.frames.len] = .{ .cell = cell, .hold = hold };
-        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.loop, fields.target, fields.texture, next, "Add animation frame");
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.layout, fields.loop, fields.target, fields.texture, next, "Add animation frame");
     }
 
     fn deleteAnimationFrame(self: *Runtime, index: u32) void {
@@ -3490,7 +3663,7 @@ pub const Runtime = struct {
             next[write_index] = sprite_frame;
             write_index += 1;
         }
-        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.loop, fields.target, fields.texture, next, "Delete animation frame");
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.layout, fields.loop, fields.target, fields.texture, next, "Delete animation frame");
     }
 
     fn setAnimationFrameCell(self: *Runtime, index: u32, text: []const u8) void {
@@ -3498,12 +3671,15 @@ pub const Runtime = struct {
         defer self.allocator.free(fields.frames);
         if (index >= fields.frames.len) return;
         const cell = std.fmt.parseInt(u32, std.mem.trim(u8, text, " \t\r\n"), 10) catch return;
-        if (cell >= fields.columns * fields.rows) {
+        if (cell >= @as(u64, fields.columns) * fields.rows) {
             self.setStatus("Frame cell is outside the sheet grid");
             return;
         }
         fields.frames[index].cell = cell;
-        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.loop, fields.target, fields.texture, fields.frames, "Edit animation frame cell");
+        if (fields.layout) |layout| {
+            if (!self.layoutFitsPreviewTexture(layout, fields.columns, fields.frames, fields.texture)) return;
+        }
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.layout, fields.loop, fields.target, fields.texture, fields.frames, "Edit animation frame cell");
     }
 
     fn setAnimationFrameHold(self: *Runtime, index: u32, text: []const u8) void {
@@ -3516,7 +3692,7 @@ pub const Runtime = struct {
             return;
         }
         fields.frames[index].hold = hold;
-        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.loop, fields.target, fields.texture, fields.frames, "Edit animation frame hold");
+        self.rebuildActiveSpriteClip(fields.columns, fields.rows, fields.layout, fields.loop, fields.target, fields.texture, fields.frames, "Edit animation frame hold");
     }
 
     fn addAnimationClip(self: *Runtime) void {
@@ -3764,7 +3940,7 @@ pub const Runtime = struct {
                     self.play.stepOnce();
                     self.play.resumeRun();
                     self.updateFirstPersonPlayer(project.session.PlaySession.fixed_step);
-                    _ = animation_mod.stepWorld(world, self.project.animations.items, project.session.PlaySession.fixed_step) catch {};
+                    self.stepAnimations(project.session.PlaySession.fixed_step);
                     self.scripts.frame(project.session.PlaySession.fixed_step);
                 }
                 if (self.scripts.errorCount() > errors_before) {
@@ -7899,6 +8075,10 @@ pub const Runtime = struct {
             .clear_data_picker_field => self.clearDataPickerField(),
             .select_animation => |anim_index| self.selectAnimation(anim_index),
             .set_animation_sheet => |value| self.setAnimationSheet(value.slice()),
+            .toggle_animation_cell_layout => self.toggleAnimationCellLayout(),
+            .set_animation_cell_origin => |value| self.setAnimationCellOrigin(value.slice()),
+            .set_animation_cell_size => |value| self.setAnimationCellSize(value.slice()),
+            .set_animation_cell_gap => |value| self.setAnimationCellGap(value.slice()),
             .set_animation_fps => |value| self.setAnimationFps(value.slice()),
             .set_animation_target => |value| self.setAnimationTarget(value.slice()),
             .set_animation_texture => |value| self.setAnimationTexture(value.slice()),
@@ -11822,7 +12002,7 @@ pub const Runtime = struct {
                 self.setStatusFmt("play script setup failed: {s}", .{@errorName(err)});
                 return false;
             };
-            _ = animation_mod.stepWorld(world, self.project.animations.items, 0) catch {};
+            self.stepAnimations(0);
         }
         self.applyAuthoredTilemapsToSession(&self.play);
         self.applyAuthoredLevelsToSession(&self.play);
@@ -11926,7 +12106,11 @@ pub const Runtime = struct {
 
     fn stepAnimations(self: *Runtime, dt: f32) void {
         const world = self.play.world() orelse return;
-        _ = animation_mod.stepWorld(world, self.project.animations.items, dt) catch {};
+        const lookup = animation_mod.TextureSizeLookup{
+            .context = &self.ui_textures,
+            .sizeOf = animationTextureSizeForLookup,
+        };
+        _ = animation_mod.stepWorldWithTextureSizes(world, self.project.animations.items, dt, lookup) catch {};
     }
 
     fn runPlayScripts(self: *Runtime, dt: f32) bool {
@@ -22878,6 +23062,27 @@ fn cbEditorTilemapLayerTiles(userdata: ?*anyopaque, map: []const u8, layer_index
 fn cbEditorTilemapCollision(userdata: ?*anyopaque, map: []const u8, out: []u8) i64 {
     const self: *Runtime = @ptrCast(@alignCast(userdata orelse return -1));
     return self.scriptTilemapCollision(map, out);
+}
+
+fn parseUnsignedPair(text: []const u8, extra_separators: []const u8) ?[2]u32 {
+    var separators_buffer: [16]u8 = undefined;
+    if (extra_separators.len + 3 > separators_buffer.len) return null;
+    @memcpy(separators_buffer[0..extra_separators.len], extra_separators);
+    @memcpy(separators_buffer[extra_separators.len..][0..3], " \t\r");
+    var tokens = std.mem.tokenizeAny(u8, text, separators_buffer[0 .. extra_separators.len + 3]);
+    const first = tokens.next() orelse return null;
+    const second = tokens.next() orelse return null;
+    if (tokens.next() != null) return null;
+    const a = std.fmt.parseInt(u32, first, 10) catch return null;
+    const b = std.fmt.parseInt(u32, second, 10) catch return null;
+    return .{ a, b };
+}
+
+fn animationTextureSizeForLookup(context: *const anyopaque, texture_asset: u32) ?animation_mod.TextureSize {
+    const textures: *const loomis.ui.texture.TextureProvider = @ptrCast(@alignCast(context));
+    const size = textures.sizeOf(texture_asset) orelse return null;
+    if (size.width == 0 or size.height == 0) return null;
+    return .{ .width = size.width, .height = size.height };
 }
 
 fn cbEditorAnimationDefaultLoop(userdata: ?*anyopaque, clip_name: [*:0]const u8) callconv(.c) c_int {

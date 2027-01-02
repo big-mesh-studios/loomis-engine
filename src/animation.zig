@@ -105,6 +105,36 @@ pub const SpriteSample = struct {
     uv: [4]f32,
 };
 
+pub const TextureSize = struct {
+    width: u32,
+    height: u32,
+};
+
+/// Non-uniform spritesheet layout in source-image pixels (top-left origin).
+pub const CellLayout = struct {
+    origin_x: u32 = 0,
+    origin_y: u32 = 0,
+    cell_width: u32,
+    cell_height: u32,
+    /// Gap between adjacent cells (grid lines). Not sampled.
+    gap: u32 = 0,
+};
+
+pub const SpriteSampleError = error{
+    InvalidTextureSize,
+    CellOutOfBounds,
+};
+
+/// Runtime texture dimensions looked up by the sprite's stable `texture_asset` ID.
+pub const TextureSizeLookup = struct {
+    context: *const anyopaque,
+    sizeOf: *const fn (context: *const anyopaque, texture_asset: u32) ?TextureSize,
+
+    pub fn get(self: TextureSizeLookup, texture_asset: u32) ?TextureSize {
+        return self.sizeOf(self.context, texture_asset);
+    }
+};
+
 pub const Clip = struct {
     arena: std.heap.ArenaAllocator,
     name: []const u8 = "",
@@ -115,6 +145,8 @@ pub const Clip = struct {
     frames: []const Frame = &.{},
     sheet_columns: u32 = 1,
     sheet_rows: u32 = 1,
+    /// Optional pixel-based slice layout. When null, cells divide the whole image evenly.
+    cell_layout: ?CellLayout = null,
     /// Default loop mode used when `play_animation` omits an explicit loop argument.
     loop: bool = true,
     /// Target scene entity name for sprite clips (`@self` = animator entity).
@@ -128,23 +160,21 @@ pub const Clip = struct {
     }
 
     pub fn encode(self: *const Clip, allocator: Allocator) ![]u8 {
+        if (self.kind == .sprite) {
+            return encodeSpriteClipFields(
+                allocator,
+                self.name,
+                self.sheet_columns,
+                self.sheet_rows,
+                self.cell_layout,
+                self.loop,
+                self.target,
+                self.texture,
+                self.frames,
+            );
+        }
         var output: ArrayList(u8) = .empty;
         errdefer output.deinit(allocator);
-        if (self.kind == .sprite) {
-            try output.print(allocator, "loomis_animation = 2\n", .{});
-            try output.print(allocator, "name = {s}\n", .{self.name});
-            try output.print(allocator, "kind = sprite\n", .{});
-            try output.print(allocator, "sheet = {d}, {d}\n", .{ self.sheet_columns, self.sheet_rows });
-            try output.print(allocator, "loop = {s}\n", .{if (self.loop) "true" else "false"});
-            if (self.target.len != 0 and !std.mem.eql(u8, self.target, "@self")) {
-                try output.print(allocator, "target = {s}\n", .{self.target});
-            }
-            if (self.texture.len != 0) try output.print(allocator, "texture = {s}\n", .{self.texture});
-            for (self.frames) |frame| {
-                try output.print(allocator, "frame = {d} | {d}\n", .{ frame.cell, frame.hold });
-            }
-            return output.toOwnedSlice(allocator);
-        }
         try output.print(allocator, "{s}\n", .{header});
         try output.print(allocator, "name = {s}\n", .{self.name});
         try output.print(allocator, "duration = {d}\n", .{self.duration});
@@ -171,7 +201,7 @@ pub const Clip = struct {
         return sampleTrackValues(track, time);
     }
 
-    pub fn sampleSprite(self: *const Clip, time: f32) ?SpriteSample {
+    fn spriteFrameIndexAt(self: *const Clip, time: f32) ?usize {
         if (self.frames.len == 0) return null;
         var t = if (std.math.isFinite(time)) time else 0;
         if (self.duration > 0) {
@@ -192,6 +222,43 @@ pub const Clip = struct {
             }
             cursor = end;
         }
+        return frame_index;
+    }
+
+    /// Sample a legacy uniform-grid sprite clip. Explicit pixel layouts require the loaded
+    /// texture size and must use `sampleSpriteWithSize`.
+    pub fn sampleSprite(self: *const Clip, time: f32) ?SpriteSample {
+        if (self.cell_layout != null) return null;
+        const frame_index = self.spriteFrameIndexAt(time) orelse return null;
+        return self.sampleLegacySprite(frame_index);
+    }
+
+    /// Sample either a legacy grid or an explicit pixel layout against the loaded image size.
+    pub fn sampleSpriteWithSize(self: *const Clip, time: f32, size: TextureSize) SpriteSampleError!?SpriteSample {
+        const frame_index = self.spriteFrameIndexAt(time) orelse return null;
+        const layout = self.cell_layout orelse return self.sampleLegacySprite(frame_index);
+        const cell = self.frames[frame_index].cell;
+        const rect = try cellRect(layout, @max(self.sheet_columns, 1), cell, size);
+        const width_f: f32 = @floatFromInt(size.width);
+        const height_f: f32 = @floatFromInt(size.height);
+        return .{
+            .cell = cell,
+            .frame_index = frame_index,
+            .uv = .{
+                @as(f32, @floatFromInt(rect.x0)) / width_f,
+                @as(f32, @floatFromInt(rect.y0)) / height_f,
+                @as(f32, @floatFromInt(rect.x1)) / width_f,
+                @as(f32, @floatFromInt(rect.y1)) / height_f,
+            },
+        };
+    }
+
+    /// Check that every referenced frame fits inside `size`. Legacy uniform grids always fit.
+    pub fn validateSpriteLayout(self: *const Clip, size: TextureSize) SpriteSampleError!void {
+        return validateCellLayoutFrames(self.cell_layout, self.sheet_columns, size, self.frames);
+    }
+
+    fn sampleLegacySprite(self: *const Clip, frame_index: usize) SpriteSample {
         const cols = @max(self.sheet_columns, 1);
         const rows = @max(self.sheet_rows, 1);
         const cell = self.frames[frame_index].cell;
@@ -211,6 +278,43 @@ pub const Clip = struct {
         };
     }
 };
+
+const PixelRect = struct { x0: u32, y0: u32, x1: u32, y1: u32 };
+
+fn cellRect(layout: CellLayout, columns: u32, cell: u32, size: TextureSize) SpriteSampleError!PixelRect {
+    if (layout.cell_width == 0 or layout.cell_height == 0) return error.CellOutOfBounds;
+    if (size.width == 0 or size.height == 0) return error.InvalidTextureSize;
+    const col: u64 = cell % columns;
+    const row: u64 = cell / columns;
+    const stride_x: u64 = @as(u64, layout.cell_width) + layout.gap;
+    const stride_y: u64 = @as(u64, layout.cell_height) + layout.gap;
+    const x0 = @as(u64, layout.origin_x) + col * stride_x;
+    const y0 = @as(u64, layout.origin_y) + row * stride_y;
+    const x1 = x0 + layout.cell_width;
+    const y1 = y0 + layout.cell_height;
+    if (x1 > size.width or y1 > size.height) return error.CellOutOfBounds;
+    return .{
+        .x0 = @intCast(x0),
+        .y0 = @intCast(y0),
+        .x1 = @intCast(x1),
+        .y1 = @intCast(y1),
+    };
+}
+
+/// Validate every referenced frame of an explicit layout against live texture dimensions.
+/// A null layout is a legacy uniform grid and always passes.
+pub fn validateCellLayoutFrames(
+    layout: ?CellLayout,
+    columns: u32,
+    size: TextureSize,
+    frames: []const Frame,
+) SpriteSampleError!void {
+    const cells = layout orelse return;
+    if (size.width == 0 or size.height == 0) return error.InvalidTextureSize;
+    for (frames) |frame| {
+        _ = try cellRect(cells, @max(columns, 1), frame.cell, size);
+    }
+}
 
 pub fn sampleTrackValues(track: Track, time: f32) [3]f32 {
     if (track.keys.len == 0) return .{ 0, 0, 0 };
@@ -256,7 +360,7 @@ pub const Animator = struct {
 
 pub const AssetStatus = enum { ok, missing, invalid };
 
-/// Encode a version-2 sprite flipbook clip source from frame metadata.
+/// Encode a version-2 uniform-grid sprite flipbook clip source from frame metadata.
 pub fn encodeSpriteClip(
     allocator: Allocator,
     name: []const u8,
@@ -267,14 +371,53 @@ pub fn encodeSpriteClip(
     texture: []const u8,
     frames: []const Frame,
 ) ![]u8 {
+    return encodeSpriteClipFields(allocator, name, columns, rows, null, loop, target, texture, frames);
+}
+
+/// Encode a sprite clip, emitting version 3 when an explicit pixel cell layout is present.
+pub fn encodeSpriteClipWithLayout(
+    allocator: Allocator,
+    name: []const u8,
+    columns: u32,
+    rows: u32,
+    layout: ?CellLayout,
+    loop: bool,
+    target: []const u8,
+    texture: []const u8,
+    frames: []const Frame,
+) ![]u8 {
+    return encodeSpriteClipFields(allocator, name, columns, rows, layout, loop, target, texture, frames);
+}
+
+fn encodeSpriteClipFields(
+    allocator: Allocator,
+    name: []const u8,
+    columns: u32,
+    rows: u32,
+    layout: ?CellLayout,
+    loop: bool,
+    target: []const u8,
+    texture: []const u8,
+    frames: []const Frame,
+) ![]u8 {
     var output: ArrayList(u8) = .empty;
     errdefer output.deinit(allocator);
-    try output.print(allocator, "loomis_animation = 2\nname = {s}\nkind = sprite\nsheet = {d}, {d}\nloop = {s}\n", .{
+    try output.print(allocator, "loomis_animation = {d}\nname = {s}\nkind = sprite\nsheet = {d}, {d}\n", .{
+        if (layout != null) @as(u32, 3) else @as(u32, 2),
         name,
         @max(columns, 1),
         @max(rows, 1),
-        if (loop) "true" else "false",
     });
+    if (layout) |cells| {
+        try output.print(allocator, "sheet_origin = {d}, {d}\ncell_size = {d}, {d}\ncell_gap = {d}\n", .{
+            cells.origin_x,
+            cells.origin_y,
+            cells.cell_width,
+            cells.cell_height,
+            cells.gap,
+        });
+    }
+    try output.print(allocator, "loop = {s}\n", .{if (loop) "true" else "false"});
     if (target.len != 0 and !std.mem.eql(u8, target, "@self")) {
         try output.print(allocator, "target = {s}\n", .{target});
     }
@@ -423,6 +566,7 @@ pub const ParseError = error{
     MissingAnimationFrames,
     InvalidAnimationLoop,
     InvalidAnimationTexture,
+    InvalidAnimationCellLayout,
 };
 
 fn parseBool(text: []const u8) ?bool {
@@ -442,6 +586,16 @@ fn parseSheet(raw: []const u8) !struct { columns: u32, rows: u32 } {
     return .{ .columns = columns, .rows = rows };
 }
 
+fn parsePixelPair(raw: []const u8) error{InvalidAnimationCellLayout}!struct { a: u32, b: u32 } {
+    var tokens = std.mem.tokenizeAny(u8, raw, ", x\t\r");
+    const first = tokens.next() orelse return error.InvalidAnimationCellLayout;
+    const second = tokens.next() orelse return error.InvalidAnimationCellLayout;
+    if (tokens.next() != null) return error.InvalidAnimationCellLayout;
+    const a = std.fmt.parseInt(u32, first, 10) catch return error.InvalidAnimationCellLayout;
+    const b = std.fmt.parseInt(u32, second, 10) catch return error.InvalidAnimationCellLayout;
+    return .{ .a = a, .b = b };
+}
+
 fn parseArena(arena: Allocator, source: []const u8) !Clip {
     var saw_header = false;
     var version: u32 = 0;
@@ -456,6 +610,14 @@ fn parseArena(arena: Allocator, source: []const u8) !Clip {
     var frames: ArrayList(Frame) = .empty;
     var sheet_columns: u32 = 1;
     var sheet_rows: u32 = 1;
+    var origin_x: u32 = 0;
+    var origin_y: u32 = 0;
+    var cell_width: u32 = 0;
+    var cell_height: u32 = 0;
+    var cell_gap: u32 = 0;
+    var saw_origin = false;
+    var saw_cell_size = false;
+    var saw_cell_gap = false;
     var fps: f32 = 12.0;
     var loop: bool = true;
     var target: []const u8 = "@self";
@@ -500,6 +662,26 @@ fn parseArena(arena: Allocator, source: []const u8) !Clip {
             const parsed = try parseSheet(value);
             sheet_columns = parsed.columns;
             sheet_rows = parsed.rows;
+        } else if (std.mem.eql(u8, key, "sheet_origin")) {
+            if (version < 3) return error.InvalidAnimationLine;
+            const parsed = try parsePixelPair(value);
+            origin_x = parsed.a;
+            origin_y = parsed.b;
+            saw_origin = true;
+        } else if (std.mem.eql(u8, key, "cell_size")) {
+            if (version < 3) return error.InvalidAnimationLine;
+            const parsed = try parsePixelPair(value);
+            if (parsed.a == 0 or parsed.b == 0) return error.InvalidAnimationCellLayout;
+            cell_width = parsed.a;
+            cell_height = parsed.b;
+            saw_cell_size = true;
+        } else if (std.mem.eql(u8, key, "cell_gap")) {
+            if (version < 3) return error.InvalidAnimationLine;
+            var tokens = std.mem.tokenizeAny(u8, value, " \t\r");
+            const token = tokens.next() orelse return error.InvalidAnimationCellLayout;
+            if (tokens.next() != null) return error.InvalidAnimationCellLayout;
+            cell_gap = std.fmt.parseInt(u32, token, 10) catch return error.InvalidAnimationCellLayout;
+            saw_cell_gap = true;
         } else if (std.mem.eql(u8, key, "target")) {
             if (version < 2) return error.InvalidAnimationLine;
             if (value.len == 0) return error.InvalidAnimationLine;
@@ -558,11 +740,17 @@ fn parseArena(arena: Allocator, source: []const u8) !Clip {
     }
     if (!saw_header) return error.InvalidAnimationHeader;
     if (name.len == 0) return error.MissingAnimationName;
+    if (saw_origin != saw_cell_size or (saw_cell_gap and !saw_origin)) return error.InvalidAnimationCellLayout;
+    const cell_layout: ?CellLayout = if (saw_origin and saw_cell_size)
+        .{ .origin_x = origin_x, .origin_y = origin_y, .cell_width = cell_width, .cell_height = cell_height, .gap = cell_gap }
+    else
+        null;
     if (version >= 2 and kind == .sprite) {
         if (!saw_kind) return error.InvalidAnimationKind;
         if (frames.items.len == 0) return error.MissingAnimationFrames;
+        const grid_cells = @as(u64, sheet_columns) * @as(u64, sheet_rows);
         for (frames.items) |*frame| {
-            if (frame.cell >= sheet_columns * sheet_rows) return error.InvalidAnimationFrame;
+            if (frame.cell >= grid_cells) return error.InvalidAnimationFrame;
             if (frame.hold == 0) frame.hold = 1.0 / fps;
         }
         var total: f32 = 0;
@@ -577,11 +765,13 @@ fn parseArena(arena: Allocator, source: []const u8) !Clip {
             .frames = try frames.toOwnedSlice(arena),
             .sheet_columns = sheet_columns,
             .sheet_rows = sheet_rows,
+            .cell_layout = cell_layout,
             .loop = loop,
             .target = target,
             .texture = texture,
         };
     }
+    if (cell_layout != null) return error.InvalidAnimationCellLayout;
     if (!saw_duration) return error.MissingAnimationDuration;
     if (current) |*track| {
         track.keys = try current_keys.toOwnedSlice(arena);
@@ -634,6 +824,7 @@ pub fn describeError(err: anyerror) []const u8 {
         error.MissingAnimationFrames => "sprite animation clip has no frames",
         error.InvalidAnimationLoop => "loop must be true or false",
         error.InvalidAnimationTexture => "texture asset name is empty",
+        error.InvalidAnimationCellLayout => "sheet_origin and cell_size must appear together with positive cell dimensions and a non-negative gap",
         else => @errorName(err),
     };
 }
@@ -659,6 +850,17 @@ fn resolveTarget(world: *const World, self_entity: Entity, target_name: []const 
 /// Advance all `animation.Animator` entities by `dt` and apply sampled clip tracks. Returns the
 /// number of entities that sampled a valid clip (including a zero-dt initial pose pass).
 pub fn stepWorld(world: *World, clips: []const ClipAsset, dt: f32) !u32 {
+    return stepWorldWithTextureSizes(world, clips, dt, null);
+}
+
+/// Advance animators, resolving explicit pixel cell layouts against the target texture's
+/// currently loaded dimensions. Legacy uniform-grid clips do not need a lookup.
+pub fn stepWorldWithTextureSizes(
+    world: *World,
+    clips: []const ClipAsset,
+    dt: f32,
+    texture_sizes: ?TextureSizeLookup,
+) !u32 {
     var animated: u32 = 0;
     var query = try world.query(.{Animator}, .{});
     while (query.next()) |item| {
@@ -693,10 +895,13 @@ pub fn stepWorld(world: *World, clips: []const ClipAsset, dt: f32) !u32 {
 
         if (clip.kind == .sprite) {
             const target = resolveTarget(world, entity, clip.target) orelse entity;
-            if (clip.sampleSprite(time)) |sample| {
-                if (world.getMut(target, render_components.Sprite) catch null) |sprite| {
-                    sprite.uv = sample.uv;
-                }
+            if (world.getMut(target, render_components.Sprite) catch null) |sprite| {
+                const maybe_sample: ?SpriteSample = if (clip.cell_layout != null) blk: {
+                    const lookup = texture_sizes orelse break :blk null;
+                    const size = lookup.get(sprite.texture_asset) orelse break :blk null;
+                    break :blk clip.sampleSpriteWithSize(time, size) catch null;
+                } else clip.sampleSprite(time);
+                if (maybe_sample) |sample| sprite.uv = sample.uv;
             }
         } else {
             for (clip.tracks) |track| {
@@ -783,7 +988,7 @@ test "animation clip parse, sample, and deterministic encode round-trip" {
 
 test "animation parser reports version, ordering, and range errors" {
     try testing.expectError(error.UnsupportedAnimationVersion, parse(testing.allocator,
-        \\loomis_animation = 3
+        \\loomis_animation = 4
         \\name = future
         \\duration = 1
         \\track = position | @self | linear
@@ -914,6 +1119,7 @@ test "sprite animation clip parses, samples cells, and round-trips" {
     try testing.expectEqual(@as(u32, 3), last.cell);
     const encoded = try clip.encode(testing.allocator);
     defer testing.allocator.free(encoded);
+    try testing.expect(std.mem.startsWith(u8, encoded, "loomis_animation = 2\n"));
     var reparsed = try parse(testing.allocator, encoded);
     defer reparsed.deinit();
     try testing.expectEqual(Kind.sprite, reparsed.kind);
@@ -939,4 +1145,212 @@ test "sprite animation clip parses, samples cells, and round-trips" {
         \\sheet = 2, 1
         \\frame = 2
     ));
+}
+
+const explicit_sprite_source =
+    \\loomis_animation = 3
+    \\name = hero_walk
+    \\kind = sprite
+    \\sheet = 4, 2
+    \\sheet_origin = 3, 5
+    \\cell_size = 10, 12
+    \\cell_gap = 2
+    \\loop = true
+    \\frame = 0 | 0.1
+    \\frame = 1 | 0.1
+    \\frame = 4 | 0.1
+;
+
+test "pixel cell layout parses, samples against loaded dimensions, and round-trips" {
+    var clip = try parse(testing.allocator, explicit_sprite_source);
+    defer clip.deinit();
+    const layout = clip.cell_layout orelse return error.TestExpectedEqual;
+    try testing.expectEqual(@as(u32, 3), layout.origin_x);
+    try testing.expectEqual(@as(u32, 5), layout.origin_y);
+    try testing.expectEqual(@as(u32, 10), layout.cell_width);
+    try testing.expectEqual(@as(u32, 12), layout.cell_height);
+    try testing.expectEqual(@as(u32, 2), layout.gap);
+
+    // Explicit layouts cannot be sampled without texture dimensions.
+    try testing.expect(clip.sampleSprite(0.05) == null);
+    const size_64 = TextureSize{ .width = 64, .height = 64 };
+    const first = (try clip.sampleSpriteWithSize(0.05, size_64)).?;
+    try testing.expectApproxEqAbs(@as(f32, 3.0 / 64.0), first.uv[0], 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 5.0 / 64.0), first.uv[1], 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 13.0 / 64.0), first.uv[2], 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 17.0 / 64.0), first.uv[3], 0.0001);
+
+    // Cell 1 starts after the first cell plus gap.
+    const second = (try clip.sampleSpriteWithSize(0.15, size_64)).?;
+    try testing.expectApproxEqAbs(@as(f32, 15.0 / 64.0), second.uv[0], 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 25.0 / 64.0), second.uv[2], 0.0001);
+
+    // Cell 4 wraps to row 1, column 0.
+    const row_two = (try clip.sampleSpriteWithSize(0.25, size_64)).?;
+    try testing.expectApproxEqAbs(@as(f32, 3.0 / 64.0), row_two.uv[0], 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 19.0 / 64.0), row_two.uv[1], 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 31.0 / 64.0), row_two.uv[3], 0.0001);
+
+    // The same clip adapts to another loaded image size without being rewritten.
+    const size_128 = TextureSize{ .width = 128, .height = 128 };
+    const half = (try clip.sampleSpriteWithSize(0.15, size_128)).?;
+    try testing.expectApproxEqAbs(@as(f32, 15.0 / 128.0), half.uv[0], 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 25.0 / 128.0), half.uv[2], 0.0001);
+
+    try clip.validateSpriteLayout(size_64);
+    try testing.expectError(error.InvalidTextureSize, clip.sampleSpriteWithSize(0.05, .{ .width = 0, .height = 64 }));
+    try testing.expectError(error.CellOutOfBounds, clip.sampleSpriteWithSize(0.05, .{ .width = 12, .height = 16 }));
+    try testing.expectError(error.InvalidTextureSize, clip.validateSpriteLayout(.{ .width = 64, .height = 0 }));
+
+    const encoded = try clip.encode(testing.allocator);
+    defer testing.allocator.free(encoded);
+    try testing.expect(std.mem.startsWith(u8, encoded, "loomis_animation = 3\n"));
+    var reparsed = try parse(testing.allocator, encoded);
+    defer reparsed.deinit();
+    const reparsed_layout = reparsed.cell_layout orelse return error.TestExpectedEqual;
+    try testing.expectEqual(layout, reparsed_layout);
+    try testing.expectEqual(@as(usize, 3), reparsed.frames.len);
+}
+
+test "pixel cell layout validation rejects incomplete, malformed, and version-mismatched fields" {
+    try testing.expectError(error.InvalidAnimationLine, parse(testing.allocator,
+        \\loomis_animation = 2
+        \\name = old
+        \\kind = sprite
+        \\sheet = 2, 1
+        \\cell_size = 8, 8
+        \\frame = 0
+    ));
+    try testing.expectError(error.InvalidAnimationCellLayout, parse(testing.allocator,
+        \\loomis_animation = 3
+        \\name = partial
+        \\kind = sprite
+        \\sheet = 2, 1
+        \\sheet_origin = 1, 1
+        \\frame = 0
+    ));
+    try testing.expectError(error.InvalidAnimationCellLayout, parse(testing.allocator,
+        \\loomis_animation = 3
+        \\name = zero_cell
+        \\kind = sprite
+        \\sheet = 2, 1
+        \\sheet_origin = 0, 0
+        \\cell_size = 0, 8
+        \\frame = 0
+    ));
+    try testing.expectError(error.InvalidAnimationCellLayout, parse(testing.allocator,
+        \\loomis_animation = 3
+        \\name = orphan_gap
+        \\kind = sprite
+        \\sheet = 2, 1
+        \\cell_gap = 1
+        \\frame = 0
+    ));
+    try testing.expectError(error.InvalidAnimationCellLayout, parse(testing.allocator,
+        \\loomis_animation = 3
+        \\name = transform_cells
+        \\duration = 1
+        \\track = position | @self | linear
+        \\key = 0 | 0, 0, 0
+        \\sheet_origin = 0, 0
+        \\cell_size = 8, 8
+    ));
+
+    // Gap may be omitted and defaults to zero.
+    var no_gap = try parse(testing.allocator,
+        \\loomis_animation = 3
+        \\name = no_gap
+        \\kind = sprite
+        \\sheet = 2, 1
+        \\sheet_origin = 0, 0
+        \\cell_size = 8, 8
+        \\frame = 0
+    );
+    defer no_gap.deinit();
+    try testing.expectEqual(@as(u32, 0), no_gap.cell_layout.?.gap);
+    const encoded = try no_gap.encode(testing.allocator);
+    defer testing.allocator.free(encoded);
+    try testing.expect(std.mem.indexOf(u8, encoded, "cell_gap = 0\n") != null);
+
+    // A v3 clip without geometry is still a uniform grid and normalizes to v2 on encode.
+    var v3_legacy = try parse(testing.allocator,
+        \\loomis_animation = 3
+        \\name = v3_legacy
+        \\kind = sprite
+        \\sheet = 2, 1
+        \\frame = 1
+    );
+    defer v3_legacy.deinit();
+    try testing.expect(v3_legacy.cell_layout == null);
+    const v3_legacy_bytes = try v3_legacy.encode(testing.allocator);
+    defer testing.allocator.free(v3_legacy_bytes);
+    try testing.expect(std.mem.startsWith(u8, v3_legacy_bytes, "loomis_animation = 2\n"));
+
+    // Unused cells may lie outside the image; only referenced frames are validated.
+    var ragged = try parse(testing.allocator,
+        \\loomis_animation = 3
+        \\name = ragged
+        \\kind = sprite
+        \\sheet = 4, 1
+        \\sheet_origin = 0, 0
+        \\cell_size = 8, 8
+        \\frame = 0
+    );
+    defer ragged.deinit();
+    try ragged.validateSpriteLayout(.{ .width = 10, .height = 8 });
+}
+
+const TestTextureSizes = struct {
+    id: u32,
+    size: TextureSize,
+    missing: bool = false,
+
+    fn lookup(context: *const anyopaque, texture_asset: u32) ?TextureSize {
+        const self: *const TestTextureSizes = @ptrCast(@alignCast(context));
+        if (self.missing or texture_asset != self.id) return null;
+        return self.size;
+    }
+};
+
+test "animation step resolves explicit layouts from the target sprite's texture dimensions" {
+    var world = World.init(testing.allocator);
+    defer world.deinit();
+    _ = try world.registerComponent(Animator, "animation.Animator");
+    _ = try world.registerComponent(render_components.Sprite, "render.Sprite");
+
+    var asset = try ClipAsset.init(testing.allocator, "hero_walk", "animations/hero_walk.lanim", explicit_sprite_source);
+    defer asset.deinit();
+    const clips = @as([*]const ClipAsset, @ptrCast(&asset))[0..1];
+
+    const entity = try world.spawn();
+    var animator = Animator{};
+    animator.setClip("hero_walk");
+    try world.set(entity, animator);
+    const initial_uv = [4]f32{ 0, 0, 1, 1 };
+    try world.set(entity, render_components.Sprite{ .uv = initial_uv, .texture_asset = 77 });
+
+    // Without dimensions the explicit layout must not overwrite the sprite UV.
+    _ = try stepWorld(&world, clips, 0);
+    try testing.expectEqualSlices(f32, &initial_uv, &world.get(entity, render_components.Sprite).?.uv);
+
+    const wrong_texture = TestTextureSizes{ .id = 78, .size = .{ .width = 64, .height = 64 } };
+    _ = try stepWorldWithTextureSizes(&world, clips, 0, .{ .context = &wrong_texture, .sizeOf = TestTextureSizes.lookup });
+    try testing.expectEqualSlices(f32, &initial_uv, &world.get(entity, render_components.Sprite).?.uv);
+
+    var sizes = TestTextureSizes{ .id = 77, .size = .{ .width = 64, .height = 64 } };
+    _ = try stepWorldWithTextureSizes(&world, clips, 0, .{ .context = &sizes, .sizeOf = TestTextureSizes.lookup });
+    const sampled = world.get(entity, render_components.Sprite).?.uv;
+    try testing.expectApproxEqAbs(@as(f32, 3.0 / 64.0), sampled[0], 0.0001);
+    try testing.expectApproxEqAbs(@as(f32, 17.0 / 64.0), sampled[3], 0.0001);
+
+    // Reloading the texture at a larger size changes sampling without touching the clip.
+    sizes.size = .{ .width = 128, .height = 128 };
+    _ = try stepWorldWithTextureSizes(&world, clips, 0.15, .{ .context = &sizes, .sizeOf = TestTextureSizes.lookup });
+    const resized = world.get(entity, render_components.Sprite).?.uv;
+    try testing.expectApproxEqAbs(@as(f32, 15.0 / 128.0), resized[0], 0.0001);
+
+    // An out-of-bounds cell leaves the last valid UV in place.
+    sizes.size = .{ .width = 10, .height = 8 };
+    _ = try stepWorldWithTextureSizes(&world, clips, 0.15, .{ .context = &sizes, .sizeOf = TestTextureSizes.lookup });
+    try testing.expectEqualSlices(f32, &resized, &world.get(entity, render_components.Sprite).?.uv);
 }

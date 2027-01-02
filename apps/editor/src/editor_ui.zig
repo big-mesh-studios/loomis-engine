@@ -252,6 +252,12 @@ pub const DataTableView = struct {
     animation_kind: []const u8 = "",
     animation_duration: []const u8 = "",
     animation_sheet: []const u8 = "",
+    animation_use_cells: bool = false,
+    animation_sheet_size: []const u8 = "",
+    animation_cell_origin: []const u8 = "",
+    animation_cell_size: []const u8 = "",
+    animation_cell_gap: []const u8 = "",
+    animation_layout_diagnostic: []const u8 = "",
     animation_fps: []const u8 = "",
     animation_timeline: []const u8 = "",
     animation_loop: bool = true,
@@ -807,6 +813,10 @@ pub const Action = union(enum) {
     clear_data_picker_field,
     select_animation: u32,
     set_animation_sheet: FixedText,
+    toggle_animation_cell_layout,
+    set_animation_cell_origin: FixedText,
+    set_animation_cell_size: FixedText,
+    set_animation_cell_gap: FixedText,
     set_animation_fps: FixedText,
     set_animation_target: FixedText,
     set_animation_texture: FixedText,
@@ -926,6 +936,9 @@ const TextAction = union(enum) {
     prefab_name,
     data_field: u32,
     animation_sheet,
+    animation_cell_origin,
+    animation_cell_size,
+    animation_cell_gap,
     animation_fps,
     animation_target,
     animation_texture,
@@ -4263,6 +4276,24 @@ pub const Shell = struct {
                 }, null);
                 if (std.mem.eql(u8, data.animation_kind, "sprite")) {
                     try self.fieldRow("animation-sheet", parent, "Sheet (cols, rows)", data.animation_sheet, .animation_sheet, 112);
+                    _ = try self.button("btn-animation-cells", parent, if (data.animation_use_cells) "Explicit cells: On" else "Explicit cells: Off", .toggle_animation_cell_layout, data.animation_use_cells, false, .button, true);
+                    if (data.animation_use_cells) {
+                        var size_buffer: [64]u8 = undefined;
+                        const size_text = std.fmt.bufPrint(&size_buffer, "Texture: {s}", .{data.animation_sheet_size}) catch data.animation_sheet_size;
+                        _ = try self.text("animation-sheet-size", parent, size_text, 11, palette.muted_text, .{
+                            .width = .{ .percent = 100 },
+                            .height = .auto,
+                        }, null);
+                        try self.fieldRow("animation-cell-origin", parent, "Cell origin (x, y)", data.animation_cell_origin, .animation_cell_origin, 112);
+                        try self.fieldRow("animation-cell-size", parent, "Cell size (w, h)", data.animation_cell_size, .animation_cell_size, 112);
+                        try self.fieldRow("animation-cell-gap", parent, "Cell gap", data.animation_cell_gap, .animation_cell_gap, 112);
+                        if (data.animation_layout_diagnostic.len > 0) {
+                            _ = try self.text("animation-layout-diagnostic", parent, data.animation_layout_diagnostic, 11, palette.muted_text, .{
+                                .width = .{ .percent = 100 },
+                                .height = .auto,
+                            }, null);
+                        }
+                    }
                     try self.fieldRow("animation-fps", parent, "FPS", data.animation_fps, .animation_fps, 112);
                     try self.fieldRow("animation-target", parent, "Target", data.animation_target, .animation_target, 112);
                     try self.fieldRow("animation-texture", parent, "Preview texture", data.animation_texture, .animation_texture, 112);
@@ -5839,6 +5870,15 @@ pub const Shell = struct {
                         },
                         .animation_sheet => {
                             self.actions.append(self.allocator, .{ .set_animation_sheet = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
+                        .animation_cell_origin => {
+                            self.actions.append(self.allocator, .{ .set_animation_cell_origin = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
+                        .animation_cell_size => {
+                            self.actions.append(self.allocator, .{ .set_animation_cell_size = makeFixedTextFromCopy(copy, length) }) catch {};
+                        },
+                        .animation_cell_gap => {
+                            self.actions.append(self.allocator, .{ .set_animation_cell_gap = makeFixedTextFromCopy(copy, length) }) catch {};
                         },
                         .animation_fps => {
                             self.actions.append(self.allocator, .{ .set_animation_fps = makeFixedTextFromCopy(copy, length) }) catch {};

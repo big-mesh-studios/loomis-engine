@@ -50,7 +50,7 @@ pub const level_geometry = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const data_schema = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const data_table = VersionSpan{ .current = 1, .min_supported = 1 };
 pub const scenario = VersionSpan{ .current = 1, .min_supported = 1 };
-pub const animation_clip = VersionSpan{ .current = 2, .min_supported = 1 };
+pub const animation_clip = VersionSpan{ .current = 3, .min_supported = 1 };
 pub const ecs_snapshot = VersionSpan{ .current = 3, .min_supported = 3 };
 
 pub const FormatInfo = struct {

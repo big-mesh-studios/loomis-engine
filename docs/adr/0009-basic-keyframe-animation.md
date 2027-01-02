@@ -43,7 +43,7 @@ key = 1 | 0, 90, 0
   asset like `.lmdef`, `.ldata`, and `.lscenario`; it is not packed into the cooked asset pack in
   this slice.
 
-### Sprite flipbook clips (v2)
+### Sprite flipbook clips (v2 and v3)
 
 Version 2 keeps transform clips readable and adds `kind = sprite` clips for 2D sprite-sheet
 animation:
@@ -71,6 +71,36 @@ frame = 13 | 0.111111
 - The editor Data panel offers clip creation/deletion, sheet/FPS/loop/target/texture fields,
   frame rows, and a timeline summary; `loomis.play_animation(entity, clip, loop?)` adds or
   updates `animation.Animator` and restarts playback from time 0.
+
+Version 3 adds an optional pixel-based cell layout for spritesheets that are not divided into
+equal cells from the image origin (for example sheets with margins or grid lines):
+
+```text
+loomis_animation = 3
+name = hero_walk
+kind = sprite
+sheet = 4, 2
+sheet_origin = 8, 4
+cell_size = 48, 48
+cell_gap = 2
+frame = 0 | 0.1
+```
+
+- `sheet` still defines the addressing grid (`cell % columns`, `cell / columns`).
+- `sheet_origin` is the top-left pixel of cell 0. `cell_size` is the drawable pixel size of one
+  cell and must be positive. `cell_gap` is the non-drawable gap between adjacent cells (grid
+  lines) and defaults to zero when omitted.
+- `sheet_origin` and `cell_size` must appear together; geometry fields are rejected before v3
+  and on transform clips. Cells are laid out top-left first:
+  `x = origin_x + col * (cell_width + gap)` and
+  `y = origin_y + row * (cell_height + gap)`.
+- The image size is never stored in the clip. Runtime sampling receives the target texture's
+  currently loaded dimensions, so replacing or resizing a texture changes the UVs without
+  rewriting the clip. The UV rectangle is `[x0 / width, y0 / height, x1 / width, y1 / height]`.
+- Every referenced frame must fit inside the live image. Sampling skips out-of-bounds cells
+  instead of writing invalid UVs; the editor reports the same check as a diagnostic.
+- Clips without geometry keep the v2 uniform-grid behavior and continue to be written as v2.
+  Only clips with explicit geometry emit v3.
 
 Project manifests declare clips with `animation = name = path`. Missing or malformed clips
 produce data/validation diagnostics rather than failing the whole project open.
