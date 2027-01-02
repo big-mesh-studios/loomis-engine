@@ -1,5 +1,6 @@
 loomis_project = 1
 name = Sandbox
+scene = scenes/main.scene
 script = player = scripts/player.luau
 script = bobber = scripts/bobber.luau
 texture = tiles = assets/tiles.ppm

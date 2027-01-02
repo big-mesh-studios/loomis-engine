@@ -550,6 +550,395 @@ const NativeWatches = struct {
     }
 };
 
+const NativeDialogKind = enum { none, folder, zip };
+
+const NativeMenuHost = struct {
+    state_dir: []const u8,
+    examples_dir: ?[]const u8 = null,
+    last_project_path: ?[]const u8 = null,
+    last_project_name: []const u8 = "",
+    dialog_kind: NativeDialogKind = .none,
+};
+
+const ExampleLocator = struct {
+    id: []const u8,
+    source: []const u8,
+};
+
+const native_example_locators = [_]ExampleLocator{
+    .{ .id = "animal-hospital", .source = "apps/animal-hospital/project" },
+    .{ .id = "editor-project", .source = "apps/editor/project" },
+    .{ .id = "editor-world", .source = "apps/editor/project_world" },
+    .{ .id = "nes-platformer", .source = "apps/nes-platformer/project" },
+    .{ .id = "slime-slasher", .source = "apps/slime-slasher/project" },
+    .{ .id = "wickhaven", .source = "apps/wickhaven/project" },
+    .{ .id = "sandbox", .source = "apps/sandbox/project" },
+};
+
+fn resolveStateDir(allocator: std.mem.Allocator, environ_map: *const std.process.Environ.Map) ![]const u8 {
+    if (environ_map.get("LOOMIS_EDITOR_STATE_DIR")) |value| {
+        if (value.len > 0) return try allocator.dupe(u8, value);
+    }
+    if (environ_map.get("XDG_STATE_HOME")) |value| {
+        if (value.len > 0) return try std.fs.path.join(allocator, &.{ value, "loomis-editor" });
+    }
+    if (environ_map.get("HOME")) |value| {
+        if (value.len > 0) return try std.fs.path.join(allocator, &.{ value, ".local", "state", "loomis-editor" });
+    }
+    return try allocator.dupe(u8, ".loomis-editor-state");
+}
+
+fn manifestNameFromBytes(manifest_bytes: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, manifest_bytes, '\n');
+    while (lines.next()) |raw_line| {
+        const without_comment = if (std.mem.indexOfScalar(u8, raw_line, '#')) |hash| raw_line[0..hash] else raw_line;
+        const line = std.mem.trim(u8, without_comment, " \t\r");
+        if (std.mem.startsWith(u8, line, "name")) {
+            const equals = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+            if (std.mem.trim(u8, line[0..equals], " \t\r").len != "name".len) continue;
+            const value = std.mem.trim(u8, line[equals + 1 ..], " \t\r");
+            if (value.len > 0) return value;
+        }
+    }
+    return null;
+}
+
+fn readProjectDisplayName(io: std.Io, allocator: std.mem.Allocator, project_dir: []const u8) []const u8 {
+    const manifest_path = std.fs.path.join(allocator, &.{ project_dir, "loomis.project" }) catch return "";
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, manifest_path, allocator, .limited(4 * 1024 * 1024)) catch return "";
+    defer allocator.free(bytes);
+    if (manifestNameFromBytes(bytes)) |name| return allocator.dupe(u8, name) catch "";
+    const base = std.fs.path.basename(project_dir);
+    if (base.len > 0) return allocator.dupe(u8, base) catch "";
+    return "";
+}
+
+fn lastProjectPathFile(allocator: std.mem.Allocator, state_dir: []const u8) ![]const u8 {
+    return try std.fs.path.join(allocator, &.{ state_dir, "last_project.txt" });
+}
+
+fn loadLastProjectPath(io: std.Io, allocator: std.mem.Allocator, state_dir: []const u8) !?[]const u8 {
+    const file_path = try lastProjectPathFile(allocator, state_dir);
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, file_path, allocator, .limited(8192)) catch return null;
+    defer allocator.free(bytes);
+    const trimmed = std.mem.trim(u8, bytes, " \t\r\n");
+    if (trimmed.len == 0) return null;
+    const manifest_path = try std.fs.path.join(allocator, &.{ trimmed, "loomis.project" });
+    std.Io.Dir.cwd().access(io, manifest_path, .{}) catch return null;
+    return try allocator.dupe(u8, trimmed);
+}
+
+fn saveLastProjectPath(io: std.Io, allocator: std.mem.Allocator, state_dir: []const u8, project_dir: []const u8) void {
+    const canonical = std.Io.Dir.cwd().realPathFileAlloc(io, project_dir, allocator) catch
+        std.fs.path.join(allocator, &.{project_dir}) catch project_dir;
+    std.Io.Dir.cwd().createDirPath(io, state_dir) catch {};
+    const file_path = lastProjectPathFile(allocator, state_dir) catch return;
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file_path, .data = canonical }) catch {};
+}
+
+fn rememberLoadedProject(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    runtime: *runtime_mod.Runtime,
+    menu: *NativeMenuHost,
+    project_dir: []const u8,
+) void {
+    const name = readProjectDisplayName(io, allocator, project_dir);
+    if (name.len > 0) {
+        menu.last_project_name = name;
+        runtime.setProjectMenuContinue(true, name);
+    }
+    menu.last_project_path = std.Io.Dir.cwd().realPathFileAlloc(io, project_dir, allocator) catch
+        allocator.dupe(u8, project_dir) catch null;
+    if (menu.last_project_path) |stored_path| {
+        menu.last_project_path = stored_path;
+        saveLastProjectPath(io, allocator, menu.state_dir, stored_path);
+    }
+}
+
+fn pathHasProjectManifest(io: std.Io, allocator: std.mem.Allocator, dir: []const u8) bool {
+    const manifest_path = std.fs.path.join(allocator, &.{ dir, "loomis.project" }) catch return false;
+    std.Io.Dir.cwd().access(io, manifest_path, .{}) catch return false;
+    return true;
+}
+
+fn resolveExampleDir(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    explicit_examples_dir: ?[]const u8,
+    example_index: usize,
+) !?[]const u8 {
+    if (example_index >= runtime_mod.project_menu_examples.len) return null;
+    const id = runtime_mod.project_menu_examples[example_index].id;
+    if (explicit_examples_dir) |root| {
+        const direct = try std.fs.path.join(allocator, &.{ root, id });
+        if (pathHasProjectManifest(io, allocator, direct)) return direct;
+        const nested = try std.fs.path.join(allocator, &.{ root, "examples", id });
+        if (pathHasProjectManifest(io, allocator, nested)) return nested;
+        const project_nested = try std.fs.path.join(allocator, &.{ root, id, "project" });
+        if (pathHasProjectManifest(io, allocator, project_nested)) return project_nested;
+    }
+    const cwd_candidate = try std.fs.path.join(allocator, &.{ "zig-out", "examples", id });
+    if (pathHasProjectManifest(io, allocator, cwd_candidate)) return cwd_candidate;
+    const exe_dir = std.process.executableDirPathAlloc(io, allocator) catch null;
+    if (exe_dir) |dir| {
+        const exe_candidate = try std.fs.path.join(allocator, &.{ dir, "examples", id });
+        if (pathHasProjectManifest(io, allocator, exe_candidate)) return exe_candidate;
+        const share_candidate = try std.fs.path.join(allocator, &.{ dir, "..", "share", "loomis-editor", "examples", id });
+        if (pathHasProjectManifest(io, allocator, share_candidate)) return share_candidate;
+    }
+    for (native_example_locators) |locator| {
+        if (std.mem.eql(u8, locator.id, id)) {
+            if (pathHasProjectManifest(io, allocator, locator.source)) return locator.source;
+        }
+    }
+    return null;
+}
+
+fn createBlankNativeProject(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    state_dir: []const u8,
+) ![]const u8 {
+    const stamp = std.Io.Clock.awake.now(io).nanoseconds;
+    const directory = try std.fmt.allocPrint(allocator, "{s}/projects/new-project-{d}", .{ state_dir, stamp });
+    try std.Io.Dir.cwd().createDirPath(io, directory);
+    const scenes_dir = try std.fs.path.join(allocator, &.{ directory, "scenes" });
+    try std.Io.Dir.cwd().createDirPath(io, scenes_dir);
+    const manifest_path = try std.fs.path.join(allocator, &.{ directory, "loomis.project" });
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = manifest_path,
+        .data = "loomis_project = 1\nname = New Project\nscene = scenes/main.scene\n",
+    });
+    var document = loomis.scene_document.SceneDocument.init(allocator);
+    defer document.deinit();
+    try document.setName("Main");
+    const scene_bytes = try loomis.scene_document.encode(allocator, &document, &.{});
+    defer allocator.free(scene_bytes);
+    const scene_path = try std.fs.path.join(allocator, &.{ directory, "scenes", "main.scene" });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = scene_path, .data = scene_bytes });
+    return directory;
+}
+
+fn readZipU16(bytes: []const u8, offset: usize) !u16 {
+    if (offset + 2 > bytes.len) return error.CorruptZip;
+    var buffer: [2]u8 = undefined;
+    @memcpy(&buffer, bytes[offset .. offset + 2]);
+    return std.mem.readInt(u16, &buffer, .little);
+}
+
+fn readZipU32(bytes: []const u8, offset: usize) !u32 {
+    if (offset + 4 > bytes.len) return error.CorruptZip;
+    var buffer: [4]u8 = undefined;
+    @memcpy(&buffer, bytes[offset .. offset + 4]);
+    return std.mem.readInt(u32, &buffer, .little);
+}
+
+const NativeZipEntry = struct {
+    name: []const u8,
+    method: u16,
+    crc: u32,
+    compressed_size: u32,
+    uncompressed_size: u32,
+    local_offset: u32,
+};
+
+fn extractNativeZipEntry(allocator: std.mem.Allocator, archive: []const u8, entry: NativeZipEntry) ![]u8 {
+    if (try readZipU32(archive, entry.local_offset) != 0x04034b50) return error.CorruptZip;
+    const name_length = try readZipU16(archive, entry.local_offset + 26);
+    const extra_length = try readZipU16(archive, entry.local_offset + 28);
+    const data_start: usize = @as(usize, entry.local_offset) + 30 + name_length + extra_length;
+    const data_end: usize = data_start + entry.compressed_size;
+    if (data_end > archive.len) return error.CorruptZip;
+    const compressed = archive[data_start..data_end];
+    const data = if (entry.method == 0)
+        try allocator.dupe(u8, compressed)
+    else if (entry.method == 8) blk: {
+        var input = std.Io.Reader.fixed(compressed);
+        var window: [std.compress.flate.max_window_len]u8 = undefined;
+        var decompress = std.compress.flate.Decompress.init(&input, .raw, &window);
+        break :blk decompress.reader.readAllocAll(allocator, entry.uncompressed_size) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.CorruptZip,
+        };
+    } else return error.UnsupportedZipCompression;
+    if (data.len != entry.uncompressed_size) {
+        allocator.free(data);
+        return error.CorruptZip;
+    }
+    if (std.hash.Crc32.hash(data) != entry.crc) {
+        allocator.free(data);
+        return error.ZipChecksumMismatch;
+    }
+    return data;
+}
+
+fn extractNativeZipProject(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    zip_path: []const u8,
+    destination: []const u8,
+) !void {
+    const archive = try std.Io.Dir.cwd().readFileAlloc(io, zip_path, allocator, .limited(512 * 1024 * 1024));
+    defer allocator.free(archive);
+    if (archive.len < 22) return error.CorruptZip;
+    const eocd_sig = [_]u8{ 'P', 'K', 5, 6 };
+    const eocd = std.mem.findLast(u8, archive, &eocd_sig) orelse return error.ZipNoEndRecord;
+    if (eocd + 22 > archive.len) return error.CorruptZip;
+    const entry_count = try readZipU16(archive, eocd + 10);
+    const directory_offset = try readZipU32(archive, eocd + 16);
+    if (directory_offset == 0xffffffff) return error.UnsupportedZip64;
+    var entries: std.ArrayList(NativeZipEntry) = .empty;
+    defer entries.deinit(allocator);
+    var cursor: usize = directory_offset;
+    for (0..entry_count) |_| {
+        if (try readZipU32(archive, cursor) != 0x02014b50) return error.CorruptZip;
+        const flags = try readZipU16(archive, cursor + 8);
+        if ((flags & 1) != 0) return error.EncryptedZipUnsupported;
+        const method = try readZipU16(archive, cursor + 10);
+        const crc = try readZipU32(archive, cursor + 16);
+        const compressed_size = try readZipU32(archive, cursor + 20);
+        const uncompressed_size = try readZipU32(archive, cursor + 24);
+        const name_length = try readZipU16(archive, cursor + 28);
+        const extra_length = try readZipU16(archive, cursor + 30);
+        const comment_length = try readZipU16(archive, cursor + 32);
+        const local_offset = try readZipU32(archive, cursor + 42);
+        if (compressed_size == 0xffffffff or uncompressed_size == 0xffffffff or local_offset == 0xffffffff) return error.UnsupportedZip64;
+        if (cursor + 46 + name_length > archive.len) return error.CorruptZip;
+        const name = archive[cursor + 46 .. cursor + 46 + name_length];
+        cursor += 46 + name_length + extra_length + comment_length;
+        if (name.len == 0) continue;
+        if (std.mem.indexOfScalar(u8, name, '\\') != null or name[0] == '/') return error.UnsafeZipPath;
+        const is_directory = name[name.len - 1] == '/';
+        if (!is_directory) {
+            var segments = std.mem.splitScalar(u8, name, '/');
+            while (segments.next()) |segment| {
+                if (segment.len == 0 or std.mem.eql(u8, segment, ".") or std.mem.eql(u8, segment, "..")) return error.UnsafeZipPath;
+            }
+        }
+        try entries.append(allocator, .{
+            .name = name,
+            .method = method,
+            .crc = crc,
+            .compressed_size = compressed_size,
+            .uncompressed_size = uncompressed_size,
+            .local_offset = local_offset,
+        });
+    }
+    var root_prefix_len: usize = 0;
+    var has_root_manifest = false;
+    for (entries.items) |entry| {
+        if (entry.name[entry.name.len - 1] == '/') continue;
+        if (std.mem.eql(u8, entry.name, "loomis.project")) has_root_manifest = true;
+    }
+    if (!has_root_manifest) {
+        var root: ?[]const u8 = null;
+        var single_root = true;
+        for (entries.items) |entry| {
+            if (entry.name[entry.name.len - 1] == '/') continue;
+            const slash = std.mem.indexOfScalar(u8, entry.name, '/') orelse {
+                single_root = false;
+                break;
+            };
+            if (slash == 0) {
+                single_root = false;
+                break;
+            }
+            const prefix = entry.name[0..slash];
+            if (root) |existing| {
+                if (!std.mem.eql(u8, existing, prefix)) {
+                    single_root = false;
+                    break;
+                }
+            } else root = prefix;
+        }
+        if (single_root and root != null) root_prefix_len = root.?.len + 1;
+    }
+    var found_manifest = false;
+    for (entries.items) |entry| {
+        if (entry.name[entry.name.len - 1] == '/') continue;
+        const relative = if (root_prefix_len > 0 and entry.name.len > root_prefix_len and entry.name[root_prefix_len - 1] == '/')
+            entry.name[root_prefix_len..]
+        else
+            entry.name;
+        if (std.mem.eql(u8, relative, "loomis.project")) found_manifest = true;
+    }
+    if (!found_manifest) return error.MissingProjectManifest;
+    std.Io.Dir.cwd().deleteTree(io, destination) catch {};
+    try std.Io.Dir.cwd().createDirPath(io, destination);
+    for (entries.items) |entry| {
+        if (entry.name[entry.name.len - 1] == '/') continue;
+        const relative = if (root_prefix_len > 0 and entry.name.len > root_prefix_len and entry.name[root_prefix_len - 1] == '/')
+            entry.name[root_prefix_len..]
+        else
+            entry.name;
+        if (relative.len == 0) continue;
+        const output_path = try std.fs.path.join(allocator, &.{ destination, relative });
+        if (std.fs.path.dirname(output_path)) |parent| try std.Io.Dir.cwd().createDirPath(io, parent);
+        const data = try extractNativeZipEntry(allocator, archive, entry);
+        defer allocator.free(data);
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = output_path, .data = data });
+    }
+}
+
+fn reportNativeMenuFailure(runtime: *runtime_mod.Runtime, message: []const u8) void {
+    runtime.setProjectMenuStatus(message);
+    runtime.setProjectMenuBusy(false);
+}
+
+fn afterNativeProjectOpened(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    runtime: *runtime_mod.Runtime,
+    watches: *NativeWatches,
+    menu: *NativeMenuHost,
+    project_dir: []const u8,
+) void {
+    rememberLoadedProject(io, allocator, runtime, menu, project_dir);
+    watches.rebuild(io, project_dir) catch |err| {
+        var message_buffer: [192]u8 = undefined;
+        const message = std.fmt.bufPrint(
+            &message_buffer,
+            "Opened project, but hot reload watch refresh failed: {s}",
+            .{@errorName(err)},
+        ) catch "Opened project, but hot reload watch refresh failed";
+        runtime.setHostStatus(message);
+    };
+}
+
+fn handleNativeMenuSuccessOrFailure(
+    runtime: *runtime_mod.Runtime,
+    ok: bool,
+) bool {
+    if (ok) {
+        runtime.setProjectMenuBusy(false);
+        return true;
+    }
+    if (runtime.debugProjectMenuOpen()) {
+        const message = runtime.debugStatus();
+        runtime.setProjectMenuStatus(if (message.len > 0) message else "Open project failed");
+        runtime.setProjectMenuBusy(false);
+    }
+    return false;
+}
+
+fn startZipPicker(window: *sdl.SDL_Window) void {
+    folder_pick_state.mutex.lock();
+    folder_pick_state.outcome = .pending;
+    folder_pick_state.path_len = 0;
+    folder_pick_state.error_len = 0;
+    folder_pick_state.mutex.unlock();
+    _ = sdl.SDL_ClearError();
+    const filters = [_]sdl.SDL_DialogFileFilter{.{ .name = "Loomis Project ZIP", .pattern = "zip" }};
+    sdl.SDL_ShowOpenFileDialog(folderPickerCallback, &folder_pick_state, window, &filters, 1, null, false);
+    const immediate_error = std.mem.span(sdl.SDL_GetError());
+    if (immediate_error.len != 0) {
+        folder_pick_state.mutex.lock();
+        if (folder_pick_state.outcome == .pending) setFolderPickErrorLocked(&folder_pick_state, immediate_error);
+        folder_pick_state.mutex.unlock();
+    }
+}
+
 const FolderPickOutcome = enum {
     pending,
     picked,
@@ -649,10 +1038,77 @@ fn pollFolderPicker(
     io: std.Io,
     watches: *NativeWatches,
     dialog_open: *bool,
+    menu: *NativeMenuHost,
+    allocator: std.mem.Allocator,
 ) void {
     if (!dialog_open.* and runtime.takeFolderPickRequest()) {
         dialog_open.* = true;
+        menu.dialog_kind = .folder;
         startFolderPicker(window);
+    }
+    if (!dialog_open.*) {
+        const request = runtime.takeProjectMenuRequest();
+        switch (request.kind) {
+            .none => {},
+            .continue_project => {
+                runtime.setProjectMenuStatus("Opening saved project...");
+                if (menu.last_project_path) |path| {
+                    const ok = runtime.openProjectDirectory(path);
+                    if (handleNativeMenuSuccessOrFailure(runtime, ok)) {
+                        afterNativeProjectOpened(io, allocator, runtime, watches, menu, path);
+                    }
+                } else {
+                    reportNativeMenuFailure(runtime, "No saved project is available");
+                }
+            },
+            .new_project => {
+                runtime.setProjectMenuStatus("Creating new project...");
+                const directory = createBlankNativeProject(io, allocator, menu.state_dir) catch |err| {
+                    var message_buffer: [192]u8 = undefined;
+                    const message = std.fmt.bufPrint(&message_buffer, "New project failed: {s}", .{@errorName(err)}) catch "New project failed";
+                    reportNativeMenuFailure(runtime, message);
+                    return;
+                };
+                const ok = runtime.openProjectDirectory(directory);
+                if (handleNativeMenuSuccessOrFailure(runtime, ok)) {
+                    afterNativeProjectOpened(io, allocator, runtime, watches, menu, directory);
+                }
+            },
+            .open_folder => {
+                runtime.setProjectMenuStatus("Choose a project folder...");
+                dialog_open.* = true;
+                menu.dialog_kind = .folder;
+                startFolderPicker(window);
+            },
+            .open_zip => {
+                runtime.setProjectMenuStatus("Choose a project ZIP file...");
+                dialog_open.* = true;
+                menu.dialog_kind = .zip;
+                startZipPicker(window);
+            },
+            .example => {
+                const example_index: usize = @intCast(request.example_index);
+                if (example_index >= runtime_mod.project_menu_examples.len) {
+                    reportNativeMenuFailure(runtime, "Unknown example project");
+                    return;
+                }
+                const example = runtime_mod.project_menu_examples[example_index];
+                var status_buffer: [192]u8 = undefined;
+                const status_text = std.fmt.bufPrint(&status_buffer, "Loading example: {s}...", .{example.name}) catch "Loading example...";
+                runtime.setProjectMenuStatus(status_text);
+                const example_dir = resolveExampleDir(io, allocator, menu.examples_dir, example_index) catch null;
+                if (example_dir) |directory| {
+                    const ok = runtime.openProjectDirectory(directory);
+                    if (handleNativeMenuSuccessOrFailure(runtime, ok)) {
+                        afterNativeProjectOpened(io, allocator, runtime, watches, menu, directory);
+                    }
+                } else {
+                    var message_buffer: [192]u8 = undefined;
+                    const message = std.fmt.bufPrint(&message_buffer, "Example project not found: {s}", .{example.id}) catch "Example project not found";
+                    reportNativeMenuFailure(runtime, message);
+                }
+            },
+        }
     }
     var outcome = FolderPickOutcome.pending;
     var path: [std.fs.max_path_bytes]u8 = undefined;
@@ -675,29 +1131,56 @@ fn pollFolderPicker(
     }
     if (outcome == .pending) return;
     dialog_open.* = false;
+    const dialog_kind = menu.dialog_kind;
+    menu.dialog_kind = .none;
     switch (outcome) {
         .pending => {},
         .picked => {
-            if (runtime.openProjectDirectory(path[0..path_len])) {
-                watches.rebuild(io, path[0..path_len]) catch |err| {
-                    const message = std.fmt.bufPrint(
-                        &error_text,
-                        "Opened folder, but hot reload watch refresh failed: {s}",
-                        .{@errorName(err)},
-                    ) catch "Opened folder, but hot reload watch refresh failed";
-                    runtime.setHostStatus(message);
+            if (dialog_kind == .zip) {
+                runtime.setProjectMenuStatus("Extracting project ZIP...");
+                const destination = std.fs.path.join(allocator, &.{ menu.state_dir, "projects", "imported-zip" }) catch {
+                    reportNativeMenuFailure(runtime, "Open ZIP failed: OutOfMemory");
+                    return;
                 };
+                extractNativeZipProject(io, allocator, path[0..path_len], destination) catch |err| {
+                    var message_buffer: [192]u8 = undefined;
+                    const message = std.fmt.bufPrint(&message_buffer, "Open ZIP failed: {s}", .{@errorName(err)}) catch "Open ZIP failed";
+                    reportNativeMenuFailure(runtime, message);
+                    return;
+                };
+                const ok = runtime.openProjectDirectory(destination);
+                if (handleNativeMenuSuccessOrFailure(runtime, ok)) {
+                    afterNativeProjectOpened(io, allocator, runtime, watches, menu, destination);
+                }
+            } else {
+                const ok = runtime.openProjectDirectory(path[0..path_len]);
+                if (handleNativeMenuSuccessOrFailure(runtime, ok)) {
+                    afterNativeProjectOpened(io, allocator, runtime, watches, menu, path[0..path_len]);
+                }
             }
         },
-        .canceled => runtime.setHostStatus("Folder selection canceled"),
+        .canceled => {
+            if (runtime.debugProjectMenuOpen()) {
+                runtime.setProjectMenuStatus(if (dialog_kind == .zip) "ZIP selection cancelled" else "Folder selection cancelled");
+                runtime.setProjectMenuBusy(false);
+            } else if (dialog_kind == .zip) {
+                runtime.setHostStatus("ZIP selection cancelled");
+            } else {
+                runtime.setHostStatus("Folder selection canceled");
+            }
+        },
         .error_occurred => {
             var message_buffer: [320]u8 = undefined;
             const message = std.fmt.bufPrint(
                 &message_buffer,
-                "Folder picker failed: {s}",
-                .{error_text[0..error_len]},
-            ) catch "Folder picker failed";
-            runtime.setHostStatus(message);
+                "{s} picker failed: {s}",
+                .{ if (dialog_kind == .zip) "ZIP" else "Folder", error_text[0..error_len] },
+            ) catch "Picker failed";
+            if (runtime.debugProjectMenuOpen()) {
+                reportNativeMenuFailure(runtime, message);
+            } else {
+                runtime.setHostStatus(message);
+            }
         },
     }
 }
@@ -752,6 +1235,8 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     var benchmark = false;
+    var show_menu = true;
+    var examples_dir: ?[]const u8 = init.environ_map.get("LOOMIS_EDITOR_EXAMPLES");
     var cook_output: ?[]const u8 = null;
     var pack_path: ?[]const u8 = null;
     var external_editor: ?[]const u8 = init.environ_map.get("LOOMIS_EXTERNAL_EDITOR");
@@ -764,6 +1249,14 @@ pub fn main(init: std.process.Init) !void {
         const argument = args[argument_index];
         if (std.mem.eql(u8, argument, "--benchmark")) {
             benchmark = true;
+        } else if (std.mem.eql(u8, argument, "--no-menu")) {
+            show_menu = false;
+        } else if (std.mem.eql(u8, argument, "--examples-dir")) {
+            if (argument_index + 1 >= args.len) return error.MissingExamplesDir;
+            argument_index += 1;
+            examples_dir = args[argument_index];
+        } else if (std.mem.startsWith(u8, argument, "--examples-dir=")) {
+            examples_dir = argument["--examples-dir=".len..];
         } else if (std.mem.eql(u8, argument, "--cook")) {
             if (argument_index + 1 >= args.len) return error.MissingCookOutput;
             argument_index += 1;
@@ -980,6 +1473,24 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
+    const state_dir = resolveStateDir(arena, init.environ_map) catch ".loomis-editor-state";
+    var menu_host = NativeMenuHost{
+        .state_dir = state_dir,
+        .examples_dir = if (examples_dir) |dir| (if (dir.len > 0) dir else null) else null,
+    };
+    if (show_menu) {
+        if (loadLastProjectPath(init.io, arena, state_dir) catch null) |last_path| {
+            menu_host.last_project_path = last_path;
+            const last_name = readProjectDisplayName(init.io, arena, last_path);
+            menu_host.last_project_name = last_name;
+            runtime.setProjectMenuContinue(true, last_name);
+        } else {
+            runtime.setProjectMenuContinue(false, "");
+        }
+        runtime.setProjectMenuStatus("Choose a project to begin.");
+        runtime.showProjectMenu();
+    }
+
     const watch_allocator = std.heap.page_allocator;
     var watches = NativeWatches.init(watch_allocator);
     defer watches.deinit();
@@ -1016,7 +1527,7 @@ pub fn main(init: std.process.Init) !void {
     var text_input_active = false;
     var pointer_captured = false;
     while (running) {
-        pollFolderPicker(&runtime, window, init.io, &watches, &folder_dialog_open);
+        pollFolderPicker(&runtime, window, init.io, &watches, &folder_dialog_open, &menu_host, arena);
         pollAgentBridge(agent_bridge, &runtime, init.gpa);
         const loop_now = sdl.SDL_GetTicks();
         if (loop_now -% last_script_check >= 500) {

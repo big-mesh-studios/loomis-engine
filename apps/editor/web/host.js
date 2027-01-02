@@ -45,6 +45,12 @@
   let httpProjectBase = null;
   let projectSnapshots = new Map();
   let projectFileMap = new Map();
+  let projectDisplayName = "Untitled Project";
+  const projectMenuState = { storedProject: null };
+  const projectMenuRequests = [];
+  let projectMenuDrainScheduled = false;
+  let projectSnapshotPersistTimer = null;
+  let projectDbPromise = null;
   let fallbackDirPromise = null;
   let fallbackInitialized = false;
   let fallbackActive = false;
@@ -475,6 +481,439 @@
   }
 
   // Engine RHI imports, the engine clipboard bridge, and the Luau wasm module bridge.
+  const PROJECT_MENU_EXAMPLES = [
+    { id: "animal-hospital", name: "Animal Hospital" },
+    { id: "editor-project", name: "Editor Demo" },
+    { id: "editor-world", name: "Editor World" },
+    { id: "nes-platformer", name: "NES Platformer" },
+    { id: "slime-slasher", name: "Slime Slasher" },
+    { id: "wickhaven", name: "Wickhaven" },
+    { id: "sandbox", name: "Sandbox" },
+  ];
+
+  function toUint8Array(value) {
+    if (!value) return new Uint8Array(0);
+    if (value instanceof Uint8Array) return value;
+    if (value instanceof ArrayBuffer) return new Uint8Array(value);
+    if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    if (Array.isArray(value)) return new Uint8Array(value);
+    return new Uint8Array(0);
+  }
+
+  function projectManifestName(manifestBytes) {
+    if (!manifestBytes) return "";
+    try {
+      const parsed = parseProjectManifest(decoder.decode(toUint8Array(manifestBytes)));
+      return parsed.name || "";
+    } catch {
+      return "";
+    }
+  }
+
+  function setProjectMenuStatusSafe(message) {
+    if (!ready || !wasm || typeof wasm.loomis_editor_set_project_menu_status !== "function") return;
+    const encoded = encoder.encode(String(message || ""));
+    const pointer = wasm.loomis_alloc(Math.max(encoded.length, 1));
+    if (!pointer) return;
+    try {
+      if (encoded.length > 0) new Uint8Array(memory.buffer, pointer, encoded.length).set(encoded);
+      wasm.loomis_editor_set_project_menu_status(pointer, encoded.length);
+    } finally {
+      wasm.loomis_free(pointer, Math.max(encoded.length, 1));
+    }
+    requestFrame();
+  }
+
+  function setProjectMenuContinueSafe(available, name) {
+    if (!ready || !wasm || typeof wasm.loomis_editor_set_project_menu_continue !== "function") return;
+    const encoded = encoder.encode(String(name || ""));
+    const pointer = wasm.loomis_alloc(Math.max(encoded.length, 1));
+    if (!pointer) return;
+    try {
+      if (encoded.length > 0) new Uint8Array(memory.buffer, pointer, encoded.length).set(encoded);
+      wasm.loomis_editor_set_project_menu_continue(available ? 1 : 0, pointer, encoded.length);
+    } finally {
+      wasm.loomis_free(pointer, Math.max(encoded.length, 1));
+    }
+    requestFrame();
+  }
+
+  function setProjectMenuBusySafe(busy) {
+    if (!ready || !wasm || typeof wasm.loomis_editor_set_project_menu_busy !== "function") return;
+    wasm.loomis_editor_set_project_menu_busy(busy ? 1 : 0);
+    requestFrame();
+  }
+
+  function openProjectDb() {
+    if (typeof indexedDB === "undefined") return Promise.resolve(null);
+    if (!projectDbPromise) {
+      projectDbPromise = new Promise((resolve) => {
+        try {
+          const request = indexedDB.open("loomis-editor-projects", 1);
+          request.onupgradeneeded = () => {
+            try {
+              if (!request.result.objectStoreNames.contains("projects")) {
+                request.result.createObjectStore("projects");
+              }
+            } catch {}
+          };
+          request.onsuccess = () => {
+            const db = request.result;
+            db.onversionchange = () => { try { db.close(); } catch {} };
+            resolve(db);
+          };
+          request.onerror = () => resolve(null);
+          request.onblocked = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+    }
+    return projectDbPromise;
+  }
+
+  async function readStoredProjectSnapshot() {
+    const db = await openProjectDb();
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction("projects", "readonly");
+        const request = tx.objectStore("projects").get("latest");
+        request.onsuccess = () => {
+          const record = request.result;
+          if (!record || !Array.isArray(record.files)) {
+            resolve(null);
+            return;
+          }
+          resolve(record);
+        };
+        request.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async function writeProjectSnapshotToIdb() {
+    const db = await openProjectDb();
+    if (!db) return false;
+    const manifest = projectFileMap.get("loomis.project");
+    if (!manifest) return false;
+    const files = [];
+    for (const [path, data] of projectFileMap) {
+      if (!path || !data) continue;
+      files.push({ path, bytes: toUint8Array(data) });
+    }
+    const name = projectManifestName(manifest) || projectDisplayName || "Untitled Project";
+    const record = { name, updatedAt: Date.now(), files };
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction("projects", "readwrite");
+        tx.objectStore("projects").put(record, "latest");
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
+  function scheduleProjectSnapshotPersist(delay = 120) {
+    if (!projectFileMap.has("loomis.project")) return;
+    if (projectSnapshotPersistTimer !== null) clearTimeout(projectSnapshotPersistTimer);
+    projectSnapshotPersistTimer = setTimeout(() => {
+      projectSnapshotPersistTimer = null;
+      void writeProjectSnapshotToIdb().then((ok) => {
+        if (!ok) return;
+        projectMenuState.storedProject = { name: projectDisplayName };
+      }).catch(() => {});
+    }, delay);
+  }
+
+  function storedRecordToFileMap(record) {
+    const map = new Map();
+    for (const entry of record.files || []) {
+      if (!entry) continue;
+      const path = typeof entry.path === "string" ? entry.path : "";
+      if (!path) continue;
+      map.set(path, toUint8Array(entry.bytes));
+    }
+    if (!map.has("loomis.project") && record.manifest) {
+      map.set("loomis.project", toUint8Array(record.manifest));
+    }
+    return map;
+  }
+
+  async function fetchProjectMapFromBase(baseUrl) {
+    const manifestResponse = await fetch(new URL("loomis.project", baseUrl), { cache: "no-store" });
+    if (!manifestResponse.ok) throw new Error(`missing loomis.project (${manifestResponse.status})`);
+    const manifestBytes = new Uint8Array(await manifestResponse.arrayBuffer());
+    const project = parseProjectManifest(decoder.decode(manifestBytes));
+    if (project.scenes.length === 0) throw new Error("loomis.project declares no scenes");
+    const map = new Map();
+    map.set("loomis.project", manifestBytes);
+    const paths = new Set();
+    for (const scene of project.scenes) paths.add(scene);
+    for (const script of project.scripts || []) paths.add(script.path);
+    for (const texture of project.textures || []) paths.add(texture.path);
+    for (const sound of project.sounds || []) paths.add(sound.path);
+    for (const model of project.models || []) paths.add(model.path);
+    for (const prefab of project.prefabs || []) paths.add(prefab.path);
+    for (const entry of project.dataSchemas || []) paths.add(entry.path);
+    for (const entry of project.dataTables || []) paths.add(entry.path);
+    for (const entry of project.scenarios || []) paths.add(entry.path);
+    for (const entry of project.animations || []) paths.add(entry.path);
+    for (const mesh of project.meshes || []) paths.add(mesh.path);
+    for (const tile of [...(project.tilesets || []), ...(project.tilemaps || [])]) paths.add(tile.path);
+    for (const level of project.levels || []) paths.add(level.path);
+    const required = new Set(project.scenes);
+    for (const relative of paths) {
+      try {
+        const response = await fetch(new URL(relative, baseUrl), { cache: "no-store" });
+        if (!response.ok) {
+          if (required.has(relative)) throw new Error(`project file request failed: ${relative} (${response.status})`);
+          // Missing scripts/assets are tolerated as empty so the editor can report them.
+          if (project.scripts.some((script) => script.path === relative)) {
+            map.set(relative, new Uint8Array(0));
+          }
+          continue;
+        }
+        map.set(relative, new Uint8Array(await response.arrayBuffer()));
+      } catch (error) {
+        if (required.has(relative)) throw error;
+        if (project.scripts.some((script) => script.path === relative)) map.set(relative, new Uint8Array(0));
+      }
+    }
+    try {
+      const packResponse = await fetch(new URL(".loomis/cooked.lmpack", baseUrl), { cache: "no-store" });
+      if (packResponse.ok) {
+        const packBytes = new Uint8Array(await packResponse.arrayBuffer());
+        if (packBytes.length > 0) map.set(".loomis/cooked.lmpack", packBytes);
+      }
+    } catch {}
+    return map;
+  }
+
+  async function parseZipProject(arrayBuffer) {
+    const bytes = new Uint8Array(arrayBuffer);
+    if (bytes.length < 22) throw new Error("ZIP archive is too small");
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let eocd = -1;
+    const scanStart = Math.max(0, bytes.length - 65557);
+    for (let index = bytes.length - 22; index >= scanStart; index -= 1) {
+      if (view.getUint32(index, true) === 0x06054b50) {
+        eocd = index;
+        break;
+      }
+    }
+    if (eocd < 0) throw new Error("not a ZIP archive (missing end of central directory)");
+    const entryCount = view.getUint16(eocd + 10, true);
+    let centralOffset = view.getUint32(eocd + 16, true);
+    if (centralOffset === 0xffffffff) throw new Error("ZIP64 archives are not supported");
+    let map = new Map();
+    for (let entryIndex = 0; entryIndex < entryCount; entryIndex += 1) {
+      if (centralOffset + 46 > bytes.length || view.getUint32(centralOffset, true) !== 0x02014b50) {
+        throw new Error("corrupt ZIP central directory");
+      }
+      const flags = view.getUint16(centralOffset + 8, true);
+      const method = view.getUint16(centralOffset + 10, true);
+      const expectedCrc = view.getUint32(centralOffset + 16, true);
+      const compressedSize = view.getUint32(centralOffset + 20, true);
+      const uncompressedSize = view.getUint32(centralOffset + 24, true);
+      const nameLength = view.getUint16(centralOffset + 28, true);
+      const extraLength = view.getUint16(centralOffset + 30, true);
+      const commentLength = view.getUint16(centralOffset + 32, true);
+      const localOffset = view.getUint32(centralOffset + 42, true);
+      const nameStart = centralOffset + 46;
+      if (nameStart + nameLength > bytes.length) throw new Error("corrupt ZIP entry name");
+      let name = decoder.decode(bytes.subarray(nameStart, nameStart + nameLength)).replace(/\\/g, "/");
+      centralOffset = nameStart + nameLength + extraLength + commentLength;
+      if (flags & 1) throw new Error("encrypted ZIP entries are not supported");
+      if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff) {
+        throw new Error("ZIP64 archives are not supported");
+      }
+      name = name.replace(/^\.\/+/, "").replace(/^\/+/, "");
+      if (!name || name.endsWith("/")) continue;
+      const segments = name.split("/");
+      if (segments.some((segment) => !segment || segment === "." || segment === "..")) {
+        throw new Error(`unsafe ZIP entry path: ${name}`);
+      }
+      if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50) {
+        throw new Error(`corrupt ZIP local header for ${name}`);
+      }
+      const localNameLength = view.getUint16(localOffset + 26, true);
+      const localExtraLength = view.getUint16(localOffset + 28, true);
+      const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+      if (dataStart + compressedSize > bytes.length) throw new Error(`truncated ZIP entry ${name}`);
+      const compressed = bytes.subarray(dataStart, dataStart + compressedSize);
+      let data;
+      if (method === 0) {
+        data = compressed.slice();
+      } else if (method === 8) {
+        if (typeof DecompressionStream !== "function") {
+          throw new Error("Deflate ZIP entries require DecompressionStream support");
+        }
+        const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+        data = new Uint8Array(await new Response(stream).arrayBuffer());
+      } else {
+        throw new Error(`unsupported ZIP compression method ${method}`);
+      }
+      if (data.length !== uncompressedSize) throw new Error(`ZIP size mismatch for ${name}`);
+      if (crc32(data) !== expectedCrc) throw new Error(`ZIP checksum mismatch for ${name}`);
+      map.set(name, data);
+    }
+    if (!map.has("loomis.project")) {
+      let root = null;
+      let singleRoot = true;
+      for (const path of map.keys()) {
+        const slash = path.indexOf("/");
+        if (slash <= 0) {
+          singleRoot = false;
+          break;
+        }
+        const prefix = path.slice(0, slash);
+        if (root === null) root = prefix;
+        else if (root !== prefix) {
+          singleRoot = false;
+          break;
+        }
+      }
+      if (singleRoot && root) {
+        const stripped = new Map();
+        for (const [path, data] of map) stripped.set(path.slice(root.length + 1), data);
+        map = stripped;
+      }
+    }
+    if (!map.has("loomis.project")) throw new Error("ZIP archive does not contain loomis.project");
+    return map;
+  }
+
+  function chooseZipArchive() {
+    return new Promise((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = ".zip,application/zip";
+      input.setAttribute("aria-hidden", "true");
+      input.style.display = "none";
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        input.remove();
+        resolve(value);
+      };
+      input.addEventListener("change", () => {
+        const file = input.files && input.files[0];
+        if (!file) {
+          finish(null);
+          return;
+        }
+        file.arrayBuffer().then(finish, () => finish(null));
+      });
+      input.addEventListener("cancel", () => finish(null));
+      document.body.appendChild(input);
+      input.click();
+    });
+  }
+
+  async function handleProjectMenuRequest(kind, exampleIndex) {
+    try {
+      if (kind === 1) {
+        setProjectMenuBusySafe(true);
+        setProjectMenuStatusSafe("Loading saved project...");
+        const record = await readStoredProjectSnapshot();
+        if (!record) {
+          setProjectMenuStatusSafe("No saved project found in browser storage");
+          setProjectMenuBusySafe(false);
+          return;
+        }
+        const map = storedRecordToFileMap(record);
+        await importProjectFileMap(map);
+        notifyHostStatus(`Continued ${projectDisplayName}`);
+        setProjectMenuBusySafe(false);
+      } else if (kind === 2) {
+        setProjectMenuBusySafe(true);
+        setProjectMenuStatusSafe("Creating new project...");
+        const base = new URL("./template/", window.location.href);
+        const map = await fetchProjectMapFromBase(base);
+        await importProjectFileMap(map);
+        notifyHostStatus("Started new project");
+        setProjectMenuBusySafe(false);
+      } else if (kind === 3) {
+        if (!("showDirectoryPicker" in window)) {
+          setProjectMenuStatusSafe("Folder picker unavailable; use Load Project from Zip");
+          setProjectMenuBusySafe(false);
+          return;
+        }
+        setProjectMenuBusySafe(true);
+        setProjectMenuStatusSafe("Choose a project folder...");
+        let handle = null;
+        try {
+          handle = await window.showDirectoryPicker({ mode: "readwrite" });
+        } catch (error) {
+          if (error && error.name === "AbortError") {
+            setProjectMenuStatusSafe("Folder selection cancelled");
+            setProjectMenuBusySafe(false);
+            return;
+          }
+          throw error;
+        }
+        if (!handle) {
+          setProjectMenuStatusSafe("Folder selection cancelled");
+          setProjectMenuBusySafe(false);
+          return;
+        }
+        const ok = await connectProjectDirectory(handle);
+        if (!ok) setProjectMenuBusySafe(false);
+      } else if (kind === 4) {
+        setProjectMenuBusySafe(true);
+        setProjectMenuStatusSafe("Choose a project ZIP file...");
+        const buffer = await chooseZipArchive();
+        if (!buffer) {
+          setProjectMenuStatusSafe("ZIP selection cancelled");
+          setProjectMenuBusySafe(false);
+          return;
+        }
+        setProjectMenuStatusSafe("Reading ZIP archive...");
+        const map = await parseZipProject(buffer);
+        setProjectMenuStatusSafe("Loading project from ZIP...");
+        await importProjectFileMap(map);
+        notifyHostStatus(`Opened project ZIP (${map.size} files)`);
+        setProjectMenuBusySafe(false);
+      } else if (kind === 5) {
+        const example = PROJECT_MENU_EXAMPLES[Number(exampleIndex) | 0];
+        if (!example) throw new Error("unknown example project");
+        setProjectMenuBusySafe(true);
+        setProjectMenuStatusSafe(`Loading example: ${example.name}...`);
+        const base = new URL(`./examples/${example.id}/`, window.location.href);
+        const map = await fetchProjectMapFromBase(base);
+        await importProjectFileMap(map);
+        notifyHostStatus(`Loaded example: ${example.name}`);
+        setProjectMenuBusySafe(false);
+      }
+    } catch (error) {
+      console.error("[loomis] project menu action failed", error);
+      setProjectMenuStatusSafe(`Open project failed: ${(error && error.message) || error}`);
+      setProjectMenuBusySafe(false);
+    }
+  }
+
+  function enqueueProjectMenuRequest(kind, exampleIndex) {
+    projectMenuRequests.push({ kind: Number(kind) | 0, exampleIndex: Number(exampleIndex) >>> 0 });
+    if (projectMenuDrainScheduled) return;
+    projectMenuDrainScheduled = true;
+    setTimeout(() => {
+      projectMenuDrainScheduled = false;
+      void (async () => {
+        while (projectMenuRequests.length > 0) {
+          const request = projectMenuRequests.shift();
+          await handleProjectMenuRequest(request.kind, request.exampleIndex);
+        }
+      })();
+    }, 0);
+  }
+
   const imports = {
     loomis_log(pointer, length) {
       fatal(decoder.decode(bytes(pointer, length)));
@@ -1184,6 +1623,10 @@
       return 1;
     },
 
+    loomis_host_project_menu_request(kind, exampleIndex) {
+      enqueueProjectMenuRequest(kind, exampleIndex);
+    },
+
     loomis_host_persistence_mode() {
       return projectDirectoryHandle ? 1 : 2;
     },
@@ -1203,7 +1646,10 @@
       const relative = decoder.decode(bytes(pathPointer, pathLength));
       const copy = new Uint8Array(memory.buffer, dataPointer, dataLength).slice();
       const isRecovery = relative.startsWith(".loomis/recovery/");
-      if (!isRecovery) projectFileMap.set(relative, copy);
+      if (!isRecovery) {
+        projectFileMap.set(relative, copy);
+        scheduleProjectSnapshotPersist();
+      }
       if (projectDirectoryHandle) {
         const handle = projectDirectoryHandle;
         void writeDirectoryFile(handle, relative, copy).then(() => {
@@ -1232,6 +1678,7 @@
       const relative = decoder.decode(bytes(pathPointer, pathLength));
       projectFileMap.delete(relative);
       projectSnapshots.delete(relative);
+      if (!relative.startsWith(".loomis/recovery/")) scheduleProjectSnapshotPersist();
       if (projectDirectoryHandle) {
         const handle = projectDirectoryHandle;
         void removeDirectoryFile(handle, relative).then(() => {
@@ -2344,6 +2791,7 @@
   let projectDataEntries = [];
 
   function parseProjectManifest(text) {
+    let name = "";
     const scenes = [];
     const scripts = [];
     const textures = [];
@@ -2373,6 +2821,8 @@
       if (!value) continue;
       if (key === "scene") {
         scenes.push(value);
+      } else if (key === "name") {
+        if (!name) name = value;
       } else if (key === "script") {
         const inner = value.indexOf("=");
         if (inner >= 0) {
@@ -2468,7 +2918,7 @@
         }
       }
     }
-    return { scenes, scripts, textures, sounds, models, prefabs, dataSchemas, dataTables, scenarios, animations, meshes, tilesets, tilemaps, levels };
+    return { name, scenes, scripts, textures, sounds, models, prefabs, dataSchemas, dataTables, scenarios, animations, meshes, tilesets, tilemaps, levels };
   }
 
   function notifyHostStatus(message) {
@@ -2724,7 +3174,7 @@
     }
   }
 
-  function seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, levelEntries, prefabEntries, dataEntries) {
+  function seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, levelEntries, prefabEntries, dataEntries, soundEntries) {
     projectSnapshots = new Map();
     for (const entry of scriptEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.source));
     for (const entry of textureEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
@@ -2734,9 +3184,10 @@
     for (const entry of levelEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of prefabEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of dataEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
+    for (const entry of soundEntries || []) projectSnapshots.set(entry.path, new Uint8Array(entry.bytes));
   }
 
-  function seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, levelEntries, prefabEntries, dataEntries) {
+  function seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, levelEntries, prefabEntries, dataEntries, soundEntries) {
     const next = new Map();
     if (manifestBytes) next.set("loomis.project", new Uint8Array(manifestBytes));
     for (const entry of sceneEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
@@ -2748,6 +3199,7 @@
     for (const entry of levelEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of prefabEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     for (const entry of dataEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
+    for (const entry of soundEntries || []) next.set(entry.path, new Uint8Array(entry.bytes));
     projectFileMap = next;
   }
 
@@ -2802,6 +3254,11 @@
       path: level.path,
       bytes: bytesFor(level.path),
     }));
+    const soundEntries = (project.sounds || []).map((sound) => ({
+      name: sound.name,
+      path: sound.path,
+      bytes: bytesFor(sound.path),
+    }));
     const packBytes = bytesFor(".loomis/cooked.lmpack");
     const recoveryEntries = [];
     for (const [relative, data] of map) {
@@ -2825,6 +3282,7 @@
       meshEntries,
       tileEntries,
       levelEntries,
+      soundEntries,
       recoveryEntries,
     };
   }
@@ -2854,6 +3312,7 @@
     for (const mesh of project.meshes || []) map.set(mesh.path, await readOrEmpty(mesh.path));
     for (const tile of (project.tilesets || []).concat(project.tilemaps || [])) map.set(tile.path, await readOrEmpty(tile.path));
     for (const level of project.levels || []) map.set(level.path, await readOrEmpty(level.path));
+    for (const sound of project.sounds || []) map.set(sound.path, await readOrEmpty(sound.path));
     const data = projectDataFromFileMap(map);
     const recoveryEntries = [];
     for (const scenePath of project.scenes) {
@@ -2954,7 +3413,7 @@
     projectPrefabEntries = data.prefabEntries || [];
     projectDataEntries = data.dataEntries || [];
     projectMeshEntries = data.meshEntries;
-    seedProjectSnapshots(data.scriptEntries, data.textureEntries, data.modelEntries, data.meshEntries, data.tileEntries, data.levelEntries || [], data.prefabEntries, data.dataEntries || []);
+    seedProjectSnapshots(data.scriptEntries, data.textureEntries, data.modelEntries, data.meshEntries, data.tileEntries, data.levelEntries || [], data.prefabEntries, data.dataEntries || [], data.soundEntries || []);
     seedProjectFileMap(
       data.manifestBytes,
       data.sceneEntries,
@@ -2966,7 +3425,10 @@
       data.levelEntries || [],
       data.prefabEntries,
       data.dataEntries || [],
+      data.soundEntries || [],
     );
+    projectDisplayName = (data.project && data.project.name) || projectManifestName(data.manifestBytes) || projectDirectoryName || "Untitled Project";
+    scheduleProjectSnapshotPersist(0);
   }
 
   async function connectProjectDirectory(handle) {
@@ -2982,7 +3444,9 @@
       return true;
     } catch (error) {
       console.error("[loomis] open project folder failed", error);
-      notifyHostStatus(`Open folder failed: ${(error && error.message) || error}`);
+      const message = `Open folder failed: ${(error && error.message) || error}`;
+      notifyHostStatus(message);
+      setProjectMenuStatusSafe(message);
       return false;
     }
   }
@@ -3618,8 +4082,18 @@
         }
         levelEntries.push({ name: level.name, path: level.path, bytes: levelBytes });
       }
-      seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, levelEntries, prefabEntries, dataEntries);
-      seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, levelEntries, prefabEntries, dataEntries);
+      const soundEntries = [];
+      for (const sound of project.sounds || []) {
+        let soundBytes = new Uint8Array(0);
+        try {
+          soundBytes = await fetchProjectFile(sound.path);
+        } catch {
+          soundBytes = new Uint8Array(0);
+        }
+        soundEntries.push({ name: sound.name, path: sound.path, bytes: soundBytes });
+      }
+      seedProjectSnapshots(scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, levelEntries, prefabEntries, dataEntries, soundEntries);
+      seedProjectFileMap(manifestBytes, sceneEntries, scriptEntries, textureEntries, modelEntries, meshEntries, tileEntries, levelEntries, prefabEntries, dataEntries, soundEntries);
 
       if (!globalThis.LoomisLuauHost) {
         throw new Error("missing luau_host.js (shared Luau web ABI bridge)");
@@ -3845,9 +4319,20 @@
         requestFrame();
       } else {
         startProjectWatchers();
-        void (async () => {
-          await tryLoadFallbackProject();
-        })();
+        if (typeof wasm.loomis_editor_show_project_menu === "function") {
+          wasm.loomis_editor_show_project_menu();
+          requestFrame();
+          void (async () => {
+            const record = await readStoredProjectSnapshot();
+            projectMenuState.storedProject = record;
+            setProjectMenuContinueSafe(Boolean(record), (record && record.name) || "");
+            if (record) {
+              setProjectMenuStatusSafe("Continue your last project or choose an option.");
+            } else {
+              setProjectMenuStatusSafe("Choose a project to begin.");
+            }
+          })();
+        }
         requestFrame();
       }
     } catch (error) {

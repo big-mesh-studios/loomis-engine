@@ -99,6 +99,38 @@ const script_binder = scene_runtime.ScriptBinder{
     .detach = stubDetach,
 };
 
+pub const ProjectMenuRequestKind = enum(u32) {
+    none = 0,
+    continue_project = 1,
+    new_project = 2,
+    open_folder = 3,
+    open_zip = 4,
+    example = 5,
+};
+
+pub const ProjectMenuRequest = struct {
+    kind: ProjectMenuRequestKind = .none,
+    example_index: u32 = 0,
+};
+
+pub const ProjectMenuExample = struct {
+    id: []const u8,
+    name: []const u8,
+    detail: []const u8,
+};
+
+/// Bundled example projects installed with the editor build. The order matches the
+/// `project-example-row-<index>` UI keys and the wasm/native host loaders.
+pub const project_menu_examples = [_]ProjectMenuExample{
+    .{ .id = "animal-hospital", .name = "Animal Hospital", .detail = "3D hospital management proof slice" },
+    .{ .id = "editor-project", .name = "Editor Demo", .detail = "2D/3D editor feature sampler" },
+    .{ .id = "editor-world", .name = "Editor World", .detail = "Terrain, models, and scene demos" },
+    .{ .id = "nes-platformer", .name = "NES Platformer", .detail = "Retro 2D platformer" },
+    .{ .id = "slime-slasher", .name = "Slime Slasher", .detail = "Action platformer slice" },
+    .{ .id = "wickhaven", .name = "Wickhaven", .detail = "Mystery adventure" },
+    .{ .id = "sandbox", .name = "Sandbox", .detail = "Physics and scripting playground" },
+};
+
 fn stubAttach(_: ?*anyopaque, _: *ecs.World, _: ecs.Entity, _: []const u8) anyerror!void {}
 fn stubDetach(_: ?*anyopaque, _: *ecs.World, _: ecs.Entity) anyerror!void {}
 
@@ -107,6 +139,7 @@ extern fn loomis_host_clipboard_get(out: [*]u8, capacity: usize) usize;
 extern fn loomis_host_write_file(path: [*]const u8, path_len: usize, data: [*]const u8, data_len: usize) c_int;
 extern fn loomis_host_delete_file(path: [*]const u8, path_len: usize) c_int;
 extern fn loomis_host_pick_folder() c_int;
+extern fn loomis_host_project_menu_request(kind: c_int, example_index: u32) void;
 extern fn loomis_host_pick_files() c_int;
 extern fn loomis_host_download_project() c_int;
 extern fn loomis_host_persistence_mode() c_int;
@@ -1391,6 +1424,16 @@ pub const Runtime = struct {
     scenario_failed: usize = 0,
     pause_on_script_error: bool = false,
     folder_pick_requested: bool = false,
+    project_menu_open: bool = false,
+    project_menu_busy: bool = false,
+    project_menu_continue_available: bool = false,
+    project_menu_continue_name: [128]u8 = @splat(0),
+    project_menu_continue_name_len: usize = 0,
+    project_menu_status: [256]u8 = @splat(0),
+    project_menu_status_len: usize = 0,
+    project_menu_examples_open: bool = false,
+    project_menu_selected_example: u32 = 0,
+    project_menu_request: ProjectMenuRequest = .{},
     width: i32 = 1100,
     height: i32 = 700,
     dp_ratio: f32 = 1.0,
@@ -4280,6 +4323,10 @@ pub const Runtime = struct {
             data_files,
             pack_data,
         );
+        self.project_menu_open = false;
+        self.project_menu_busy = false;
+        self.project_menu_examples_open = false;
+        self.project_menu_request = .{};
         self.ui_model_dirty = true;
         self.redraw_requested = true;
         self.setStatus("Opened project from folder");
@@ -5448,9 +5495,51 @@ pub const Runtime = struct {
         return code_editor_view;
     }
 
+    fn sizeText(buffer: []u8, length: *usize, text: []const u8) void {
+        const count = @min(text.len, buffer.len - 1);
+        if (count > 0) @memcpy(buffer[0..count], text[0..count]);
+        buffer[count] = 0;
+        length.* = count;
+    }
+
+    fn buildProjectMenuView(self: *Runtime, arena: Allocator) !editor_ui_mod.ProjectMenuView {
+        const rows = try arena.alloc(editor_ui_mod.ProjectMenuExampleRow, project_menu_examples.len);
+        for (project_menu_examples, 0..) |example, index| {
+            rows[index] = .{
+                .index = @intCast(index),
+                .id = example.id,
+                .name = example.name,
+                .detail = example.detail,
+                .selected = self.project_menu_selected_example == index,
+            };
+        }
+        return .{
+            .open = self.project_menu_open,
+            .busy = self.project_menu_busy,
+            .continue_available = self.project_menu_continue_available,
+            .continue_name = self.project_menu_continue_name[0..self.project_menu_continue_name_len],
+            .status = self.project_menu_status[0..self.project_menu_status_len],
+            .examples_open = self.project_menu_examples_open,
+            .selected_example = self.project_menu_selected_example,
+            .examples = rows,
+        };
+    }
+
     fn buildEditorShellView(self: *Runtime, arena: Allocator) !editor_ui_mod.View {
         // Exclusive editor screens only need their own view data. Skipping the normal
         // scene/asset/inspector build keeps pixel strokes and code scrolling cheap.
+        if (self.project_menu_open) {
+            return .{
+                .project_name = self.project.manifest.name,
+                .status = self.statusSlice(),
+                .font_scale = self.font_scale,
+                .mobile = self.state.layout == .mobile,
+                .active_panel = self.state.active_panel,
+                .mobile_panel = self.state.mobile_panel,
+                .safe_area = self.logicalSafeArea(),
+                .project_menu = try self.buildProjectMenuView(arena),
+            };
+        }
         if (self.pixel_editor != null or self.codeEditorIsOpen()) {
             var view = editor_ui_mod.View{
                 .project_name = self.project.manifest.name,
@@ -6187,7 +6276,7 @@ pub const Runtime = struct {
 
     fn syncEditorShell(self: *Runtime) void {
         if (self.editor_shell) |*shell| {
-            const exclusive_screen = self.pixel_editor != null or self.codeEditorIsOpen();
+            const exclusive_screen = self.project_menu_open or self.pixel_editor != null or self.codeEditorIsOpen();
             if (!exclusive_screen) {
                 self.syncTilemapUi();
                 self.ensureAssetCatalog();
@@ -7709,6 +7798,27 @@ pub const Runtime = struct {
             .restore_recovery => self.restoreRecovery(),
             .discard_recovery => self.discardRecovery(),
             .select_asset => |asset_index| self.selectAsset(@intCast(@min(asset_index, @as(u32, std.math.maxInt(i32))))),
+            .project_menu_continue => {
+                if (self.project_menu_continue_available) self.issueProjectMenuRequest(.continue_project, 0);
+            },
+            .project_menu_new => self.issueProjectMenuRequest(.new_project, 0),
+            .project_menu_folder => self.issueProjectMenuRequest(.open_folder, 0),
+            .project_menu_zip => self.issueProjectMenuRequest(.open_zip, 0),
+            .project_menu_toggle_examples => {
+                self.project_menu_examples_open = !self.project_menu_examples_open;
+                self.ui_model_dirty = true;
+                self.redraw_requested = true;
+            },
+            .project_menu_select_example => |example_index| {
+                if (example_index < project_menu_examples.len) {
+                    self.project_menu_selected_example = example_index;
+                    self.ui_model_dirty = true;
+                    self.redraw_requested = true;
+                }
+            },
+            .project_menu_load_example => |example_index| {
+                if (example_index < project_menu_examples.len) self.issueProjectMenuRequest(.example, example_index);
+            },
             .open_pixel_editor => {
                 if (self.selected_asset) |selected| self.openPixelEditor(selected);
             },
@@ -12157,6 +12267,75 @@ pub const Runtime = struct {
         } else {
             self.setStatus("No project files available to download");
         }
+    }
+
+    pub fn showProjectMenu(self: *Runtime) void {
+        self.project_menu_open = true;
+        self.project_menu_busy = false;
+        self.project_menu_examples_open = false;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    pub fn hideProjectMenu(self: *Runtime) void {
+        self.project_menu_open = false;
+        self.project_menu_busy = false;
+        self.project_menu_examples_open = false;
+        self.project_menu_request = .{};
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    pub fn setProjectMenuContinue(self: *Runtime, available: bool, name: []const u8) void {
+        self.project_menu_continue_available = available;
+        sizeText(&self.project_menu_continue_name, &self.project_menu_continue_name_len, name);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    pub fn setProjectMenuStatus(self: *Runtime, message: []const u8) void {
+        sizeText(&self.project_menu_status, &self.project_menu_status_len, message);
+        self.setStatus(message);
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    pub fn setProjectMenuBusy(self: *Runtime, busy: bool) void {
+        self.project_menu_busy = busy;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+    }
+
+    pub fn takeProjectMenuRequest(self: *Runtime) ProjectMenuRequest {
+        const request = self.project_menu_request;
+        self.project_menu_request = .{};
+        return request;
+    }
+
+    fn issueProjectMenuRequest(self: *Runtime, kind: ProjectMenuRequestKind, example_index: u32) void {
+        self.project_menu_request = .{ .kind = kind, .example_index = example_index };
+        self.project_menu_busy = true;
+        self.ui_model_dirty = true;
+        self.redraw_requested = true;
+        if (comptime builtin.target.os.tag == .freestanding) {
+            loomis_host_project_menu_request(@intCast(@intFromEnum(kind)), example_index);
+        }
+    }
+
+    pub fn debugProjectMenuOpen(self: *const Runtime) bool {
+        return self.project_menu_open;
+    }
+
+    pub fn debugProjectMenuBusy(self: *const Runtime) bool {
+        return self.project_menu_busy;
+    }
+
+    pub fn debugProjectMenuContinueAvailable(self: *const Runtime) bool {
+        return self.project_menu_continue_available;
+    }
+
+    pub fn debugProjectMenuStatus(self: *const Runtime) []const u8 {
+        return self.project_menu_status[0..self.project_menu_status_len];
     }
 
     pub fn setHostStatus(self: *Runtime, message: []const u8) void {

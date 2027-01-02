@@ -437,6 +437,25 @@ fn agentRelayColor(status: editor.state.AgentRelayStatus, palette: *const ui.the
     };
 }
 
+pub const ProjectMenuExampleRow = struct {
+    index: u32,
+    id: []const u8,
+    name: []const u8,
+    detail: []const u8,
+    selected: bool = false,
+};
+
+pub const ProjectMenuView = struct {
+    open: bool = false,
+    busy: bool = false,
+    continue_available: bool = false,
+    continue_name: []const u8 = "",
+    status: []const u8 = "",
+    examples_open: bool = false,
+    selected_example: u32 = 0,
+    examples: []const ProjectMenuExampleRow = &.{},
+};
+
 pub const View = struct {
     project_name: []const u8 = "",
     scene_path: []const u8 = "",
@@ -532,6 +551,7 @@ pub const View = struct {
     level_authoring: LevelAuthoringView = .{},
     pixel_editor: PixelEditorView = .{},
     code_editor: CodeEditorView = .{},
+    project_menu: ProjectMenuView = .{},
 };
 
 pub const NodeRowHit = struct {
@@ -720,6 +740,13 @@ pub const Action = union(enum) {
     restore_recovery,
     discard_recovery,
     select_asset: u32,
+    project_menu_continue,
+    project_menu_new,
+    project_menu_folder,
+    project_menu_zip,
+    project_menu_toggle_examples,
+    project_menu_select_example: u32,
+    project_menu_load_example: u32,
     open_pixel_editor,
     pixel_editor_close,
     pixel_editor_save,
@@ -1723,6 +1750,158 @@ pub const Shell = struct {
                 .width = .{ .percent = 100 },
                 .height = .auto,
             }, null);
+        }
+        reorderChildren(&self.world, root, &.{backdrop});
+    }
+
+    /// Exclusive full-screen project picker shown before the editor opens. The runtime
+    /// owns menu state and dispatches host requests; this builder renders the fixed menu
+    /// entries plus the bundled example project list.
+    fn buildProjectMenuScreen(self: *Shell, root: Entity, view: View) !void {
+        const palette = &ui.theme.default;
+        const menu = view.project_menu;
+        const backdrop = try self.container("project-menu", root, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .flex_grow = 1,
+            .flex_basis = .{ .px = 0 },
+            .min_height = .{ .px = 80 },
+            .flex_direction = .column,
+            .align_items = .center,
+            .justify_content = .center,
+            .padding = .{
+                .left = .{ .px = 16 },
+                .right = .{ .px = 16 },
+                .top = .{ .px = 16 },
+                .bottom = .{ .px = 16 },
+            },
+            .overflow = .hidden,
+        }, .{
+            .background = types.Color{ .r = 0.02, .g = 0.03, .b = 0.05, .a = 1 },
+            .border_width = 0,
+            .corner_radius = 0,
+        });
+        const panel = try self.container("project-menu-panel", backdrop, .{
+            .width = .{ .percent = 100 },
+            .max_width = .{ .px = 560 },
+            .height = .auto,
+            .flex_direction = .column,
+            .align_items = .center,
+            .padding = .{
+                .left = .{ .px = 18 },
+                .right = .{ .px = 18 },
+                .top = .{ .px = 18 },
+                .bottom = .{ .px = 18 },
+            },
+            .gap = 8,
+        }, stylePanel(palette));
+        _ = try self.text("project-menu-title", panel, "LOOMIS EDITOR", 22, palette.text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+        _ = try self.text("project-menu-subtitle", panel, "Choose a project to begin", 12.5, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+        }, null);
+
+        var continue_buffer: [160]u8 = undefined;
+        const continue_label = if (menu.continue_available and menu.continue_name.len > 0)
+            std.fmt.bufPrint(&continue_buffer, "Continue Project: {s}", .{menu.continue_name}) catch "Continue Project"
+        else
+            "Continue Project";
+        const continue_button = try self.button(
+            "btn-project-continue",
+            panel,
+            continue_label,
+            .project_menu_continue,
+            false,
+            menu.busy or !menu.continue_available,
+            .button,
+            true,
+        );
+        _ = try self.button("btn-project-new", panel, "New Project", .project_menu_new, false, menu.busy, .button, true);
+        _ = try self.button("btn-project-folder", panel, "Load Project from Folder", .project_menu_folder, false, menu.busy, .button, true);
+        _ = try self.button("btn-project-zip", panel, "Load Project from Zip", .project_menu_zip, false, menu.busy, .button, true);
+        _ = try self.button(
+            "btn-project-examples",
+            panel,
+            if (menu.examples_open) "Example Projects (hide)" else "Load Example Project",
+            .project_menu_toggle_examples,
+            menu.examples_open,
+            menu.busy,
+            .button,
+            true,
+        );
+        if (menu.busy) {
+            _ = try self.text("project-menu-busy", panel, "Working...", 12, types.Color{ .r = 0.94, .g = 0.72, .b = 0.38, .a = 1 }, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+            }, null);
+        }
+        if (menu.examples_open) {
+            const list = try self.container("project-example-list", panel, .{
+                .width = .{ .percent = 100 },
+                .height = .auto,
+                .flex_direction = .column,
+                .gap = 4,
+                .flex_shrink = 0,
+            }, null);
+            for (menu.examples, 0..) |example, row_index| {
+                var row_key_buffer: [48]u8 = undefined;
+                const row_key = std.fmt.bufPrint(&row_key_buffer, "project-example-row-{d}", .{example.index}) catch continue;
+                var label_buffer: [192]u8 = undefined;
+                const label = std.fmt.bufPrint(&label_buffer, "{s}  -  {s}", .{ example.name, example.detail }) catch example.name;
+                const row = try self.button(
+                    row_key,
+                    list,
+                    label,
+                    .{ .project_menu_select_example = example.index },
+                    example.selected or row_index == menu.selected_example,
+                    menu.busy,
+                    .button,
+                    true,
+                );
+                if (self.world.getMut(row, components.Layout) catch null) |row_layout| {
+                    row_layout.width = .{ .percent = 100 };
+                    row_layout.height = .{ .px = 28 };
+                }
+            }
+            const load = try self.button(
+                "btn-project-load-example",
+                panel,
+                "Load Selected Example",
+                .{ .project_menu_load_example = menu.selected_example },
+                false,
+                menu.busy or menu.examples.len == 0,
+                .button,
+                true,
+            );
+            if (self.world.getMut(load, components.Layout) catch null) |load_layout| {
+                load_layout.width = .{ .percent = 100 };
+                load_layout.height = .{ .px = 32 };
+            }
+        }
+        if (self.world.getMut(continue_button, components.Layout) catch null) |node_layout| {
+            node_layout.width = .{ .percent = 100 };
+            node_layout.height = .{ .px = 32 };
+        }
+        for ([_][]const u8{ "btn-project-new", "btn-project-folder", "btn-project-zip", "btn-project-examples" }) |key| {
+            if (self.keys.get(key)) |entity| {
+                if (self.world.getMut(entity, components.Layout) catch null) |node_layout| {
+                    node_layout.width = .{ .percent = 100 };
+                    node_layout.height = .{ .px = 32 };
+                }
+            }
+        }
+        const status_text = if (menu.status.len > 0) menu.status else "Select a project option to continue.";
+        const status_entity = try self.text("project-menu-status", panel, status_text, 11.5, palette.muted_text, .{
+            .width = .{ .percent = 100 },
+            .height = .auto,
+            .margin = .{ .top = .{ .px = 4 } },
+        }, null);
+        if (self.world.getMut(status_entity, components.Text) catch null) |label| {
+            label.wrap = true;
+            label.overflow = .clip;
         }
         reorderChildren(&self.world, root, &.{backdrop});
     }
@@ -5301,8 +5480,13 @@ pub const Shell = struct {
         }, null);
         try self.world.set(root, components.Root{ .enabled = true });
 
-        // The pixel editor is an exclusive screen: skip building every normal-shell
-        // control and panel while it is open, then prune the old keyed nodes.
+        // The project menu and pixel/code editors are exclusive screens: skip building
+        // every normal-shell control and panel while one is open, then prune old nodes.
+        if (view.project_menu.open) {
+            try self.buildProjectMenuScreen(root, view);
+            self.pruneStaleEntities();
+            return;
+        }
         if (view.pixel_editor.open) {
             try self.buildPixelEditor(root, view);
             self.pruneStaleEntities();
@@ -6860,5 +7044,126 @@ test "editor shell code editor builds an exclusive full-screen screen and restor
     try testing.expect(shell.debugRect("code-editor-area") == null);
     try testing.expect(shell.debugRect("topbar") != null);
     try testing.expect(shell.debugRect("scene-panel") != null);
+    try testing.expect(shell.debugRect("viewport") != null);
+}
+
+fn clickProjectMenuButton(shell: *Shell, key: []const u8) !void {
+    const rect = shell.debugRect(key) orelse return error.MissingProjectMenuButton;
+    const px = rect.x + rect.width * 0.5;
+    const py = rect.y + rect.height * 0.5;
+    try testing.expect(shell.pointerDown(px, py, 0));
+    try testing.expect(shell.pointerUp(px, py, 0));
+}
+
+test "editor shell project menu builds an exclusive screen with actions and restores the normal shell" {
+    var shell = try Shell.init(testing.allocator);
+    defer shell.deinit();
+    var view = View{
+        .project_name = "Demo",
+        .status = "Ready",
+        .profiler = "frame 0ms",
+        .project_menu = .{
+            .open = true,
+            .continue_available = false,
+            .status = "Choose a project to continue.",
+            .examples = &[_]ProjectMenuExampleRow{
+                .{ .index = 0, .id = "animal-hospital", .name = "Animal Hospital", .detail = "Hospital demo" },
+            },
+        },
+    };
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+
+    // The project menu is the exclusive screen while open.
+    try testing.expect(shell.debugRect("root") != null);
+    try testing.expect(shell.debugRect("topbar") == null);
+    try testing.expect(shell.debugRect("viewport") == null);
+    try testing.expect(shell.debugRect("project-menu") != null);
+    try testing.expect(shell.debugRect("project-menu-panel") != null);
+    try testing.expect(shell.debugRect("project-menu-status") != null);
+    for ([_][]const u8{ "btn-project-continue", "btn-project-new", "btn-project-folder", "btn-project-zip", "btn-project-examples" }) |key| {
+        try testing.expect(shell.debugRect(key) != null);
+    }
+
+    // Continue is disabled until a saved project is known.
+    const continue_entity = shell.keys.get("btn-project-continue").?;
+    const continue_button = shell.world.get(continue_entity, components.Button).?;
+    try testing.expect(continue_button.disabled);
+
+    // Continuing with a saved project enables the Continue button.
+    view.project_menu.continue_available = true;
+    view.project_menu.continue_name = "Saved Project";
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    const continue_button_enabled = shell.world.get(continue_entity, components.Button).?;
+    try testing.expect(!continue_button_enabled.disabled);
+
+    // Menu button clicks emit the matching actions.
+    shell.clearActions();
+    try clickProjectMenuButton(&shell, "btn-project-new");
+    try testing.expect(shell.actions.items.len >= 1);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .project_menu_new => {},
+        else => return error.ExpectedNewProjectAction,
+    }
+    shell.clearActions();
+    try clickProjectMenuButton(&shell, "btn-project-folder");
+    try testing.expect(shell.actions.items.len >= 1);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .project_menu_folder => {},
+        else => return error.ExpectedFolderAction,
+    }
+    shell.clearActions();
+    try clickProjectMenuButton(&shell, "btn-project-zip");
+    try testing.expect(shell.actions.items.len >= 1);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .project_menu_zip => {},
+        else => return error.ExpectedZipAction,
+    }
+    shell.clearActions();
+    try clickProjectMenuButton(&shell, "btn-project-continue");
+    try testing.expect(shell.actions.items.len >= 1);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .project_menu_continue => {},
+        else => return error.ExpectedContinueAction,
+    }
+
+    // The examples list can be toggled on the menu.
+    view.project_menu.examples_open = true;
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    try testing.expect(shell.debugRect("project-example-list") != null);
+    try testing.expect(shell.debugRect("project-example-row-0") != null);
+    try testing.expect(shell.debugRect("btn-project-load-example") != null);
+    shell.clearActions();
+    try clickProjectMenuButton(&shell, "project-example-row-0");
+    try testing.expect(shell.actions.items.len >= 1);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .project_menu_select_example => |index| try testing.expectEqual(@as(u32, 0), index),
+        else => return error.ExpectedSelectExampleAction,
+    }
+    shell.clearActions();
+    try clickProjectMenuButton(&shell, "btn-project-load-example");
+    try testing.expect(shell.actions.items.len >= 1);
+    switch (shell.actions.items[shell.actions.items.len - 1]) {
+        .project_menu_load_example => |index| try testing.expectEqual(@as(u32, 0), index),
+        else => return error.ExpectedLoadExampleAction,
+    }
+
+    // Closing the examples list removes its nodes.
+    view.project_menu.examples_open = false;
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    try testing.expect(shell.debugRect("project-example-list") == null);
+    try testing.expect(shell.debugRect("project-example-row-0") == null);
+    try testing.expect(shell.debugRect("btn-project-load-example") == null);
+
+    // Closing the menu restores the normal shell.
+    view.project_menu.open = false;
+    try shell.sync(view);
+    expectLayout(&shell, .{ .width = 1100, .height = 700 });
+    try testing.expect(shell.debugRect("project-menu") == null);
+    try testing.expect(shell.debugRect("btn-project-new") == null);
+    try testing.expect(shell.debugRect("topbar") != null);
     try testing.expect(shell.debugRect("viewport") != null);
 }

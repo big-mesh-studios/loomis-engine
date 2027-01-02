@@ -679,6 +679,46 @@ export fn loomis_editor_write_result(path_pointer: [*]const u8, path_length: usi
     runtime.notifyWriteResult(path_pointer[0..path_length], ok != 0);
 }
 
+export fn loomis_editor_show_project_menu() void {
+    if (!initialized) return;
+    runtime.showProjectMenu();
+}
+
+export fn loomis_editor_hide_project_menu() void {
+    if (!initialized) return;
+    runtime.hideProjectMenu();
+}
+
+export fn loomis_editor_set_project_menu_continue(available: u32, name_pointer: [*]const u8, name_length: usize) void {
+    if (!initialized) return;
+    runtime.setProjectMenuContinue(available != 0, name_pointer[0..name_length]);
+}
+
+export fn loomis_editor_set_project_menu_status(pointer: [*]const u8, length: usize) void {
+    if (!initialized) return;
+    runtime.setProjectMenuStatus(pointer[0..length]);
+}
+
+export fn loomis_editor_set_project_menu_busy(busy: u32) void {
+    if (!initialized) return;
+    runtime.setProjectMenuBusy(busy != 0);
+}
+
+export fn loomis_editor_debug_project_menu_open() i32 {
+    if (!initialized) return 0;
+    return if (runtime.debugProjectMenuOpen()) 1 else 0;
+}
+
+export fn loomis_editor_debug_project_menu_busy() i32 {
+    if (!initialized) return 0;
+    return if (runtime.debugProjectMenuBusy()) 1 else 0;
+}
+
+export fn loomis_editor_debug_project_menu_continue() i32 {
+    if (!initialized) return 0;
+    return if (runtime.debugProjectMenuContinueAvailable()) 1 else 0;
+}
+
 export fn loomis_editor_error_pointer() u32 {
     return @intCast(@intFromPtr(&error_buffer));
 }

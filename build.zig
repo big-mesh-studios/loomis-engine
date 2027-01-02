@@ -486,12 +486,9 @@ pub fn build(b: *std.Build) void {
     editor_web_step.dependOn(&b.addInstallFileWithDir(editor_web_exe.getEmittedBin(), .prefix, "editor-web/loomis_editor.wasm").step);
     addWebHostFiles(b, editor_web_step, "editor-web", "apps/editor/web/host.js", "platform/web/luau_host.js", "apps/editor/web/index.html", "apps/editor/web/agent_bridge.js");
     editor_web_step.dependOn(&b.addInstallFileWithDir(b.path("apps/editor/assets/LatoLatin-Regular.ttf"), .prefix, "editor-web/LatoLatin-Regular.ttf").step);
-    const editor_project_install = b.addInstallDirectory(.{
-        .source_dir = b.path("apps/editor/project"),
-        .install_dir = .prefix,
-        .install_subdir = "editor-web/project",
-    });
-    editor_web_step.dependOn(&editor_project_install.step);
+    addInstallProjectTree(b, editor_web_step, "apps/editor/project", "editor-web/project");
+    addInstallProjectTree(b, editor_web_step, "apps/editor/template", "editor-web/template");
+    addEditorExamples(b, editor_web_step, "editor-web/examples");
     if (luau_web_output != null and luau_web_build_step != null) {
         editor_web_step.dependOn(luau_web_build_step.?);
         editor_web_step.dependOn(&b.addInstallFileWithDir(luau_web_output.?, .prefix, "editor-web/luau_web.mjs").step);
@@ -765,6 +762,8 @@ pub fn build(b: *std.Build) void {
             editor_native_step.dependOn(&b.addInstallArtifact(editor_native_exe, .{
                 .dest_dir = .{ .override = .prefix },
             }).step);
+            addEditorExamples(b, editor_native_step, "examples");
+            addInstallProjectTree(b, editor_native_step, "apps/editor/template", "examples/template");
         } else {
             editor_native_step.dependOn(&b.addFail(
                 "the native editor needs a Luau prefix; run ./bootstrap.sh (or pass -Ddeps-prefix=...)",
@@ -963,6 +962,22 @@ fn addInstallProjectTree(
             .prefix,
             b.fmt("{s}/{s}", .{ install_subdir, relative_copy }),
         ).step);
+    }
+}
+
+const editor_example_projects = [_]struct { id: []const u8, source: []const u8 }{
+    .{ .id = "animal-hospital", .source = "apps/animal-hospital/project" },
+    .{ .id = "editor-project", .source = "apps/editor/project" },
+    .{ .id = "editor-world", .source = "apps/editor/project_world" },
+    .{ .id = "nes-platformer", .source = "apps/nes-platformer/project" },
+    .{ .id = "slime-slasher", .source = "apps/slime-slasher/project" },
+    .{ .id = "wickhaven", .source = "apps/wickhaven/project" },
+    .{ .id = "sandbox", .source = "apps/sandbox/project" },
+};
+
+fn addEditorExamples(b: *std.Build, step: *std.Build.Step, install_prefix: []const u8) void {
+    for (editor_example_projects) |example| {
+        addInstallProjectTree(b, step, example.source, b.fmt("{s}/{s}", .{ install_prefix, example.id }));
     }
 }
 

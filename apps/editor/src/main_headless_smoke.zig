@@ -178,6 +178,21 @@ pub fn main(init: std.process.Init) !void {
     defer runtime.deinit();
     runtime.setProcessIo(init.io);
 
+    // The project menu is closed by default; it opens as an exclusive screen.
+    if (runtime.debugProjectMenuOpen()) return error.MenuOpenByDefault;
+    if (runtime.debugUiRect("project-menu") != null) return error.MenuScreenBuiltByDefault;
+    const menu_request = runtime.takeProjectMenuRequest();
+    if (menu_request.kind != .none) return error.UnexpectedProjectMenuRequest;
+    runtime.showProjectMenu();
+    _ = runtime.frame(0);
+    if (!runtime.debugProjectMenuOpen()) return error.MenuShouldBeOpen;
+    if (runtime.debugUiRect("project-menu") == null) return error.MenuScreenMissing;
+    if (runtime.debugUiRect("btn-project-new") == null) return error.MenuNewButtonMissing;
+    runtime.hideProjectMenu();
+    _ = runtime.frame(0);
+    if (runtime.debugProjectMenuOpen()) return error.MenuShouldBeClosedAfterHide;
+    if (runtime.debugUiRect("project-menu") != null) return error.MenuScreenShouldBeClosedAfterHide;
+
     if (player_smoke) {
         try runPlayerSmoke(&runtime);
         return;

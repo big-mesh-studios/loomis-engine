@@ -218,6 +218,12 @@ UI shell on both native and browser targets.
   All/typings writes persist the project snapshot in origin-private browser storage (OPFS) and
   reopen it on reload, `Import Files` loads a project folder through a hidden nonvisual directory
   input, and `Download ZIP` exports a standard stored ZIP archive of the current project.
+- **Project menu**: the editor shows a project menu screen (an exclusive full-screen UI
+  built on the shared ECS UI shell) before any project is loaded. It offers Continue Project
+  (enabled only when a saved project exists and shows its name), New Project, Load Project
+  from Folder, Load Project from Zip, and Load Example Project (with the example list).
+  The menu stays open with an error/status when a load fails and closes after a successful
+  project load.
 
 ## Shared ECS UI shell (Milestone 7)
 
@@ -231,6 +237,41 @@ shell text-input/clipboard/IME/touch routing) from a transient keyed UI world an
 widget/splitter/list/inspector/authoring actions through the existing editor command path.
 The same UI vocabulary powers `apps/editor/project/scenes/ui_demo.scene` and play-mode HUD
 scripts.
+
+## Project menu
+
+On startup the editor shows a project menu screen (an exclusive full-screen UI built on the
+shared ECS UI shell) instead of the normal editor chrome. The menu offers:
+
+- **Continue Project**: enabled only when a saved project exists; it shows the saved
+  project's name. Browser: the snapshot stored in IndexedDB (`loomis-editor-projects`
+  database, `projects` store, record key `latest` with `{ name, updatedAt, files }`).
+  Native: the project path remembered in the state dir (`LOOMIS_EDITOR_STATE_DIR`,
+  default `$XDG_STATE_HOME/loomis-editor` or `~/.local/state/loomis-editor`) in
+  `last_project.txt`.
+- **New Project**: creates a minimal blank project (manifest plus an empty scene).
+- **Load Project from Folder**: browser File System Access directory picker; native SDL open
+  folder dialog.
+- **Load Project from Zip**: browser file input / native SDL open file dialog. ZIP entries
+  may be stored or deflate-compressed; sizes and CRC32 are verified, one optional root
+  folder is stripped, and `loomis.project` is required.
+- **Load Example Project**: toggles the example list; each listed example is loaded from
+  the bundled examples.
+
+Example projects (animal hospital, editor project, editor world, NES platformer, slime
+slasher, Wickhaven, sandbox) are bundled with the editor build: `zig build editor-web`
+installs them under `editor-web/examples/<id>`, and the native package build installs them
+under `zig-out/examples/<id>`. Native example resolution order: `LOOMIS_EDITOR_EXAMPLES`,
+`--examples-dir <path>`, `zig-out/examples/<id>`, `<exe_dir>/examples/<id>`,
+`<exe_dir>/../share/loomis-editor/examples/<id>`, then the repository `apps/*/project`
+locations. The native editor accepts `--no-menu` to skip the startup menu and
+`--examples-dir <path>` to point at the examples root. On the browser the menu opens
+after the wasm host is ready; host-side menu requests (folder/ZIP/example actions) are
+handled by the host and reported back to the runtime.
+
+The headless smoke asserts the menu is closed by default, that `showProjectMenu`/
+`hideProjectMenu` build and restore the exclusive menu screen, and that no menu request
+is pending.
 
 ## Build and run
 
