@@ -150,6 +150,23 @@ cp "$root/apps/editor/assets/LatoLatin-Regular.ttf" "$out/assets/LatoLatin-Regul
 (cd "$root/apps/editor/project" && find . -type f -print | sed 's|^\./||' | LC_ALL=C sort) \
   > "$out/assets/project.manifest"
 
+echo "Staging example projects..."
+mkdir -p "$out/assets/examples"
+for example_spec in \
+  "animal-hospital $root/apps/animal-hospital/project" \
+  "editor-project $root/apps/editor/project" \
+  "editor-world $root/apps/editor/project_world" \
+  "nes-platformer $root/apps/nes-platformer/project" \
+  "slime-slasher $root/apps/slime-slasher/project" \
+  "wickhaven $root/apps/wickhaven/project" \
+  "sandbox $root/apps/sandbox/project"; do
+  example_id=$(printf '%s' "$example_spec" | cut -d' ' -f1)
+  example_src=$(printf '%s' "$example_spec" | cut -d' ' -f2-)
+  cp -a "$example_src" "$out/assets/examples/$example_id"
+done
+(cd "$out/assets/examples" && find . -type f -not -path '*/.loomis/*' -print | sed 's|^\./||' | LC_ALL=C sort) \
+  > "$out/assets/examples.manifest"
+
 echo "Compiling editor activity and dex..."
 javac --release 8 -classpath "$platform_jar" -d "$out/classes" \
   "$root/platform/android/java/dev/loomis/android/EditorActivity.java"

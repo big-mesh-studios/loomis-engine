@@ -273,6 +273,11 @@ The headless smoke asserts the menu is closed by default, that `showProjectMenu`
 `hideProjectMenu` build and restore the exclusive menu screen, and that no menu request
 is pending.
 
+The Android editor APK (`tools/build_android.sh`) bundles the same example projects under
+`assets/examples/<id>/` and stages them into app-private storage, so the bundled examples
+load there too. Folder loading uses the Android Storage Access Framework picker; ZIP
+selection is not available on Android and the menu reports it as unavailable.
+
 ## Build and run
 
 Run from the repository root. Dependencies are pinned and cached under

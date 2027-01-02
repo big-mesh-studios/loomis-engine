@@ -451,6 +451,11 @@ static void prepare_assets(struct engine_state *state) {
         if (!has_imported) {
             copy_asset_manifest(manager, "project.manifest", "project", state->project_dir);
         }
+        {
+            char examples_dest[1024];
+            snprintf(examples_dest, sizeof(examples_dest), "%s/examples", internal);
+            copy_asset_manifest(manager, "examples.manifest", "examples", examples_dest);
+        }
         copy_asset_file(manager, "LatoLatin-Regular.ttf", state->font_path, 1);
     } else {
         LOGE("asset manager unavailable");

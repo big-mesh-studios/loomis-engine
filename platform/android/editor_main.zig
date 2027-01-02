@@ -101,6 +101,9 @@ var level_assets: std.ArrayList(OwnedLevelAsset) = .empty;
 var prefab_assets: std.ArrayList(OwnedPrefabAsset) = .empty;
 var data_files: std.ArrayList(OwnedDataFile) = .empty;
 var font_bytes: []u8 = &.{};
+var android_examples_root: ?[]const u8 = null;
+var menu_last_project_path: ?[]const u8 = null;
+var loaded_project_name: []const u8 = "";
 
 fn dupe(allocator: Allocator, bytes: []const u8) ![]u8 {
     return allocator.dupe(u8, bytes);
@@ -176,6 +179,7 @@ fn loadProject(allocator: Allocator, io: std.Io, project_dir: []const u8, font_p
     manifest_bytes = try readFile(allocator, io, manifest_path, 4 * 1024 * 1024);
     const project = try loomis.project.Project.parse(allocator, manifest_bytes);
     if (project.scenes.items.len == 0) return error.NoScenesInProject;
+    loaded_project_name = project.name;
 
     for (project.scenes.items) |scene_path| {
         const full_path = try std.fs.path.join(allocator, &.{ project_dir, scene_path });
@@ -359,6 +363,65 @@ fn dataFileSlices(allocator: Allocator) ![]runtime_mod.DataFile {
     return result;
 }
 
+fn dirHasProjectManifest(io: std.Io, allocator: Allocator, dir: []const u8) bool {
+    const manifest_path = std.fs.path.join(allocator, &.{ dir, "loomis.project" }) catch return false;
+    std.Io.Dir.cwd().access(io, manifest_path, .{}) catch return false;
+    return true;
+}
+
+fn resolveAndroidExampleDir(io: std.Io, allocator: Allocator, examples_root: []const u8, example_id: []const u8) !?[]const u8 {
+    const candidate = try std.fs.path.join(allocator, &.{ examples_root, example_id });
+    if (dirHasProjectManifest(io, allocator, candidate)) return candidate;
+    return null;
+}
+
+fn examplesRootFromProjectDir(project_dir: []const u8, allocator: Allocator) !?[]const u8 {
+    const parent = std.fs.path.dirname(project_dir) orelse return null;
+    return try std.fs.path.join(allocator, &.{ parent, "examples" });
+}
+
+fn manifestDisplayName(bytes: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, bytes, '\n');
+    while (lines.next()) |raw_line| {
+        const without_comment = if (std.mem.indexOfScalar(u8, raw_line, '#')) |hash| raw_line[0..hash] else raw_line;
+        const line = std.mem.trim(u8, without_comment, " \t\r");
+        if (std.mem.startsWith(u8, line, "name")) {
+            const equals = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+            if (std.mem.trim(u8, line[0..equals], " \t\r").len != "name".len) continue;
+            const value = std.mem.trim(u8, line[equals + 1 ..], " \t\r");
+            if (value.len > 0) return value;
+        }
+    }
+    return null;
+}
+
+fn projectDisplayName(io: std.Io, allocator: Allocator, project_dir: []const u8) []const u8 {
+    const manifest_path = std.fs.path.join(allocator, &.{ project_dir, "loomis.project" }) catch return "";
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, manifest_path, allocator, .limited(4 * 1024 * 1024)) catch return "";
+    if (manifestDisplayName(bytes)) |name| return allocator.dupe(u8, name) catch "";
+    return "";
+}
+
+fn createBlankAndroidProject(io: std.Io, allocator: Allocator, base_dir: []const u8) ![]const u8 {
+    const stamp = std.Io.Clock.awake.now(io).nanoseconds;
+    const directory = try std.fmt.allocPrint(allocator, "{s}/projects/new-project-{d}", .{ base_dir, stamp });
+    try std.Io.Dir.cwd().createDirPath(io, directory);
+    const scenes_dir = try std.fs.path.join(allocator, &.{ directory, "scenes" });
+    try std.Io.Dir.cwd().createDirPath(io, scenes_dir);
+    const manifest_path = try std.fs.path.join(allocator, &.{ directory, "loomis.project" });
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = manifest_path,
+        .data = "loomis_project = 1\nname = New Project\nscene = scenes/main.scene\n",
+    });
+    var document = loomis.scene_document.SceneDocument.init(allocator);
+    defer document.deinit();
+    try document.setName("Main");
+    const scene_bytes = try loomis.scene_document.encode(allocator, &document, &.{});
+    const scene_path = try std.fs.path.join(allocator, &.{ directory, "scenes", "main.scene" });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = scene_path, .data = scene_bytes });
+    return directory;
+}
+
 fn syncSoftKeyboard() void {
     if (!initialized) return;
     const active = runtime.debugTextInputActive();
@@ -430,6 +493,13 @@ fn initAndroidHost(
     runtime.setCoarsePointer(true);
     runtime.setFullscreenHook(null, androidFullscreenHook);
     runtime.setFileWriteHook(null, androidProjectFileWritten);
+    if (!player_mode) {
+        android_examples_root = examplesRootFromProjectDir(project_dir, allocator) catch null;
+        menu_last_project_path = project_dir;
+        runtime.setProjectMenuContinue(true, loaded_project_name);
+        runtime.setProjectMenuStatus("Choose a project to begin.");
+        runtime.showProjectMenu();
+    }
     if (player_mode and !runtime.startPlayerMode()) {
         std.debug.print("loomis-android: player start failed: {s}\n", .{runtime.debugStatus()});
         runtime.deinit();
@@ -509,7 +579,12 @@ export fn loomis_android_editor_poll() callconv(.c) void {
     switch (result) {
         1 => {
             const selected = std.mem.sliceTo(path[0..], 0);
-            _ = runtime.openProjectDirectory(selected);
+            if (runtime.openProjectDirectory(selected)) {
+                menu_last_project_path = selected;
+                const io = threaded_io.io();
+                const name = projectDisplayName(io, std.heap.page_allocator, selected);
+                runtime.setProjectMenuContinue(true, name);
+            }
         },
         2 => runtime.setHostStatus("Folder selection canceled"),
         3 => {
@@ -519,7 +594,82 @@ export fn loomis_android_editor_poll() callconv(.c) void {
         },
         else => {},
     }
+    handleAndroidProjectMenuRequest();
     syncSoftKeyboard();
+}
+
+fn handleAndroidProjectMenuRequest() void {
+    const request = runtime.takeProjectMenuRequest();
+    switch (request.kind) {
+        .none => {},
+        .continue_project => {
+            if (menu_last_project_path) |path| {
+                if (!runtime.openProjectDirectory(path)) {
+                    runtime.setProjectMenuStatus("Open project failed");
+                    runtime.setProjectMenuBusy(false);
+                }
+            } else {
+                runtime.setProjectMenuStatus("No saved project is available");
+                runtime.setProjectMenuBusy(false);
+            }
+        },
+        .new_project => {
+            const io = threaded_io.io();
+            const base_dir = if (android_examples_root) |root| (std.fs.path.dirname(root) orelse root) else "";
+            const directory = createBlankAndroidProject(io, std.heap.page_allocator, base_dir) catch |err| {
+                var message_buffer: [192]u8 = undefined;
+                const message = std.fmt.bufPrint(&message_buffer, "New project failed: {s}", .{@errorName(err)}) catch "New project failed";
+                runtime.setProjectMenuStatus(message);
+                runtime.setProjectMenuBusy(false);
+                return;
+            };
+            if (runtime.openProjectDirectory(directory)) {
+                menu_last_project_path = directory;
+                runtime.setProjectMenuContinue(true, "New Project");
+            } else {
+                runtime.setProjectMenuStatus("Open project failed");
+                runtime.setProjectMenuBusy(false);
+            }
+        },
+        .open_folder => {
+            runtime.setProjectMenuStatus("Choose a project folder...");
+            loomis_android_request_project_folder();
+        },
+        .open_zip => {
+            runtime.setProjectMenuStatus("ZIP selection is not available on Android");
+            runtime.setProjectMenuBusy(false);
+        },
+        .example => {
+            const example_index: usize = @intCast(request.example_index);
+            if (example_index >= runtime_mod.project_menu_examples.len) {
+                runtime.setProjectMenuStatus("Unknown example project");
+                runtime.setProjectMenuBusy(false);
+                return;
+            }
+            const example = runtime_mod.project_menu_examples[example_index];
+            const io = threaded_io.io();
+            const examples_root = android_examples_root orelse {
+                runtime.setProjectMenuStatus("Example projects are not available");
+                runtime.setProjectMenuBusy(false);
+                return;
+            };
+            const dir = resolveAndroidExampleDir(io, std.heap.page_allocator, examples_root, example.id) catch null;
+            if (dir) |directory| {
+                if (runtime.openProjectDirectory(directory)) {
+                    menu_last_project_path = directory;
+                    runtime.setProjectMenuContinue(true, example.name);
+                } else {
+                    runtime.setProjectMenuStatus("Open project failed");
+                    runtime.setProjectMenuBusy(false);
+                }
+            } else {
+                var message_buffer: [192]u8 = undefined;
+                const message = std.fmt.bufPrint(&message_buffer, "Example project not found: {s}", .{example.id}) catch "Example project not found";
+                runtime.setProjectMenuStatus(message);
+                runtime.setProjectMenuBusy(false);
+            }
+        },
+    }
 }
 
 export fn loomis_android_editor_render(dt: f32) callconv(.c) void {
