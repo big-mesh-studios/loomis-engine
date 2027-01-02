@@ -1,0 +1,13 @@
+# Project-level smoke scenario for the Pickup behavior and typed data parameter.
+loomis_scenario = 1
+name = pickup_flow
+scene = scenes/level2.scene
+set_param = Pillar | Pickup | amount | 3
+set_param = Pillar | Pickup | use_item | sword
+steps = 2
+assert_entity = Pillar
+assert_param = Pillar | Pickup | amount | 3
+assert_param = Pillar | Pickup | use_item | sword
+assert_position_y = Pillar | 3.75
+assert_log = Pickup start amount=3 sound=blip item=Sword
+assert_log_count = 1

@@ -1,0 +1,8 @@
+loomis_animation = 2
+name = player_run
+kind = sprite
+sheet = 5, 4
+loop = true
+texture = player
+frame = 2 | 0.100000
+frame = 3 | 0.100000

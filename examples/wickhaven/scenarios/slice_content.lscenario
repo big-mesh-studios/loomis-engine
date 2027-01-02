@@ -1,0 +1,11 @@
+# Validate the room graph, door reciprocity, enlarged layout dimensions, door/item cell
+# placement, dialogue refs, atlas entries, animation clips, and critical content links.
+loomis_scenario = 1
+name = slice_content
+scene = scenes/game.scene
+advance = 1
+assert_log = save validation ok
+assert_log = animation validation ok
+assert_log = atlas validation ok
+assert_log = content validated 12 rooms
+assert_entity = Game Controller

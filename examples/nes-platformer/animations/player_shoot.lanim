@@ -1,0 +1,8 @@
+loomis_animation = 2
+name = player_shoot
+kind = sprite
+sheet = 5, 4
+loop = false
+texture = player
+frame = 6 | 0.083333
+frame = 7 | 0.083333

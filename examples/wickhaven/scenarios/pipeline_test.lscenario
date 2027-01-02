@@ -1,0 +1,17 @@
+# Headless smoke scenario for the Wickhaven Phase 0 pixel-pipeline test room.
+loomis_scenario = 1
+name = pipeline_test
+scene = scenes/pipeline_test.scene
+assert_entity = Main Camera 2D
+assert_entity = Ground Tilemap
+assert_entity = Hero Frame 0
+assert_entity = Hero Frame 3
+assert_entity = Foot Marker
+assert_entity = Object Chest Closed
+assert_entity = Object Signal Flare
+assert_field = Main Camera 2D | render.Camera2D | half_height | 6
+assert_field = Main Camera 2D | render.Camera2D | logical_width | 320
+assert_field = Main Camera 2D | render.Camera2D | logical_height | 192
+assert_position_x = Hero Frame 0 | 4
+assert_position_y = Hero Frame 0 | 3
+assert_field = Hero Frame 0 | render.Sprite | layer_mask | 1

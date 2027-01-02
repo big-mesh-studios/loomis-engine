@@ -1,0 +1,8 @@
+loomis_animation = 2
+name = player_idle
+kind = sprite
+sheet = 5, 4
+loop = true
+texture = player
+frame = 0 | 0.500000
+frame = 1 | 0.500000

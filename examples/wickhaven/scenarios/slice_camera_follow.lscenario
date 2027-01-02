@@ -1,0 +1,45 @@
+# Camera follow on an enlarged map: snaps on entry, eases after teleports (no snap), and
+# clamps to all four map edges. Coordinates are for Wickhaven 44x26 with a 20x12 view.
+loomis_scenario = 1
+name = slice_camera_follow
+scene = scenes/game.scene
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 24
+assert_log = camera snap room.village enter x=12.5 y=8.5
+
+# Teleporting without re-entering the room must not snap the camera; it eases over time.
+emit = test.set | string | x=30;y=13.5;facing=down
+advance = 1
+advance = 90
+emit = test.probe | string | x
+advance = 2
+assert_log = camcell=30,13
+
+# Right edge clamp (map 44 wide -> cam_x max 34).
+emit = test.set | string | x=40;y=7;facing=right
+advance = 90
+emit = test.probe | string | x
+advance = 2
+assert_log = camcell=34,7
+
+# Left edge clamp (cam_x min 10).
+emit = test.set | string | x=3;y=7;facing=left
+advance = 90
+emit = test.probe | string | x
+advance = 2
+assert_log = camcell=10,7
+
+# Top edge clamp (map 26 tall -> cam_y max 20).
+emit = test.set | string | x=20;y=22;facing=up
+advance = 90
+emit = test.probe | string | x
+advance = 2
+assert_log = camcell=20,20
+
+# Bottom edge clamp via warp to the south door entry of the boss arena (32x22).
+emit = test.warp | string | room.lantern_boss,south
+advance = 4
+assert_log = camera snap room.lantern_boss enter x=16.0 y=6.0

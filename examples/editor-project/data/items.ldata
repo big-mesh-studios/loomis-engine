@@ -1,0 +1,13 @@
+loomis_data = 1
+schema = item
+record = health_pack
+field.name = "Health Kit"
+field.energy = 5
+field.pickup = true
+field.rarity = "rare"
+field.future_flag = raw_new_value
+record = sword
+field.name = "Sword"
+field.energy = 2
+field.pickup = false
+field.rarity = "common"

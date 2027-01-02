@@ -1,0 +1,59 @@
+# Composed hero layers: the shield is visible idle/walk (with facing-specific offsets),
+# the sword overlay appears only during attacks and swaps draw order by facing.
+loomis_scenario = 1
+name = slice_composed_hero
+scene = scenes/game.scene
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 24
+assert_log = entered room room.village start
+
+emit = test.set | string | has_shield=true;x=12.5;y=8.5;facing=right
+advance = 1
+assert_field = Player | render.Sprite | layer_mask | 1
+assert_field = Player Shield | render.Sprite | layer_mask | 1
+assert_field = Player Sword | render.Sprite | layer_mask | 0
+assert_position_x = Player Shield | 12.74
+assert_position_y = Player Shield | 8.46
+
+key = F | down
+advance = 2
+key = F | up
+assert_log = attack step 1
+assert_field = Player Sword | render.Sprite | layer_mask | 1
+assert_field = Player Shield | render.Sprite | layer_mask | 0
+assert_position_x = Player Sword | 12.5
+assert_position_y = Player Sword | 8.47
+
+advance = 25
+assert_field = Player Sword | render.Sprite | layer_mask | 0
+assert_field = Player Shield | render.Sprite | layer_mask | 1
+
+emit = test.set | string | facing=up
+advance = 1
+assert_position_x = Player Shield | 12.26
+assert_position_y = Player Shield | 8.62
+
+# Side-facing attacks reuse the right-facing sword frames mirrored via negative X scale.
+emit = test.set | string | x=12.5;y=8.5;facing=left
+advance = 1
+key = F | down
+advance = 2
+key = F | up
+assert_field = Player Sword | render.Sprite | layer_mask | 1
+assert_log = sword flip true
+emit = test.probe | string | x
+advance = 2
+assert_log = probe sword_scale=-1.0,1.0
+advance = 23
+emit = test.set | string | x=12.5;y=8.5;facing=right
+advance = 1
+key = F | down
+advance = 2
+key = F | up
+assert_log = sword flip false
+emit = test.probe | string | x
+advance = 2
+assert_log = probe sword_scale=1.0,1.0

@@ -1,0 +1,7 @@
+loomis_animation = 2
+name = player_fall
+kind = sprite
+sheet = 5, 4
+loop = true
+texture = player
+frame = 5 | 1.000000

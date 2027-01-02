@@ -1,0 +1,37 @@
+# Facing contact is blocked by the Lamp-Shield, then a two-hit sword combo defeats a Crawler.
+loomis_scenario = 1
+name = slice_shield_combat
+scene = scenes/game.scene
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 4
+assert_log = entered room room.village start
+
+emit = test.warp | string | room.cliff_path,west
+advance = 4
+assert_log = entered room room.cliff_path west
+emit = test.set | string | has_shield=true;health=3;x=13.0;y=14.5;facing=right
+advance = 95
+assert_log = shield blocked
+assert_field = HUD Stats | ui.Text | text | HP 3/3  KEYS 0  FLARES 0/8
+
+# Reset the room to a fresh Crawler and defeat it with a two-hit combo.
+emit = test.warp | string | room.cliff_path,west
+advance = 4
+emit = test.set | string | x=14.3;y=14.5;facing=right
+advance = 1
+key = F | down
+advance = 1
+key = F | up
+advance = 22
+assert_log = attack step 1
+assert_log = attack hit
+emit = test.set | string | x=14.3;y=14.5;facing=right
+key = F | down
+advance = 1
+key = F | up
+advance = 22
+assert_log = attack step 2
+assert_log = enemy defeated crawler

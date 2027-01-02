@@ -1,0 +1,8 @@
+loomis_animation = 2
+name = enemy_walk
+kind = sprite
+sheet = 5, 1
+loop = true
+texture = objects
+frame = 0 | 0.220000
+frame = 1 | 0.220000

@@ -1,0 +1,11 @@
+loomis_project = 1
+name = Sandbox
+scene = scenes/main.scene
+script = player = scripts/player.luau
+script = bobber = scripts/bobber.luau
+texture = tiles = assets/tiles.ppm
+texture = font = assets/font.pgm
+mesh = cube = assets/cube.obj
+mesh = plane = assets/plane.obj
+mesh = pyramid = assets/pyramid.obj
+sound = blip = assets/blip.ogg

@@ -1,0 +1,16 @@
+loomis_data_schema = 1
+name = item
+label = Item
+field = name
+type = string
+default = "Unnamed"
+field = energy
+type = number
+default = 1
+field = pickup
+type = boolean
+default = true
+field = rarity
+type = enum
+options = common, rare, epic
+default = "common"

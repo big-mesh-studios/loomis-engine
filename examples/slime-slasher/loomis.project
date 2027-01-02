@@ -1,0 +1,13 @@
+loomis_project = 2
+name = Slime Slasher
+scene = scenes/slime_glade.scene
+script = rules = scripts/rules.luau
+script = game = scripts/game.luau
+texture = tiles = assets/tiles.png
+texture = hero = assets/hero.png
+texture = slime = assets/slime.png
+texture = sword = assets/sword.png
+texture = font = assets/font.pgm
+tileset = glade_tiles = assets/glade.tileset
+tilemap = glade_map = assets/glade.tilemap
+scenario = slime_slasher = scenarios/slime_slasher.lscenario

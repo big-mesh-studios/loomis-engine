@@ -1,0 +1,7 @@
+loomis_animation = 2
+name = hero_attack_right
+kind = sprite
+sheet = 4, 4
+loop = false
+texture = hero_base
+frame = 12 | 1.000000

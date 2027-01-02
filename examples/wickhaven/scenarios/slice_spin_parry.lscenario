@@ -1,0 +1,37 @@
+# Guard charge release performs a spin finisher that defeats a Crawler, and a timed guard
+# raise parries a Crawler lunge and stuns it.
+loomis_scenario = 1
+name = slice_spin_parry
+scene = scenes/game.scene
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 24
+assert_log = entered room room.village start
+
+# Spin finisher: hold Attack through the swing into a charged guard, then release.
+emit = test.warp | string | room.cliff_path,west
+advance = 4
+emit = test.set | string | has_shield=true;x=14.0;y=14.5;facing=right
+advance = 1
+key = F | down
+advance = 60
+assert_log = guard charged
+key = F | up
+advance = 6
+assert_log = spin attack
+assert_log = enemy defeated crawler
+
+# Timed parry: start the hold late enough that the guard raise lands as the lunge arrives.
+emit = test.warp | string | room.cliff_path,west
+advance = 4
+emit = test.set | string | has_shield=true;x=13.2;y=14.5;facing=right
+advance = 1
+advance = 49
+key = F | down
+advance = 30
+assert_log = shield parried
+assert_log = enemy stunned crawler
+key = F | up
+advance = 2

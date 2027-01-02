@@ -1,0 +1,8 @@
+loomis_animation = 2
+name = player_hurt
+kind = sprite
+sheet = 5, 4
+loop = false
+texture = player
+frame = 12 | 0.125000
+frame = 13 | 0.125000

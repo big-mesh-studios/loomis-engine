@@ -1,0 +1,56 @@
+# Open dialogue freezes movement input until the conversation and shield banner close.
+loomis_scenario = 1
+name = slice_dialogue_blocking
+scene = scenes/game.scene
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 24
+assert_log = entered room room.village start
+
+emit = test.set | string | x=9.3;y=12.5;facing=left
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+assert_log = talk old_pell
+assert_field = HUD Message Panel | ui.Layout | visible | true
+
+# Movement held during dialogue must not move the player underneath the panel.
+key = D | down
+advance = 20
+key = D | up
+advance = 1
+assert_position_x = Player | 9.3
+
+# Page through the four dialogue pages and the shield banner, then movement works again.
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+assert_log = shield granted
+key = E | down
+advance = 1
+key = E | up
+advance = 1
+assert_field = HUD Message Panel | ui.Layout | visible | false
+
+key = D | down
+advance = 10
+key = D | up
+advance = 1
+assert_position_x = Player | 9.9
